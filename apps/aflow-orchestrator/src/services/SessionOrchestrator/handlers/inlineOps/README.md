@@ -20,7 +20,7 @@ The orchestrator then processes the result like any other step completion.
 | `getSchema.ts`         | `handleGetSchemaInline`                                            | `platform.catalog.get_schema` — query operation catalog                                                                        |
 | `runStep.ts`           | `handleRunStepInline`                                              | `flow.control.run_step` — dynamically inject & schedule a step                                                                 |
 | `endFlow.ts`           | `handleEndFlowInline`                                              | `flow.control.end` — terminate flow cleanly                                                                                    |
-| `apiDiscovery.ts`      | `handleListApiDefinitionsInline`                                   | `platform.api.list_definitions` — list tenant API definitions                                                                  |
+| `apiDiscovery.ts`      | `handleListApiDefinitionsInline`                                   | `api.definition.list` — list tenant API definitions, workflow-task correlated                                                  |
 | `apiAdmin.ts`          | `handleApiAdminOpInline`                                           | `api.definition.*` / `api.binding.*` — API definition & binding CRUD                                                           |
 | `flowCrud.ts`          | `handleFlowCrudInline`                                             | `flow.manage.*` — flow CRUD                                                                                                    |
 | `spaceCrud.ts`         | `handleSpaceCrudInline`                                            | `platform.space.*` — space CRUD                                                                                                |
@@ -31,7 +31,7 @@ The orchestrator then processes the result like any other step completion.
 
 ## Handler contract
 
-Handlers that use the positional-args signature (getSchema, runStep, endFlow, apiDiscovery):
+Handlers that use the positional-args signature (getSchema, runStep, endFlow):
 
 ```ts
 (

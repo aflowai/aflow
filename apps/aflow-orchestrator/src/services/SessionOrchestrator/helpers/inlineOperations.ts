@@ -92,6 +92,8 @@ export const WORKFLOW_TASK_SAFE_INLINE_OPERATIONS: ReadonlySet<string> = new Set
   'agent.schedule.snooze',
   // Reads one schedule of the space
   'agent.schedule.get',
+  // Reads the space's API definitions with each endpoint's method, never a credential or a tier. Writes nothing
+  'api.definition.list',
   // Writes as the creator of the grant the task's run executes under, never the task's synthetic session
   'agent.schedule.create',
 ]);

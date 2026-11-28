@@ -265,6 +265,7 @@ export * from './scheduling/tradingArmTable.js';
 export * from './scheduling/tradingCampaignArms.js';
 export * from './scheduling/tradingLedgerMigration.js';
 export * from './scheduling/tradingMarketRegime.js';
+export * from './scheduling/mlAnalysisDerivers.js';
 export * from './scheduling/runOutputValidators.js';
 export * from './scheduling/outputContractViolations.js';
 export * from './scheduling/runSkillTasks.js';

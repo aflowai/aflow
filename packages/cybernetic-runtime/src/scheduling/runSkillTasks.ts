@@ -5,6 +5,7 @@ import { projectTaskOutput } from './outputProjection.js';
 import { decideByRules } from './ruleDecision.js';
 // The bundles' derive tasks name run derivers this module registers when it loads.
 import './tradingMarketRegime.js';
+import './mlAnalysisDerivers.js';
 import {
   getRunDeriver,
   substituteTemplateBinds,
