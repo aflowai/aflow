@@ -106,22 +106,7 @@ describe('readInlineInput', () => {
 const handlers: [string, string, (args: InlineHandlerArgs) => Promise<void>][] = [
   ['agentCrud', 'agent.manage.list', handleAgentCrudInline],
   ['apiAdmin', 'api.definition.get', handleApiAdminOpInline],
-  [
-    'apiDiscovery',
-    'api.definition.list',
-    (a) =>
-      handleListApiDefinitionsInline(
-        a.redis,
-        a.payloadStore,
-        a.context,
-        a.stepDef,
-        a.stepExecutionId,
-        a.idempotencyKey,
-        a.resolvedInputRef,
-        a.attempt,
-        a.scheduledAtMs,
-      ),
-  ],
+  ['apiDiscovery', 'api.definition.list', handleListApiDefinitionsInline],
   ['catalogAgent', 'catalog.agent.list', handleCatalogAgentInline],
   ['catalogExport', 'catalog.export.operations', handleCatalogExportInline],
   ['artifactInspect', 'artifact.inspect.list', handleArtifactInspectInline],

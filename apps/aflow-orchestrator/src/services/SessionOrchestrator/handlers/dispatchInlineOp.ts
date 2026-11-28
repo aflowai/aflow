@@ -236,7 +236,7 @@ export async function dispatchInlineOp(
       parentStepExecutionId,
     );
   } else if (stepDef.operation === 'api.definition.list') {
-    await handleListApiDefinitionsInline(
+    await handleListApiDefinitionsInline({
       redis,
       payloadStore,
       context,
@@ -245,9 +245,10 @@ export async function dispatchInlineOp(
       idempotencyKey,
       resolvedInputRef,
       attempt,
-      now,
-      parentStepExecutionId,
-    );
+      scheduledAtMs: now,
+      ...(parentStepExecutionId ? { parentStepExecutionId } : {}),
+      ...workflowExecutionFields,
+    });
   } else if (
     stepDef.operation.startsWith('api.definition.') ||
     stepDef.operation.startsWith('api.binding.')

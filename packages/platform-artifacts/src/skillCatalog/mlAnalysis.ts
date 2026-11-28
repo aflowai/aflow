@@ -106,12 +106,14 @@ const FRAME_TASK = {
   inputBindings: {
     goal: runInput('goal'),
     inventory: out(DISCOVER_TASK_ID),
+    sources: runInput('sources'),
     ...BUDGET_BINDINGS,
   },
   context: AGENT_CONTEXT,
   outputContract: { schema: FRAME_SCHEMA },
   promoteOutputs: [
     { kind: 'output_path' as const, path: 'goalStatement', toState: 'goalStatement' },
+    { kind: 'output_path' as const, path: 'accessWarning', toState: 'accessWarning' },
   ],
 };
 
@@ -618,7 +620,7 @@ const ML_ANALYSIS: SkillCatalogEntry = {
     'Give a goal in words and access to data. The skill finds the data, frames a metric and iterates until it meets the goal or spends its budget.',
   description: `A generic analysis and machine-learning loop. Say what to calculate, estimate, predict or analyse, and give access to data. The skill finds what the data holds, frames the request as a fixed target, evaluation protocol and threshold, then works toward it in rounds and reports with its artefacts in memory.
 
-**Access, not tables**: name the bound sources the run may read (\`sources\`, each an API id such as a warehouse or a specialised API), or leave it out and every API bound in the space is a candidate. Add a memory document (\`memoryPath\`), a folder path (\`dataPath\`) and notes on the tools signed in on the machine (\`accessNotes\`). Tables and fields are the skill's to find.
+**Access, not tables**: name the bound sources the run may read (\`sources\`, each an API id such as a warehouse or a specialised API). The run calls only those APIs, and only their read endpoints. **Leave \`sources\` out and the run calls no API at all**: its data then comes only from the memory document, the folder path and the machine-local tools the operator names. Where the goal needs data from outside those, the frame says so up front in \`accessWarning\`. Add a memory document (\`memoryPath\`), a folder path (\`dataPath\`) and notes on the tools signed in on the machine (\`accessNotes\`). Tables and fields are the skill's to find.
 
 **Discover**: the harness surveys the folder and the machine's own tools. An agent surveys the bound APIs, and the API lane lands up to two small samples in memory. The discover step then writes a data inventory: each source with its shape, coverage and lane. The frame and every round read it, and every round extends it.
 
@@ -642,7 +644,7 @@ const ML_ANALYSIS: SkillCatalogEntry = {
         'Discover the data a goal in words can use from the access given, frame a fixed target, protocol and threshold, then iterate plan, implement-and-run, validate and reflect on the harness until the goal is met or the budget is spent, and report with artefacts in memory.',
       usage: {
         whenToUse: [
-          'The operator asks to calculate, estimate, predict or analyse something over data: start ml-analysis with { goal: their words, bindingId: the connected folder }, plus sources for bound APIs such as a warehouse, memoryPath, dataPath or accessNotes where they gave them.',
+          'The operator asks to calculate, estimate, predict or analyse something over data: start ml-analysis with { goal: their words, bindingId: the connected folder }, plus sources for every bound API the run may call, such as a warehouse, and memoryPath, dataPath or accessNotes where they gave them. Without sources the run calls no API.',
           'The operator gives access rather than tables: the discover step finds the sources, schemas and coverage.',
           'A likelihood over rare outcomes, such as which customers escalate a complaint: the protocol ranks with ROC-AUC or PR-AUC, calibrates with the Brier score and reports the class balance.',
         ],
@@ -678,6 +680,11 @@ const ML_ANALYSIS: SkillCatalogEntry = {
       stateVariables: [
         stateVariable('goalStatement', 'Goal', 'The goal as the frame stated it.'),
         stateVariable(
+          'accessWarning',
+          'Access warning',
+          'What the goal needs that the access given cannot reach, such as API data with no sources named. null when the access fits the goal.',
+        ),
+        stateVariable(
           'outcome',
           'Outcome',
           'How the loop ended: goal_met, stopped, budget_spent or unfinished.',
@@ -698,7 +705,7 @@ const ML_ANALYSIS: SkillCatalogEntry = {
       output: {
         primary: 'headline',
         guidance:
-          'Report the headline and the answer with the class balance. Show the frame the run fixed, its target, protocol and threshold, so the operator can correct it. Give the outcome, the metric and the sources per round, and name reportPath, where the report, the inventory and the round records with their code and artefacts are. An unmet goal is reported as the best validated result and its distance from the threshold.',
+          'Report accessWarning first where it is set. Then give the headline, the answer and the class balance, and the frame the run fixed: target, protocol and threshold. Give the outcome, the metric and the sources per round, and name reportPath for the report, inventory and round records. An unmet goal is reported as the best validated result and its distance from the threshold.',
       },
       iteration: { auto: false, maxConsecutiveRuns: 1, stopOnOutcomesMet: true, cooldownMs: 0 },
       budget: {

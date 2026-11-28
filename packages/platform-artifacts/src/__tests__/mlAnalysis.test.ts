@@ -426,6 +426,7 @@ const FRAME = {
     rationale: 'Start from the complaint export.',
   },
   assumptions: ['The operator named no threshold, so 0.9 is the frame’s choice.'],
+  accessWarning: null,
 };
 
 const NEXT_PLAN = {
@@ -886,6 +887,30 @@ describe('ML Analysis keeps the API lane to the APIs granted and their read endp
     const run = smoke();
     expect(run.outputs.get(vetTaskId(2))?.['rejections']).toEqual([]);
     expect(run.inputs.get(extractTaskId(1, 1))).toMatchObject({ bindingId: 'complaints-prod' });
+  });
+
+  it('tells the operator plainly that a run without sources calls no API', () => {
+    const guidance = [ML_ANALYSIS.description, ...(wf.usage?.whenToUse ?? [])].join('\n');
+    expect(guidance).not.toMatch(/every API bound in the space is a candidate/);
+    expect(ML_ANALYSIS.description).toMatch(
+      /Leave \`sources\` out and the run calls no API at all/,
+    );
+    const sourcesInput = wf.runInputs?.find((i) => i.id === 'sources');
+    expect(sourcesInput?.description).toMatch(/Absent, the run calls no API/);
+  });
+
+  it('warns up front from the frame where the goal needs an API and no source is named', () => {
+    const WARNING =
+      'The goal names complaint data from the bank’s warehouse, and no sources entry grants it. Add { apiId: "bigquery" } to sources.';
+    const run = smoke(
+      { sources: undefined },
+      { [FRAME_TASK_ID]: () => agentAnswer(FRAME_TASK_ID, { ...FRAME, accessWarning: WARNING }) },
+    );
+    expect(run.inputs.get(FRAME_TASK_ID)).not.toHaveProperty('sources');
+    expect(smoke().inputs.get(FRAME_TASK_ID)?.['sources']).toEqual(SOURCES);
+    expect(run.state['accessWarning']).toBe(WARNING);
+    expect(run.inputs.get(REPORT_TASK_ID)?.['frame']).toMatchObject({ accessWarning: WARNING });
+    expect(status(run, REPORT_TASK_ID)).toBe('succeeded');
   });
 
   it('calls no API where the operator named no source', () => {

@@ -246,7 +246,16 @@ const METRIC_SCHEMA = {
  */
 export const FRAME_SCHEMA = {
   type: 'object',
-  required: ['goalStatement', 'question', 'kind', 'target', 'protocol', 'firstPlan', 'assumptions'],
+  required: [
+    'goalStatement',
+    'question',
+    'kind',
+    'target',
+    'protocol',
+    'firstPlan',
+    'assumptions',
+    'accessWarning',
+  ],
   additionalProperties: false,
   properties: {
     goalStatement: text(
@@ -284,6 +293,10 @@ export const FRAME_SCHEMA = {
     },
     firstPlan: PLAN_SCHEMA,
     assumptions: textList(10, 2000, 'What the frame assumed where the words left it open.'),
+    accessWarning: nullableText(
+      2000,
+      'What the goal needs that the access given cannot reach, said up front. null when the access fits the goal.',
+    ),
   },
 } as const;
 

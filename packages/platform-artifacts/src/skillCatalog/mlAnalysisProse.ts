@@ -78,6 +78,7 @@ export const ML_FRAME_GOAL = `Frame the operator's request as a goal the loop ca
 Inputs:
 - \`goal\` — the operator's words: what to calculate, estimate, predict or analyse.
 - \`inventory\` — the sources the discover step found, each with its lane, shape and coverage.
+- \`sources\` — the APIs the operator granted this run. Absent means the run calls no API, and its data comes only from the memory document, the folder and the machine-local tools.
 - \`maxRounds\` and \`roundTimeoutMs\` — the budget. Absent means ${String(ML_ANALYSIS_ROUNDS_DEFAULT)} rounds of the default length.
 
 What stays fixed, and no round changes:
@@ -87,6 +88,8 @@ What stays fixed, and no round changes:
 
 What may change from round to round:
 - \`firstPlan\` — round 1's sources by inventory id, its api lane extracts, its features and its model. Later rounds choose their own from the evidence. An extract names one api lane source of the inventory and calls one of its read endpoints, at most ${String(ML_ANALYSIS_EXTRACTS_PER_ROUND)} per round. ${ALLOWLIST} A harness lane source needs no extract, because the round reads it itself.
+
+Write \`accessWarning\` where the goal needs data the access given cannot reach: an API source the goal names while \`sources\` is absent, or a gap of the inventory the target depends on. Say what is missing and which input would reach it, such as the \`sources\` entry to add. Leave it null when the access fits the goal. The run goes on either way, and the report states the warning first.
 
 Also write \`goalStatement\`, \`question\`, \`kind\` and \`assumptions\`. Decide the frame yourself, and ask the operator nothing. A frame that proves wrong is corrected by a later run, from the learnings this run records.`;
 
@@ -157,7 +160,7 @@ export function mlReportGoal(rounds: number): string {
 
 Inputs:
 - \`goal\` — the operator's words.
-- \`frame\` — the target, protocol and threshold the run held fixed. Show them, so the operator can correct a frame that was wrong.
+- \`frame\` — the target, protocol and threshold the run held fixed. Show them, so the operator can correct a frame that was wrong. Where \`frame.accessWarning\` is set, state it at the top of the report: the access given cannot reach data the goal needs.
 - \`inventory\` — the sources the discover step found, with their lanes.
 - \`outcome\` and \`outcomeReason\` — the goal check: goal_met, stopped, budget_spent or unfinished, with its reason.
 - \`goalMet\` — 1 when a round's metric met the threshold under validation, else 0.

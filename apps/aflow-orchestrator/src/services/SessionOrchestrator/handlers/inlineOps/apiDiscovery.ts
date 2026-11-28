@@ -1,9 +1,6 @@
-import type { Redis } from 'ioredis';
-import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
-import type { StepExecutionId, StepDefinition, TenantId, IdempotencyKey } from '@aflow/schemas';
-import { addStepResult } from '@aflow/redis';
-import type { PayloadStore } from '@aflow/payload-store';
-import { encodeInlineOpOutputRef } from './helpers.js';
+import { getOrchestratorLogger, logOrchestratorError } from '../../../../lib/orchestratorLogger.js';
+import type { TenantId } from '@aflow/schemas';
+import { emitStepError, emitStepSuccess } from './helpers.js';
 import {
   getDatabase,
   withTenantSchema,
@@ -13,10 +10,10 @@ import {
   apiCredentials,
 } from '@aflow/database';
 import { eq } from 'drizzle-orm';
-import type { FlowExecutionContext } from '../../types.js';
 import { extractCredentialKeys } from '@aflow/schemas';
 import { requireSpaceId } from './spaceScope.js';
-import { inlineArgsFromPositional, readInlineInput } from './readInlineInput.js';
+import { readInlineInput } from './readInlineInput.js';
+import type { InlineHandlerArgs } from './types.js';
 
 interface DiscoveryDefinition {
   apiId: string;
@@ -133,37 +130,17 @@ export async function loadApiDefinitionsFromDb(
 }
 
 /**
- * Handle platform.list_api_definitions inline: query the tenant's API
- * definitions from the database and return a secrets-free summary for the agent.
- * Only APIs that have at least one binding are returned (no orphan definitions).
+ * Handle api.definition.list inline: query the tenant's API definitions from
+ * the database and return a secrets-free summary for the agent. Only APIs that
+ * have at least one binding are returned (no orphan definitions). Its results
+ * carry the correlation it was dispatched with, so a workflow task that runs it
+ * receives its result.
  */
-export async function handleListApiDefinitionsInline(
-  redis: Redis,
-  payloadStore: PayloadStore,
-  context: FlowExecutionContext,
-  stepDef: StepDefinition,
-  stepExecutionId: StepExecutionId,
-  idempotencyKey: IdempotencyKey,
-  resolvedInputRef: string,
-  attempt: number,
-  _scheduledAtMs: number,
-  parentStepExecutionId?: StepExecutionId,
-): Promise<void> {
+export async function handleListApiDefinitionsInline(args: InlineHandlerArgs): Promise<void> {
   const startTime = Date.now();
-  const inlineArgs = inlineArgsFromPositional(
-    redis,
-    payloadStore,
-    context,
-    stepDef,
-    stepExecutionId,
-    idempotencyKey,
-    resolvedInputRef,
-    attempt,
-    _scheduledAtMs,
-    parentStepExecutionId,
-  );
+  const { context } = args;
   try {
-    const input = await readInlineInput(inlineArgs, startTime);
+    const input = await readInlineInput(args, startTime);
     if (!input) return;
 
     const filterApiIds = input['apiIds'] as string[] | undefined;
@@ -202,69 +179,21 @@ export async function handleListApiDefinitionsInline(
       tags: d.tags,
     }));
 
-    const outputData = {
-      apis,
-      count: apis.length,
-    };
-
-    const outputRef = await encodeInlineOpOutputRef(
-      payloadStore,
-      context,
-      stepExecutionId,
-      attempt,
-      outputData,
-    );
-
-    await addStepResult(redis, {
-      messageVersion: 1,
-      tenantId: context.tenantId,
-      sessionId: context.runId,
-      stepExecutionId,
-      parentStepExecutionId: parentStepExecutionId ?? null,
-      stepId: stepDef.stepId,
-      stepType: stepDef.stepType,
-      operationId: stepDef.operation,
-      attempt,
-      idempotencyKey,
-      status: 'SUCCEEDED',
-      outputRef,
-      resolvedInputRef: resolvedInputRef,
-      durationMs: Date.now() - startTime,
-      traceId: context.traceId,
-      finishedAtMs: Date.now(),
-    });
+    await emitStepSuccess(args, { apis, count: apis.length }, startTime);
 
     getOrchestratorLogger().debug(
       `[SessionOrchestrator] platform.list_api_definitions executed inline: ${String(apis.length)} APIs returned`,
     );
   } catch (err) {
-    const errorData = {
-      code: 'LIST_API_DEFINITIONS_FAILED',
-      message: err instanceof Error ? err.message : String(err),
-      classification: 'internal' as const,
-      retryable: false,
-      timestamp: new Date().toISOString(),
-    };
-    const errorRef = `inline:${Buffer.from(JSON.stringify(errorData)).toString('base64')}`;
-
-    await addStepResult(redis, {
-      messageVersion: 1,
+    logOrchestratorError('[SessionOrchestrator] api.definition.list failed inline', err, {
       tenantId: context.tenantId,
-      sessionId: context.runId,
-      stepExecutionId,
-      parentStepExecutionId: parentStepExecutionId ?? null,
-      stepId: stepDef.stepId,
-      stepType: stepDef.stepType,
-      operationId: stepDef.operation,
-      attempt,
-      idempotencyKey,
-      status: 'FAILED',
-      errorRef: errorRef,
-      error: errorData,
-      resolvedInputRef: resolvedInputRef,
-      durationMs: Date.now() - startTime,
-      traceId: context.traceId,
-      finishedAtMs: Date.now(),
+      runId: context.runId,
     });
+    await emitStepError(
+      args,
+      'LIST_API_DEFINITIONS_FAILED',
+      err instanceof Error ? err.message : String(err),
+      startTime,
+    );
   }
 }
