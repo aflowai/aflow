@@ -22,6 +22,7 @@ import {
   ML_ANALYSIS_SOURCES_MAX,
   ML_ANALYSIS_SURVEY_TIMEOUT_MS,
 } from './mlAnalysisShape.js';
+import { ML_ANALYSIS_VET_DERIVER } from './mlAnalysisVet.js';
 
 /**
  * The ML Analysis skill's input surface and its discover step. The operator
@@ -39,6 +40,8 @@ export const SURVEY_MACHINE_TASK_ID = 'survey-machine';
 export const SURVEY_APIS_TASK_ID = 'survey-apis';
 export const DISCOVER_TASK_ID = 'discover';
 export const WRITE_INVENTORY_TASK_ID = 'write-inventory';
+export const READ_DEFINITIONS_TASK_ID = 'read-definitions';
+export const VET_SAMPLES_TASK_ID = 'vet-samples';
 
 export const sampleTaskId = (n: number) => `sample-${String(n)}`;
 export const readSampleTaskId = (n: number) => `read-sample-${String(n)}`;
@@ -64,7 +67,7 @@ export const ML_ANALYSIS_RUN_INPUTS = [
     id: 'sources',
     required: false,
     description:
-      'Bound sources the operator gives access to, such as a warehouse or a specialised API, each by its API id. Absent, every API bound in the space is a candidate. Tables and fields are found by the discover step.',
+      'Bound sources the operator gives access to, such as a warehouse or a specialised API, each by its API id. The run calls only these APIs, and only their read endpoints: GET or HEAD, or an endpoint listed in readEndpoints, such as a warehouse query sent as POST. Absent, the run calls no API. Tables and fields are found by the discover step.',
     schema: {
       type: 'array',
       maxItems: ML_ANALYSIS_SOURCES_MAX,
@@ -75,6 +78,13 @@ export const ML_ANALYSIS_RUN_INPUTS = [
         properties: {
           apiId: { type: 'string', minLength: 1, maxLength: 128 },
           bindingId: { type: 'string', minLength: 1, maxLength: 128 },
+          readEndpoints: {
+            type: 'array',
+            maxItems: 20,
+            items: { type: 'string', minLength: 1, maxLength: 128 },
+            description:
+              'Endpoints that only read although their method is not GET or HEAD, such as a query endpoint.',
+          },
           note: { type: 'string', maxLength: 1000 },
         },
       },
@@ -311,11 +321,76 @@ const SURVEY_APIS_TASK = {
   outputContract: { schema: API_SURVEY_SCHEMA },
 };
 
+/**
+ * The space's API definitions with each endpoint's method, read once by
+ * rule, so the allowlist can tell a read endpoint from one that may write.
+ */
+const READ_DEFINITIONS_TASK = {
+  taskId: READ_DEFINITIONS_TASK_ID,
+  name: 'Read the API definitions',
+  goal: 'Read the API definitions the space binds, with the method of every endpoint, so the allowlist can tell which endpoints read. A failed read leaves the allowlist rejecting every call.',
+  type: 'operation' as const,
+  operation: 'api.definition.list',
+  dependsOn: [RESOLVE_ACCESS_TASK_ID],
+  optional: true,
+  retryability: 'safe' as const,
+  context: ctx('api.definition.list'),
+  inputTemplate: { enabledOnly: true },
+  outputProjection: { apis: { path: 'apis', onMissing: 'error' as const } },
+};
+
+/**
+ * The allowlist over a list of proposed API-lane calls, by rule: only an API
+ * the operator named in `sources`, and only a read endpoint. A rejected
+ * call stays in its position as null, and its reason goes on to the agents
+ * that read the outcome.
+ */
+export function vetTask(args: {
+  taskId: string;
+  name: string;
+  dependsOn: string[];
+  calls: WorkflowTaskInputBinding;
+  when?: { expression: string; onMissingRef: typeof SKIP };
+}) {
+  return {
+    taskId: args.taskId,
+    name: args.name,
+    goal: 'Decide by rule which proposed API calls the run may make: only an API the operator named in sources, through the binding they named, and only a read endpoint. A rejected call is never made, and its reason goes to the agents that read the outcome. No model is asked.',
+    type: 'operation' as const,
+    operation: 'workflow.run.derive',
+    dependsOn: [...args.dependsOn, READ_DEFINITIONS_TASK_ID],
+    ...(args.when !== undefined ? { when: args.when } : {}),
+    retryability: 'safe' as const,
+    maxAttempts: 1,
+    inputBindings: {
+      calls: args.calls,
+      sources: runInput('sources'),
+      apis: out(READ_DEFINITIONS_TASK_ID, 'apis'),
+    },
+    context: ctx('workflow.run.derive'),
+    inputTemplate: {
+      deriver: ML_ANALYSIS_VET_DERIVER,
+      args: { calls: bind('calls'), sources: bind('sources'), apis: bind('apis') },
+    },
+    outputProjection: {
+      calls: { path: 'value.calls', onMissing: 'error' as const },
+      rejections: { path: 'value.rejections', onMissing: 'error' as const },
+    },
+  };
+}
+
+const VET_SAMPLES_TASK = vetTask({
+  taskId: VET_SAMPLES_TASK_ID,
+  name: 'Allow the sample calls',
+  dependsOn: [SURVEY_APIS_TASK_ID],
+  calls: out(SURVEY_APIS_TASK_ID, 'sampleCalls'),
+});
+
 const sampleCall = (n: number, field: string) =>
-  out(SURVEY_APIS_TASK_ID, `sampleCalls[${String(n - 1)}].${field}`);
+  out(VET_SAMPLES_TASK_ID, `calls[${String(n - 1)}].${field}`);
 
 const samplePlanned = (n: number) => ({
-  expression: `tasks.${SURVEY_APIS_TASK_ID}.output.sampleCalls[${String(n - 1)}].apiId != null`,
+  expression: `tasks.${VET_SAMPLES_TASK_ID}.output.calls[${String(n - 1)}].apiId != null`,
   onMissingRef: SKIP,
 });
 
@@ -347,10 +422,10 @@ function sampleTask(n: number) {
   return {
     taskId: sampleTaskId(n),
     name: `Land API sample ${String(n)}`,
-    goal: 'Call one small read endpoint the API survey chose, through its binding, and land the response in memory for the discover step to inspect.',
+    goal: 'Call one small read endpoint the API survey chose and the allowlist allowed, through its binding, and land the response in memory for the discover step to inspect.',
     type: 'operation' as const,
     operation: 'api.http.call',
-    dependsOn: [SURVEY_APIS_TASK_ID],
+    dependsOn: [VET_SAMPLES_TASK_ID],
     when: samplePlanned(n),
     optional: true,
     retryability: 'safe' as const,
@@ -397,6 +472,7 @@ const DISCOVER_TASK = {
     SURVEY_APIS_TASK_ID,
     PEEK_MEMORY_TASK_ID,
     LIST_FOLDER_TASK_ID,
+    VET_SAMPLES_TASK_ID,
     ...SAMPLES.map(readSampleTaskId),
   ],
   inputBindings: {
@@ -411,6 +487,7 @@ const DISCOVER_TASK = {
         out(readSampleTaskId(n)),
       ]),
     ),
+    sampleRejections: out(VET_SAMPLES_TASK_ID, 'rejections'),
     surveyMachineFailure: failure(SURVEY_MACHINE_TASK_ID),
     surveyApisFailure: failure(SURVEY_APIS_TASK_ID),
     ...Object.fromEntries(
@@ -457,6 +534,8 @@ export const ML_ANALYSIS_DISCOVER_TASKS = [
   LIST_FOLDER_TASK,
   SURVEY_MACHINE_TASK,
   SURVEY_APIS_TASK,
+  READ_DEFINITIONS_TASK,
+  VET_SAMPLES_TASK,
   ...SAMPLES.flatMap((n) => [sampleTask(n), readSampleTask(n)]),
   DISCOVER_TASK,
   WRITE_INVENTORY_TASK,

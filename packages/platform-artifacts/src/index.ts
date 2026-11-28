@@ -57,6 +57,8 @@ export {
   type ApprovedSetWriter,
   type ApprovedSetWriterRun,
 } from './skillCatalog/dailyTradingCycleApproved.js';
+// The ML Analysis skill's API-lane allowlist, registered as a run deriver by the runtime
+export { ML_ANALYSIS_VET_DERIVER, vetApiCalls } from './skillCatalog/mlAnalysisVet.js';
 // The Daily Trading Cycle's market regime, registered as a run deriver by the runtime
 export { gatherMarketRegime } from './skillCatalog/dailyTradingCycleRegime.js';
 // The Daily Trading Cycle's and the Trading Reflection's calendar windows and trading days, registered as run derivers by the runtime

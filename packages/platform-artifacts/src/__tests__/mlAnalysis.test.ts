@@ -31,6 +31,7 @@ import {
   REPORT_TASK_ID,
   runTaskId,
   WRITE_REPORT_TASK_ID,
+  vetTaskId,
   writeRoundTaskId,
 } from '../skillCatalog/mlAnalysis.js';
 import {
@@ -40,7 +41,9 @@ import {
   SURVEY_APIS_TASK_ID,
   SURVEY_MACHINE_TASK_ID,
   WRITE_INVENTORY_TASK_ID,
+  VET_SAMPLES_TASK_ID,
 } from '../skillCatalog/mlAnalysisData.js';
+import { vetApiCalls } from '../skillCatalog/mlAnalysisVet.js';
 import {
   ML_ANALYSIS_ENVIRONMENT,
   ML_ANALYSIS_ROUND_TIMEOUT_DEFAULT_MS,
@@ -344,6 +347,46 @@ const WAREHOUSE_CALL = {
   purpose: 'Read the prior complaint count per customer.',
 };
 
+/** The APIs the operator grants this run. The warehouse query is a POST that only reads. */
+const SOURCES = [
+  { apiId: 'complaints', bindingId: 'complaints-prod' },
+  { apiId: 'bigquery', readEndpoints: ['jobs_query'] },
+];
+
+const endpoint = (endpointId: string, method: string) => ({
+  endpointId,
+  name: endpointId,
+  method,
+  pathTemplate: `/${endpointId}`,
+  params: [],
+  tags: [],
+});
+
+/** The space's definitions, as api.definition.list gives them, with one API the operator did not grant. */
+const DEFINITIONS = [
+  {
+    apiId: 'complaints',
+    name: 'Complaints',
+    version: '1',
+    endpoints: [endpoint('export', 'GET'), endpoint('delete_case', 'DELETE')],
+    tags: [],
+  },
+  {
+    apiId: 'bigquery',
+    name: 'BigQuery',
+    version: '2',
+    endpoints: [endpoint('jobs_query', 'POST'), endpoint('insert_rows', 'POST')],
+    tags: [],
+  },
+  {
+    apiId: 'payments',
+    name: 'Payments',
+    version: '1',
+    endpoints: [endpoint('list_payments', 'GET')],
+    tags: [],
+  },
+];
+
 const API_SURVEY = {
   sources: [COMPLAINTS, WAREHOUSE],
   sampleCalls: [COMPLAINTS_CALL],
@@ -452,12 +495,16 @@ function smoke(inputs: Record<string, unknown> = {}, overrides: Overrides = {}) 
     {
       goal: 'likelihood a customer escalates a complaint to the central bank',
       bindingId: 'hb_lab',
+      sources: SOURCES,
       ...inputs,
     },
     (taskId, input) => {
       const override = overrides[taskId];
       if (override) return override(input);
       const task = byId.get(taskId)!;
+      if (task.operation === 'api.definition.list') {
+        return { apis: DEFINITIONS, count: DEFINITIONS.length };
+      }
       if (task.operation === 'api.http.call') {
         apiCalls.push(input);
         const saveTo = (input['response'] as { saveTo: { path: string } }).saveTo.path;
@@ -517,6 +564,7 @@ describe('ML Analysis discovers the data before it frames the goal', () => {
       expect(status(run, survey)).toBe('succeeded');
       expect(order(survey)).toBeLessThan(order(DISCOVER_TASK_ID));
     }
+    expect(order(VET_SAMPLES_TASK_ID)).toBeLessThan(order(sampleTaskId(1)));
     expect(order(readSampleTaskId(1))).toBeLessThan(order(DISCOVER_TASK_ID));
     expect(order(DISCOVER_TASK_ID)).toBeLessThan(order(FRAME_TASK_ID));
     expect(status(run, sampleTaskId(2))).toBe('skipped');
@@ -774,5 +822,140 @@ describe('ML Analysis iterates on a mock harness and a mock API lane', () => {
       accessNotes: 'gcloud is signed in to project bank-ml',
     });
     expect((harnessInputs(run, 1)['data'] as Record<string, unknown>)['folderPath']).toBe('data');
+  });
+});
+
+const PAYMENTS_CALL = {
+  sourceId: 'payments-api',
+  apiId: 'payments',
+  endpointId: 'list_payments',
+  params: {},
+  bindingId: null,
+  purpose: 'Read the payments.',
+};
+
+/** Round 1 reflects a plan whose first extract the allowlist must reject. */
+function planWith(first: Record<string, unknown>) {
+  return {
+    [reflectTaskId(1)]: () =>
+      agentAnswer(reflectTaskId(1), {
+        ...reflection(),
+        nextPlan: { ...NEXT_PLAN, extracts: [first, WAREHOUSE_CALL] },
+      }),
+  };
+}
+
+type Rejection = { index: number; apiId: string; endpointId: string; reason: string };
+
+describe('ML Analysis keeps the API lane to the APIs granted and their read endpoints', () => {
+  it.each([
+    ['an API the operator did not name', PAYMENTS_CALL, /not among the sources the operator named/],
+    [
+      'a write endpoint on a named API',
+      { ...COMPLAINTS_CALL, endpointId: 'delete_case' },
+      /DELETE endpoint.*may write/,
+    ],
+    [
+      'a POST endpoint the operator did not list as a read',
+      { ...WAREHOUSE_CALL, endpointId: 'insert_rows' },
+      /POST endpoint.*may write/,
+    ],
+  ])('rejects %s, never calls it, and routes the rejection to reflection', (_, call, reason) => {
+    const run = smoke({}, planWith(call));
+    expect(failedRequired(run)).toEqual([]);
+    const rejections = run.outputs.get(vetTaskId(2))?.['rejections'] as Rejection[];
+    expect(rejections).toHaveLength(1);
+    expect(rejections[0]).toMatchObject({
+      index: 0,
+      apiId: call.apiId,
+      endpointId: call.endpointId,
+    });
+    expect(rejections[0]!.reason).toMatch(reason);
+    expect(status(run, extractTaskId(2, 1))).toBe('skipped');
+    expect(status(run, extractTaskId(2, 2))).toBe('succeeded');
+    const called = run.apiCalls.map((c) => `${String(c['apiId'])}/${String(c['endpointId'])}`);
+    expect(called).not.toContain(`${call.apiId}/${call.endpointId}`);
+    expect(run.inputs.get(reflectTaskId(2))?.['rejectedCalls']).toEqual(rejections);
+    expect((harnessInputs(run, 2)['data'] as Record<string, unknown>)['rejected']).toEqual(
+      rejections,
+    );
+    expect(run.outputs.get(GOAL_CHECK_TASK_ID)?.['decision']).toBe('goal_met');
+  });
+
+  it('allows a non-GET endpoint the operator listed as a read, through the binding they named', () => {
+    const run = smoke();
+    expect(run.outputs.get(vetTaskId(2))?.['rejections']).toEqual([]);
+    expect(run.inputs.get(extractTaskId(1, 1))).toMatchObject({ bindingId: 'complaints-prod' });
+  });
+
+  it('calls no API where the operator named no source', () => {
+    const run = smoke({ sources: undefined });
+    expect(failedRequired(run)).toEqual([]);
+    expect(run.apiCalls).toEqual([]);
+    expect(status(run, sampleTaskId(1))).toBe('skipped');
+    expect(run.inputs.get(DISCOVER_TASK_ID)?.['sampleRejections']).toHaveLength(1);
+    expect(status(run, REPORT_TASK_ID)).toBe('succeeded');
+  });
+
+  it('rejects every call where the definitions could not be read', () => {
+    const run = smoke({}, { 'read-definitions': () => 'fail' });
+    expect(failedRequired(run)).toEqual([]);
+    expect(run.apiCalls).toEqual([]);
+    expect(status(run, REPORT_TASK_ID)).toBe('succeeded');
+  });
+
+  it('rejects a call through a binding other than the one the operator named', () => {
+    const vetted = vetApiCalls({
+      calls: [{ ...COMPLAINTS_CALL, bindingId: 'complaints-other' }],
+      sources: SOURCES,
+      apis: DEFINITIONS,
+    });
+    expect(vetted).toMatchObject({ ok: true, value: { calls: [null], allowed: 0 } });
+  });
+});
+
+describe('ML Analysis meets a class goal only on a counted held-out balance', () => {
+  it('does not meet the goal on a round that reports no class balance', () => {
+    const run = smoke(
+      {},
+      {
+        [runTaskId(1)]: (input) => {
+          const answer = mockHarness({
+            ...input,
+            inputs: { ...(input['inputs'] as object), plan: NEXT_PLAN },
+          });
+          (answer['result'] as Record<string, unknown>)['classBalance'] = null;
+          return harnessAnswer(runTaskId(1), input, answer);
+        },
+      },
+    );
+    expect(run.outputs.get(runTaskId(1))).toMatchObject({ metricValue: 1, validated: true });
+    expect(run.outputs.get(runTaskId(1))?.['heldOutPositives']).toBeNull();
+    expect(run.outputs.get(gateTaskId(1))?.['decision']).toBe('continue');
+    expect(status(run, reflectTaskId(1))).toBe('succeeded');
+    expect(run.outputs.get(gateTaskId(2))?.['decision']).toBe('met');
+  });
+
+  it('meets the goal without a class balance where the target is not a class', () => {
+    const run = smoke(
+      {},
+      {
+        [FRAME_TASK_ID]: () =>
+          agentAnswer(FRAME_TASK_ID, {
+            ...FRAME,
+            kind: 'estimate',
+            target: { ...FRAME.target, positive: null },
+          }),
+        [runTaskId(1)]: (input) => {
+          const answer = mockHarness({
+            ...input,
+            inputs: { ...(input['inputs'] as object), plan: NEXT_PLAN },
+          });
+          (answer['result'] as Record<string, unknown>)['classBalance'] = null;
+          return answer;
+        },
+      },
+    );
+    expect(run.outputs.get(gateTaskId(1))?.['decision']).toBe('met');
   });
 });

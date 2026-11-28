@@ -18,6 +18,8 @@ import {
   gateTaskId,
   GOAL_CHECK_TASK_ID,
   planTask,
+  vetRoundTask,
+  vetTaskId,
   planTaskId,
   readExtractTask,
   readExtractTaskId,
@@ -57,6 +59,7 @@ export {
   reflectTaskId,
   REPORT_TASK_ID,
   runTaskId,
+  vetTaskId,
   WRITE_REPORT_TASK_ID,
   writeRoundTaskId,
 };
@@ -134,6 +137,7 @@ function runTask(round: number) {
       DISCOVER_TASK_ID,
       READ_MEMORY_TASK_ID,
       planTaskId(round),
+      vetTaskId(round),
       ...EXTRACTS.map((n) => readExtractTaskId(round, n)),
       ...(round > 1 ? [gateTaskId(previous), reflectTaskId(previous), runTaskId(previous)] : []),
     ],
@@ -153,6 +157,7 @@ function runTask(round: number) {
       plan: out(planTaskId(round), 'plan'),
       inventory: out(DISCOVER_TASK_ID),
       memory: out(READ_MEMORY_TASK_ID),
+      rejected: out(vetTaskId(round), 'rejections'),
       ...Object.fromEntries(
         EXTRACTS.map((n): [string, WorkflowTaskInputBinding] => [
           extractBinding(n),
@@ -189,6 +194,7 @@ function runTask(round: number) {
         data: {
           extracts: EXTRACTS.map((n) => bind(extractBinding(n))),
           memory: bind('memory'),
+          rejected: bind('rejected'),
           folderPath: { $firstOf: [bind('dataPath'), '.'] },
         },
         environment: ML_ANALYSIS_ENVIRONMENT,
@@ -228,7 +234,7 @@ function reflectTask(round: number) {
     name: `Reflect on round ${String(round)}`,
     goal: mlReflectGoal(round),
     type: 'agent' as const,
-    dependsOn: [runTaskId(round)],
+    dependsOn: [runTaskId(round), vetTaskId(round)],
     ...roundWhen(round),
     optional: true,
     inputBindings: {
@@ -237,6 +243,7 @@ function reflectTask(round: number) {
       plan: out(planTaskId(round), 'plan'),
       result: out(runTaskId(round), 'result'),
       runFailure: { kind: 'task_failure' as const, taskId: runTaskId(round) },
+      rejectedCalls: out(vetTaskId(round), 'rejections'),
       maxRounds: runInput('maxRounds'),
       ...trajectoryBindings(earlier(round)),
     },
@@ -255,8 +262,28 @@ function trajectoryPoint(round: number) {
   };
 }
 
-/** The measurement holds: the protocol ran and, for a class, the held-out data holds positives. */
-const HONEST = ['state.validated == true', 'state.heldOutPositives != 0'];
+/**
+ * When a measurement holds: the protocol ran, and for a class target the round
+ * counted positives in its held-out data. A target is a class where the frame
+ * names a positive class or the kind is a likelihood. A round that omits the
+ * class balance reads null, and null is never above zero, so it is not met.
+ */
+export const HONEST_MEASUREMENTS: ReadonlyArray<readonly string[]> = [
+  ['state.validated == true', 'state.positive != null', 'state.heldOutPositives > 0'],
+  ['state.validated == true', "state.kind == 'likelihood'", 'state.heldOutPositives > 0'],
+  ['state.validated == true', 'state.positive == null', "state.kind != 'likelihood'"],
+];
+
+const MET_BY_DIRECTION = [
+  {
+    comparison: ["state.direction == 'maximize'", 'state.value >= state.threshold'],
+    reason: 'The metric reached the threshold and held under the protocol.',
+  },
+  {
+    comparison: ["state.direction == 'minimize'", 'state.value <= state.threshold'],
+    reason: 'The metric came within the threshold and held under the protocol.',
+  },
+];
 
 /**
  * The goal check of one round, by rule: the threshold met under the
@@ -266,22 +293,14 @@ const HONEST = ['state.validated == true', 'state.heldOutPositives != 0'];
 export function roundGateRules(round: number): WorkflowRunDecideRule[] {
   const value = trajectoryPoint(round);
   return [
-    {
-      when: {
-        allOf: [...HONEST, "state.direction == 'maximize'", 'state.value >= state.threshold'],
-      },
-      decision: 'met',
-      reason: 'The metric reached the threshold and held under the protocol.',
-      value,
-    },
-    {
-      when: {
-        allOf: [...HONEST, "state.direction == 'minimize'", 'state.value <= state.threshold'],
-      },
-      decision: 'met',
-      reason: 'The metric came within the threshold and held under the protocol.',
-      value,
-    },
+    ...MET_BY_DIRECTION.flatMap(({ comparison, reason }) =>
+      HONEST_MEASUREMENTS.map((honest) => ({
+        when: { allOf: [...honest, ...comparison] },
+        decision: 'met',
+        reason,
+        value,
+      })),
+    ),
     {
       when: { expression: 'state.stop == true' },
       decision: 'stopped',
@@ -301,7 +320,7 @@ function gateTask(round: number) {
   return {
     taskId: gateTaskId(round),
     name: `Check the goal after round ${String(round)}`,
-    goal: 'Decide by rule whether the loop ends: the metric met the threshold under the protocol, with positives in the evaluation data where the target is a class, the reflection judged no round can move it, or the rounds are spent. Otherwise the next round starts. No model is asked.',
+    goal: 'Decide by rule whether the loop ends: the metric met the threshold under the protocol, with positives counted in the held-out data where the target is a class, the reflection judged no round can move it, or the rounds are spent. Otherwise the next round starts. No model is asked.',
     type: 'operation' as const,
     operation: 'workflow.run.decide',
     dependsOn: [runTaskId(round), reflectTaskId(round), planTaskId(round)],
@@ -316,6 +335,8 @@ function gateTask(round: number) {
       stop: out(reflectTaskId(round), 'stop'),
       threshold: out(FRAME_TASK_ID, 'protocol.metric.threshold'),
       direction: out(FRAME_TASK_ID, 'protocol.metric.direction'),
+      positive: out(FRAME_TASK_ID, 'target.positive'),
+      kind: out(FRAME_TASK_ID, 'kind'),
       maxRounds: runInput('maxRounds'),
     },
     context: ctx('workflow.run.decide'),
@@ -328,6 +349,8 @@ function gateTask(round: number) {
         stop: bind('stop'),
         threshold: bind('threshold'),
         direction: bind('direction'),
+        positive: bind('positive'),
+        kind: bind('kind'),
         round,
         maxRounds: MAX_ROUNDS,
       },
@@ -366,6 +389,7 @@ function writeRoundTask(round: number) {
       plan: out(planTaskId(round), 'plan'),
       result: out(runTaskId(round), 'result'),
       failure: { kind: 'task_failure' as const, taskId: runTaskId(round) },
+      rejectedCalls: out(vetTaskId(round), 'rejections'),
       reflection: out(reflectTaskId(round)),
       decision: out(gateTaskId(round), 'decision'),
       reason: out(gateTaskId(round), 'reason'),
@@ -383,6 +407,7 @@ function writeRoundTask(round: number) {
           plan: bind('plan'),
           result: bind('result'),
           failure: bind('failure'),
+          rejectedCalls: bind('rejectedCalls'),
           reflection: bind('reflection'),
         },
       },
@@ -563,6 +588,7 @@ export const ML_ANALYSIS_TASKS = [
   FRAME_TASK,
   ...ROUNDS.flatMap((round) => [
     planTask(round),
+    vetRoundTask(round),
     ...EXTRACTS.flatMap((n) => [extractTask(round, n), readExtractTask(round, n)]),
     runTask(round),
     reflectTask(round),

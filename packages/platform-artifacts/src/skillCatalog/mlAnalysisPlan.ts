@@ -1,6 +1,6 @@
 import type { WorkflowRunDecideRule } from '@aflow/schemas';
 import { bind, ctx, out, SKIP } from './localPrShepherdWiring.js';
-import { API_LANE_PROJECTION, apiLaneCall } from './mlAnalysisData.js';
+import { API_LANE_PROJECTION, apiLaneCall, vetTask } from './mlAnalysisData.js';
 import { ML_ANALYSIS_MEMORY_DATA_MAX_BYTES } from './mlAnalysisShape.js';
 
 /**
@@ -16,6 +16,7 @@ export const WRITE_REPORT_TASK_ID = 'write-report';
 export const RECORD_LEARNINGS_TASK_ID = 'record-learnings';
 
 export const planTaskId = (round: number) => `plan-${String(round)}`;
+export const vetTaskId = (round: number) => `vet-${String(round)}`;
 export const extractTaskId = (round: number, n: number) => `extract-${String(round)}-${String(n)}`;
 export const readExtractTaskId = (round: number, n: number) =>
   `read-extract-${String(round)}-${String(n)}`;
@@ -104,20 +105,36 @@ export function planTask(round: number) {
   };
 }
 
+/**
+ * The allowlist over a round's planned extracts: the plan proposes, the rule
+ * decides, and only an allowed call reaches the API lane.
+ */
+export function vetRoundTask(round: number) {
+  return {
+    ...vetTask({
+      taskId: vetTaskId(round),
+      name: `Allow the extracts of round ${String(round)}`,
+      dependsOn: [planTaskId(round)],
+      calls: out(planTaskId(round), 'plan.extracts'),
+    }),
+    ...roundWhen(round),
+  };
+}
+
 const extractField = (round: number, n: number, field: string) =>
-  out(planTaskId(round), `plan.extracts[${String(n - 1)}].${field}`);
+  out(vetTaskId(round), `calls[${String(n - 1)}].${field}`);
 
 /** One API-lane extract of a round's plan, landed in memory under the run. */
 export function extractTask(round: number, n: number) {
   return {
     taskId: extractTaskId(round, n),
     name: `Extract ${String(n)} of round ${String(round)}`,
-    goal: 'Call the endpoint the round’s plan names through its binding in the space, and land the response in memory. The harness receives the landed data, never the credential.',
+    goal: 'Call the endpoint the round’s plan names and the allowlist allowed, through its binding in the space, and land the response in memory. The harness receives the landed data, never the credential.',
     type: 'operation' as const,
     operation: 'api.http.call',
-    dependsOn: [planTaskId(round)],
+    dependsOn: [vetTaskId(round)],
     when: {
-      expression: `tasks.${planTaskId(round)}.output.plan.extracts[${String(n - 1)}].apiId != null`,
+      expression: `tasks.${vetTaskId(round)}.output.calls[${String(n - 1)}].apiId != null`,
       onMissingRef: SKIP,
     },
     // A failed extract is evidence for the round, never the end of the run.

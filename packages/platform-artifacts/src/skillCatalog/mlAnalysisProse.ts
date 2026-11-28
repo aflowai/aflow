@@ -12,6 +12,9 @@ const LANES = `Every source has one lane, and every later step reaches it by tha
 - \`harness\` — a source on the operator's machine: a file in the folder, or a tool the operator has signed in to there, such as a warehouse command line. The harness reads it with that tool.
 - \`memory\` — a memory document. The platform reads it and hands it over as data.`;
 
+const ALLOWLIST =
+  "A rule allows only the APIs the operator named in the run's sources, and only their read endpoints: GET or HEAD, or one the source lists in readEndpoints. It rejects any other call before it is made, and the rejection reaches the next reflection.";
+
 const NO_CREDENTIALS =
   'Use no credential of the space. A source the space binds is reached by the API lane, and its data arrives in your inputs. Write no secret into your result.';
 
@@ -37,14 +40,14 @@ export const ML_SURVEY_APIS_GOAL = `Survey the API sources bound in the space fo
 
 Inputs:
 - \`goal\` — the operator's words.
-- \`sources\` — the bound sources the operator named, each an API id with an optional binding and note. Absent means every API bound in the space is a candidate.
+- \`sources\` — the bound sources the operator named, each an API id with an optional binding, read endpoints and note. The run calls only these APIs. Absent means the operator granted no API, so report no source and no sample.
 - \`accessNotes\` — what the operator said about their access. It may be absent.
 
 Read with your tools. \`api.definition.list\` lists the APIs the space holds, with their endpoints. \`api.definition.get\` reads one with its parameter schemas. \`api.binding.list\` lists the bindings and whether each is enabled. None of them returns a credential.
 
 Write:
 - \`sources\` — each API that bears on the goal, with lane \`api\`. Give its \`apiId\`, its \`bindingId\` where the space holds several bindings for it, else null, and the \`endpointIds\` that read data. In \`shape\`, give the fields its responses carry, from the definition. In \`coverage\`, say what of the goal it can answer.
-- \`sampleCalls\` — up to ${String(ML_ANALYSIS_SAMPLES_MAX)} read calls, each small: a query with a row limit, or one page. Each names the \`sourceId\` it samples and its purpose. Choose only endpoints that read.
+- \`sampleCalls\` — up to ${String(ML_ANALYSIS_SAMPLES_MAX)} read calls, each small: a query with a row limit, or one page. Each names the \`sourceId\` it samples and its purpose. Choose only endpoints that read: a GET or HEAD endpoint, or one the source lists in \`readEndpoints\`. A rule rejects any other call before it is made.
 - \`notes\` — what you read, and which APIs you judged unrelated.`;
 
 /** The discover step: the surveys and samples become one data inventory. */
@@ -59,6 +62,7 @@ Inputs:
 - \`sample1\` and \`sample2\` — the head of each API sample, up to ${String(ML_ANALYSIS_PREVIEW_BYTES)} bytes, with its memory path and size. \`sample1\` answers the first of \`apiSurvey.sampleCalls\`, and \`sample2\` the second. Absent where no sample was taken or it failed.
 - \`memoryPreview\` — the head of the memory document the operator named, with its path and size. Absent when none was named.
 - \`folderEntries\` — the files under the data path of the connected folder. Absent when the listing failed.
+- \`sampleRejections\` — each sample call the allowlist rejected, with its reason. A rejected call was never made. Name what it leaves unknown in \`gaps\`.
 - \`surveyMachineFailure\`, \`surveyApisFailure\`, \`sample1Failure\` and \`sample2Failure\` — why a survey or a sample failed, where one did. Record what it leaves unknown in \`gaps\`.
 
 Write:
@@ -82,7 +86,7 @@ What stays fixed, and no round changes:
 - The budget, as given.
 
 What may change from round to round:
-- \`firstPlan\` — round 1's sources by inventory id, its api lane extracts, its features and its model. Later rounds choose their own from the evidence. An extract names one api lane source of the inventory and calls one of its read endpoints, at most ${String(ML_ANALYSIS_EXTRACTS_PER_ROUND)} per round. A harness lane source needs no extract, because the round reads it itself.
+- \`firstPlan\` — round 1's sources by inventory id, its api lane extracts, its features and its model. Later rounds choose their own from the evidence. An extract names one api lane source of the inventory and calls one of its read endpoints, at most ${String(ML_ANALYSIS_EXTRACTS_PER_ROUND)} per round. ${ALLOWLIST} A harness lane source needs no extract, because the round reads it itself.
 
 Also write \`goalStatement\`, \`question\`, \`kind\` and \`assumptions\`. Decide the frame yourself, and ask the operator nothing. A frame that proves wrong is corrected by a later run, from the learnings this run records.`;
 
@@ -94,7 +98,7 @@ Inputs:
 - \`fixed\` — the target, the evaluation protocol and the budget. They hold for every round. Never change the split, the metric or its definition.
 - \`plan\` — this round's sources, features and model. Follow it, and say in \`problems\` where you could not. Where it is absent, choose from the inventory.
 - \`inventory\` — every source, with the lane that reaches it.
-- \`data\` — what the platform hands you. \`data.extracts\` holds each api lane extract of this round, with its memory path and content. A path ending in \`extract-<n>\` holds the plan's extract n, so its source is \`plan.extracts[n-1].sourceId\`. \`data.memory\` holds the memory document the operator named. Write each to a file under \`.aflow/\` in this checkout, and read it from there. \`data.folderPath\` is where the folder's data sits in this checkout.
+- \`data\` — what the platform hands you. \`data.extracts\` holds each api lane extract of this round, with its memory path and content. A path ending in \`extract-<n>\` holds the plan's extract n, so its source is \`plan.extracts[n-1].sourceId\`. \`data.rejected\` lists each extract of the plan the allowlist rejected, with its reason. It was never made, so its data is missing. \`data.memory\` holds the memory document the operator named. Write each to a file under \`.aflow/\` in this checkout, and read it from there. \`data.folderPath\` is where the folder's data sits in this checkout.
 - \`environment\` — the reference library set: Python ${ML_ANALYSIS_ENVIRONMENT.python} with pandas, numpy, scikit-learn, xgboost, lightgbm and CPU torch, at the versions it pins.
 - \`learnings\` — what earlier runs of this skill learned, data choices included. It is empty on the first run.
 - \`previous\` — the last round's result, its reflection and why it failed, where it did. Absent in round 1. Start from \`previous.result.code\`.
@@ -110,7 +114,7 @@ Do this:
 Report:
 - \`metricValue\` and \`metrics\` — the protocol's metrics. \`metricValue\` is null when the round produced none.
 - \`evaluatedOn\` — where they were measured.
-- \`classBalance\` — positives and rows in the training data and in the evaluation data. It is null only where the target is not a class. How to handle rare positives is yours to decide: weighting, resampling, or neither. Report the balance whichever you choose.
+- \`classBalance\` — positives and rows in the training data and in the evaluation data. It is null only where the target is not a class. For a class target, a round that reports no balance, or no positive in the held-out data, does not meet the goal. How to handle rare positives is yours to decide: weighting, resampling, or neither. Report the balance whichever you choose.
 - \`validation.passed\` — true only when the protocol ran as written and the result holds under it. A failed check is a result, not an error. Report it with its numbers, and the next round uses them.
 - \`dataUsed\` — each source read, with its rows and fields.
 - \`inventoryAdditions\` — a source you found, or read further than the inventory says.
@@ -135,14 +139,15 @@ Inputs:
 - \`inventory\` — every source, with its lane.
 - \`plan\` — what round ${String(round)} set out to use. It is null when no plan reached the round, and then the round chose its own data.
 - \`result\` — what round ${String(round)} returned: its metrics, class balance, validation, data used and findings. Absent when the round failed. Its \`metricValue\` is null when the round measured nothing.
-- \`runFailure\` — why round ${String(round)} failed, where it did. A failed round is evidence. Name its cause, and plan around it.${trajectory}
+- \`runFailure\` — why round ${String(round)} failed, where it did. A failed round is evidence. Name its cause, and plan around it.
+- \`rejectedCalls\` — each extract of the round's plan the allowlist rejected, with its reason. A rejected call was never made. Plan the next round within the allowlist.${trajectory}
 - \`maxRounds\` — how many rounds the run may spend, at most ${String(ML_ANALYSIS_ROUNDS_MAX)}. Absent means ${String(ML_ANALYSIS_ROUNDS_DEFAULT)}.
 
 Write:
-- \`assessment\` — how the round stands against the threshold and the protocol. A metric whose validation failed does not count, however good it looks. Neither does one with no positives in the evaluation data.
+- \`assessment\` — how the round stands against the threshold and the protocol. A metric whose validation failed does not count, however good it looks. Neither does one for a class target whose result counts no positives in the held-out data, or reports no class balance.
 - \`worked\` and \`failed\` — each specific: the source, the feature or the parameter, and the number it moved.
 - \`dataYield\` — what each source and feature set of this round yielded, with numbers. The learnings carry it to later runs.
-- \`nextPlan\` — the next round's sources, extracts, features and model. It may differ from this round's in any of them. Keep the target and the protocol as they are. An extract names an api lane source of the inventory, at most ${String(ML_ANALYSIS_EXTRACTS_PER_ROUND)}.
+- \`nextPlan\` — the next round's sources, extracts, features and model. It may differ from this round's in any of them. Keep the target and the protocol as they are. An extract names an api lane source of the inventory, at most ${String(ML_ANALYSIS_EXTRACTS_PER_ROUND)}. ${ALLOWLIST}
 - \`stop\` — true only when no further round can move the metric, because no source holds what the target needs or the threshold is out of reach. Otherwise false. ${NO_DEFAULT_STOP}`;
 }
 
