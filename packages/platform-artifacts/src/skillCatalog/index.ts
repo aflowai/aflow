@@ -8,6 +8,7 @@ import { CAMPAIGN_SUCCESSOR } from './campaignSuccessor.js';
 import { DESK_CHARTER } from './deskCharter.js';
 import { PERFORMANCE_REVIEW } from './performanceReview.js';
 import { KAGGLE_COMPETITION_OPTIMIZER } from './kaggleCompetitionOptimizer.js';
+import { ML_ANALYSIS } from './mlAnalysis.js';
 import { OPEN_PR_FROM_REQUEST } from './openPrFromRequest.js';
 import { PR_SHEPHERD } from './prShepherd.js';
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
@@ -32,6 +33,7 @@ const RAW_SKILLS: readonly SkillCatalogEntry[] = [
   DESK_CHARTER,
   PERFORMANCE_REVIEW,
   KAGGLE_COMPETITION_OPTIMIZER,
+  ML_ANALYSIS,
   OPEN_PR_FROM_REQUEST,
   PR_SHEPHERD,
   REVIEW_PULL_REQUEST,

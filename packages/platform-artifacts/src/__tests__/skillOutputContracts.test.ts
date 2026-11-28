@@ -86,8 +86,10 @@ describe('every skill output contract admits at least one object', () => {
           const producer = byId.get(binding.taskId);
           if (producer?.type !== 'agent') continue;
           const schema = producer.outputContract?.schema as SchemaNode | undefined;
-          if (schema?.properties === undefined) continue;
-          const head = binding.path.split('.')[0] ?? binding.path;
+          // A binding with no path reads the whole output, which every producer has.
+          if (schema?.properties === undefined || binding.path === undefined) continue;
+          // The first key of the path, without the [n] index the path dialect allows.
+          const head = (binding.path.split('.')[0] ?? binding.path).replace(/(\[\d+\])+$/, '');
           if (!(head in schema.properties)) {
             missing.push(
               `${skill.catalogId}/${task.taskId}.${name} reads '${binding.path}' from ` +
