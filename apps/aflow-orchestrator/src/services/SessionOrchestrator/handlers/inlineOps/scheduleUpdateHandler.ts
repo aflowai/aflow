@@ -139,6 +139,14 @@ export async function updateSchedule(
   }
   const timezone = input.timezone ?? row.timezone;
 
+  if (input.cron === null && row.kind === 'cron') {
+    return {
+      kind: 'refused',
+      code: 'SCHEDULE_INVALID_CRON',
+      message:
+        'Cannot clear cron: a cron schedule requires a cron expression. Nothing was updated.',
+    };
+  }
   if (input.cron != null) {
     if (row.kind !== 'cron') {
       return {

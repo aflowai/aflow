@@ -432,7 +432,12 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
   }).partial().shape,
   scheduleId: z.string().uuid().optional(),
   status: ScheduleStatusSchema.optional(),
-  cron: z.string().max(100).nullable().optional(),
+  cron: z
+    .string()
+    .max(100)
+    .nullable()
+    .optional()
+    .describe('A cron schedule requires a cron expression and cannot clear it.'),
   timezone: z.string().optional(),
   input: z
     .object({

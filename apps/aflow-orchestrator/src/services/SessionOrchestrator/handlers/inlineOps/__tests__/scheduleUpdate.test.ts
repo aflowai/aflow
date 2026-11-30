@@ -365,6 +365,23 @@ describe('agent.schedule.update refuses a key it does not take', () => {
 });
 
 describe('agent.schedule.update fails where it changes nothing', () => {
+  it('refuses to clear cron even when another field changes', async () => {
+    const original = storedSchedule();
+    const { table, store, writes } = memoryTable([original]);
+    harness.store = store;
+    const { result } = await runScheduleOp(redis, 'agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      name: 'Changed',
+      cron: null,
+    });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.code).toBe('SCHEDULE_INVALID_CRON');
+    expect(result.error?.message).toContain('Cannot clear cron');
+    expect(result.error?.message).toContain('a cron schedule requires a cron expression');
+    expect(result.error?.message).toContain('Nothing was updated');
+    expect(writes).toHaveLength(0);
+    expect(table.get(SCHEDULE_ID)).toEqual(original);
+  });
   it.each(['maxFirings', 'expiresAt'] as const)(
     'refuses to clear %s on a recurring schedule',
     async (field) => {
