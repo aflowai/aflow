@@ -89,7 +89,7 @@ export const FlowScheduleSchema = z.object({
 
   /**
    * The stored run input, named as agent.schedule.create and
-   * agent.schedule.update take it, so a read sent back as read writes it.
+   * agent.schedule.update take it. Update accepts read-only fields from a read and ignores them.
    */
   input: z.record(z.unknown()),
 

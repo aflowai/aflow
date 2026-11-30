@@ -10,6 +10,7 @@ import {
   getNextCronFireTime,
   isValidTimezone,
   MIN_CRON_INTERVAL_SECONDS,
+  MAX_FIRINGS_CAP,
   SCHEDULE_UPDATE_FIELDS,
   stableStringify,
   validateCronExpression,
@@ -57,7 +58,13 @@ export async function updateSchedule(
   now: Date = new Date(),
 ): Promise<ScheduleUpdateOutcome> {
   const { spaceId, input, configProblem } = params;
-  const { scheduleId } = input;
+  const scheduleId = input.scheduleId ?? input.id;
+  if (!scheduleId)
+    return {
+      kind: 'refused',
+      code: 'SCHEDULE_UPDATE_INVALID_INPUT',
+      message: 'Send scheduleId or id to identify the schedule.',
+    };
   const row = await store.lock(scheduleId, spaceId);
   if (!row) return { kind: 'not_found' };
   if (row.status === 'deleted') return { kind: 'deleted' };
@@ -67,6 +74,13 @@ export async function updateSchedule(
   const changed: ScheduleUpdateField[] = [];
 
   if (input.status !== undefined && input.status !== row.status) {
+    if (input.status !== 'active' && input.status !== 'paused') {
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_INVALID_STATUS',
+        message: 'Only active or paused can be set. Nothing was updated.',
+      };
+    }
     set.status = input.status;
     changed.push('status');
   }
@@ -79,6 +93,13 @@ export async function updateSchedule(
     changed.push('description');
   }
   if (input.maxFirings !== undefined && input.maxFirings !== row.maxFirings) {
+    if (input.maxFirings !== null && input.maxFirings > MAX_FIRINGS_CAP) {
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_INVALID_MAX_FIRINGS',
+        message: `maxFirings cannot exceed ${MAX_FIRINGS_CAP}. Nothing was updated.`,
+      };
+    }
     set.maxFirings = input.maxFirings;
     changed.push('maxFirings');
   }
@@ -102,7 +123,7 @@ export async function updateSchedule(
   }
   const timezone = input.timezone ?? row.timezone;
 
-  if (input.cron !== undefined) {
+  if (input.cron != null) {
     if (row.kind !== 'cron') {
       return {
         kind: 'refused',
@@ -200,13 +221,14 @@ export async function handleUpdate(
     return;
   }
   const input = parsed.data;
+  const scheduleId = input.scheduleId ?? input.id;
 
   const db = getDatabase();
   const outcome = await withTenantSchema(db, createTenantContext(context.tenantId), (tx) =>
     updateSchedule(tenantScheduleRecordStore(tx), {
       spaceId,
       input,
-      configProblem: (schedule) => scheduleConfigProblem(db, context.tenantId, schedule),
+      configProblem: (schedule) => scheduleConfigProblem(tx, context.tenantId, schedule),
     }),
   );
 
@@ -215,7 +237,7 @@ export async function handleUpdate(
       await emitStepError(
         args,
         'SCHEDULE_NOT_FOUND',
-        `Schedule ${input.scheduleId} not found in this space.`,
+        `Schedule ${scheduleId} not found in this space.`,
         startTime,
         'not_found',
       );
@@ -224,7 +246,7 @@ export async function handleUpdate(
       await emitStepError(
         args,
         'SCHEDULE_DELETED',
-        `Schedule ${input.scheduleId} is deleted, and a deleted schedule is not updated. Create a new one with agent.schedule.create.`,
+        `Schedule ${scheduleId} is deleted, and a deleted schedule is not updated. Create a new one with agent.schedule.create.`,
         startTime,
         'validation',
       );
@@ -236,7 +258,7 @@ export async function handleUpdate(
       await emitStepError(
         args,
         'SCHEDULE_UPDATE_NO_CHANGE',
-        unchangedMessage(input.scheduleId, outcome.sent),
+        unchangedMessage(scheduleId ?? '', outcome.sent),
         startTime,
         'validation',
       );

@@ -222,7 +222,7 @@ describe('agent.schedule.update writes back what agent.schedule.get returned', (
     expect(read.output).not.toHaveProperty('inputTemplate');
     expect(Object.keys(FlowScheduleUpdateInputSchema.shape)).toContain('input');
 
-    const sent = { scheduleId: schedule.id, input: { ...schedule.input, input: CORRECTED_TEXT } };
+    const sent = { ...read.output, input: { ...schedule.input, input: CORRECTED_TEXT } };
     expect(validateStepInput('agent.schedule.update', sent).valid).toBe(true);
     const written = await runScheduleOp(redis, 'agent.schedule.update', sent);
 
@@ -327,13 +327,24 @@ describe('agent.schedule.update refuses a key it does not take', () => {
   it('a key with no named replacement is refused, listing the fields the op takes', () => {
     const validation = validateStepInput('agent.schedule.update', {
       scheduleId: SCHEDULE_ID,
-      firingCount: 0,
+      unknownField: 0,
     });
 
     expect(validation.valid).toBe(false);
     const message = validation.errors?.map((e) => e.message).join(' ') ?? '';
-    expect(message).toContain('firingCount is not a field of agent.schedule.update');
-    expect(message).toContain('scheduleId, status, cron, timezone, input');
+    expect(message).toContain('unknownField is not a field of agent.schedule.update');
+    expect(message).toContain('scheduleId');
+  });
+
+  it('names unknown keys inside the run input and explains its fields', () => {
+    const validation = validateStepInput('agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      input: { unexpected: 'value' },
+    });
+    expect(validation.valid).toBe(false);
+    const message = validation.errors?.map((e) => e.message).join(' ') ?? '';
+    expect(message).toContain('unexpected');
+    expect(message).toContain('input takes input: any value and config: an object');
   });
 
   it('the sibling ops refuse unknown keys as well', () => {

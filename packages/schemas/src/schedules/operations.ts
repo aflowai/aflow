@@ -420,22 +420,42 @@ export const ScheduleUpdateFieldSchema = z.enum(SCHEDULE_UPDATE_FIELDS);
 export type ScheduleUpdateField = z.infer<typeof ScheduleUpdateFieldSchema>;
 
 export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
-  scheduleId: z.string().uuid(),
-  status: z.enum(['active', 'paused']).optional(),
-  cron: z.string().max(100).optional(),
+  ...FlowScheduleSchema.omit({
+    status: true,
+    cron: true,
+    timezone: true,
+    input: true,
+    expiresAt: true,
+    maxFirings: true,
+    name: true,
+    description: true,
+  }).partial().shape,
+  scheduleId: z.string().uuid().optional(),
+  status: ScheduleStatusSchema.optional(),
+  cron: z.string().max(100).nullable().optional(),
   timezone: z.string().optional(),
   input: z
-    .object({
-      input: z.unknown().optional(),
-      config: z.record(z.unknown()).optional(),
-    })
+    .object(
+      {
+        input: z.unknown().optional(),
+        config: z.record(z.unknown()).optional(),
+      },
+      {
+        errorMap: (issue, ctx) =>
+          issue.code === z.ZodIssueCode.unrecognized_keys
+            ? {
+                message: `${issue.keys.join(', ')} is not a field of input. input takes input: any value and config: an object of configuration values.`,
+              }
+            : { message: ctx.defaultError },
+      },
+    )
     .strict()
     .optional()
     .describe(
       'The whole run input, replacing the stored one. agent.schedule.get returns it under the same name.',
     ),
   expiresAt: z.string().datetime().nullable().optional(),
-  maxFirings: z.number().int().positive().max(MAX_FIRINGS_CAP).optional(),
+  maxFirings: z.number().int().positive().nullable().optional(),
   name: z.string().max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
@@ -610,7 +630,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     actionLabel: 'Updating schedule…',
     semanticDescription:
       'Update a flow schedule: change cron, pause/resume, update input, or modify expiry. ' +
-      'Fields are named as agent.schedule.get returns them, so a read sent back with one field edited writes it. ' +
+      'Send the result of agent.schedule.get with a writable field edited. Update uses id as the schedule ID and ignores read-only fields. ' +
       'A call that changes no stored field fails.',
     tags: ['schedule', 'flow'],
     idempotency: 'non_idempotent',
@@ -626,7 +646,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
       whenNotToUse: ['Deleting a schedule — use agent.schedule.delete'],
       pitfalls: [
         'input replaces the whole stored input: send { input: <value>, config?: {...} }, as agent.schedule.get returns it under input',
-        'A key the op does not take is refused, and the refusal names the field to use',
+        'Read-only fields from agent.schedule.get are ignored. Other unknown keys are refused with the fields to use',
         'A call whose every field already holds the stored value fails: nothing changed. changed in the result lists what did',
         'A deleted schedule is not updated: create a new one',
       ],
