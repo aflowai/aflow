@@ -35,6 +35,7 @@ import { handleRenew } from './scheduleRenewHandler.js';
 import { scheduleConfigProblem } from './scheduleTargetConfig.js';
 import { getCronMinIntervalSeconds } from './scheduleCron.js';
 import { handleUpdate } from './scheduleUpdateHandler.js';
+import { tenantScheduleRecordStore, type ScheduleRecordStore } from './scheduleRecordStore.js';
 import {
   claimScheduleCreate,
   MAX_SCHEDULE_CREATES_PER_RUN,
@@ -629,15 +630,9 @@ async function handleGet(
   const db = getDatabase();
   const tenantCtx = createTenantContext(context.tenantId);
 
-  const rows = await withTenantSchema(db, tenantCtx, async (tx) => {
-    return tx
-      .select()
-      .from(agentSchedules)
-      .where(and(eq(agentSchedules.id, scheduleId), eq(agentSchedules.spaceId, spaceId)))
-      .limit(1);
-  });
-
-  const row = rows[0];
+  const row = await withTenantSchema(db, tenantCtx, (tx) =>
+    tenantScheduleRecordStore(tx).find(scheduleId, spaceId),
+  );
   if (!row) {
     await emitStepError(
       args,
@@ -749,15 +744,11 @@ async function handleDelete(
   const db = getDatabase();
   const tenantCtx = createTenantContext(context.tenantId);
 
-  const rows = await withTenantSchema(db, tenantCtx, async (tx) => {
-    return tx
-      .update(agentSchedules)
-      .set({ status: 'deleted', updatedAt: new Date() })
-      .where(and(eq(agentSchedules.id, scheduleId), eq(agentSchedules.spaceId, spaceId)))
-      .returning({ id: agentSchedules.id });
-  });
+  const outcome = await withTenantSchema(db, tenantCtx, (tx) =>
+    deleteSchedule(tenantScheduleRecordStore(tx), scheduleId, spaceId),
+  );
 
-  if (rows.length === 0) {
+  if (outcome === 'not_found') {
     await emitStepError(
       args,
       'SCHEDULE_NOT_FOUND',
@@ -767,8 +758,37 @@ async function handleDelete(
     );
     return;
   }
+  if (outcome === 'already_deleted') {
+    await emitStepError(
+      args,
+      'SCHEDULE_ALREADY_DELETED',
+      `Schedule ${scheduleId} was deleted already, so nothing changed. It no longer fires.`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
 
   await emitStepSuccess(args, { scheduleId, deleted: true }, startTime);
+}
+
+/**
+ * Deleting a schedule that is deleted already changes nothing, so it is
+ * refused rather than answered as a fresh deletion.
+ */
+export async function deleteSchedule(
+  store: ScheduleRecordStore,
+  scheduleId: string,
+  spaceId: string,
+): Promise<'deleted' | 'already_deleted' | 'not_found'> {
+  const row = await store.lock(scheduleId, spaceId);
+  if (!row) return 'not_found';
+  if (row.status === 'deleted') return 'already_deleted';
+  const written = await store.write(scheduleId, spaceId, {
+    status: 'deleted',
+    updatedAt: new Date(),
+  });
+  return written ? 'deleted' : 'not_found';
 }
 
 // ============================================================================
@@ -794,12 +814,12 @@ function rowToSchedule(row: Record<string, unknown>): Record<string, unknown> {
     flowVersion: row['flowVersion'] ?? null,
     targetRunId: row['targetRunId'] ?? null,
     kind: row['kind'],
-    cronExpression: row['cronExpression'] ?? null,
+    cron: row['cronExpression'] ?? null,
     timezone: row['timezone'],
     scheduledAt: row['scheduledAt'] ? (row['scheduledAt'] as Date).toISOString() : null,
     sourceFlowId: row['sourceFlowId'] ?? null,
     sourceStatus: row['sourceStatus'] ?? null,
-    inputTemplate: row['inputTemplate'] ?? {},
+    input: row['inputTemplate'] ?? {},
     status: row['status'],
     maxFirings: row['maxFirings'] ?? null,
     firingCount: row['firingCount'],

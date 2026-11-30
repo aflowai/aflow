@@ -23,6 +23,53 @@ export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
 export const MIN_CRON_INTERVAL_SECONDS = 60;
 
 // ============================================================================
+// Unknown keys
+// ============================================================================
+
+/**
+ * Keys a caller sends in place of a field a schedule op takes, mapped to the
+ * field. `inputTemplate` and `cronExpression` are the stored column names, and
+ * `id` is what a read names the schedule by.
+ */
+const SCHEDULE_FIELD_FOR_KEY: Readonly<Record<string, string>> = {
+  inputTemplate: 'input',
+  cronExpression: 'cron',
+  id: 'scheduleId',
+};
+
+const SCHEDULE_FIELD_SPELLING: Readonly<Record<string, string>> = {
+  input: 'input: {input: …, config?: {…}}',
+};
+
+/**
+ * A schedule op's input object. It refuses a key it does not take, naming the
+ * field to use, because a dropped key turned an update that changed nothing
+ * into a success.
+ */
+function scheduleOpInput<T extends z.ZodRawShape>(verb: string, shape: T) {
+  const operationId = buildOperationId('agent', 'schedule', verb);
+  const fields = Object.keys(shape);
+  const takes = fields.length > 0 ? `It takes ${fields.join(', ')}` : 'It takes no fields';
+  return z
+    .object(shape, {
+      errorMap: (issue, ctx) =>
+        issue.code === z.ZodIssueCode.unrecognized_keys
+          ? {
+              message: issue.keys
+                .map((key) => {
+                  const field = SCHEDULE_FIELD_FOR_KEY[key];
+                  return field !== undefined && fields.includes(field)
+                    ? `${key} is not a field of ${operationId}: use ${SCHEDULE_FIELD_SPELLING[field] ?? field}.`
+                    : `${key} is not a field of ${operationId}. ${takes}.`;
+                })
+                .join(' '),
+            }
+          : { message: ctx.defaultError },
+    })
+    .strict();
+}
+
+// ============================================================================
 
 /** Default minimum snooze duration: 1 second. */
 export const SNOOZE_MIN_MS_DEFAULT = 1_000;
@@ -126,178 +173,177 @@ function refuseRenewalExtras(raw: unknown, ctx: z.RefinementCtx): unknown {
   return raw;
 }
 
-const FlowScheduleCreateFieldsSchema = z
-  .object({
-    renews: z
-      .string()
-      .uuid()
-      .optional()
-      .describe(
-        `Renew this recurring schedule instead of describing a new one: the successor copies its target, cron, timezone, input, maxFirings and expiresAt, and the schedule it renews expires as the successor takes over. Allowed only within ${String(SCHEDULE_RENEWAL_WINDOW)} firings of its maxFirings while it is active — agent.schedule.get reports renewalDue — and only for the schedule's own creator. A schedule has one successor: renewing it again returns that successor.`,
-      ),
+const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
+  renews: z
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      `Renew this recurring schedule instead of describing a new one: the successor copies its target, cron, timezone, input, maxFirings and expiresAt, and the schedule it renews expires as the successor takes over. Allowed only within ${String(SCHEDULE_RENEWAL_WINDOW)} firings of its maxFirings while it is active — agent.schedule.get reports renewalDue — and only for the schedule's own creator. A schedule has one successor: renewing it again returns that successor.`,
+    ),
 
-    /** Human-readable name (required unless renewing) */
-    name: z.string().min(1).max(200).optional(),
+  /** Human-readable name (required unless renewing) */
+  name: z.string().min(1).max(200).optional(),
 
-    /** Why this schedule exists */
-    description: z.string().max(2000).optional(),
+  /** Why this schedule exists */
+  description: z.string().max(2000).optional(),
 
-    // --- Intent ---
+  // --- Intent ---
 
-    /** What to do: "start_run" (start a new flow run) or "resume_run" (resume a paused run). Required unless renewing. */
-    action: ScheduleActionSchema.optional(),
+  /** What to do: "start_run" (start a new flow run) or "resume_run" (resume a paused run). Required unless renewing. */
+  action: ScheduleActionSchema.optional(),
 
-    target: z
-      .union([
+  target: z
+    .union([
+      z.literal('self'),
+      z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('platform-role'), systemRole: z.string().min(1).max(64) }),
+        z.object({ kind: z.literal('custom-agent'), agentId: z.string().uuid() }),
+      ]),
+    ])
+    .optional(),
+
+  /** Target run ID (required for resume_run). Use "self" for the current run. */
+  targetRunId: z.union([z.string().uuid(), z.literal('self')]).optional(),
+
+  // --- Trigger (exactly one of scheduledAt, cron, or onFlowComplete) ---
+
+  /** One-shot: fire once at this datetime (ISO 8601). */
+  scheduledAt: z.string().datetime().optional(),
+
+  /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
+  cron: z.string().max(100).optional(),
+
+  /** IANA timezone for cron/scheduledAt evaluation (default: UTC) */
+  timezone: z.string().default('UTC'),
+
+  /** Event-driven: fire when another agent's run completes. */
+  onFlowComplete: z
+    .object({
+      target: z.union([
         z.literal('self'),
         z.discriminatedUnion('kind', [
           z.object({ kind: z.literal('platform-role'), systemRole: z.string().min(1).max(64) }),
           z.object({ kind: z.literal('custom-agent'), agentId: z.string().uuid() }),
         ]),
-      ])
-      .optional(),
+      ]),
+      status: z.enum(['succeeded', 'failed', 'any_terminal']).default('succeeded'),
+    })
+    .optional(),
 
-    /** Target run ID (required for resume_run). Use "self" for the current run. */
-    targetRunId: z.union([z.string().uuid(), z.literal('self')]).optional(),
+  // --- Input & limits ---
 
-    // --- Trigger (exactly one of scheduledAt, cron, or onFlowComplete) ---
+  /**
+   * Run input for the scheduled flow. Standard format:
+   *   { input: <primary value>, config?: { key: value } }
+   * For agent flows, just set input to a string prompt.
+   * Supports template expressions: { $now: 'iso' }, { $sourceRef: 'output' },
+   * { $schedule: 'id' } (the firing schedule's own id).
+   * Required unless renewing.
+   */
+  input: z
+    .object({
+      input: z.unknown().optional().describe('Primary input value (string prompt, object, etc.)'),
+      config: z.record(z.unknown()).optional().describe('Config overrides keyed by variable ID'),
+    })
+    .strict()
+    .optional(),
 
-    /** One-shot: fire once at this datetime (ISO 8601). */
-    scheduledAt: z.string().datetime().optional(),
+  maxFirings: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_FIRINGS_CAP)
+    .default(MAX_FIRINGS_CAP)
+    .describe(
+      `How many times this schedule may fire before it expires. The schedule also expires by time via expiresAt, whichever comes first. Defaults to ${String(MAX_FIRINGS_CAP)}, which comfortably covers a daily cron over a multi-week window — set it lower to cap the run tighter. A one-shot (scheduledAt) always fires exactly once regardless.`,
+    ),
 
-    /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
-    cron: z.string().max(100).optional(),
+  /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
+  expiresAt: z.string().datetime().optional(),
 
-    /** IANA timezone for cron/scheduledAt evaluation (default: UTC) */
-    timezone: z.string().default('UTC'),
+  /** Arbitrary metadata */
+  metadata: z.record(z.unknown()).optional(),
+}).superRefine((data, ctx) => {
+  if (data.renews !== undefined) return;
+  if (data.name === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'name is required, unless renews names a schedule to renew.',
+      path: ['name'],
+    });
+  }
+  if (data.action === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        'action is required: "start_run" or "resume_run" — unless renews names a schedule to renew.',
+      path: ['action'],
+    });
+  }
+  if (data.input === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        "input is required — it becomes the scheduled run's input — unless renews names a schedule to renew.",
+      path: ['input'],
+    });
+  }
 
-    /** Event-driven: fire when another agent's run completes. */
-    onFlowComplete: z
-      .object({
-        target: z.union([
-          z.literal('self'),
-          z.discriminatedUnion('kind', [
-            z.object({ kind: z.literal('platform-role'), systemRole: z.string().min(1).max(64) }),
-            z.object({ kind: z.literal('custom-agent'), agentId: z.string().uuid() }),
-          ]),
-        ]),
-        status: z.enum(['succeeded', 'failed', 'any_terminal']).default('succeeded'),
-      })
-      .optional(),
-
-    // --- Input & limits ---
-
-    /**
-     * Run input for the scheduled flow. Standard format:
-     *   { input: <primary value>, config?: { key: value } }
-     * For agent flows, just set input to a string prompt.
-     * Supports template expressions: { $now: 'iso' }, { $sourceRef: 'output' },
-     * { $schedule: 'id' } (the firing schedule's own id).
-     * Required unless renewing.
-     */
-    input: z
-      .object({
-        input: z.unknown().optional().describe('Primary input value (string prompt, object, etc.)'),
-        config: z.record(z.unknown()).optional().describe('Config overrides keyed by variable ID'),
-      })
-      .optional(),
-
-    maxFirings: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_FIRINGS_CAP)
-      .default(MAX_FIRINGS_CAP)
-      .describe(
-        `How many times this schedule may fire before it expires. The schedule also expires by time via expiresAt, whichever comes first. Defaults to ${String(MAX_FIRINGS_CAP)}, which comfortably covers a daily cron over a multi-week window — set it lower to cap the run tighter. A one-shot (scheduledAt) always fires exactly once regardless.`,
-      ),
-
-    /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
-    expiresAt: z.string().datetime().optional(),
-
-    /** Arbitrary metadata */
-    metadata: z.record(z.unknown()).optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (data.renews !== undefined) return;
-    if (data.name === undefined) {
+  // --- Action → target consistency ---
+  if (data.action === 'start_run') {
+    if (!data.target) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'name is required, unless renews names a schedule to renew.',
-        path: ['name'],
+        message: 'target is required for start_run. Use "self" to schedule the current agent.',
+        path: ['target'],
       });
     }
-    if (data.action === undefined) {
+    if (data.targetRunId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message:
-          'action is required: "start_run" or "resume_run" — unless renews names a schedule to renew.',
-        path: ['action'],
+        message: 'targetRunId is not used with start_run. Did you mean action: "resume_run"?',
+        path: ['targetRunId'],
       });
     }
-    if (data.input === undefined) {
+  }
+  if (data.action === 'resume_run') {
+    if (!data.targetRunId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message:
-          "input is required — it becomes the scheduled run's input — unless renews names a schedule to renew.",
-        path: ['input'],
+        message: 'targetRunId is required for resume_run. Use "self" to resume the current run.',
+        path: ['targetRunId'],
       });
     }
+    if (data.target) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'target is not used with resume_run. Did you mean action: "start_run"?',
+        path: ['target'],
+      });
+    }
+  }
 
-    // --- Action → target consistency ---
-    if (data.action === 'start_run') {
-      if (!data.target) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'target is required for start_run. Use "self" to schedule the current agent.',
-          path: ['target'],
-        });
-      }
-      if (data.targetRunId) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'targetRunId is not used with start_run. Did you mean action: "resume_run"?',
-          path: ['targetRunId'],
-        });
-      }
-    }
-    if (data.action === 'resume_run') {
-      if (!data.targetRunId) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'targetRunId is required for resume_run. Use "self" to resume the current run.',
-          path: ['targetRunId'],
-        });
-      }
-      if (data.target) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'target is not used with resume_run. Did you mean action: "start_run"?',
-          path: ['target'],
-        });
-      }
-    }
-
-    // --- Trigger: exactly one of scheduledAt, cron, or onFlowComplete ---
-    const triggers = [data.scheduledAt, data.cron, data.onFlowComplete].filter(
-      (t) => t !== undefined,
-    );
-    if (triggers.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          'Provide a trigger: scheduledAt (one-shot), cron (recurring), or onFlowComplete (event-driven).',
-        path: ['scheduledAt'],
-      });
-    }
-    if (triggers.length > 1) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Only one trigger allowed: scheduledAt, cron, or onFlowComplete.',
-        path: ['cron'],
-      });
-    }
-  });
+  // --- Trigger: exactly one of scheduledAt, cron, or onFlowComplete ---
+  const triggers = [data.scheduledAt, data.cron, data.onFlowComplete].filter(
+    (t) => t !== undefined,
+  );
+  if (triggers.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        'Provide a trigger: scheduledAt (one-shot), cron (recurring), or onFlowComplete (event-driven).',
+      path: ['scheduledAt'],
+    });
+  }
+  if (triggers.length > 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Only one trigger allowed: scheduledAt, cron, or onFlowComplete.',
+      path: ['cron'],
+    });
+  }
+});
 
 export const FlowScheduleCreateInputSchema = z.preprocess(
   refuseRenewalExtras,
@@ -321,7 +367,7 @@ export type FlowScheduleCreateOutput = z.infer<typeof FlowScheduleCreateOutputSc
 // agent.schedule.get
 // ============================================================================
 
-export const FlowScheduleGetInputSchema = z.object({
+export const FlowScheduleGetInputSchema = scheduleOpInput('get', {
   scheduleId: z.string().uuid(),
 });
 export type FlowScheduleGetInput = z.infer<typeof FlowScheduleGetInputSchema>;
@@ -333,7 +379,7 @@ export type FlowScheduleGetOutput = z.infer<typeof FlowScheduleGetOutputSchema>;
 // agent.schedule.list
 // ============================================================================
 
-export const FlowScheduleListInputSchema = z.object({
+export const FlowScheduleListInputSchema = scheduleOpInput('list', {
   status: ScheduleStatusSchema.optional(),
   target: z
     .discriminatedUnion('kind', [
@@ -359,7 +405,21 @@ export type FlowScheduleListOutput = z.infer<typeof FlowScheduleListOutputSchema
 // agent.schedule.update
 // ============================================================================
 
-export const FlowScheduleUpdateInputSchema = z.object({
+/** The stored fields agent.schedule.update writes, each named as the op takes it. */
+export const SCHEDULE_UPDATE_FIELDS = [
+  'status',
+  'cron',
+  'timezone',
+  'input',
+  'expiresAt',
+  'maxFirings',
+  'name',
+  'description',
+] as const;
+export const ScheduleUpdateFieldSchema = z.enum(SCHEDULE_UPDATE_FIELDS);
+export type ScheduleUpdateField = z.infer<typeof ScheduleUpdateFieldSchema>;
+
+export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
   scheduleId: z.string().uuid(),
   status: z.enum(['active', 'paused']).optional(),
   cron: z.string().max(100).optional(),
@@ -369,7 +429,11 @@ export const FlowScheduleUpdateInputSchema = z.object({
       input: z.unknown().optional(),
       config: z.record(z.unknown()).optional(),
     })
-    .optional(),
+    .strict()
+    .optional()
+    .describe(
+      'The whole run input, replacing the stored one. agent.schedule.get returns it under the same name.',
+    ),
   expiresAt: z.string().datetime().nullable().optional(),
   maxFirings: z.number().int().positive().max(MAX_FIRINGS_CAP).optional(),
   name: z.string().max(200).optional(),
@@ -382,6 +446,10 @@ export const FlowScheduleUpdateOutputSchema = z.object({
   status: ScheduleStatusSchema,
   nextFireAt: z.string().datetime().nullish(),
   updatedAt: z.string().datetime(),
+  changed: z
+    .array(ScheduleUpdateFieldSchema)
+    .min(1)
+    .describe('The fields this call changed. A field sent with its stored value is not listed.'),
 });
 export type FlowScheduleUpdateOutput = z.infer<typeof FlowScheduleUpdateOutputSchema>;
 
@@ -389,7 +457,7 @@ export type FlowScheduleUpdateOutput = z.infer<typeof FlowScheduleUpdateOutputSc
 // agent.schedule.delete
 // ============================================================================
 
-export const FlowScheduleDeleteInputSchema = z.object({
+export const FlowScheduleDeleteInputSchema = scheduleOpInput('delete', {
   scheduleId: z.string().uuid(),
 });
 export type FlowScheduleDeleteInput = z.infer<typeof FlowScheduleDeleteInputSchema>;
@@ -495,7 +563,8 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     verb: 'get',
     name: 'Get Schedule',
     actionLabel: 'Fetching schedule…',
-    semanticDescription: 'Get a single flow schedule by ID.',
+    semanticDescription:
+      'Get a single flow schedule by ID. Its input and cron are named as agent.schedule.update takes them.',
     tags: ['schedule', 'flow'],
     idempotency: 'idempotent',
     mutates: false,
@@ -540,7 +609,9 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     name: 'Update Schedule',
     actionLabel: 'Updating schedule…',
     semanticDescription:
-      'Update a flow schedule: change cron, pause/resume, update input, or modify expiry.',
+      'Update a flow schedule: change cron, pause/resume, update input, or modify expiry. ' +
+      'Fields are named as agent.schedule.get returns them, so a read sent back with one field edited writes it. ' +
+      'A call that changes no stored field fails.',
     tags: ['schedule', 'flow'],
     idempotency: 'non_idempotent',
     mutates: true,
@@ -553,6 +624,12 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
         'Updating the input for future firings',
       ],
       whenNotToUse: ['Deleting a schedule — use agent.schedule.delete'],
+      pitfalls: [
+        'input replaces the whole stored input: send { input: <value>, config?: {...} }, as agent.schedule.get returns it under input',
+        'A key the op does not take is refused, and the refusal names the field to use',
+        'A call whose every field already holds the stored value fails: nothing changed. changed in the result lists what did',
+        'A deleted schedule is not updated: create a new one',
+      ],
       minimalExampleInput: { scheduleId: '00000000-0000-0000-0000-000000000000', status: 'paused' },
     },
     inputZod: FlowScheduleUpdateInputSchema,
@@ -564,7 +641,8 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     verb: 'delete',
     name: 'Delete Schedule',
     actionLabel: 'Deleting schedule…',
-    semanticDescription: 'Soft-delete a flow schedule. The schedule will no longer fire.',
+    semanticDescription:
+      'Soft-delete a flow schedule. The schedule will no longer fire. A schedule already deleted fails: nothing changed.',
     tags: ['schedule', 'flow'],
     idempotency: 'idempotent',
     mutates: true,

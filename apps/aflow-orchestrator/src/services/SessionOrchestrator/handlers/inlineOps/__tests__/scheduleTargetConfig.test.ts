@@ -48,7 +48,10 @@ vi.mock('@aflow/database', async (importOriginal) => {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: () => Promise.resolve(harness.stored ? [harness.stored] : []),
+          limit: () => {
+            const rows = Promise.resolve(harness.stored ? [harness.stored] : []);
+            return Object.assign(rows, { for: () => rows });
+          },
         }),
       }),
     }),
