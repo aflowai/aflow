@@ -212,13 +212,15 @@ beforeEach(() => {
 
 describe('agent.schedule.update writes back what agent.schedule.get returned', () => {
   it('the read names the stored input as the update takes it, and sending it back edited changes the stored text', async () => {
-    const { table, store } = memoryTable([storedSchedule()]);
+    const { table, store } = memoryTable([
+      storedSchedule({ inputTemplate: { input: STORED_TEXT, extra: { enabled: true } } }),
+    ]);
     harness.store = store;
 
     const read = await runScheduleOp(redis, 'agent.schedule.get', { scheduleId: SCHEDULE_ID });
     expect(read.result.status).toBe('SUCCEEDED');
     const schedule = readSchedule(read.output);
-    expect(schedule.input).toEqual({ input: STORED_TEXT });
+    expect(schedule.input).toEqual({ input: STORED_TEXT, extra: { enabled: true } });
     expect(read.output).not.toHaveProperty('inputTemplate');
     expect(Object.keys(FlowScheduleUpdateInputSchema.shape)).toContain('input');
 
@@ -228,12 +230,16 @@ describe('agent.schedule.update writes back what agent.schedule.get returned', (
 
     expect(written.result.status).toBe('SUCCEEDED');
     expect(FlowScheduleUpdateOutputSchema.parse(written.output).changed).toEqual(['input']);
-    expect(table.get(SCHEDULE_ID)?.inputTemplate).toEqual({ input: CORRECTED_TEXT });
+    expect(table.get(SCHEDULE_ID)?.inputTemplate).toEqual({
+      input: CORRECTED_TEXT,
+      extra: { enabled: true },
+    });
     expect(table.get(SCHEDULE_ID)?.inputTemplate).not.toEqual({ input: STORED_TEXT });
 
     const reread = await runScheduleOp(redis, 'agent.schedule.get', { scheduleId: SCHEDULE_ID });
     expect(readSchedule(reread.output).input).toEqual({
       input: CORRECTED_TEXT,
+      extra: { enabled: true },
     });
   });
 
@@ -336,17 +342,6 @@ describe('agent.schedule.update refuses a key it does not take', () => {
     expect(message).toContain('scheduleId');
   });
 
-  it('names unknown keys inside the run input and explains its fields', () => {
-    const validation = validateStepInput('agent.schedule.update', {
-      scheduleId: SCHEDULE_ID,
-      input: { unexpected: 'value' },
-    });
-    expect(validation.valid).toBe(false);
-    const message = validation.errors?.map((e) => e.message).join(' ') ?? '';
-    expect(message).toContain('unexpected');
-    expect(message).toContain('input takes input: any value and config: an object');
-  });
-
   it('the sibling ops refuse unknown keys as well', () => {
     const create = validateStepInput('agent.schedule.create', {
       name: 'desk',
@@ -370,6 +365,22 @@ describe('agent.schedule.update refuses a key it does not take', () => {
 });
 
 describe('agent.schedule.update fails where it changes nothing', () => {
+  it.each(['maxFirings', 'expiresAt'] as const)(
+    'refuses to clear %s on a recurring schedule',
+    async (field) => {
+      const { store, writes } = memoryTable([storedSchedule()]);
+      harness.store = store;
+      const { result } = await runScheduleOp(redis, 'agent.schedule.update', {
+        scheduleId: SCHEDULE_ID,
+        name: 'Changed',
+        [field]: null,
+      });
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.message).toContain(`Cannot clear ${field}`);
+      expect(result.error?.message).toContain('recurring schedules require');
+      expect(writes).toHaveLength(0);
+    },
+  );
   it('the stored input sent back unedited fails, and nothing is written', async () => {
     const { table, store, writes } = memoryTable([storedSchedule()]);
     harness.store = store;

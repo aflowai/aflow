@@ -93,6 +93,14 @@ export async function updateSchedule(
     changed.push('description');
   }
   if (input.maxFirings !== undefined && input.maxFirings !== row.maxFirings) {
+    if (input.maxFirings === null && row.kind === 'cron') {
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_INVALID_MAX_FIRINGS',
+        message:
+          'Cannot clear maxFirings: recurring schedules require a firing limit. Nothing was updated.',
+      };
+    }
     if (input.maxFirings !== null && input.maxFirings > MAX_FIRINGS_CAP) {
       return {
         kind: 'refused',
@@ -104,6 +112,14 @@ export async function updateSchedule(
     changed.push('maxFirings');
   }
   if (input.expiresAt !== undefined && !sameInstant(input.expiresAt, row.expiresAt)) {
+    if (input.expiresAt === null && row.kind === 'cron') {
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_INVALID_EXPIRY',
+        message:
+          'Cannot clear expiresAt: recurring schedules require an expiry. Nothing was updated.',
+      };
+    }
     set.expiresAt = input.expiresAt === null ? null : new Date(input.expiresAt);
     changed.push('expiresAt');
   }

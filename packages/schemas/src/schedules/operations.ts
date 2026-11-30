@@ -435,27 +435,28 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
   cron: z.string().max(100).nullable().optional(),
   timezone: z.string().optional(),
   input: z
-    .object(
-      {
-        input: z.unknown().optional(),
-        config: z.record(z.unknown()).optional(),
-      },
-      {
-        errorMap: (issue, ctx) =>
-          issue.code === z.ZodIssueCode.unrecognized_keys
-            ? {
-                message: `${issue.keys.join(', ')} is not a field of input. input takes input: any value and config: an object of configuration values.`,
-              }
-            : { message: ctx.defaultError },
-      },
-    )
-    .strict()
+    .object({
+      input: z.unknown().optional(),
+      config: z.record(z.unknown()).optional(),
+    })
+    .passthrough()
     .optional()
     .describe(
       'The whole run input, replacing the stored one. agent.schedule.get returns it under the same name.',
     ),
-  expiresAt: z.string().datetime().nullable().optional(),
-  maxFirings: z.number().int().positive().nullable().optional(),
+  expiresAt: z
+    .string()
+    .datetime()
+    .nullable()
+    .optional()
+    .describe('Recurring schedules require an expiry and cannot clear it.'),
+  maxFirings: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .describe('Recurring schedules require a firing limit and cannot clear it.'),
   name: z.string().max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
