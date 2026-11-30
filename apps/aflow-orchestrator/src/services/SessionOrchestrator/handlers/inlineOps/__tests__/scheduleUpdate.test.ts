@@ -377,10 +377,26 @@ describe('agent.schedule.update fails where it changes nothing', () => {
       });
       expect(result.status).toBe('FAILED');
       expect(result.error?.message).toContain(`Cannot clear ${field}`);
-      expect(result.error?.message).toContain('recurring schedules require');
+      expect(result.error?.message).toContain(
+        field === 'maxFirings' ? 'schedules require' : 'recurring schedules require',
+      );
       expect(writes).toHaveLength(0);
     },
   );
+  it('refuses to clear maxFirings on an event-driven schedule', async () => {
+    const { store, writes } = memoryTable([storedSchedule({ kind: 'on_completion' })]);
+    harness.store = store;
+    const { result } = await runScheduleOp(redis, 'agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      name: 'Changed',
+      maxFirings: null,
+    });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.message).toContain(
+      'cron and event-driven schedules require a firing limit',
+    );
+    expect(writes).toHaveLength(0);
+  });
   it('the stored input sent back unedited fails, and nothing is written', async () => {
     const { table, store, writes } = memoryTable([storedSchedule()]);
     harness.store = store;

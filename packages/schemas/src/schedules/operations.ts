@@ -456,7 +456,7 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .positive()
     .nullable()
     .optional()
-    .describe('Recurring schedules require a firing limit and cannot clear it.'),
+    .describe('Cron and event-driven schedules require a firing limit and cannot clear it.'),
   name: z.string().max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
 });

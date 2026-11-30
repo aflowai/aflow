@@ -93,12 +93,12 @@ export async function updateSchedule(
     changed.push('description');
   }
   if (input.maxFirings !== undefined && input.maxFirings !== row.maxFirings) {
-    if (input.maxFirings === null && row.kind === 'cron') {
+    if (input.maxFirings === null && (row.kind === 'cron' || row.kind === 'on_completion')) {
       return {
         kind: 'refused',
         code: 'SCHEDULE_INVALID_MAX_FIRINGS',
         message:
-          'Cannot clear maxFirings: recurring schedules require a firing limit. Nothing was updated.',
+          'Cannot clear maxFirings: cron and event-driven schedules require a firing limit. Nothing was updated.',
       };
     }
     if (input.maxFirings !== null && input.maxFirings > MAX_FIRINGS_CAP) {
