@@ -78,7 +78,8 @@ export const FlowScheduleSchema = z.object({
 
   kind: ScheduleKindSchema,
 
-  cronExpression: z.string().nullish(),
+  /** Named as agent.schedule.create and agent.schedule.update take it. */
+  cron: z.string().nullish(),
   timezone: z.string(),
 
   scheduledAt: z.string().datetime().nullish(),
@@ -86,7 +87,11 @@ export const FlowScheduleSchema = z.object({
   sourceFlowId: z.string().nullish(),
   sourceStatus: SourceStatusSchema.nullish(),
 
-  inputTemplate: z.record(z.unknown()),
+  /**
+   * The stored run input, named as agent.schedule.create and
+   * agent.schedule.update take it. Update accepts read-only fields from a read and ignores them.
+   */
+  input: z.record(z.unknown()),
 
   status: ScheduleStatusSchema,
   overlapPolicy: OverlapPolicySchema,
