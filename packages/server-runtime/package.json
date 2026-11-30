@@ -79,7 +79,7 @@
     "@aflow/ui-artifact-compiler": "workspace:*",
     "@fastify/cors": "^10.0.3",
     "@fastify/helmet": "^13.2.0",
-    "@fastify/jwt": "^10.2.8",
+    "@fastify/jwt": "^10.2.9",
     "@fastify/rate-limit": "^10.2.0",
     "@fastify/sensible": "^6.0.8",
     "@fastify/swagger": "^9.9.5",
@@ -93,7 +93,7 @@
     "fastify-plugin": "^5.0.1",
     "fastify-type-provider-zod": "^4.0.2",
     "ioredis": "^5.11.1",
-    "jsonata": "^2.2.2",
+    "jsonata": "^2.3.0",
     "postgres": "^3.4.9",
     "zod": "^3.24.4"
   },
