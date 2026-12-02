@@ -194,7 +194,7 @@ const CYCLE_DAY_PIN = {
 
 const DAILY_TRADING_CYCLE: SkillCatalogEntry = {
   catalogId: 'daily-trading-cycle',
-  version: 17,
+  version: 19,
   name: 'Daily Trading Cycle',
   tagline:
     'Thesis-driven paper-trading cycle: resolve open theses, decide new ones, execute, record.',
@@ -1402,9 +1402,9 @@ const DAILY_TRADING_CYCLE: SkillCatalogEntry = {
               'Each resolution produces at most one learning citing it; learnings are injected into the next cycle; no learning exists without a cited resolution.',
           },
           {
-            id: 'lens-predictiveness',
+            id: 'finding-predictiveness',
             description:
-              'Each review lens’s rejection rate is set against the falsification rate of the filled theses the tally approved over it, joined by approvedId to the day’s set. It is read over the campaign window, never per cycle.',
+              'The falsification rate of filled theses whose candidate carried a critical or major finding is set against that of theses whose candidate carried none, split by lens and by status. Theses join the day’s set by approvedId. It is read over the campaign window, never per cycle.',
           },
         ],
       },

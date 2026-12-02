@@ -154,8 +154,12 @@ describe('Desk Charter', () => {
       expect(JSON.stringify(harness.inputs), id).not.toMatch(
         /maxThesesPerDay|maxPositionSizePct|maxGrossExposurePct|regimeCaps/,
       );
-      expect(harness.task, id).toContain('No rule caps a size, a count or an exposure.');
+      expect(harness.task, id).not.toMatch(/maxPositionSizePct|maxGrossExposurePct|regimeCaps/);
     }
+    // The analyst reads the campaign and the current files as two list items.
+    const analyst = HostHarnessRunInputSchema.parse(run.inputs.get(DRAFT_TASK_ID)).task;
+    expect(analyst).toMatch(/\n- `campaign` — /);
+    expect(analyst).toMatch(/\n- `current` — /);
     // With no active campaign the analyst still drafts, every declared field null.
     const none = charter('approved', {}, { 'read-campaign': { campaigns: [] } });
     const bare = HostHarnessRunInputSchema.parse(none.inputs.get(DRAFT_TASK_ID));

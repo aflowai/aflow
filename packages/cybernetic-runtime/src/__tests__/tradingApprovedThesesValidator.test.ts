@@ -85,7 +85,12 @@ const CANDIDATE = {
   sizePct: 5,
   horizonTradingDays: 3,
 };
-const SET = { tradingDay: '2026-07-14', reviewRunId: 'run-review-0714', candidates: [CANDIDATE] };
+const SET = {
+  tradingDay: '2026-07-14',
+  reviewRunId: 'run-review-0714',
+  candidates: [CANDIDATE],
+  findings: [],
+};
 const THESIS = {
   thesisId: 'aapl-2',
   approvedId: 'aapl-breakout-1',

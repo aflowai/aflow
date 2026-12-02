@@ -10,6 +10,7 @@ import { APPROVED_THESES_PATH_TEMPLATE, DESK_TALLY_DERIVER } from './dailyTradin
 import { CYCLE_PROCEED_GATE } from './dailyTradingCycleGather.js';
 import { bind } from './localPrShepherdWiring.js';
 import { STRATEGY_DESK_SLUG } from './strategyDeskRules.js';
+import { CAMPAIGN_CONTRACT_FIELDS } from './tradingCampaignRead.js';
 
 export const CHECK_SET_TASK_ID = 'check-set';
 export const SET_STATE_TASK_ID = 'set-state';
@@ -94,11 +95,23 @@ const RUN_DESK_TASK = {
   inputBindings: {
     tradingDay: TRADING_DAY,
     bindingId: { kind: 'run_input' as const, path: 'bindingId' },
+    ...Object.fromEntries(
+      CAMPAIGN_CONTRACT_FIELDS.map((field) => [
+        `campaign_${field}`,
+        { kind: 'campaign_input' as const, path: field },
+      ]),
+    ),
   },
   inputTemplate: {
     slug: STRATEGY_DESK_SLUG,
     catalogId: STRATEGY_DESK_SLUG,
-    inputs: { bindingId: bind('bindingId'), tradingDay: bind('tradingDay') },
+    inputs: {
+      bindingId: bind('bindingId'),
+      tradingDay: bind('tradingDay'),
+      campaign: Object.fromEntries(
+        CAMPAIGN_CONTRACT_FIELDS.map((field) => [field, bind(`campaign_${field}`)]),
+      ),
+    },
     wait: 'until_complete',
   },
   outputProjection: {
@@ -125,7 +138,7 @@ const READ_SET_TASK = {
 const TALLY_SET_TASK = {
   taskId: TALLY_SET_TASK_ID,
   name: 'Tally the set',
-  goal: 'Compute by code which candidates of the day’s set the review approved, and why each other one was turned down. No model is asked.',
+  goal: 'Compute by code which candidates of the day’s set pass the severity gate. A candidate with an unresolved critical or major finding is turned down, with why. Minor and nit findings turn nothing down. No model is asked.',
   type: 'operation' as const,
   operation: 'workflow.run.derive',
   dependsOn: [READ_SET_TASK_ID],

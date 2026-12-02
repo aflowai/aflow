@@ -1,6 +1,5 @@
 import type { SkillCatalogEntry } from '@aflow/schemas';
 import { CYCLE_WORKFLOW_SLUG } from './dailyTradingCycleApproved.js';
-import { LEGACY_CAPS_RULE } from './dailyTradingCycleCampaign.js';
 import {
   EXCHANGE_CALENDAR_READ,
   EXCHANGE_CLOCK_READ,
@@ -16,6 +15,13 @@ import {
   CAMPAIGN_CONTRACT_PROJECTION,
   campaignContractBindings,
 } from './tradingCampaignRead.js';
+import {
+  STRATEGY_DOC_MAX_CHARS,
+  STRATEGY_DOC_PATH,
+  STRATEGY_DOC_UPKEEP,
+  STRATEGY_HISTORY_PATH,
+  STRATEGY_HISTORY_PATH_TEMPLATE,
+} from './tradingStrategyDoc.js';
 
 /**
  * The after-close reflection on the harness (Plan 343 Part C). The Helmsman's
@@ -39,6 +45,9 @@ export const READ_DAY_TASK_ID = 'read-day';
 export const ANALYST_TASK_ID = 'analyst';
 export const WRITE_JOURNAL_TASK_ID = 'write-journal';
 export const WRITE_FOLDER_JOURNAL_TASK_ID = 'write-folder-journal';
+export const READ_CURRENT_STRATEGY_TASK_ID = 'read-current-strategy';
+export const ARCHIVE_STRATEGY_TASK_ID = 'archive-strategy';
+export const WRITE_STRATEGY_TASK_ID = 'write-strategy';
 export const SETTLE_REFLECTION_TASK_ID = 'settle';
 
 /** The journal path the bundle defines: one entry per trading day, in memory and in the folder. */
@@ -94,11 +103,7 @@ export const REFLECTION_DAY_SOURCES = [
     key: 'approvedSet',
     path: dayText('/research/', bind('tradingDay'), '/approved-theses.json'),
   },
-  {
-    key: 'deskRuns',
-    pathPrefix: dayText('/research/', bind('tradingDay'), '/desk-runs/'),
-    limit: 24,
-  },
+  { key: 'strategy', path: STRATEGY_DOC_PATH },
   {
     key: 'resolutions',
     pathPrefix: '/portfolio/theses/resolved/',
@@ -121,28 +126,29 @@ export const REFLECTION_DAY_SOURCES = [
 
 export const REFLECTION_DAY_KEYS = REFLECTION_DAY_SOURCES.map((source) => source.key);
 
-export const REFLECTION_ANALYST_TASK = `You are the analyst of a paper-trading desk. The trading day in \`tradingDay\` has closed. Write its journal entry: what the day did, what it taught, and what the desk should weigh next.
+export const REFLECTION_ANALYST_TASK = `You are the analyst of a paper-trading desk. The trading day in \`tradingDay\` has closed. Write its journal entry: what the day did, what it taught, and what the desk should weigh next. Then rewrite the desk's strategy from what the day taught.
 
-This checkout is the space's folder. Change no file in it. The run writes your entry to the journal itself, from your result.
+This checkout is the space's folder. Change no file in it. The run writes your entry to the journal and your strategy to ${STRATEGY_DOC_PATH} itself, from your result.
 
 The run has read the day from memory and hands it to you in \`day\`. Each document arrives as { path, docType, content }. A document memory could not give arrives as { path, missing: true, reason }.
 - \`day.cycles\` — the day's cycle docs, one per slot that ran.
 - \`day.snapshot\` — the day's after_close snapshot.
-- \`day.approvedSet\` — the day's approved set: every candidate, what each lens found and the desk reviewer's vetoes.
-- \`day.deskRuns\` — the record of each desk run of the day.
+- \`day.approvedSet\` — the day's approved set, which the desk run wrote: the candidates it approved, every finding with its severity, status and resolution, and its research memo.
+- \`day.strategy\` — the strategy doc the desk read before it proposed. Before it writes yours, the run reads the doc memory holds and keeps it at ${STRATEGY_HISTORY_PATH_TEMPLATE}.
 - \`day.resolutions\` — the theses resolved on the day.
 - \`day.journal\` — the 5 latest journal entries before the day, latest first.
 - \`day.missing\` — every path that arrived missing.
 - \`day.incomplete\` — the keys of the lists above that hold more documents than the read could scan, so some may be absent.
 
-Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. ${LEGACY_CAPS_RULE} Name a rule you think wrong, and change none.
+Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. Name a rule you think wrong, and change none.
 
 Judge the day with what arrived. Where a document is missing, say so in the entry, and say what its absence leaves unknown.
 
 Then write your result:
 - \`headline\` — one sentence on the day.
-- \`entry\` — the journal entry, in Markdown. Cover each slot's cycle and desk: what the desk proposed, which lenses rejected what, what the desk reviewer vetoed and why, and what opened. Cover each resolution against its written criteria and the lens findings its approved candidate carried. Cover what the day says about each hypothesis arm. Quote every number from the records. Never read daily P&L as a signal.
-- \`followUps\` — what the next desk should weigh, one item each. An empty list is an answer.`;
+- \`entry\` — the journal entry, in Markdown. Cover each slot's cycle and desk: what the desk proposed, the findings and their resolutions, and what opened. Cover each resolution against its written criteria and the lens findings its approved candidate carried. Cover what the day says about each hypothesis arm. Quote every number from the records. Never read daily P&L as a signal.
+- \`followUps\` — what the next desk should weigh, one item each. An empty list is an answer.
+- \`strategy\` — the whole strategy doc, rewritten in Markdown from \`day.strategy\` and the day's outcome. Keep its sections. Record each resolution under the hypothesis it tested, and update what the record says and the open questions. Change only the lines the evidence supports, and keep a line the day does not test. Keep the campaign's universe as the tradeable set. Add one line for this day to the change log. Where \`day.strategy\` is missing, write the doc from the day and the campaign alone. ${STRATEGY_DOC_UPKEEP} A doc over ${String(STRATEGY_DOC_MAX_CHARS)} characters fails your whole result, the journal entry with it.`;
 
 const INGEST_CLOCK_TASK = {
   taskId: INGEST_CLOCK_TASK_ID,
@@ -269,7 +275,7 @@ const ENTRY_LOOKUP_CONTRACT = {
 const READ_JOURNAL_ENTRY_TASK = {
   taskId: READ_JOURNAL_ENTRY_TASK_ID,
   name: "Look up the day's journal entry in memory",
-  goal: "Look up the day's journal entry in memory. A day the journal already holds is not reflected on again, so the run writes no second entry.",
+  goal: "Look up the day's journal entry in memory. The memory journal says whether the day is reflected: a day it holds is not reflected on again, so the run writes no second entry.",
   type: 'operation' as const,
   operation: 'memory.store.get',
   dependsOn: [TRADING_DAY_TASK_ID],
@@ -294,7 +300,7 @@ const READ_JOURNAL_ENTRY_TASK = {
 const READ_FOLDER_JOURNAL_ENTRY_TASK = {
   taskId: READ_FOLDER_JOURNAL_ENTRY_TASK_ID,
   name: "Look up the day's journal entry in the folder",
-  goal: "Look up the day's journal entry in the folder, at journal/{tradingDay}.md. A day the folder's journal already holds is not reflected on again, so the run writes no second entry.",
+  goal: "Look up the day's journal entry in the folder, at journal/{tradingDay}.md. A day the folder's journal holds keeps its entry there, and the run writes no folder copy. The day is still reflected on where the memory journal lacks it.",
   type: 'operation' as const,
   operation: 'host.file.get',
   dependsOn: [TRADING_DAY_TASK_ID],
@@ -337,16 +343,15 @@ const READ_CAMPAIGN_TASK = {
 const READ_DAY_TASK = {
   taskId: READ_DAY_TASK_ID,
   name: 'Read the day',
-  goal: "Read the day's documents from memory, whole, by code: its cycle docs, after_close snapshot, approved set, desk runs, resolutions and the 5 latest journal entries before it. No model is asked. A document absent from memory, or unreadable, is marked missing, and the analyst judges with what arrived.",
+  goal: "Read the day's documents from memory, whole, by code: its cycle docs, after_close snapshot, approved set, strategy doc, resolutions and the 5 latest journal entries before it. No model is asked. A document absent from memory, or unreadable, is marked missing, and the analyst judges with what arrived.",
   type: 'operation' as const,
   operation: 'memory.store.collect',
   dependsOn: [TRADING_DAY_TASK_ID, READ_JOURNAL_ENTRY_TASK_ID, READ_FOLDER_JOURNAL_ENTRY_TASK_ID],
-  // Only a day neither journal holds is read, so the run never writes a second entry.
+  // Only a day the memory journal lacks is read. A folder entry alone does not
+  // stop it: a run whose memory write failed after its folder copy landed has
+  // written no strategy, and its rerun must reflect on the day.
   when: {
-    allOf: [
-      `tasks.${READ_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
-      `tasks.${READ_FOLDER_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
-    ],
+    expression: `tasks.${READ_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
     onMissingRef: SKIP,
   },
   // A store that cannot be reached stops the reflection through the settlement, which names it.
@@ -409,13 +414,17 @@ const ANALYST_TASK = {
     },
     outputSchema: {
       type: 'object',
-      required: ['tradingDay', 'headline', 'entry', 'followUps'],
+      required: ['tradingDay', 'headline', 'entry', 'followUps', 'strategy'],
       additionalProperties: false,
       properties: {
         tradingDay: { const: bind('tradingDay') },
         headline: PROSE(400),
         entry: { ...PROSE(60000), description: 'The journal entry, in Markdown.' },
         followUps: { type: 'array', maxItems: 10, items: PROSE(1000) },
+        strategy: {
+          ...PROSE(STRATEGY_DOC_MAX_CHARS),
+          description: `The whole strategy doc, rewritten from the day's outcome, in Markdown. The run writes it to ${STRATEGY_DOC_PATH}, and the next desk run reads it.`,
+        },
       },
     },
     resultRetries: 2,
@@ -425,6 +434,7 @@ const ANALYST_TASK = {
     headline: { path: 'result.headline', onMissing: 'error' as const },
     entry: { path: 'result.entry', onMissing: 'error' as const },
     followUps: { path: 'result.followUps', onMissing: 'error' as const },
+    strategy: { path: 'result.strategy', onMissing: 'error' as const },
     harness: { path: 'harness.id', onMissing: 'null' as const },
   },
   promoteOutputs: [{ kind: 'output_path' as const, path: 'headline', toState: 'headline' }],
@@ -443,6 +453,8 @@ const WRITE_JOURNAL_TASK = {
   operation: 'memory.store.put',
   dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID],
   when: HAS_ENTRY,
+  // A failed write settles no_entry, which names it, and the strategy stays as it was.
+  optional: true,
   retryability: 'safe' as const,
   inputBindings: { tradingDay: TRADING_DAY, entry: out(ANALYST_TASK_ID, 'entry') },
   context: ctx('memory.store.put'),
@@ -460,11 +472,19 @@ const WRITE_JOURNAL_TASK = {
 const WRITE_FOLDER_JOURNAL_TASK = {
   taskId: WRITE_FOLDER_JOURNAL_TASK_ID,
   name: 'Write the journal entry to the folder',
-  goal: "Write the analyst's entry into the folder's journal, at journal/{tradingDay}.md, creating the journal directory where the folder has none. A folder that allows no writes, or an entry already there, keeps the folder as it is, and the settlement names it.",
+  goal: "Write the analyst's entry into the folder's journal, at journal/{tradingDay}.md, creating the journal directory where the folder has none. A folder whose journal already holds the day keeps that entry, and no copy is written. A folder that allows no writes keeps the folder as it is, and the settlement names it.",
   type: 'operation' as const,
   operation: 'host.file.put',
-  dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID],
-  when: HAS_ENTRY,
+  dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID, READ_FOLDER_JOURNAL_ENTRY_TASK_ID],
+  // Only where the lookup found no entry: a rerun after a failed memory write
+  // meets the copy its first run left, and the write is create-only.
+  when: {
+    allOf: [
+      `tasks.${ANALYST_TASK_ID}.output.entry != null`,
+      `tasks.${READ_FOLDER_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
+    ],
+    onMissingRef: SKIP,
+  },
   optional: true,
   // Create-only: a second attempt would meet the file the first wrote.
   retryability: 'unsafe' as const,
@@ -486,10 +506,116 @@ const WRITE_FOLDER_JOURNAL_TASK = {
   promoteOutputs: [{ kind: 'output_path' as const, path: 'path', toState: 'folderJournalPath' }],
 };
 
+/**
+ * The strategy doc as memory holds it when the rewrite is about to replace
+ * it. The day read is not reused: a doc it marked missing may still exist,
+ * and replacing it unread would lose that version. `found` is false only
+ * where memory holds no doc, and null where it holds one.
+ *
+ * The replace starts only once the day's journal entry is in memory. A run
+ * whose journal write failed leaves the day unreflected, and its rerun must
+ * meet the doc as the day began, or it would keep the rewrite as the day's
+ * history and lose the version the day replaced.
+ */
+const READ_CURRENT_STRATEGY_TASK = {
+  taskId: READ_CURRENT_STRATEGY_TASK_ID,
+  name: 'Read the strategy it replaces',
+  goal: `Once the day's journal entry is written to memory, read the strategy doc at ${STRATEGY_DOC_PATH} as memory holds it now, so the version the rewrite replaces is kept. A journal write or a read that fails leaves the doc unreplaced.`,
+  type: 'operation' as const,
+  operation: 'memory.store.get',
+  dependsOn: [ANALYST_TASK_ID, WRITE_JOURNAL_TASK_ID],
+  when: {
+    allOf: [
+      `tasks.${ANALYST_TASK_ID}.output.strategy != null`,
+      `tasks.${WRITE_JOURNAL_TASK_ID}.output.path != null`,
+    ],
+    onMissingRef: SKIP,
+  },
+  optional: true,
+  retryability: 'safe' as const,
+  context: ctx('memory.store.get'),
+  inputTemplate: { target: { path: STRATEGY_DOC_PATH }, view: 'content', ifMissing: 'absent' },
+  outputProjection: {
+    found: { path: 'found', onMissing: 'null' as const },
+    content: { path: 'data', onMissing: 'null' as const },
+  },
+};
+
+/**
+ * The strategy doc the rewrite replaces, kept per trading day. A space whose
+ * memory holds no doc has nothing to keep.
+ */
+const ARCHIVE_STRATEGY_TASK = {
+  taskId: ARCHIVE_STRATEGY_TASK_ID,
+  name: 'Keep the replaced strategy',
+  goal: `Write the strategy doc memory holds now to ${STRATEGY_HISTORY_PATH_TEMPLATE}, before the analyst's rewrite replaces it. A space whose memory holds no strategy doc has nothing to keep.`,
+  type: 'operation' as const,
+  operation: 'memory.store.put',
+  dependsOn: [TRADING_DAY_TASK_ID, READ_CURRENT_STRATEGY_TASK_ID],
+  when: {
+    expression: `tasks.${READ_CURRENT_STRATEGY_TASK_ID}.output.content != null`,
+    onMissingRef: SKIP,
+  },
+  optional: true,
+  retryability: 'safe' as const,
+  inputBindings: {
+    tradingDay: TRADING_DAY,
+    replaced: out(READ_CURRENT_STRATEGY_TASK_ID, 'content'),
+  },
+  context: ctx('memory.store.put'),
+  inputTemplate: {
+    path: STRATEGY_HISTORY_PATH,
+    docType: 'markdown',
+    mimeType: 'text/markdown',
+    content: { inlineText: bind('replaced') },
+    writeMode: 'upsert',
+  },
+  outputProjection: { path: { path: 'path', onMissing: 'error' as const } },
+};
+
+/**
+ * The learning loop: the next desk run proposes from the strategy this day
+ * rewrote. The rewrite replaces a doc only once its version is kept, or where
+ * memory holds none. A read or a keep that failed leaves the doc as it is.
+ */
+const WRITE_STRATEGY_TASK = {
+  taskId: WRITE_STRATEGY_TASK_ID,
+  name: 'Rewrite the strategy',
+  goal: `Write the analyst's rewritten strategy to ${STRATEGY_DOC_PATH}, once the version it replaces is kept or memory holds none. The next Strategy Desk run reads it before it proposes.`,
+  type: 'operation' as const,
+  operation: 'memory.store.put',
+  dependsOn: [
+    TRADING_DAY_TASK_ID,
+    ANALYST_TASK_ID,
+    READ_CURRENT_STRATEGY_TASK_ID,
+    ARCHIVE_STRATEGY_TASK_ID,
+  ],
+  when: {
+    anyOf: [
+      `tasks.${ARCHIVE_STRATEGY_TASK_ID}.output.path != null`,
+      `tasks.${READ_CURRENT_STRATEGY_TASK_ID}.output.found == false`,
+    ],
+    onMissingRef: SKIP,
+  },
+  optional: true,
+  retryability: 'safe' as const,
+  inputBindings: { strategy: out(ANALYST_TASK_ID, 'strategy') },
+  context: ctx('memory.store.put'),
+  inputTemplate: {
+    path: STRATEGY_DOC_PATH,
+    docType: 'markdown',
+    mimeType: 'text/markdown',
+    content: { inlineText: bind('strategy') },
+    writeMode: 'upsert',
+  },
+  outputProjection: { path: { path: 'path', onMissing: 'error' as const } },
+  promoteOutputs: [{ kind: 'output_path' as const, path: 'path', toState: 'strategyPath' }],
+};
+
 const SETTLE_TASK = {
   taskId: SETTLE_REFLECTION_TASK_ID,
   name: 'Settle the reflection',
-  goal: 'Decide by rule whether the journal entry is written to memory and to the folder, or why not: the clock and calendar give no completed session, a journal already holds the day, a journal lookup failed, the memory store did not answer, memory holds no cycle doc and no snapshot for the day, the analyst returned no result, or the folder copy failed. No model is asked.',
+  goal: 'Decide by rule whether the journal entry is written to memory and to the folder, or why not: the clock and calendar give no completed session, the memory journal already holds the day, its lookup failed, the memory store did not answer, memory holds no cycle doc and no snapshot for the day, the analyst returned no result, the rewritten strategy could not be written, or the folder copy failed. No model is asked.',
   type: 'operation' as const,
   operation: 'workflow.run.decide',
   dependsOn: [
@@ -500,6 +626,7 @@ const SETTLE_TASK = {
     ANALYST_TASK_ID,
     WRITE_JOURNAL_TASK_ID,
     WRITE_FOLDER_JOURNAL_TASK_ID,
+    WRITE_STRATEGY_TASK_ID,
   ],
   retryability: 'safe' as const,
   maxAttempts: 1,
@@ -508,11 +635,11 @@ const SETTLE_TASK = {
     memoryEntry: out(READ_JOURNAL_ENTRY_TASK_ID, 'entry'),
     memoryAbsent: out(READ_JOURNAL_ENTRY_TASK_ID, 'absent'),
     folderEntry: out(READ_FOLDER_JOURNAL_ENTRY_TASK_ID, 'entry'),
-    folderAbsent: out(READ_FOLDER_JOURNAL_ENTRY_TASK_ID, 'absent'),
     cycleCount: out(READ_DAY_TASK_ID, 'cycleCount'),
     snapshotCount: out(READ_DAY_TASK_ID, 'snapshotCount'),
     journalPath: out(WRITE_JOURNAL_TASK_ID, 'path'),
     folderJournalPath: out(WRITE_FOLDER_JOURNAL_TASK_ID, 'path'),
+    strategyPath: out(WRITE_STRATEGY_TASK_ID, 'path'),
   },
   context: ctx('workflow.run.decide'),
   inputTemplate: {
@@ -521,11 +648,11 @@ const SETTLE_TASK = {
       memoryEntry: bind('memoryEntry'),
       memoryAbsent: bind('memoryAbsent'),
       folderEntry: bind('folderEntry'),
-      folderAbsent: bind('folderAbsent'),
       cycleCount: bind('cycleCount'),
       snapshotCount: bind('snapshotCount'),
       journalPath: bind('journalPath'),
       folderJournalPath: bind('folderJournalPath'),
+      strategyPath: bind('strategyPath'),
     },
     rules: [
       {
@@ -535,16 +662,16 @@ const SETTLE_TASK = {
           'The exchange clock and calendar give no completed session to reflect on: the session is still open, or the calendar read holds no closed session. No day is read and no journal entry is written. The trading-day task says why.',
       },
       {
-        when: { anyOf: ['state.memoryEntry != null', 'state.folderEntry != null'] },
+        when: { expression: 'state.memoryEntry != null' },
         decision: 'already_reflected',
         reason:
-          'The journal already holds an entry for the day, in memory or in the folder. The run writes no second entry and leaves both journals as they stand. A run after midnight, on a weekend or on a market holiday meets the session that closed last, which an earlier run has reflected on.',
+          'The memory journal already holds an entry for the day. The run writes no second entry and leaves both journals as they stand. A run after midnight, on a weekend or on a market holiday meets the session that closed last, which an earlier run has reflected on.',
       },
       {
-        when: { anyOf: ['state.memoryAbsent == null', 'state.folderAbsent == null'] },
+        when: { expression: 'state.memoryAbsent == null' },
         decision: 'journal_unread',
         reason:
-          "The day's journal entry could not be looked up in memory or in the folder, so the run cannot tell whether the day has an entry. No day is read and no journal entry is written. The read-journal-entry and read-folder-journal-entry tasks say why.",
+          "The day's journal entry could not be looked up in memory, so the run cannot tell whether the day has an entry. No day is read and no journal entry is written. The read-journal-entry task says why.",
       },
       {
         when: { expression: 'state.cycleCount == null' },
@@ -561,20 +688,30 @@ const SETTLE_TASK = {
       {
         when: { expression: 'state.journalPath == null' },
         decision: 'no_entry',
+        reason: `The analyst returned no result, or its entry could not be written to memory, so no journal entry is written. The strategy doc at ${STRATEGY_DOC_PATH} stands as it was, because it is replaced only after the day's entry is written. A rerun reflects on the day again, whether or not the folder's journal holds a copy. The analyst and write-journal tasks say why.`,
+      },
+      {
+        when: { expression: 'state.strategyPath == null' },
+        decision: 'strategy_unwritten',
+        reason: `The journal entry is written, but the rewritten strategy is not written to ${STRATEGY_DOC_PATH}. The doc it would replace could not be read or kept under ${STRATEGY_HISTORY_PATH_TEMPLATE}, or the write failed, so the doc stands as it was. The read-current-strategy, archive-strategy and write-strategy tasks say why.`,
+      },
+      {
+        when: { allOf: ['state.folderJournalPath == null', 'state.folderEntry == null'] },
+        decision: 'folder_unwritten',
         reason:
-          'The analyst returned no result, or its entry could not be written, so no journal entry is written. The analyst task says why.',
+          'The journal entry is written to memory, but no copy is written to the folder. The folder lookup failed, or the folder allows no writes. The read-folder-journal-entry and write-folder-journal tasks say why.',
       },
       {
         when: { expression: 'state.folderJournalPath == null' },
-        decision: 'folder_unwritten',
+        decision: 'written',
         reason:
-          "The journal entry is written to memory, but its copy to the folder failed. The folder may allow no writes, or may hold the day's entry already. The write-folder-journal task says why.",
+          "The analyst's journal entry for the day is written to the journal in memory, and its rewritten strategy to the strategy doc. The folder's journal already held the day's entry from an earlier run, and keeps it.",
       },
     ],
     otherwise: {
       decision: 'written',
       reason:
-        "The analyst's journal entry for the day is written to the journal in memory and in the folder.",
+        "The analyst's journal entry for the day is written to the journal in memory and in the folder, and its rewritten strategy to the strategy doc.",
     },
   },
   outputProjection: {
@@ -599,6 +736,9 @@ export const TRADING_REFLECTION_TASKS = [
   ANALYST_TASK,
   WRITE_JOURNAL_TASK,
   WRITE_FOLDER_JOURNAL_TASK,
+  READ_CURRENT_STRATEGY_TASK,
+  ARCHIVE_STRATEGY_TASK,
+  WRITE_STRATEGY_TASK,
   SETTLE_TASK,
 ];
 
@@ -613,17 +753,17 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const TRADING_REFLECTION: SkillCatalogEntry = {
   catalogId: TRADING_REFLECTION_SLUG,
-  version: 8,
+  version: 12,
   name: 'Trading Reflection',
   tagline: "An analyst on the harness writes the trading day's journal entry after the close.",
-  description: `Fits the step after the after_close cycle of each trading day. The run reads the trading day from the exchange clock and calendar, so no caller names it. Code reads the day’s cycle docs, snapshot, approved set, desk runs, resolutions and recent journal entries from memory. An **analyst** on the machine’s coding agent is handed them as data, judges the day and writes its entry to the journal at \`${JOURNAL_MEMORY_PATH_TEMPLATE}\`, and at \`${JOURNAL_FOLDER_PATH_TEMPLATE}\` in the connected folder where the folder allows writes. The Strategy Desk reads the journal before the next slots. The Helmsman’s after-close schedule starts it and supervises it. The analysis is the harness’s.`,
+  description: `Fits the step after the after_close cycle of each trading day. The run reads the trading day from the exchange clock and calendar, so no caller names it. Code reads the day’s cycle docs, snapshot, approved set, strategy doc, resolutions and recent journal entries from memory. An **analyst** on the machine’s coding agent is handed them as data, judges the day and writes its entry to the journal at \`${JOURNAL_MEMORY_PATH_TEMPLATE}\`, and at \`${JOURNAL_FOLDER_PATH_TEMPLATE}\` in the connected folder where the folder allows writes. It also rewrites the strategy doc at \`${STRATEGY_DOC_PATH}\` from the day's outcome, and the run keeps the version it replaced. The Strategy Desk reads the journal and the strategy before the next slots. The Helmsman’s after-close schedule starts it and supervises it. The analysis is the harness’s.`,
   tags: ['alpaca', 'trading', 'paper', 'journal', 'reflection'],
   bundle: {
     workflow: {
       slug: TRADING_REFLECTION_SLUG,
       name: 'Trading Reflection',
       description:
-        "After the close: the run derives the trading day from the exchange clock and calendar, a code read takes the day's cycle docs, snapshot, approved set, desk runs, resolutions and recent journal entries from memory, an analyst harness run is handed them as data and writes the day's journal entry, and the run writes it to the journal in memory and in the folder.",
+        "After the close: the run derives the trading day from the exchange clock and calendar, a code read takes the day's cycle docs, snapshot, approved set, strategy doc, resolutions and recent journal entries from memory, an analyst harness run is handed them as data and writes the day's journal entry and the rewritten strategy, and the run writes the entry to the journal in memory and in the folder and the strategy to the strategy doc.",
       usage: {
         whenToUse: [
           "Reflecting on a trading day after its after_close cycle has run: the analyst writes the day's journal entry, which the next desk reads",
@@ -636,15 +776,16 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
         next: [
           {
             skill: 'strategy-desk',
-            when: 'The next trading day: the desk reads the journal entry before it proposes.',
+            when: 'The next trading day: the desk reads the rewritten strategy and the journal entry before it proposes.',
           },
         ],
         pitfalls: [
           "What it needs: the connected folder holding the journals and strategy records. Run it after the day's after_close cycle, so the day's records are complete.",
-          'Pass no trading day. The run reads it from the exchange clock and calendar, and reports it in tradingDay. A run that fires after midnight, on a weekend or on a market holiday reflects on the session that closed last. A session the journal already holds, in memory or in the folder, settles already_reflected and writes nothing. An open session settles no_session.',
+          'Pass no trading day. The run reads it from the exchange clock and calendar, and reports it in tradingDay. A run that fires after midnight, on a weekend or on a market holiday reflects on the session that closed last. A session the memory journal already holds settles already_reflected and writes nothing. A session only the journal in the folder holds is reflected on, and the folder keeps its entry. An open session settles no_session.',
           `A ${READ_CALENDAR_TASK_ID} failure saying the stored ${EXCHANGE_CALENDAR_READ.inputTemplate.apiId} definition declares no endpoint "${EXCHANGE_CALENDAR_READ.inputTemplate.endpointId}" means the space installed the bundle before it read the exchange calendar. Tell the operator to update the bundle through Store → Update, which rewrites that definition. Installing the bundle again keeps the stored definition. Every run fails there until the update.`,
           'Never write the reflection yourself. Start this run, read reflectionOutcome and reflectionReason, and report them.',
           'The entry lands at /research/journal/{tradingDay}.md in memory, and at journal/{tradingDay}.md in the folder. A folder copy that fails settles folder_unwritten, and the memory entry still stands.',
+          `The analyst rewrites the strategy doc at ${STRATEGY_DOC_PATH}, and the run keeps the version it replaced at ${STRATEGY_HISTORY_PATH_TEMPLATE}. It replaces the doc only after the day's journal entry is written to memory, and only once that version is kept or where memory holds none. A doc that cannot be read or kept stays as it was, the run settles strategy_unwritten, and the journal entry still stands.`,
         ],
       },
       goal: "Return the day's journal entry, written to the journal path, or the reason none was written.",
@@ -666,7 +807,7 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
         stateVariable(
           'reflectionOutcome',
           'Reflection outcome',
-          'written when the journal entry is written to memory and to the folder. already_reflected when the journal held the day before the run, which then writes nothing. no_session, journal_unread, memory_unreachable, day_unread, no_entry or folder_unwritten otherwise, and reflectionReason says why.',
+          'written when the journal entry is written to memory, the folder holds a copy, and the rewritten strategy is written to the strategy doc. already_reflected when the memory journal held the day before the run, which then writes nothing. no_session, journal_unread, memory_unreachable, day_unread, no_entry, strategy_unwritten or folder_unwritten otherwise, and reflectionReason says why.',
         ),
         stateVariable(
           'tradingDay',
@@ -687,6 +828,11 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
           'folderJournalPath',
           'Folder journal entry',
           'Where the journal entry was written in the folder.',
+        ),
+        stateVariable(
+          'strategyPath',
+          'Strategy',
+          'Where the rewritten strategy was written in memory.',
         ),
         stateVariable('headline', 'Headline', "The analyst's one sentence on the day."),
       ],
@@ -726,6 +872,6 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
       priority: 50,
     },
     rationale:
-      "Analysis goes to the harness, and supervision stays with the Helmsman. The analyst is a host.harness.run operation task over the folder. The day read is code: a memory.store.collect operation task reads the named documents whole and marks each one absent or unreadable as missing. No model copies a document. The journal writes and the settlement are operation tasks, decided by rule. The Helmsman's schedule starts the run and reads its outcome, and writes no reflection itself.",
+      "Analysis goes to the harness, and supervision stays with the Helmsman. The analyst is a host.harness.run operation task over the folder. The day read is code: a memory.store.collect operation task reads the named documents whole and marks each one absent or unreadable as missing. No model copies a document. The journal writes, the strategy writes and the settlement are operation tasks, decided by rule. The Helmsman's schedule starts the run and reads its outcome, and writes no reflection itself.",
   },
 };

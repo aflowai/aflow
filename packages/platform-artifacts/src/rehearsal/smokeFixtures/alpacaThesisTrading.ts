@@ -287,47 +287,18 @@ const DESK_CANDIDATE = {
   invalidationLevel: 97,
   confirmationLevel: 106,
   sizePct: 5,
+  entryPlan: 'Enter on the breakout.',
   horizonTradingDays: 3,
   evidence: [{ claim: 'Closed above the 20-day high.', source: 'bars' }],
 };
 
-function deskTask(taskId: string, input: Record<string, unknown>): SmokeTaskAnswer | undefined {
-  if (taskId === 'read-ledger') {
-    const campaign = isRecord(input['campaign']) ? input['campaign'] : {};
-    const arms = Array.isArray(campaign['hypotheses']) ? campaign['hypotheses'] : [];
+function deskTask(taskId: string): SmokeTaskAnswer | undefined {
+  if (taskId === 'desk-run') {
     return output({
-      openTheses: [],
-      resolvedTheses: [],
-      recentCycles: [],
-      priorDesk: [],
-      operatorNotes: [],
-      universeSnapshots: [],
-      news: [],
-      journal: [],
-      hypothesisIds: arms.filter(isRecord).map((arm) => String(arm['id'])),
-      ledgerNote: 'Read the ledger: no thesis is open.',
-    });
-  }
-  if (taskId === 'strategist') {
-    return harnessResult({
-      tradingDay: TRADING_DAY,
-      regimeRead: 'SPY above its 20-day and 50-day averages.',
-      bias: 'risk_on',
-      biasReason: 'The indices trend up.',
       candidates: [DESK_CANDIDATE],
+      findings: [],
       memo: '# Desk memo\n\nOne breakout candidate.',
     });
-  }
-  if (taskId.startsWith('lens-')) {
-    const inputs = isRecord(input['inputs']) ? input['inputs'] : {};
-    return harnessResult({
-      lens: inputs['focus'],
-      verdicts: [{ candidateId: DESK_CANDIDATE.candidateId, verdict: 'approved', reason: 'Fits.' }],
-      summary: 'Nothing against it.',
-    });
-  }
-  if (taskId === 'desk-review') {
-    return harnessResult({ vetoes: [], summary: 'The lenses approved it, and I veto nothing.' });
   }
   return undefined;
 }
@@ -345,6 +316,7 @@ function reflectionTask(
         headline: 'No approved set, so the day opened nothing.',
         entry: `# ${TRADING_DAY}\n\nEvery slot ran, and no thesis opened.`,
         followUps: [],
+        strategy: '# Strategy\n\nNo resolution yet, so every hypothesis stays under test.',
       });
     default:
       return undefined;

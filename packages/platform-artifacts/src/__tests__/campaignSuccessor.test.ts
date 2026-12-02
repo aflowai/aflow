@@ -23,7 +23,13 @@ import {
 } from '../skillCatalog/campaignSuccessor.js';
 import { DAILY_TRADING_CYCLE_CAMPAIGN } from '../skillCatalog/dailyTradingCycleCampaign.js';
 import { BOUNDARY_LENSES, type BoundaryLens } from '../skillCatalog/campaignSuccessorProse.js';
-import { runSkillTasks, type TaskAnswer } from '@aflow/cybernetic-runtime';
+import {
+  outputContractViolations,
+  runSkillTasks,
+  type TaskAnswer,
+} from '@aflow/cybernetic-runtime';
+import { ApprovedSetSchema } from '../skillCatalog/dailyTradingCycleApproved.js';
+import { DESK_RESULT_SCHEMA } from '../skillCatalog/strategyDeskRules.js';
 
 const AjvCtor = (AjvModule as unknown as { default: typeof AjvModule }).default ?? AjvModule;
 const ajv = new AjvCtor({ allErrors: true, strict: false });
@@ -134,6 +140,57 @@ describe('Campaign Successor', () => {
       draftConfig: SUCCESSOR,
       draftPath: DRAFT_PATH,
     });
+  });
+
+  it('reads each desk review as its findings, and refuses a record without them', () => {
+    const goal = task(READ_LEDGER_TASK_ID).goal;
+    expect(goal).toContain("Copy each doc's tradingDay, candidates and findings");
+    expect(goal).toContain('A set with no findings array is not a desk review');
+    const validate = ajv.compile(task(READ_LEDGER_TASK_ID).outputContract!.schema!);
+    const ledgerWith = (review: Record<string, unknown>) => ({
+      ...LEDGER,
+      lensReviews: [
+        { path: '/research/2026-07-14/approved-theses.json', tradingDay: '2026-07-14', ...review },
+      ],
+    });
+    const candidates = [{ candidateId: 'aapl-1', instrument: 'AAPL' }];
+    const findings = [
+      {
+        candidateId: 'aapl-1',
+        lens: 'risk',
+        severity: 'major',
+        status: 'revised',
+        finding: 'Too wide.',
+        resolution: 'Tightened.',
+      },
+    ];
+    expect(validate(ledgerWith({ candidates, findings }))).toBe(true);
+    // A record without findings, or with lens verdicts in their place, is refused.
+    expect(validate(ledgerWith({ candidates }))).toBe(false);
+    const lenses = { macro: [{ candidateId: 'aapl-1', verdict: 'rejected', reason: 'Rates.' }] };
+    expect(validate(ledgerWith({ candidates, lenses, vetoes: [] }))).toBe(false);
+    expect(validate(ledgerWith({ candidates, findings, lenses }))).toBe(false);
+    // A finding carries its severity and status.
+    const { status: _status, ...unstated } = findings[0]!;
+    expect(validate(ledgerWith({ candidates, findings: [unstated] }))).toBe(false);
+    // Every set the cycle's tally accepts copies as it stands, though the desk-run contract refuses it.
+    const accepted = [
+      { ...findings[0]!, resolution: '' },
+      { ...findings[0]!, severity: 'critical', status: 'skipped' },
+      { ...findings[0]!, note: 'An operator field.' },
+    ];
+    const set = {
+      tradingDay: '2026-07-14',
+      reviewRunId: 'run-desk',
+      candidates: [{ ...candidates[0]!, direction: 'long', hypothesisId: 'breakout' }],
+      findings: accepted,
+    };
+    expect(ApprovedSetSchema.safeParse(set).success).toBe(true);
+    expect(outputContractViolations(DESK_RESULT_SCHEMA, { ...set, memo: 'm' })).not.toEqual([]);
+    expect(
+      validate(ledgerWith({ candidates: set.candidates, findings: set.findings })),
+      JSON.stringify(validate.errors),
+    ).toBe(true);
   });
 
   it('ships in the alpaca-thesis-trading bundle', () => {

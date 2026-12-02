@@ -57,6 +57,9 @@ export {
   type ApprovedSetWriter,
   type ApprovedSetWriterRun,
 } from './skillCatalog/dailyTradingCycleApproved.js';
+// The Strategy Desk's severity gate, registered as a validator by the runtime
+export { deskApprovalIssues } from './skillCatalog/strategyDeskReview.js';
+export { DESK_APPROVAL_VALIDATOR_REF } from './skillCatalog/strategyDeskRules.js';
 // The ML Analysis skill's API-lane allowlist, registered as a run deriver by the runtime
 export { ML_ANALYSIS_VET_DERIVER, vetApiCalls } from './skillCatalog/mlAnalysisVet.js';
 // The Daily Trading Cycle's market regime, registered as a run deriver by the runtime

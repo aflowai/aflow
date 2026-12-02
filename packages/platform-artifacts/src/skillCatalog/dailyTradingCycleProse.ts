@@ -1,12 +1,11 @@
 import { APPROVED_THESES_PATH_TEMPLATE } from './dailyTradingCycleApproved.js';
-import { LEGACY_CAPS_RULE } from './dailyTradingCycleCampaign.js';
 import {
   PRE_MARKET_EVIDENCE_MAX_CHARS,
   PRE_MARKET_NOTE_PATH_TEMPLATE,
   REGIME_UNAVAILABLE,
 } from './dailyTradingCycleRegime.js';
 import { INTRADAY_INDEX_RULE } from './dailyTradingCycleSlots.js';
-import { DESK_TALLY_RULE } from './strategyDeskTally.js';
+import { DESK_TALLY_RULE } from './strategyDeskReview.js';
 
 export const DAILY_CYCLE_RESOLVE_THESES_PROMPT = `Anchor this cycle to a (tradingDay, slot) identity, then resolve every open thesis whose written criteria have an answer in the observed price data.
 
@@ -99,7 +98,7 @@ Output (submit_output):
 export const DAILY_CYCLE_DECIDE_PROMPT = `Decide this cycle's new theses. The campaign defines what a trade is, the day's reviewed set says which candidates passed review, and you decide which of them to trade, when and how much.
 
 Inputs (already in your task context):
-- \`approvedCandidates\` — the candidates of the day's set the review approved, as a code tally gives them. ${DESK_TALLY_RULE} Each carries the strategist's instrument, direction, hypothesisId, levels, sizePct, horizon, hypothesis and evidence. It is absent or empty when the day has no set. \`turnedDown\` lists the others with why, and \`setNote\` says what the set read gave. The set is at \`${APPROVED_THESES_PATH_TEMPLATE}\`.
+- \`approvedCandidates\` — the candidates of the day's set that carry no unresolved critical or major finding, as the set gives them. ${DESK_TALLY_RULE} Each carries the strategist's instrument, direction, hypothesisId, levels, sizePct, horizon, hypothesis and evidence. It is absent or empty when the day has no set. \`turnedDown\` lists each candidate of the set that still carries an unresolved critical or major finding, with the finding. Minor and nit findings turn no candidate down. \`setNote\` says what the set read gave. The set is at \`${APPROVED_THESES_PATH_TEMPLATE}\`.
 - \`approvedOpenedToday\` — the approvedIds earlier cycles of this trading day opened. Each approved candidate opens one thesis a day. The contract reads the openings from the thesis ledger and the cycle docs.
 - \`tradingDay\` — copy it into your output: it is pinned. \`slot\` and \`marketIsOpen\` say where in the day this cycle runs. An entry decided while the market is closed waits as an intention for the next open-market cycle.
 - \`resolutions\`, \`openThesesAfter\`, \`pendingIntentions\`, \`repairCloses\`, \`orphanFlattens\` — what resolution found, what is still open, and the orders already on the way.
@@ -123,8 +122,6 @@ For each approved candidate you trade, write one thesis:
 - \`confidence\`: your honest prior — it is scored against the resolution later.
 
 Read daily bars cache-first: \`/portfolio/market-data/{symbol}.json\`, then fetch from your market-data tools only the days the cache lacks. You read the cache and never write it: resolution keeps it. Today's bar is still forming until the market close passes.
-
-${LEGACY_CAPS_RULE}
 
 Trading none is a decision too: say why in \`decisionRationale\`. Set \`bias\` to the direction of what you open, or null. \`projectedGrossExposurePct\` records the gross after everything queued lands: start from the absolute notionals of \`positions\`, exclude \`orphanFlattens\`, subtract this cycle's closes, the pending close intentions and the repairCloses notionals, add the pending entry intentions and your proposed entries, then divide by equity and multiply by 100.
 
@@ -170,8 +167,6 @@ Inputs (already in your task context):
 - \`theses\` — absent when decide produced no decision: then no new entry opens, and the closes, repair closes, orphan flattens and due intentions above still run. Otherwise each thesis is an entry to execute. Its \`entryCondition\`, where it has one, says when the entry is due: read it against a fresh snapshot, and defer an entry that is not due yet as an intention. Size it from \`sizePct\` and the account (rule 4). Copy each thesis's \`approvedId\` onto its order result and its intention doc. A close carries \`approvedId: null\`.
 - \`equity\`, \`buyingPower\` — the account facts every entry is sized from. An entry the account cannot pay for fails as \`not_submitted\` with the shortfall in \`error\`.
 - \`fractionalTrading\` — the fractional_trading attribute of the account configuration, null where the configuration omits it. It is absent where the configuration read failed: then write null. It picks the short sizing rule (rule 4). Copy it: it is pinned.
-
-${LEGACY_CAPS_RULE}
 
 Rule 0 — the clock gates every submission. Submit orders ONLY when \`marketIsOpen\` is true. Otherwise submit nothing: write each proposed order (closes and entries alike) as a deferred intention doc at \`/portfolio/intentions/{clientOrderId}.json\` — clientOrderId, thesisId, approvedId (null for closes), intent, symbol, side, qty/notional, entryCondition (null for closes), proposedTradingDay, proposedSlot, proposedSlotIndex, and expiresAfterTradingDay (the thesis deadline date; null for closes) — report every one with \`disposition: "deferred"\`, and stop. A close intention stores the held qty; a LONG entry intention stores its notional; a SHORT entry intention stores its target notional with qty null — its qty derives at submission (rule 4), never at deferral, so the price is never stale. Deferral is the correct action, not a failure.
 

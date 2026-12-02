@@ -1,4 +1,4 @@
-import { DESK_LENSES, LENS_NAMES, type DeskLens } from './strategyDeskTally.js';
+import { DESK_LENSES, LENS_NAMES, type DeskLens } from './strategyDeskReview.js';
 
 /**
  * The six lenses that review a successor draft. The desk's principles lens
@@ -21,7 +21,7 @@ Read, newest first:
 - Resolved theses: every doc under \`/portfolio/theses/resolved/\` whose regimeName is the campaign's, at most 200. Copy each doc's thesisId, hypothesisId, instrument, direction, outcome, entryFillState, statedConfidence, resolvedTradingDay and approvedId.
 - Open theses: every doc under \`/portfolio/theses/open/\`. Copy each doc's thesisId, hypothesisId, instrument, direction and sizePct.
 - The arm table: the most recent \`/portfolio/snapshots/*-after_close.json\` doc. Copy its armTable, or null.
-- Lens records: the 60 most recent approved sets at \`/research/*/approved-theses.json\`. Copy each doc's tradingDay, candidates, lenses and vetoes.
+- Desk reviews: the 60 most recent approved sets at \`/research/*/approved-theses.json\`. Copy each doc's tradingDay, candidates and findings, each finding with its severity and status. A set with no findings array is not a desk review: leave it out and name its path in \`ledgerNote\`.
 - Journal: the 20 most recent docs under \`/research/journal/\`. Copy each doc's tradingDay, from its name, and its text.
 
 Every item carries the memory \`path\` it was read from. Copy values as they stand. Never compute, round or summarise a number. Where a read fails or finds nothing, leave its list empty and say so in \`ledgerNote\`.`;
@@ -33,7 +33,7 @@ This checkout is the space's folder. Change no file in it.
 
 Read first, before you form any view:
 - The journals, strategy records and boundary rules in this folder.
-- \`ledger\` — the campaign as memory holds it: its resolved and open theses, the arm table, the lens records of every desk review, and the journal.
+- \`ledger\` — the campaign as memory holds it: its resolved and open theses, the arm table, the findings of every desk review, and the journal.
 - \`goals\` — what the Daily Trading Cycle is measured on, and \`campaign\` — the ending contract with its boundary rules: pooledSampleFloor, expectancyFloorR and calibrationRule.
 - \`proposedCorrection\` — where present, the boundary review's approved correction: arm decisions, cap changes and universe changes, each with its citations. Draft from it. Make no change it does not propose, and say in \`rationale\` what changed from the ending contract and why, with its citations.
 

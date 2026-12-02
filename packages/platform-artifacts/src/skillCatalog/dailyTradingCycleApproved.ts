@@ -1,22 +1,12 @@
-/**
- * The approved set: the reviewed candidates of one trading day. The Strategy
- * Desk writes it with every candidate, what each lens said and the desk's
- * vetoes, and refreshes it when it runs again. A cycle of any slot reads the
- * current set when it decides. Which candidates are approved is computed by
- * `tallyReview` whenever the set is read, so no writer and no reader copies
- * a verdict. A thesis instantiates an approved candidate by its approvedId
- * and keeps its instrument, direction and arm. How much, when and at what
- * level it enters are the decision's, made from the account and the prices.
- */
+/** The approved set the desk writes and the cycle reads. */
 import { z } from 'zod';
 import {
-  DESK_LENSES,
-  DeskVetoSchema,
-  LensFindingSchema,
+  blockingFindingsOn,
+  DeskFindingSchema,
+  describeBlocking,
   SetCandidateSchema,
-  tallyReview,
   type CandidateTally,
-} from './strategyDeskTally.js';
+} from './strategyDeskReview.js';
 import { cycleDocSlotKey } from './dailyTradingCycleDayResolutions.js';
 import { type CycleSlot } from './dailyTradingCycleSlots.js';
 
@@ -37,34 +27,47 @@ const TRADING_DAY_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$';
 
 export { REVIEWER_VERDICTS } from './dailyTradingCycleLenses.js';
 
+/** The parse error of a set with no findings array, naming the fix. */
+export const MISSING_FINDINGS_FAULT =
+  'is required, so the set approves nothing. Run the Strategy Desk for the day again to rewrite the set. An operator who writes a set by hand writes findings: [] where the review found nothing';
+
 /**
  * One day's set. Unknown fields pass through, so a set the operator writes
- * by hand needs only its day, a review label and its candidates.
+ * by hand needs only its day, a review label, its candidates and its
+ * findings. Each finding carries its severity and status, which the tally
+ * reads. A set with no findings array does not parse.
  */
 export const ApprovedSetSchema = z
   .object({
     tradingDay: z.string().regex(new RegExp(TRADING_DAY_PATTERN)),
     reviewRunId: z.string().min(1),
     candidates: z.array(SetCandidateSchema),
-    lenses: z
-      .object(
-        Object.fromEntries(
-          DESK_LENSES.map((lens) => [lens, z.array(LensFindingSchema).optional()]),
-        ) as Record<
-          (typeof DESK_LENSES)[number],
-          z.ZodOptional<z.ZodArray<typeof LensFindingSchema>>
-        >,
-      )
-      .passthrough()
-      .default({}),
-    vetoes: z.array(DeskVetoSchema).default([]),
+    findings: z.array(DeskFindingSchema, { required_error: MISSING_FINDINGS_FAULT }),
   })
   .passthrough();
 export type ApprovedSet = z.infer<typeof ApprovedSetSchema>;
 
-/** The tally of every candidate the set holds. */
+/**
+ * The tally of every candidate the set holds. A candidate is approved only
+ * when no critical or major finding on it is unresolved. Minor and nit
+ * findings are advisory and never turn a candidate down.
+ */
 export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
-  return tallyReview({ candidates: set.candidates, lenses: set.lenses, vetoes: set.vetoes });
+  return set.candidates.map((candidate) => {
+    const reasons = blockingFindingsOn(candidate.candidateId, set.findings).map(describeBlocking);
+    if (reasons.length === 0) {
+      return {
+        ...candidate,
+        approved: true,
+        why: `${candidate.candidateId} carries no unresolved critical or major finding.`,
+      };
+    }
+    return {
+      ...candidate,
+      approved: false,
+      why: `${candidate.candidateId} is turned down: it carries ${reasons.join('. It also carries ')}.`,
+    };
+  });
 }
 
 // ── The tally the cycle reads before it decides ───────────────────────────
@@ -73,17 +76,16 @@ export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
 export const DESK_TALLY_DERIVER = 'trading.desk-tally' as const;
 
 export interface DeskTallyValue {
-  /** The approved candidates as the strategist proposed them, each with its tally. */
+  /** The approved candidates as the strategist proposed them. */
   approved: Array<Record<string, unknown>>;
-  /** Every candidate the review turned down, with why. */
+  /** Every candidate of the set with an unresolved critical or major finding, with why. */
   turnedDown: Array<{ candidateId: string; why: string }>;
   /** What the set read gave: none, a set, or a set that does not parse. */
   setNote: string;
 }
 
 /**
- * The code tally over the set the cycle read, so decide reads which
- * candidates are approved instead of working it out. A missing or
+ * Read the candidates the desk approved, so decide can map them to trades. A missing or
  * unparsable set derives an empty list with a note; the decide contract
  * names the fault.
  */
@@ -121,7 +123,6 @@ export function deskTallyDerivation(
         .filter((t) => t.approved)
         .map((t) => ({
           ...byId.get(t.candidateId),
-          tally: { approvals: t.approvals, rejections: t.rejections, silent: t.silent },
         })),
       turnedDown: tallies
         .filter((t) => !t.approved)
@@ -195,7 +196,7 @@ export const OPENED_APPROVALS_SCHEMA = {
   openedApprovals: {
     type: 'array',
     description:
-      'One entry per thesis this cycle opened: its thesisId and the approvedId it instantiates. The set at that day keeps what each lens said on it.',
+      'One entry per thesis this cycle opened: its thesisId and the approvedId it instantiates. The set at that day keeps every finding on it, with its lens, severity and status.',
     items: {
       type: 'object',
       required: ['thesisId', 'approvedId'],

@@ -1,5 +1,4 @@
 import type { AuthoredSkillBundle } from '../skillBundleCatalog.js';
-import { DESK_TALLY_RULE } from '../skillCatalog/strategyDeskTally.js';
 import { PERFORMANCE_REVIEW_SCHEDULES } from '../skillCatalog/performanceReview.js';
 import {
   ALPACA_ACCOUNT_READ_API_DEFINITION,
@@ -28,6 +27,11 @@ import {
   CLOSE_REPORT_SECTIONS,
   REFLECTION_PATH_TEMPLATE,
 } from '../skillCatalog/dailyTradingCycleCloseReport.js';
+import {
+  STRATEGY_DOC_PATH,
+  STRATEGY_DOC_SEED,
+  STRATEGY_HISTORY_PATH_TEMPLATE,
+} from '../skillCatalog/tradingStrategyDoc.js';
 
 const ALPACA_THESIS_LEDGER_SCHEMA_DOC = `# /portfolio/theses/ — the thesis ledger
 
@@ -78,48 +82,31 @@ to the archive.
 
 ## Approved set — \`/research/{tradingDay}/approved-theses.json\`
 
-One set per trading day. The **Strategy Desk** writes it: its strategist
-proposes candidates, seven review lenses each give a candidate approved or
-rejected with a reason, and a desk reviewer reads every finding and may veto
-a candidate with a stated reason. The set keeps all of it:
+One set per trading day. The **Strategy Desk** reviews candidates in one session and writes only approved candidates. Each finding records its severity (critical, major, minor or nit), its status (open, revised, answered or skipped) and its resolution. A blocking finding must be resolved before approval. A critical or major finding counts as resolved only when its status is revised or answered. Minor and nit findings are advisory. The cycle turns down any candidate of the set that still carries an unresolved critical or major finding.
+
+The set names its trading day, desk run, approved candidates, findings and research memo. Each candidate carries its instrument, direction and hypothesisId. A cycle reads the set before it decides which candidates to trade.
 
 \`\`\`json
 {
   "tradingDay": "<YYYY-MM-DD>",
   "reviewRunId": "<the desk run that wrote the set, or the operator's own review label>",
   "candidates": [
-    { "candidateId": "<kebab-case>", "instrument": "<ticker>", "direction": "long | short", "hypothesisId": "<a campaign arm>", "entryLevel": 187.4, "invalidationLevel": 184.0, "confirmationLevel": 195.0, "sizePct": 5, "horizonTradingDays": 3, "hypothesis": "...", "evidence": [ ... ] }
+    { "candidateId": "<kebab-case>", "instrument": "<ticker>", "direction": "long | short", "hypothesisId": "<a campaign arm>", "entryLevel": 187.4, "invalidationLevel": 184.0, "confirmationLevel": 195.0, "sizePct": 5, "horizonTradingDays": 3, "hypothesis": "...", "entryPlan": "...", "evidence": [ ... ] }
   ],
-  "lenses": { "<lens>": [{ "candidateId": "...", "verdict": "approved | rejected", "reason": "<the lens's own words>" }] },
-  "vetoes": [{ "candidateId": "...", "by": "desk | <lens>", "reason": "..." }]
+  "findings": [
+    { "candidateId": "...", "lens": "<lens>", "severity": "critical | major | minor | nit", "status": "open | revised | answered | skipped", "finding": "...", "resolution": "..." }
+  ],
+  "memo": "<the desk's research memo>"
 }
 \`\`\`
 
-${DESK_TALLY_RULE} The tally is computed by code wherever the set is read, so
-no writer records a verdict. A set the operator writes needs only
-\`tradingDay\`, \`reviewRunId\` and candidates with an instrument, a
-direction and an arm.
+A set the operator writes needs \`tradingDay\`, \`reviewRunId\`, candidates with an instrument, a direction and an arm, and \`findings\`, which may be empty. A set with no \`findings\` array does not parse and approves nothing. Run the desk for that day again to rewrite it.
 
-A desk run that runs again replaces the set with its own view of the day. Its
-strategist reads the current set and carries forward what still holds. A
-cycle reads the set as it stands when it decides. A cycle whose schedule
-passes \`bindingId\` and finds no set for its day runs the desk first and
-waits for it.
+A desk run that runs again replaces the set with its own view of the day. A cycle reads the set as it stands when it decides. A cycle whose schedule passes \`bindingId\` and finds no set for its day runs the desk first and waits for it.
 
-A thesis instantiates an approved candidate by its \`approvedId\` and keeps
-the candidate's instrument, direction and arm. Each approved candidate opens
-one thesis a day. Its size, timing, levels and deadline are the decision's.
+A thesis instantiates an approved candidate by its \`approvedId\` and keeps the candidate's instrument, direction and arm. Each approved candidate opens one thesis a day. Its size, timing, levels and deadline are the decision's.
 
-The decide contract accepts the set only from the operator, through Memory or
-the API, or from a task of one completed desk run of this space, the run the
-set names in \`reviewRunId\`. A set any Daily Trading Cycle run or agent
-conversation wrote is refused. A refused set opens nothing and stops nothing
-else, and the cycle doc names the fault in \`approvedSetFault\`.
-
-Each desk run records how it ended at
-\`/research/{tradingDay}/desk-runs/{runId}.json\`, with every lens summary
-and the desk reviewer's summary. Its research memo is at
-\`/research/{tradingDay}/strategy-memo-{runId}.md\`.
+The decide contract accepts the set only from the operator, through Memory or the API, or from a task of one completed desk run of this space, the run the set names in \`reviewRunId\`. A set any Daily Trading Cycle run or agent conversation wrote is refused. A refused set opens nothing and stops nothing else, and the cycle doc names the fault in \`approvedSetFault\`.
 
 ## Market regime — gathered every cycle, read as information
 
@@ -372,23 +359,30 @@ not give, so the table is never a reported number.
 ## Journal — \`/research/journal/{tradingDay}.md\`
 
 The **Trading Reflection** skill writes one entry per trading day after the
-close. Code reads the day's cycle docs, snapshot, approved set, desk runs,
+close. Code reads the day's cycle docs, snapshot, approved set, strategy doc,
 resolutions and recent entries from memory, and marks each one absent or
 unreadable as missing. An analyst on the machine's coding agent is handed them as
 data, judges the day and writes the entry here. A day with no cycle doc and
 no snapshot settles \`day_unread\`, and a memory store that does not answer
 settles \`memory_unreachable\`. It reads the trading day from the exchange clock and calendar,
 so a run on a weekend or a market holiday reflects on the session that
-closed last, and a day with no session gets no entry. A session the journal
-already holds, here or in the folder, settles \`already_reflected\` and
-gets no second entry in either journal. It writes the
-same entry to \`journal/{tradingDay}.md\` in the connected folder, creating
-\`journal/\` where the folder has none. A folder copy that fails settles the
+closed last, and a day with no session gets no entry. A session this journal
+already holds settles \`already_reflected\` and gets no second entry. It writes
+the same entry to \`journal/{tradingDay}.md\` in the connected folder, creating
+\`journal/\` where the folder has none. A folder that already holds the day keeps
+its entry, and the run still writes this journal and the rewritten strategy. A folder copy that fails settles the
 reflection as \`folder_unwritten\`. The desk reads the journal
 before it proposes, and its prior-learnings lens reads it before it judges.
 
 The journal is the one record of the day the Strategy Desk reads. The close
 report below is another artifact, and no desk reads it.
+
+## Strategy — \`${STRATEGY_DOC_PATH}\`
+
+The desk's strategy, in Markdown. The bundle seeds it where the space holds
+none, and an update never replaces it. Every Strategy Desk run reads it first.
+The Trading Reflection rewrites it after each close from the day's outcome, and
+keeps the version it replaced at \`${STRATEGY_HISTORY_PATH_TEMPLATE}\`.
 
 ## Close report — \`${CLOSE_REPORT_PATH_TEMPLATE}\`
 
@@ -506,10 +500,13 @@ or a fresh fetch — never from prose in earlier ledger docs.
   arm's theses opened, open and resolved by outcome.
 - Loop health: learnings per resolution ≤ 1, each with a resolved-doc
   \`detailRef\`.
-- Review lenses: every opened thesis carries its \`approvedId\`, and the day's
-  set keeps what each lens said on that candidate. Joined by approvedId, each
-  lens's rejection rate can be set against the falsification rate of the
-  theses the tally approved over it, read over the window.
+- Review findings: every opened thesis carries its \`approvedId\`, and the day's
+  set keeps every finding on that candidate with its lens, severity and status.
+  Joined by approvedId, the falsification rate of filled theses whose candidate
+  carried a critical or major finding can be set against that of theses whose
+  candidate carried none. It splits by lens and by status, revised or answered.
+  Advisory findings skipped with one line split the same way. It is read over
+  the window.
 - Exposure: each snapshot's thesis-attributed \`grossExposurePct\` — the
   cross-check on the previous cycle's projection; the raw
   \`brokerGrossExposurePct\` stays alongside.
@@ -547,12 +544,13 @@ export const ALPACA_THESIS_TRADING: AuthoredSkillBundle = {
 **What you get**:
 - The three Alpaca API definitions + default bindings (one set of paper credentials serves all three).
 - The **Daily Trading Cycle** skill — one run per (tradingDay, slot): resolve every open thesis against its written criteria, read the day's approved set (running the desk first where the day has none), decide and execute new theses, record everything to the thesis ledger under \`/portfolio/theses/\`. Every slot may act. An order the market cannot take now waits as an intention for the next open-market cycle. The \`after_close\` cycle also writes the close report at \`${CLOSE_REPORT_PATH_TEMPLATE}\`, a record only that no desk reads.
-- The **Strategy Desk** skill — one review pass per run. A strategist on the machine’s coding agent proposes candidates, seven lenses review them side by side, and a desk reviewer may veto one with a stated reason. ${DESK_TALLY_RULE} The set keeps every finding.
+- The **Strategy Desk** skill — one session proposes and reviews candidates. Blocking findings require revision or an evidence-based answer. Minor findings are advisory.
 - The **Trading Reflection** skill — one run after the close. An analyst on the coding agent writes the journal entry the desk reads next.
 - The **Campaign Successor** skill — one run at a campaign boundary. A strategist drafts the successor campaign's contract, and six lenses review it.
 - The **Desk Charter** skill — one run, or one when the plan changes. It drafts goals.md and principles.md for the folder.
 - The **Performance Review** skill — weekly after the Friday close and once at the window boundary.
 - The thesis-ledger schema doc — the contract every process metric derives from.
+- The strategy doc at \`${STRATEGY_DOC_PATH}\` — seeded once. The desk reads it before it proposes, and the reflection rewrites it after each close.
 
 **Market regime, as information**: every cycle computes the regime by rule from the market-data binding: SPY, QQQ and IWM against their 20-day and 50-day averages, SPY's realized volatility, and the breadth of the universe members with enough sessions. decide reads it, and it gates nothing.
 
@@ -681,12 +679,13 @@ export const ALPACA_THESIS_TRADING: AuthoredSkillBundle = {
       // deliver the approved-set shape the cycle now reads.
       seedPolicy: 'overwrite' as const,
     },
+    STRATEGY_DOC_SEED,
   ],
   helmsmanHints: [
     'Add the Alpaca paper key id + secret in Integrations: one pair serves all three bindings.',
     'To run the Daily Trading Cycle, call workflow.run.start({ slug }). The first run rejects with CAMPAIGN_REQUIRED carrying the contract fields: regime name, hypotheses { id, name, statement }, universe, horizon bounds, evaluation window, pooled sample floor, expectancy floor in R and calibration rule. Collect them once and call workflow.campaign.start({ slug, config: { … } }), then re-issue workflow.run.start({ slug }). Tell the operator what the start archived.',
     'Set up the cron schedules in America/New_York on weekdays, staggered off round boundaries: pre-market (e.g. 47 8 * * 1-5), open (37 9 * * 1-5), hourly intraday (7 10-15 * * 1-5) and after-close (23 16 * * 1-5). Each input asks for workflow.run.start({ slug, inputs: { slot, bindingId } }) with the folder’s binding id. Name no date: the clock gives the day.',
-    'A cycle that finds no approved set for its day runs the Strategy Desk with its bindingId and waits for it. To refresh the set on new information, start strategy-desk with { bindingId, tradingDay: { "$now": "date" } }. If no thesis opens, read the desk records under /research/{tradingDay}/desk-runs/ and the cycle doc’s decisionRationale.',
+    'A cycle that finds no approved set for its day runs the Strategy Desk with its bindingId and waits for it. To refresh the set on new information, start strategy-desk with { bindingId, tradingDay: { "$now": "date" } }. If no thesis opens, read the set at /research/{tradingDay}/approved-theses.json and the cycle doc’s decisionRationale.',
     'Your after-close schedule (e.g. 45 16 * * 1-5) starts trading-reflection with { bindingId } alone: the clock gives the day. Report its tradingDay and reflectionOutcome, and write no reflection: its analyst writes the entry.',
     'The campaign is the operator’s, frozen mid-window. Act on each performance-review nextStep. retry: run it again within the hour with attempt: nextAttempt. helmsman_hand_over: end the campaign if still active, then workflow.campaign.start with draftConfig unchanged. After either hand-over, schedule the successor’s boundary review. A start refused while a review runs: start it again once that run ends.',
     'The cycle reads fractional_trading from the account configuration, through the get_account_configurations endpoint of alpaca-account-read. A stored definition that declares no such endpoint fails ingest-account-config, and the cycle then sizes short entries in whole shares and records accountConfigFault in the cycle doc. Update the bundle through Store → Update to restore the read. Installing the bundle again keeps the stored definition.',

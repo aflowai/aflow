@@ -44,7 +44,6 @@ import {
   type OpeningLedgerDoc,
   type ApprovedSetWriter,
 } from '../skillCatalog/dailyTradingCycleApproved.js';
-import { DESK_LENSES, DESK_TALLY_RULE } from '../skillCatalog/strategyDeskTally.js';
 import {
   ACCOUNT_CONFIG_TASK_ID,
   FRACTIONAL_TRADING_PIN,
@@ -983,7 +982,7 @@ describe('DAILY_TRADING_CYCLE', () => {
     expect(ids).toEqual([
       'calibration',
       'cycle-reliability',
-      'lens-predictiveness',
+      'finding-predictiveness',
       'loop-health',
       'resolution-rate',
       'thesis-discipline',
@@ -1529,24 +1528,15 @@ describe('daily-trading-cycle approved set', () => {
 
   function setOf(
     candidates: unknown[],
-    review: { lenses?: Record<string, unknown[]>; vetoes?: unknown[]; reviewRunId?: string } = {},
+    review: { findings?: unknown[]; reviewRunId?: string } = {},
   ) {
     return {
       tradingDay: '2026-07-14',
       reviewRunId: review.reviewRunId ?? DESK_RUN,
       candidates,
-      lenses: review.lenses ?? {},
-      vetoes: review.vetoes ?? [],
+      findings: review.findings ?? [],
     };
   }
-
-  const rejectedBy = (lenses: string[], candidateId = 'aapl-breakout-1') =>
-    Object.fromEntries(
-      lenses.map((lens) => [
-        lens,
-        [{ candidateId, verdict: 'rejected', reason: `${lens} says no.` }],
-      ]),
-    );
 
   const SPACE = 'space-1';
   const OPERATOR: ApprovedSetWriter = { kind: 'operator', actor: 'api' };
@@ -1625,52 +1615,6 @@ describe('daily-trading-cycle approved set', () => {
         [],
       );
     }
-  });
-
-  it('a lens that says nothing approves, and a minority of rejections stops nothing', async () => {
-    const silent = setOf([candidate()]);
-    expect(await approvedThesesIssues(decision([thesis('aapl-2', null)]), reader(silent))).toEqual(
-      [],
-    );
-    const minority = setOf([candidate()], { lenses: rejectedBy(['macro', 'risk', 'technical']) });
-    expect(
-      await approvedThesesIssues(decision([thesis('aapl-2', null)]), reader(minority)),
-    ).toEqual([]);
-  });
-
-  it('a majority of lens rejections turns a candidate down, naming the lenses', async () => {
-    const majority = setOf([candidate()], {
-      lenses: rejectedBy(['macro', 'risk', 'technical', 'fundamentals']),
-    });
-    const issues = await approvedThesesIssues(decision([thesis('aapl-2', null)]), reader(majority));
-    expect(paths(issues)).toEqual(['theses.0.approvedId']);
-    expect(issues[0]!.message).toContain(
-      'rejected by 4 of 7 lenses (fundamentals, macro, technical, risk)',
-    );
-  });
-
-  it('a vetoed candidate is refused by the veto’s named reason, not by silence', async () => {
-    const vetoed = setOf([candidate()], {
-      vetoes: [
-        { candidateId: 'aapl-breakout-1', by: 'risk', reason: 'Earnings inside the horizon.' },
-      ],
-    });
-    const issues = await approvedThesesIssues(decision([thesis('aapl-2', null)]), reader(vetoed));
-    expect(issues).toEqual([
-      expect.objectContaining({
-        path: ['theses', 0, 'approvedId'],
-        message: expect.stringContaining('vetoed by risk: Earnings inside the horizon.') as string,
-      }),
-    ]);
-    // A veto with no reason is no veto: the set does not parse, and approves nothing.
-    const unreasoned = setOf([candidate()], {
-      vetoes: [{ candidateId: 'aapl-breakout-1', by: 'desk', reason: ' ' }],
-    });
-    const fault = await approvedThesesIssues(
-      decision([thesis('aapl-2', null)]),
-      reader(unreasoned),
-    );
-    expect(fault.some((i) => /does not parse/.test(i.message))).toBe(true);
   });
 
   it('keeps the candidate’s instrument, direction and arm', async () => {
@@ -1811,35 +1755,83 @@ describe('daily-trading-cycle approved set', () => {
     expect(paths(await approvedThesesIssues(decision([]), broken))).toEqual(['approvedSetFault']);
   });
 
-  it('the tally deriver hands decide the approved candidates, and why the others were turned down', () => {
-    const derived = deskTallyDerivation({
-      set: JSON.stringify(
-        setOf([candidate(), candidate('msft-reversal-1', { instrument: 'MSFT' })], {
-          vetoes: [{ candidateId: 'msft-reversal-1', by: 'desk', reason: 'A gap fills it first.' }],
-        }),
-      ),
-    });
+  it('the set deriver hands decide the approved candidates', () => {
+    const derived = deskTallyDerivation({ set: JSON.stringify(setOf([candidate()])) });
     expect(derived.ok).toBe(true);
-    if (!derived.ok) return;
-    expect(derived.value.approved).toEqual([
-      expect.objectContaining({
-        candidateId: 'aapl-breakout-1',
-        sizePct: 5,
-        tally: { approvals: 7, rejections: 0, silent: [...DESK_LENSES] },
-      }),
-    ]);
-    expect(derived.value.turnedDown).toEqual([
-      {
-        candidateId: 'msft-reversal-1',
-        why: 'msft-reversal-1 was vetoed by desk: A gap fills it first.',
-      },
-    ]);
-    expect(deskTallyDerivation({}).ok).toBe(true);
-    expect(task('decide').inputBindings?.['approvedCandidates']).toEqual({
-      kind: 'task_output',
-      taskId: 'tally-set',
-      path: 'approved',
+    if (derived.ok)
+      expect(derived.value.approved).toEqual([
+        expect.objectContaining({ candidateId: 'aapl-breakout-1' }),
+      ]);
+  });
+
+  it('a set with no findings array faults, approves nothing and names the fix', async () => {
+    const { findings: _findings, ...unreviewed } = setOf([candidate()]);
+    const derived = deskTallyDerivation({ set: JSON.stringify(unreviewed) });
+    if (!derived.ok) throw new Error(derived.message);
+    expect(derived.value.approved).toEqual([]);
+    expect(derived.value.setNote).toContain('findings: is required');
+    expect(derived.value.setNote).toContain('Run the Strategy Desk for the day again');
+    const issues = await approvedThesesIssues(
+      decision([thesis('aapl-2', null)]),
+      reader(unreviewed),
+    );
+    expect(paths(issues)).toEqual(['theses', 'approvedSetFault']);
+    expect(issues[0]!.message).toContain('Run the Strategy Desk for the day again');
+  });
+
+  it('the set deriver turns down a candidate with an unresolved critical or major finding', async () => {
+    const finding = (candidateId: string, severity: string, status: string) => ({
+      candidateId,
+      lens: 'risk',
+      severity,
+      status,
+      finding: `A ${severity} risk finding.`,
+      resolution: status === 'open' ? 'Not yet resolved.' : `Marked ${status}.`,
     });
+    const set = {
+      ...setOf([
+        candidate('aapl-open-major'),
+        candidate('aapl-skipped-critical'),
+        candidate('aapl-revised-major'),
+        candidate('aapl-answered-critical'),
+        candidate('aapl-open-minor'),
+        candidate('aapl-skipped-nit'),
+      ]),
+      findings: [
+        finding('aapl-open-major', 'major', 'open'),
+        finding('aapl-skipped-critical', 'critical', 'skipped'),
+        finding('aapl-revised-major', 'major', 'revised'),
+        finding('aapl-answered-critical', 'critical', 'answered'),
+        finding('aapl-open-minor', 'minor', 'open'),
+        finding('aapl-skipped-nit', 'nit', 'skipped'),
+      ],
+    };
+    const derived = deskTallyDerivation({ set });
+    if (!derived.ok) throw new Error(derived.message);
+    expect(derived.value.approved.map((c) => c['candidateId'])).toEqual([
+      'aapl-revised-major',
+      'aapl-answered-critical',
+      'aapl-open-minor',
+      'aapl-skipped-nit',
+    ]);
+    expect(derived.value.turnedDown.map((t) => t.candidateId)).toEqual([
+      'aapl-open-major',
+      'aapl-skipped-critical',
+    ]);
+    expect(derived.value.turnedDown[0]!.why).toContain(
+      'unresolved major finding from the risk lens',
+    );
+    // decide's validator refuses a thesis of a turned-down candidate.
+    const issues = await approvedThesesIssues(
+      decision([{ ...thesis('aapl-2', null), approvedId: 'aapl-open-major' }]),
+      reader(set),
+    );
+    expect(paths(issues)).toEqual(['theses.0.approvedId']);
+    // A finding with no severity or status does not parse, so the set approves nothing.
+    const bare = { ...setOf([candidate()]), findings: [{ candidateId: 'aapl-breakout-1' }] };
+    const faulted = deskTallyDerivation({ set: bare });
+    expect(faulted.ok && faulted.value.approved).toEqual([]);
+    expect(faulted.ok && faulted.value.setNote).toContain('does not parse');
   });
 
   it('a day with no set and a desk folder runs the desk in the same firing; without the folder it does not', () => {
@@ -1880,7 +1872,7 @@ describe('daily-trading-cycle approved set', () => {
     expect(withDesk.statuses.get('run-desk')).toBe('succeeded');
     expect(withDesk.inputs.get('run-desk')).toMatchObject({
       slug: 'strategy-desk',
-      inputs: { bindingId: 'hb_desk', tradingDay: '2026-07-14' },
+      inputs: { bindingId: 'hb_desk', tradingDay: '2026-07-14', campaign: CAMPAIGN },
       wait: 'until_complete',
     });
     expect(withDesk.inputs.get('decide')!['approvedCandidates']).toEqual([
@@ -2379,7 +2371,10 @@ describe('alpaca-thesis-trading bundle', () => {
   });
 
   it('seeds the thesis-ledger schema doc', () => {
-    expect(bundle.memorySeed.map((s) => s.path)).toEqual(['portfolio/theses/SCHEMA.md']);
+    expect(bundle.memorySeed.map((s) => s.path)).toEqual([
+      'portfolio/theses/SCHEMA.md',
+      '/strategy/strategy.md',
+    ]);
     const doc = bundle.memorySeed[0]!.content;
     expect(doc).toContain('/portfolio/theses/open/{thesisId}.json');
     expect(doc).toContain('/portfolio/theses/resolved/{thesisId}.json');
@@ -2416,7 +2411,7 @@ describe('alpaca-thesis-trading bundle', () => {
   it('says the Strategy Desk writes the day’s set, and the agent decides and executes', () => {
     const doc = bundle.memorySeed[0]!.content;
     const hints = bundle.helmsmanHints.join('\n');
-    expect(doc).toMatch(/\*\*Strategy Desk\*\* writes it/);
+    expect(doc).toContain('The **Strategy Desk** reviews candidates');
     for (const text of [bundle.description, doc, hints]) {
       // Operator-facing text names the skill, never an internal plan.
       expect(text).not.toMatch(/Plan \d+|Part B/);
@@ -2433,8 +2428,7 @@ describe('alpaca-thesis-trading bundle', () => {
     ]);
     expect(bundle.description).toContain('the agent decides and executes');
     expect(doc).toContain('One set per trading day');
-    expect(doc).toContain(DESK_TALLY_RULE);
-    expect(doc).toContain('/research/{tradingDay}/desk-runs/{runId}.json');
+    expect(doc).toContain('A blocking finding must be resolved before approval.');
     // The operator owns the strategy: the campaign changes at a boundary.
     expect(bundle.description).toContain("The campaign is the operator's");
     // An update must deliver the approved-set shape, so the contract doc is overwritten.

@@ -45,7 +45,7 @@ const DAY = '(\\d{4}-\\d{2}-\\d{2})';
 const CYCLE_DOC = new RegExp(`^${THESIS_CYCLES_PREFIX}${DAY}-[^/]+\\.json$`);
 const AFTER_CLOSE_SNAPSHOT = new RegExp(`^${SNAPSHOTS_PREFIX}${DAY}-after_close\\.json$`);
 const DESK_RECORD = new RegExp(`^${RESEARCH_PREFIX}${DAY}/(?:desk-[^/]+\\.json|desk-runs/[^/]+)$`);
-// The day's approved set holds what each lens said on every candidate, and the desk's vetoes.
+// The day's approved set holds its candidates and every finding, with its severity and status.
 const LENS_RECORD = new RegExp(`^${RESEARCH_PREFIX}${DAY}/approved-theses\\.json$`);
 const JOURNAL_DOC = new RegExp(`^${JOURNAL_PREFIX}${DAY}[^/]*$`);
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +88,7 @@ const OPEN_FIELDS = [
   'deadlineTradingDays',
   'status',
 ] as const;
-const LENS_FIELDS = ['tradingDay', 'candidates', 'lenses', 'vetoes'] as const;
+const LENS_FIELDS = ['tradingDay', 'candidates', 'findings'] as const;
 
 /** One stored memory doc: its path, its inline text and when it was last written. */
 export interface StoredDoc {

@@ -81,7 +81,14 @@ function census(tasks: readonly WorkflowTask[]): Census {
 }
 
 describe('a dry run of the desk and the review', () => {
-  for (const catalogId of ['strategy-desk', 'performance-review']) {
+  it('runs the single desk agent without holding its reads', () => {
+    const tasks = getSkillCatalogEntry('strategy-desk')!.bundle.workflow.tasks;
+    const agent = tasks.find((task) => task.taskId === 'desk-run');
+    expect(agent?.type).toBe('agent');
+    expect(agent?.context?.capabilities?.operations).toContain('workflow.campaign.list');
+    expect(dryRunWriteDisposition('workflow.campaign.list')).not.toBe('hold');
+  });
+  for (const catalogId of ['performance-review']) {
     it(`runs every harness task of ${catalogId}, so its agent and model work runs`, () => {
       const tasks = getSkillCatalogEntry(catalogId)?.bundle.workflow.tasks ?? [];
       const harnessTasks = tasks.filter(
