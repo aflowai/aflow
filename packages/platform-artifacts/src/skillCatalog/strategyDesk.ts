@@ -8,13 +8,8 @@ import {
   LENS_FINDINGS,
   REVIEWING,
 } from './strategyDeskLenses.js';
+import { DESK_READ_LEDGER_PROMPT, DESK_STRATEGIST_TASK } from './strategyDeskProse.js';
 import {
-  DESK_INDEX_SYMBOLS,
-  DESK_READ_LEDGER_PROMPT,
-  DESK_STRATEGIST_TASK,
-} from './strategyDeskProse.js';
-import {
-  barsTaskId,
   DESK_RECORD_PATH,
   DESK_REVIEW_TASK_ID,
   FRAME_OTHERWISE,
@@ -160,40 +155,6 @@ const FRAME_TASK = {
   ],
 };
 
-/** 320 calendar days of daily bars hold the 200 sessions a 200-day average needs. */
-const INDEX_LOOKBACK_MS = 320 * 24 * 60 * 60_000;
-
-function barsTask(symbol: string) {
-  return {
-    taskId: barsTaskId(symbol),
-    name: `Read ${symbol} daily bars`,
-    goal: `Read about 220 sessions of ${symbol} daily bars from the market-data feed, for the strategist's regime read. A read that fails leaves the strategist without them.`,
-    type: 'operation' as const,
-    operation: 'api.http.call',
-    dependsOn: [FRAME_TASK_ID],
-    when: FRAMED,
-    optional: true,
-    retryability: 'safe' as const,
-    inputBindings: {
-      start: { kind: 'clock' as const, offsetMs: -INDEX_LOOKBACK_MS, format: 'iso' as const },
-    },
-    inputTemplate: {
-      apiId: 'alpaca-market-data',
-      endpointId: 'get_v2_stocks_symbol_bars',
-      params: {
-        symbol,
-        timeframe: '1Day',
-        start: bind('start'),
-        limit: 1000,
-        feed: 'iex',
-        adjustment: 'all',
-      },
-      response: { format: 'json' },
-    },
-    outputProjection: { bars: { path: 'data.bars', onMissing: 'null' as const } },
-  };
-}
-
 const LEDGER_ITEM = (required: string[]) => ({
   type: 'object',
   required: ['path', ...required],
@@ -331,12 +292,7 @@ const STRATEGIST_TASK = {
   goal: "Run the strategist on the harness over the folder: read the journals, strategy records, the ledger and the day's current set, read the regime, and propose the day's candidate theses with a research memo.",
   type: 'operation' as const,
   operation: 'host.harness.run',
-  dependsOn: [
-    READ_CAMPAIGN_TASK_ID,
-    READ_LEDGER_TASK_ID,
-    READ_SET_TASK_ID,
-    ...DESK_INDEX_SYMBOLS.map(barsTaskId),
-  ],
+  dependsOn: [READ_CAMPAIGN_TASK_ID, READ_LEDGER_TASK_ID, READ_SET_TASK_ID],
   when: FRAMED,
   // A strategist with no result writes no set, and the next cycle runs the desk again.
   optional: true,
@@ -354,9 +310,6 @@ const STRATEGIST_TASK = {
     ...Object.fromEntries(
       LEDGER_FIELDS.map((field) => [`ledger_${field}`, out(READ_LEDGER_TASK_ID, field)]),
     ),
-    ...Object.fromEntries(
-      DESK_INDEX_SYMBOLS.map((symbol) => [`bars${symbol}`, out(barsTaskId(symbol), 'bars')]),
-    ),
   },
   context: ctx('host.harness.run'),
   inputTemplate: {
@@ -369,9 +322,6 @@ const STRATEGIST_TASK = {
       campaign: CAMPAIGN_CONTRACT_INPUT,
       currentSet: bind('currentSet'),
       ledger: Object.fromEntries(LEDGER_FIELDS.map((field) => [field, bind(`ledger_${field}`)])),
-      indexBars: Object.fromEntries(
-        DESK_INDEX_SYMBOLS.map((symbol) => [symbol, bind(`bars${symbol}`)]),
-      ),
     },
     outputSchema: STRATEGIST_RESULT_SCHEMA,
     resultRetries: 2,
@@ -628,7 +578,6 @@ const WRITE_RECORD_TASK = {
 export const STRATEGY_DESK_TASKS = [
   READ_CAMPAIGN_TASK,
   FRAME_TASK,
-  ...DESK_INDEX_SYMBOLS.map(barsTask),
   READ_LEDGER_TASK,
   READ_SET_TASK,
   ...readStrategyFileTasks({ dependsOn: [FRAME_TASK_ID], when: FRAMED }),
