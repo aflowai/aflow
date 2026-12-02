@@ -1,31 +1,34 @@
 /**
- * The Strategy Desk's contracts and the few decisions its run makes without
- * a model: whether a campaign is active, and whether the strategist proposed
- * anything to review. The harness schemas are task templates, so the
- * campaign's universe and arms land in them as values before the harness
- * sees them. Nothing here caps a size, a count or an exposure: the
- * strategist sizes, and the cycle that executes checks only what the account
- * can express.
+ * The Strategy Desk's ids, paths and contracts, and the few decisions its run
+ * makes without a model: whether a campaign is active, and whether a round's
+ * strategist proposed anything to review. Nothing here names an instrument, a
+ * setup or a direction. The strategy doc decides what to propose, and the
+ * campaign's caps are the one bound a candidate's size meets.
  */
 import type { WorkflowRunDecideRule } from '@aflow/schemas';
 import { APPROVED_ID_PATTERN } from './dailyTradingCycleApproved.js';
 import { bind } from './localPrShepherdWiring.js';
-import { LENS_VERDICTS, VETO_NAMES, type DeskLens } from './strategyDeskTally.js';
+import { LENS_NAMES, LENS_VERDICTS, type DeskLens } from './strategyDeskTally.js';
 
 export const STRATEGY_DESK_SLUG = 'strategy-desk';
 
+/** The rounds one desk run may take: the budget of its propose-and-review loop. */
+export const DESK_ROUNDS = 3;
+export const DESK_ROUND_NUMBERS = Array.from({ length: DESK_ROUNDS }, (_, i) => i + 1);
+
 export const FRAME_TASK_ID = 'frame';
 export const READ_CAMPAIGN_TASK_ID = 'read-campaign';
-export const READ_LEDGER_TASK_ID = 'read-ledger';
 export const READ_SET_TASK_ID = 'read-set';
-export const STRATEGIST_TASK_ID = 'strategist';
-export const PROPOSAL_TASK_ID = 'proposal';
-export const DESK_REVIEW_TASK_ID = 'desk-review';
 export const WRITE_SET_TASK_ID = 'write-set';
 export const WRITE_RECORD_TASK_ID = 'write-desk-record';
 export const WRITE_MEMO_TASK_ID = 'write-memo';
 export const WRITE_FOLDER_MEMO_TASK_ID = 'write-folder-memo';
-export const barsTaskId = (symbol: string) => `bars-${symbol.toLowerCase()}`;
+export const SETTLE_TASK_ID = 'settle';
+export const proposeTaskId = (round: number) => `propose-${String(round)}`;
+export const countTaskId = (round: number) => `count-${String(round)}`;
+export const roundTaskId = (round: number) => `round-${String(round)}`;
+export const lensTaskId = (lens: DeskLens, round: number) =>
+  `lens-${LENS_NAMES[lens]}-${String(round)}`;
 
 const researchPath = (...rest: unknown[]) => ({
   $concat: ['/research/', bind('tradingDay'), ...rest],
@@ -47,7 +50,7 @@ export const FRAME_RULES: readonly WorkflowRunDecideRule[] = [
     when: { expression: 'state.campaignId == null' },
     decision: 'unframed',
     reason:
-      'No Daily Trading Cycle campaign is active in this space. The desk proposes for a campaign’s arms and universe, so it proposes nothing without one.',
+      'No Daily Trading Cycle campaign is active in this space. The campaign holds the caps every candidate is sized under, so the desk proposes nothing without one.',
   },
 ];
 
@@ -72,30 +75,45 @@ export const CANDIDATE_SCHEMA = {
     'entryLevel',
     'invalidationLevel',
     'confirmationLevel',
+    'entryPlan',
     'sizePct',
     'horizonTradingDays',
     'evidence',
   ],
   additionalProperties: false,
   properties: {
-    candidateId: { type: 'string', pattern: APPROVED_ID_PATTERN },
-    // The campaign's universe and arms are the strategy's definition of a trade.
-    instrument: { type: 'string', enum: bind('universe') },
+    candidateId: {
+      type: 'string',
+      pattern: APPROVED_ID_PATTERN,
+      description:
+        'Kebab-case and unique in the day. Keep a candidate’s id when you revise it, and give a new candidate a new id.',
+    },
+    instrument: {
+      type: 'string',
+      pattern: '^[A-Z][A-Z.]{0,9}$',
+      description: 'The ticker, as the market-data feed spells it.',
+    },
     direction: { enum: ['long', 'short'] },
     hypothesisId: {
       type: 'string',
-      enum: bind('hypothesisIds'),
-      description: 'The id of the campaign hypothesis arm this tests.',
+      pattern: '^[a-z0-9][a-z0-9-]{1,63}$',
+      description:
+        'The kebab-case label of the hypothesis this tests, as the strategy doc names it. Reuse a label to count a repeat test together.',
     },
     hypothesis: PROSE(8000),
     entryLevel: LEVEL,
     invalidationLevel: LEVEL,
     confirmationLevel: LEVEL,
+    entryPlan: {
+      ...PROSE(4000),
+      description:
+        'When and how the entry goes in, and what happens if its condition does not print in the session.',
+    },
     sizePct: {
       type: 'number',
       exclusiveMinimum: 0,
       description:
-        'The size you propose, as a percent of equity. The cycle that executes sizes from the account it reads then.',
+        'The size you propose, as a percent of equity. The campaign’s maxPositionSizePct caps it.',
     },
     horizonTradingDays: { type: 'integer', minimum: 1 },
     evidence: {
@@ -106,7 +124,13 @@ export const CANDIDATE_SCHEMA = {
         type: 'object',
         required: ['claim', 'source'],
         additionalProperties: false,
-        properties: { claim: PROSE(8000), source: PROSE(2000) },
+        properties: {
+          claim: PROSE(8000),
+          source: {
+            ...PROSE(2000),
+            description: 'The tool call or document the claim rests on, with its parameters.',
+          },
+        },
       },
     },
   },
@@ -114,71 +138,61 @@ export const CANDIDATE_SCHEMA = {
 
 export const STRATEGIST_RESULT_SCHEMA = {
   type: 'object',
-  required: ['tradingDay', 'regimeRead', 'bias', 'biasReason', 'candidates', 'memo'],
+  required: ['candidates', 'answers', 'memo'],
   additionalProperties: false,
   properties: {
-    tradingDay: { const: bind('tradingDay') },
-    regimeRead: {
-      ...PROSE(16000),
-      description:
-        'Your read of the indices, volatility, breadth and the coming events, with the numbers you computed.',
-    },
-    bias: { enum: ['risk_on', 'neutral', 'risk_off'] },
-    biasReason: PROSE(8000),
     candidates: { type: 'array', maxItems: 40, items: CANDIDATE_SCHEMA },
+    answers: {
+      type: 'array',
+      maxItems: 80,
+      description:
+        'One entry per finding of an earlier round you act on: the candidate, what the review said and what you changed. Empty in round 1.',
+      items: {
+        type: 'object',
+        required: ['candidateId', 'finding', 'change'],
+        additionalProperties: false,
+        properties: {
+          candidateId: { type: 'string', minLength: 1, maxLength: 64 },
+          finding: PROSE(4000),
+          change: PROSE(4000),
+        },
+      },
+    },
     memo: { ...PROSE(60000), description: 'The research memo, in Markdown.' },
   },
 };
 
-// ── Whether there is anything to review ───────────────────────────────────
+/** The strategist's size meets the campaign's position cap, as the cycle's decide does. */
+export const CANDIDATE_SIZE_CAP = {
+  bindingId: 'candidate-size-cap',
+  from: READ_CAMPAIGN_TASK_ID,
+  binding: 'value:$.config_maxPositionSizePct',
+  target: '$.candidates.items.sizePct.maximum',
+};
 
-export const PROPOSAL_DECISIONS = ['review', 'no_candidates', 'strategist_failed'] as const;
+// ── Whether a round's strategist proposed anything to review ──────────────
 
-export const PROPOSAL_RULES: readonly WorkflowRunDecideRule[] = [
+export const COUNT_RULES: readonly WorkflowRunDecideRule[] = [
   {
     when: { expression: 'state.candidateCount == null' },
     decision: 'strategist_failed',
     reason:
-      'The strategist returned no result, so the desk wrote no set. A cycle that finds no set for the day runs the desk again.',
+      'The strategist returned no result, so no lens runs this round. The round goes back to the strategist while the budget holds.',
   },
   {
     when: { expression: 'state.candidateCount == 0' },
     decision: 'no_candidates',
     reason:
-      'The strategist proposed no candidate, so no lens ran. The desk writes the empty set, and a cycle opens nothing from it.',
+      'The strategist proposed no candidate, so no lens runs this round. The round goes back to the strategist while the budget holds.',
   },
 ];
 
-export const PROPOSAL_OTHERWISE = {
+export const COUNT_OTHERWISE = {
   decision: 'review',
-  reason: 'The strategist proposed candidates, so the lenses and the desk reviewer review them.',
+  reason: 'The strategist proposed candidates, so the lenses review them.',
 };
 
-// ── Whether any lens answered ─────────────────────────────────────────────
-
-export const REVIEW_STATE_TASK_ID = 'review-state';
-
-/**
- * A lens with no result is silent, and silence approves. So a review where
- * no lens answered would approve every candidate unseen. The desk writes no
- * set then, and the cycle opens nothing from this run.
- */
-export const reviewStateRules = (lensKeys: readonly string[]): WorkflowRunDecideRule[] => [
-  {
-    when: { allOf: lensKeys.map((key) => `state.${key} == null`) },
-    decision: 'review_failed',
-    reason:
-      'No lens returned a result, so no review has seen the candidates and the desk wrote no set. A cycle that finds no set opens no thesis, and the next cycle runs the desk again.',
-  },
-];
-
-export const REVIEW_STATE_OTHERWISE = {
-  decision: 'review',
-  reason:
-    'At least one lens returned a result, so the desk wrote the set and the tally decides each candidate.',
-};
-
-// ── The lens and desk reviewer results ────────────────────────────────────
+// ── The lens results ──────────────────────────────────────────────────────
 
 /** One lens's result: a verdict on each candidate it has a view on, with the reason. */
 export function lensResultSchema(lens: DeskLens) {
@@ -200,7 +214,11 @@ export function lensResultSchema(lens: DeskLens) {
           properties: {
             candidateId: { type: 'string', pattern: APPROVED_ID_PATTERN },
             verdict: { enum: [...LENS_VERDICTS] },
-            reason: PROSE(8000),
+            reason: {
+              ...PROSE(8000),
+              description:
+                'Why, with the numbers you read. A rejection says what would change your verdict, because the strategist revises from it.',
+            },
           },
         },
       },
@@ -208,31 +226,3 @@ export function lensResultSchema(lens: DeskLens) {
     },
   };
 }
-
-/** The desk reviewer's result: its vetoes, each with its reason, and its account of the review. */
-export const DESK_REVIEW_RESULT_SCHEMA = {
-  type: 'object',
-  required: ['vetoes', 'summary'],
-  additionalProperties: false,
-  properties: {
-    vetoes: {
-      type: 'array',
-      maxItems: 40,
-      description: 'Each candidate you veto. A candidate you leave out keeps the lenses’ tally.',
-      items: {
-        type: 'object',
-        required: ['candidateId', 'by', 'reason'],
-        additionalProperties: false,
-        properties: {
-          candidateId: { type: 'string', pattern: APPROVED_ID_PATTERN },
-          by: {
-            enum: [...VETO_NAMES],
-            description: 'desk for your own reason, or the lens whose finding you uphold.',
-          },
-          reason: PROSE(8000),
-        },
-      },
-    },
-    summary: PROSE(16000),
-  },
-};
