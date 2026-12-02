@@ -146,5 +146,5 @@ export const LEDGER_MAP = `The ledger is in memory. Read it with your memory too
 - \`/portfolio/theses/open/\` and \`/portfolio/theses/resolved/\` — every thesis, with its criteria, its levels and how it resolved.
 - \`/portfolio/theses/cycles/\` — one doc per cycle: what it opened and resolved, and why.
 - \`/research/journal/\` — the reflection's entry for each closed day.
-- \`/research/{tradingDay}/\` — each day's approved set, desk records and memo.
+- \`/research/{tradingDay}/\` — each day's approved set, findings and memo.
 - \`/research/notes/\` and \`/portfolio/notes/\` — the operator's notes.`;

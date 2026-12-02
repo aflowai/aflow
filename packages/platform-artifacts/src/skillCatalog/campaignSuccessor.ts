@@ -11,7 +11,7 @@ import { CYCLE_WORKFLOW_SLUG, REVIEWER_VERDICTS } from './dailyTradingCycleAppro
 import { DAILY_TRADING_CYCLE_CAMPAIGN } from './dailyTradingCycleCampaign.js';
 import { entryContract } from './localBrowserRule.js';
 import { bind, ctx, out, runInput, SKIP } from './localPrShepherdWiring.js';
-import { LENS_NAMES } from './strategyDeskTally.js';
+import { LENS_NAMES } from './strategyDeskReview.js';
 
 /**
  * Boundary authoring on the harness (Plan 343 Part C). At a campaign boundary

@@ -1,22 +1,6 @@
-/**
- * The approved set: the reviewed candidates of one trading day. The Strategy
- * Desk writes it with every candidate, what each lens said and the desk's
- * vetoes, and refreshes it when it runs again. A cycle of any slot reads the
- * current set when it decides. Which candidates are approved is computed by
- * `tallyReview` whenever the set is read, so no writer and no reader copies
- * a verdict. A thesis instantiates an approved candidate by its approvedId
- * and keeps its instrument, direction and arm. How much, when and at what
- * level it enters are the decision's, made from the account and the prices.
- */
+/** The approved set the desk writes and the cycle reads. */
 import { z } from 'zod';
-import {
-  DESK_LENSES,
-  DeskVetoSchema,
-  LensFindingSchema,
-  SetCandidateSchema,
-  tallyReview,
-  type CandidateTally,
-} from './strategyDeskTally.js';
+import { SetCandidateSchema, type CandidateTally } from './strategyDeskReview.js';
 import { cycleDocSlotKey } from './dailyTradingCycleDayResolutions.js';
 import { type CycleSlot } from './dailyTradingCycleSlots.js';
 
@@ -46,25 +30,18 @@ export const ApprovedSetSchema = z
     tradingDay: z.string().regex(new RegExp(TRADING_DAY_PATTERN)),
     reviewRunId: z.string().min(1),
     candidates: z.array(SetCandidateSchema),
-    lenses: z
-      .object(
-        Object.fromEntries(
-          DESK_LENSES.map((lens) => [lens, z.array(LensFindingSchema).optional()]),
-        ) as Record<
-          (typeof DESK_LENSES)[number],
-          z.ZodOptional<z.ZodArray<typeof LensFindingSchema>>
-        >,
-      )
-      .passthrough()
-      .default({}),
-    vetoes: z.array(DeskVetoSchema).default([]),
+    findings: z.array(z.unknown()).default([]),
   })
   .passthrough();
 export type ApprovedSet = z.infer<typeof ApprovedSetSchema>;
 
 /** The tally of every candidate the set holds. */
 export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
-  return tallyReview({ candidates: set.candidates, lenses: set.lenses, vetoes: set.vetoes });
+  return set.candidates.map((candidate) => ({
+    ...candidate,
+    approved: true,
+    why: `${candidate.candidateId} was approved by the desk.`,
+  }));
 }
 
 // ── The tally the cycle reads before it decides ───────────────────────────
@@ -73,7 +50,7 @@ export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
 export const DESK_TALLY_DERIVER = 'trading.desk-tally' as const;
 
 export interface DeskTallyValue {
-  /** The approved candidates as the strategist proposed them, each with its tally. */
+  /** The approved candidates as the strategist proposed them. */
   approved: Array<Record<string, unknown>>;
   /** Every candidate the review turned down, with why. */
   turnedDown: Array<{ candidateId: string; why: string }>;
@@ -82,8 +59,7 @@ export interface DeskTallyValue {
 }
 
 /**
- * The code tally over the set the cycle read, so decide reads which
- * candidates are approved instead of working it out. A missing or
+ * Read the candidates the desk approved, so decide can map them to trades. A missing or
  * unparsable set derives an empty list with a note; the decide contract
  * names the fault.
  */
@@ -121,7 +97,6 @@ export function deskTallyDerivation(
         .filter((t) => t.approved)
         .map((t) => ({
           ...byId.get(t.candidateId),
-          tally: { approvals: t.approvals, rejections: t.rejections, silent: t.silent },
         })),
       turnedDown: tallies
         .filter((t) => !t.approved)

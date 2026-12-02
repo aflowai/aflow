@@ -1,4 +1,4 @@
-import { DESK_LENSES, LENS_NAMES, type DeskLens } from './strategyDeskTally.js';
+import { DESK_LENSES, LENS_NAMES, type DeskLens } from './strategyDeskReview.js';
 
 /**
  * The six lenses that review a successor draft. The desk's principles lens

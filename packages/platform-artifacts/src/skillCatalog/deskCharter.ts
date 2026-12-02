@@ -1,6 +1,6 @@
 import type { SkillCatalogEntry, WorkflowRunDecideRule } from '@aflow/schemas';
 import { CYCLE_WORKFLOW_SLUG } from './dailyTradingCycleApproved.js';
-import { LEGACY_CAPS_RULE } from './dailyTradingCycleCampaign.js';
+import { HARD_BOUNDARY_RULE } from './dailyTradingCycleCampaign.js';
 import { entryContract } from './localBrowserRule.js';
 import { bind, ctx, out, runInput, SKIP, text } from './localPrShepherdWiring.js';
 import {
@@ -176,7 +176,7 @@ This checkout is the space's folder. Change no file in it. The run writes the fi
 
 Read first:
 - The plan doc at \`planPath\` in this folder, or the plan doc a listing of the folder finds where \`planPath\` is absent.
-- \`campaign\` — the campaign contract, one field each: ${CAMPAIGN_CONTRACT_FIELDS.join(', ')}. Its hypotheses, universe, horizon bounds, window and boundary rules (pooledSampleFloor, expectancyFloorR, calibrationRule) are frozen for the window. Every field is null when no campaign is active. ${LEGACY_CAPS_RULE}
+- \`campaign\` — the campaign contract, one field each: ${CAMPAIGN_CONTRACT_FIELDS.join(', ')}. Its hypotheses, universe, horizon bounds, window and boundary rules (pooledSampleFloor, expectancyFloorR, calibrationRule) are frozen for the window. Every field is null when no campaign is active. ${HARD_BOUNDARY_RULE}
 - \`current\` — the files as the folder holds them now, or null where it holds none. Keep what still holds.
 
 Then write your result:
@@ -186,7 +186,7 @@ Then write your result:
 
 export const CHARTER_REVIEWER_TASK = `You are the reviewer of a paper-trading desk's standing files. The analyst has drafted goals.md and principles.md, in \`draft\`. Nothing is written to the folder before you approve.
 
-This checkout is the space's folder. Change no file in it. Read the plan doc the drafts cite, and \`campaign\`, the campaign contract. Every field of it is null when no campaign is active. ${LEGACY_CAPS_RULE}
+This checkout is the space's folder. Change no file in it. Read the plan doc the drafts cite, and \`campaign\`, the campaign contract. Every field of it is null when no campaign is active. ${HARD_BOUNDARY_RULE}
 
 Check:
 - Every threshold is a number fixed before the window, and none contradicts the campaign's boundary rules.

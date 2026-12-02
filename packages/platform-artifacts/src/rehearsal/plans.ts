@@ -167,7 +167,7 @@ export const ALPACA_THESIS_TRADING_REHEARSAL: BundleRehearsalPlan = BundleRehear
         skillCatalogId: 'strategy-desk',
         inputs: { bindingId: FOLDER, tradingDay: { $rehearsal: 'tradingDay' } },
         timeoutMinutes: 90,
-        requiredTasks: ['read-campaign', 'frame', 'write-desk-record'],
+        requiredTasks: ['read-strategy', 'desk-run', 'write-set'],
         toleratedFailures: [],
         exchangeWindow: 'session_day',
       },

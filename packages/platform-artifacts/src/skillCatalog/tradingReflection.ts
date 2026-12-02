@@ -1,6 +1,6 @@
 import type { SkillCatalogEntry } from '@aflow/schemas';
 import { CYCLE_WORKFLOW_SLUG } from './dailyTradingCycleApproved.js';
-import { LEGACY_CAPS_RULE } from './dailyTradingCycleCampaign.js';
+import { HARD_BOUNDARY_RULE } from './dailyTradingCycleCampaign.js';
 import {
   EXCHANGE_CALENDAR_READ,
   EXCHANGE_CLOCK_READ,
@@ -128,20 +128,20 @@ This checkout is the space's folder. Change no file in it. The run writes your e
 The run has read the day from memory and hands it to you in \`day\`. Each document arrives as { path, docType, content }. A document memory could not give arrives as { path, missing: true, reason }.
 - \`day.cycles\` — the day's cycle docs, one per slot that ran.
 - \`day.snapshot\` — the day's after_close snapshot.
-- \`day.approvedSet\` — the day's approved set: every candidate, what each lens found and the desk reviewer's vetoes.
+- \`day.approvedSet\` — the day's approved set: approved candidates and their findings.
 - \`day.deskRuns\` — the record of each desk run of the day.
 - \`day.resolutions\` — the theses resolved on the day.
 - \`day.journal\` — the 5 latest journal entries before the day, latest first.
 - \`day.missing\` — every path that arrived missing.
 - \`day.incomplete\` — the keys of the lists above that hold more documents than the read could scan, so some may be absent.
 
-Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. ${LEGACY_CAPS_RULE} Name a rule you think wrong, and change none.
+Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. ${HARD_BOUNDARY_RULE} Name a rule you think wrong, and change none.
 
 Judge the day with what arrived. Where a document is missing, say so in the entry, and say what its absence leaves unknown.
 
 Then write your result:
 - \`headline\` — one sentence on the day.
-- \`entry\` — the journal entry, in Markdown. Cover each slot's cycle and desk: what the desk proposed, which lenses rejected what, what the desk reviewer vetoed and why, and what opened. Cover each resolution against its written criteria and the lens findings its approved candidate carried. Cover what the day says about each hypothesis arm. Quote every number from the records. Never read daily P&L as a signal.
+- \`entry\` — the journal entry, in Markdown. Cover each slot's cycle and desk: what the desk proposed, the findings and their resolutions, and what opened. Cover each resolution against its written criteria and the lens findings its approved candidate carried. Cover what the day says about each hypothesis arm. Quote every number from the records. Never read daily P&L as a signal.
 - \`followUps\` — what the next desk should weigh, one item each. An empty list is an answer.`;
 
 const INGEST_CLOCK_TASK = {

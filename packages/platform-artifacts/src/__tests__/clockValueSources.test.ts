@@ -15,7 +15,7 @@ const SUPPLIED_CLOCK_VALUES = [
   'performance-review clock_value_from_caller read-campaign.periodEnd',
   'performance-review clock_value_from_caller read-campaign.periodStart',
   // A schedule passes { "$now": "date" }, and a cycle that starts the desk passes its clock-derived day.
-  'strategy-desk clock_value_from_caller read-campaign.tradingDay',
+  'strategy-desk clock_value_from_caller read-strategy.tradingDay',
 ];
 
 const clockValues = (
