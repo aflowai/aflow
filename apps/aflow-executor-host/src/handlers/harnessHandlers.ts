@@ -116,6 +116,8 @@ import {
 } from '../harnessSessions.js';
 import { createChatterStripper } from '../egressRefusals.js';
 import { addHarnessUsage, createHarnessEventReader, type HarnessUsage } from '../harnessEvents.js';
+import type { HarnessStreamError } from '../harnessEvents.js';
+import { harnessExitError, readHarnessExit, readSessionLogError } from '../harnessExit.js';
 import { isRealDirectory } from '../checkoutDependencies.js';
 import {
   borrowedReads,
@@ -886,6 +888,7 @@ async function runHarness(
     let spoken: string | undefined;
     // Every turn spends, so the run's usage is the sum of its turns' reports.
     let usage: HarnessUsage | undefined;
+    let streamError: HarnessStreamError | undefined;
     const startedAt = Date.now();
     // The feed of the whole run, across every turn: a retry is more of the same
     // step, and a reader watching one card should not have the earlier turns
@@ -1064,6 +1067,7 @@ async function runHarness(
         emit(visible.flush());
         events.flush();
         spoken = events.answer();
+        streamError = events.error();
         usage = usage === undefined ? events.usage() : addHarnessUsage(usage, events.usage());
         const reported = events.conversationId();
         if (reported !== undefined) {
@@ -1130,8 +1134,11 @@ async function runHarness(
       await rm(resultPath, { force: true });
       result = await runTurn(task + resultInstruction(schema), resuming, conversationId);
       check = await readHarnessResult(resultPath, validate);
+      // A turn a usage limit refused is not asked again: the next is refused too.
+      const limited = (): boolean =>
+        readHarnessExit({ stream: streamError, stderr: result.stderr, stdout: '' }).rateLimited;
       let retriesLeft = input.resultRetries;
-      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted) {
+      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted && !limited()) {
         retriesLeft -= 1;
         await rm(resultPath, { force: true });
         // A harness that cannot be resumed gets a conversation of its own: the
@@ -1337,19 +1344,22 @@ async function runHarness(
       // The step fails, and the work still comes back: a check that rejects an
       // answer has said nothing about the files the harness edited, and an
       // operator who cannot see them has to pay for the run again to get them.
-      const details = failureDetails();
+      const report = readHarnessExit({
+        stream: streamError,
+        sessionLog: await readSessionLogError(configDir, conversationId),
+        stderr: scrubbed.text,
+        stdout: result.stdout,
+      });
       return await failureWithError(
         ctx,
-        validationError(
-          scrubSecrets(
-            `The harness ended without a usable result: ${check.problem}. It exited ` +
-              (result.exitCode === null ? 'without a code' : String(result.exitCode)) +
-              `${result.timedOut ? ' after its time ran out' : ''}. Console output is ` +
-              'diagnostics, not the result; what it changed is on this error.',
-            secrets,
-          ),
-          details,
-        ),
+        harnessExitError({
+          problem: check.problem,
+          exitCode: result.exitCode,
+          timedOut: result.timedOut,
+          report,
+          details: failureDetails(),
+          scrub: (text) => scrubSecrets(text, secrets),
+        }),
       );
     }
 

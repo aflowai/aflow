@@ -164,6 +164,34 @@ export function providerError(
 }
 
 /**
+ * Create a rate-limit error: a usage or rate limit refused the work, and the
+ * same request succeeds once it lifts.
+ */
+export function rateLimitError(
+  message: string,
+  options?: {
+    retryable?: boolean;
+    retryAfterMs?: number;
+    details?: Record<string, unknown>;
+  },
+): AflowError {
+  const error: AflowError = {
+    code: 'RATE_LIMIT_EXCEEDED',
+    message,
+    classification: 'rate_limit',
+    retryable: options?.retryable ?? true,
+    timestamp: new Date().toISOString(),
+  };
+  if (options?.retryAfterMs !== undefined) {
+    error.retryAfterMs = Math.max(0, Math.round(options.retryAfterMs));
+  }
+  if (options?.details !== undefined) {
+    error.details = options.details;
+  }
+  return error;
+}
+
+/**
  * Create a permission error.
  */
 export function permissionError(message: string, details?: Record<string, unknown>): AflowError {

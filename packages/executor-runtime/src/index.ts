@@ -76,6 +76,7 @@ export {
   validationError,
   providerError,
   permissionError,
+  rateLimitError,
   notFoundError,
   internalError,
 } from './results.js';

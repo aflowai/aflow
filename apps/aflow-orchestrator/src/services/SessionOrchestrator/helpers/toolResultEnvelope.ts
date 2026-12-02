@@ -51,9 +51,11 @@ export function buildToolResultEnvelopes(
                   ? 'This operation is not available to you in this session. Do NOT retry it. Use a different operation or inform the user that this capability is not currently enabled.'
                   : tr.error?.error === 'configuration'
                     ? 'This operation is misconfigured. Do NOT retry — inform the user about the configuration issue.'
-                    : tr.error?.retry === false
-                      ? 'This error will not resolve by retrying. Try a different approach or inform the user.'
-                      : 'Correct the arguments per the error message and retry, or try a different approach.',
+                    : tr.error?.error === 'rate_limit'
+                      ? 'A usage or rate limit refused this call, so changing the arguments does not help. Retry the same call after the time in error.details.retryAfter, if it names one. Otherwise report the limit to the user.'
+                      : tr.error?.retry === false
+                        ? 'This error will not resolve by retrying. Try a different approach or inform the user.'
+                        : 'Correct the arguments per the error message and retry, or try a different approach.',
             },
           ],
         }
