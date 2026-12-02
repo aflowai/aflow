@@ -41,7 +41,15 @@ import {
   WRITE_JOURNAL_TASK_ID,
   WRITE_STRATEGY_TASK_ID,
 } from '../skillCatalog/tradingReflection.js';
-import { SEED_STRATEGY_DOC, STRATEGY_DOC_PATH } from '../skillCatalog/tradingStrategyDoc.js';
+import {
+  SEED_STRATEGY_DOC,
+  STRATEGY_CHANGE_LOG_LINES_KEPT,
+  STRATEGY_DOC_MAX_CHARS,
+  STRATEGY_DOC_PATH,
+  STRATEGY_DOC_TARGET_CHARS,
+  STRATEGY_DOC_UPKEEP,
+  STRATEGY_RESOLUTIONS_KEPT_PER_HYPOTHESIS,
+} from '../skillCatalog/tradingStrategyDoc.js';
 import { CAMPAIGN_CONTRACT_FIELDS } from '../skillCatalog/tradingCampaignRead.js';
 import { failWith, runSkillTasks, type TaskAnswer } from '@aflow/cybernetic-runtime';
 import { PRODUCTION_UNIVERSE } from './productionSize.js';
@@ -699,36 +707,92 @@ describe('Trading Reflection', () => {
     expect(run.state['folderJournalPath']).toBeUndefined();
   });
 
-  it('an entry in either journal alone settles already_reflected, and the other journal is left', () => {
-    for (const held of [
-      { [READ_JOURNAL_ENTRY_TASK_ID]: { stat: { path: `/research/journal/${TRADING_DAY}.md` } } },
-      {
-        [READ_FOLDER_JOURNAL_ENTRY_TASK_ID]: {
-          path: `journal/${TRADING_DAY}.md`,
-          revision: 'sha256:earlier',
-          encoding: 'utf8',
-          content: ENTRY,
-          sizeBytes: ENTRY.length,
-        },
-      },
-    ]) {
-      const run = reflect(held);
-      expect(run.ran).not.toContain(ANALYST_TASK_ID);
-      expect(run.statuses.get(WRITE_JOURNAL_TASK_ID)).toBe('skipped');
-      expect(run.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
-      expect(run.state['reflectionOutcome']).toBe('already_reflected');
-    }
+  it('an entry in the memory journal settles already_reflected, and both journals are left', () => {
+    const run = reflect({
+      [READ_JOURNAL_ENTRY_TASK_ID]: { stat: { path: `/research/journal/${TRADING_DAY}.md` } },
+    });
+    expect(run.ran).not.toContain(ANALYST_TASK_ID);
+    expect(run.statuses.get(WRITE_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(run.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(run.statuses.get(WRITE_STRATEGY_TASK_ID)).toBe('skipped');
+    expect(run.state['reflectionOutcome']).toBe('already_reflected');
   });
 
-  it('a journal lookup that fails reads no day, writes nothing, and settles journal_unread', () => {
-    for (const taskId of [READ_JOURNAL_ENTRY_TASK_ID, READ_FOLDER_JOURNAL_ENTRY_TASK_ID]) {
-      const run = reflect({ [taskId]: failWith('The lookup failed.') });
-      expect(run.ran).not.toContain(READ_DAY_TASK_ID);
-      expect(run.statuses.get(WRITE_JOURNAL_TASK_ID)).toBe('skipped');
-      expect(run.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
-      expect(run.state['reflectionOutcome']).toBe('journal_unread');
-      expect(run.state['reflectionReason']).toContain(taskId);
-    }
+  it('a rerun after a failed memory write reflects on the day the folder copy already holds', () => {
+    // The first run: its folder copy landed, and its memory journal write failed.
+    const first = reflect({ [WRITE_JOURNAL_TASK_ID]: failWith('The store refused.') });
+    expect(first.state['folderJournalPath']).toBe(`journal/${TRADING_DAY}.md`);
+    expect(first.state['reflectionOutcome']).toBe('no_entry');
+    expect(first.ran).not.toContain(WRITE_STRATEGY_TASK_ID);
+    // The rerun meets that copy in the folder and the day missing from memory.
+    const rerun = reflect({
+      [READ_FOLDER_JOURNAL_ENTRY_TASK_ID]: {
+        path: `journal/${TRADING_DAY}.md`,
+        revision: 'sha256:first-run',
+        encoding: 'utf8',
+        content: ENTRY,
+        sizeBytes: ENTRY.length,
+      },
+    });
+    expect(rerun.ran).toContain(ANALYST_TASK_ID);
+    expect(MemoryPutInputSchema.parse(rerun.inputs.get(WRITE_JOURNAL_TASK_ID)).path).toBe(
+      `/research/journal/${TRADING_DAY}.md`,
+    );
+    // The doc the day began with is kept, then the rewrite lands.
+    expect(MemoryPutInputSchema.parse(rerun.inputs.get(ARCHIVE_STRATEGY_TASK_ID)).content).toEqual({
+      inlineText: SEED_STRATEGY_DOC,
+    });
+    expect(rerun.statuses.get(WRITE_STRATEGY_TASK_ID)).toBe('succeeded');
+    // The folder keeps the copy it holds, and the run writes no second one.
+    expect(rerun.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(rerun.state).toMatchObject({
+      reflectionOutcome: 'written',
+      journalPath: `/research/journal/${TRADING_DAY}.md`,
+      strategyPath: STRATEGY_DOC_PATH,
+    });
+    expect(rerun.state['reflectionReason']).toContain('already held the day');
+  });
+
+  it('a memory journal lookup that fails reads no day, writes nothing, and settles journal_unread', () => {
+    const run = reflect({ [READ_JOURNAL_ENTRY_TASK_ID]: failWith('The lookup failed.') });
+    expect(run.ran).not.toContain(READ_DAY_TASK_ID);
+    expect(run.statuses.get(WRITE_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(run.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(run.state['reflectionOutcome']).toBe('journal_unread');
+    expect(run.state['reflectionReason']).toContain(READ_JOURNAL_ENTRY_TASK_ID);
+  });
+
+  it('a folder lookup that fails still reflects, and names the missing folder copy', () => {
+    const run = reflect({ [READ_FOLDER_JOURNAL_ENTRY_TASK_ID]: failWith('The lookup failed.') });
+    expect(run.ran).toContain(ANALYST_TASK_ID);
+    expect(run.statuses.get(WRITE_FOLDER_JOURNAL_TASK_ID)).toBe('skipped');
+    expect(run.state).toMatchObject({
+      reflectionOutcome: 'folder_unwritten',
+      journalPath: `/research/journal/${TRADING_DAY}.md`,
+      strategyPath: STRATEGY_DOC_PATH,
+    });
+    expect(run.state['reflectionReason']).toContain(READ_FOLDER_JOURNAL_ENTRY_TASK_ID);
+  });
+
+  it('bounds the strategy doc the analyst rewrites every day', () => {
+    // The seed states the upkeep, and starts far below the target.
+    expect(SEED_STRATEGY_DOC).toContain(STRATEGY_DOC_UPKEEP);
+    expect(SEED_STRATEGY_DOC.length).toBeLessThan(STRATEGY_DOC_TARGET_CHARS / 4);
+    // The prompt states it, and names the ceiling a doc over it fails.
+    expect(REFLECTION_ANALYST_TASK).toContain(STRATEGY_DOC_UPKEEP);
+    expect(REFLECTION_ANALYST_TASK).toContain(String(STRATEGY_DOC_MAX_CHARS));
+    expect(STRATEGY_DOC_UPKEEP).toContain(
+      `${String(STRATEGY_RESOLUTIONS_KEPT_PER_HYPOTHESIS)} latest resolutions`,
+    );
+    expect(STRATEGY_DOC_UPKEEP).toContain(
+      `${String(STRATEGY_CHANGE_LOG_LINES_KEPT)} latest change-log lines`,
+    );
+    // The target leaves the ceiling a margin, and the schema holds the ceiling.
+    expect(STRATEGY_DOC_TARGET_CHARS * 2).toBeLessThan(STRATEGY_DOC_MAX_CHARS);
+    const call = HostHarnessRunInputSchema.parse(reflect().inputs.get(ANALYST_TASK_ID));
+    const strategy = (call.outputSchema as { properties: Record<string, { maxLength: number }> })
+      .properties['strategy']!;
+    expect(strategy.maxLength).toBe(STRATEGY_DOC_MAX_CHARS);
   });
 
   it('an open market reads no day and settles no_session', () => {

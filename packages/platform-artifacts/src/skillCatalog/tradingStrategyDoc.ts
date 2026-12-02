@@ -21,6 +21,25 @@ export const STRATEGY_HISTORY_PATH = {
   $concat: ['/strategy/history/', bind('tradingDay'), '.md'],
 };
 
+/**
+ * The storage ceiling of one rewrite. A result over it fails the analyst's
+ * output schema, and the journal entry in the same result goes with it.
+ */
+export const STRATEGY_DOC_MAX_CHARS = 60_000;
+
+/**
+ * The doc is rewritten every trading day, so the rewrite bounds it, or it
+ * grows past the ceiling within a campaign or two. The target leaves the
+ * ceiling a margin three times the doc. The journal and the strategy
+ * history keep every older line the upkeep drops.
+ */
+export const STRATEGY_DOC_TARGET_CHARS = 20_000;
+export const STRATEGY_CHANGE_LOG_LINES_KEPT = 10;
+export const STRATEGY_RESOLUTIONS_KEPT_PER_HYPOTHESIS = 5;
+
+/** How every rewrite keeps the doc bounded. The seed and the analyst prompt both state it. */
+export const STRATEGY_DOC_UPKEEP = `Keep the doc under ${String(STRATEGY_DOC_TARGET_CHARS)} characters. Under each hypothesis, keep its tally of resolutions by outcome and its ${String(STRATEGY_RESOLUTIONS_KEPT_PER_HYPOTHESIS)} latest resolutions, one line each. Fold every older resolution into the tally. Keep the ${String(STRATEGY_CHANGE_LOG_LINES_KEPT)} latest change-log lines, and fold every older line into one summary line above them. Drop a hypothesis the campaign no longer tests, and keep one line that says what its record showed. The journal and ${STRATEGY_HISTORY_PATH_TEMPLATE} keep every line the upkeep drops.`;
+
 export const SEED_STRATEGY_DOC = `# Strategy
 
 This document is the desk's strategy. The desk owns it. Every Strategy Desk run reads it before it proposes, and the Trading Reflection rewrites it after each close from what the day taught. Nothing in the skill code decides what to trade. This document does, and the evidence changes it.
@@ -56,6 +75,10 @@ Name each candidate's hypothesis with a short kebab-case label. Reuse a label wh
 
 - Which setups resolve confirmed more often than falsified on this account?
 - Which horizons fit the setups we find?
+
+## Upkeep
+
+${STRATEGY_DOC_UPKEEP}
 
 ## Change log
 

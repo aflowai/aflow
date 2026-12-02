@@ -366,11 +366,11 @@ data, judges the day and writes the entry here. A day with no cycle doc and
 no snapshot settles \`day_unread\`, and a memory store that does not answer
 settles \`memory_unreachable\`. It reads the trading day from the exchange clock and calendar,
 so a run on a weekend or a market holiday reflects on the session that
-closed last, and a day with no session gets no entry. A session the journal
-already holds, here or in the folder, settles \`already_reflected\` and
-gets no second entry in either journal. It writes the
-same entry to \`journal/{tradingDay}.md\` in the connected folder, creating
-\`journal/\` where the folder has none. A folder copy that fails settles the
+closed last, and a day with no session gets no entry. A session this journal
+already holds settles \`already_reflected\` and gets no second entry. It writes
+the same entry to \`journal/{tradingDay}.md\` in the connected folder, creating
+\`journal/\` where the folder has none. A folder that already holds the day keeps
+its entry, and the run still writes this journal and the rewritten strategy. A folder copy that fails settles the
 reflection as \`folder_unwritten\`. The desk reads the journal
 before it proposes, and its prior-learnings lens reads it before it judges.
 

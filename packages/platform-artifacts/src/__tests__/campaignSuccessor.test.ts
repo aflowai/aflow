@@ -23,7 +23,13 @@ import {
 } from '../skillCatalog/campaignSuccessor.js';
 import { DAILY_TRADING_CYCLE_CAMPAIGN } from '../skillCatalog/dailyTradingCycleCampaign.js';
 import { BOUNDARY_LENSES, type BoundaryLens } from '../skillCatalog/campaignSuccessorProse.js';
-import { runSkillTasks, type TaskAnswer } from '@aflow/cybernetic-runtime';
+import {
+  outputContractViolations,
+  runSkillTasks,
+  type TaskAnswer,
+} from '@aflow/cybernetic-runtime';
+import { ApprovedSetSchema } from '../skillCatalog/dailyTradingCycleApproved.js';
+import { DESK_RESULT_SCHEMA } from '../skillCatalog/strategyDeskRules.js';
 
 const AjvCtor = (AjvModule as unknown as { default: typeof AjvModule }).default ?? AjvModule;
 const ajv = new AjvCtor({ allErrors: true, strict: false });
@@ -167,6 +173,24 @@ describe('Campaign Successor', () => {
     // A finding carries its severity and status.
     const { status: _status, ...unstated } = findings[0]!;
     expect(validate(ledgerWith({ candidates, findings: [unstated] }))).toBe(false);
+    // Every set the cycle's tally accepts copies as it stands, though the desk-run contract refuses it.
+    const accepted = [
+      { ...findings[0]!, resolution: '' },
+      { ...findings[0]!, severity: 'critical', status: 'skipped' },
+      { ...findings[0]!, note: 'An operator field.' },
+    ];
+    const set = {
+      tradingDay: '2026-07-14',
+      reviewRunId: 'run-desk',
+      candidates: [{ ...candidates[0]!, direction: 'long', hypothesisId: 'breakout' }],
+      findings: accepted,
+    };
+    expect(ApprovedSetSchema.safeParse(set).success).toBe(true);
+    expect(outputContractViolations(DESK_RESULT_SCHEMA, { ...set, memo: 'm' })).not.toEqual([]);
+    expect(
+      validate(ledgerWith({ candidates: set.candidates, findings: set.findings })),
+      JSON.stringify(validate.errors),
+    ).toBe(true);
   });
 
   it('ships in the alpaca-thesis-trading bundle', () => {

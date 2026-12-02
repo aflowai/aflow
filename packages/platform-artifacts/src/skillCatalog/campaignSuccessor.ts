@@ -1,4 +1,8 @@
-import type { SkillCatalogEntry, WorkflowRunDecideRule } from '@aflow/schemas';
+import {
+  toJsonSchemaSync,
+  type SkillCatalogEntry,
+  type WorkflowRunDecideRule,
+} from '@aflow/schemas';
 import {
   BOUNDARY_READ_LEDGER_PROMPT,
   BOUNDARY_STRATEGIST_TASK,
@@ -11,8 +15,7 @@ import { CYCLE_WORKFLOW_SLUG, REVIEWER_VERDICTS } from './dailyTradingCycleAppro
 import { DAILY_TRADING_CYCLE_CAMPAIGN } from './dailyTradingCycleCampaign.js';
 import { entryContract } from './localBrowserRule.js';
 import { bind, ctx, out, runInput, SKIP } from './localPrShepherdWiring.js';
-import { LENS_NAMES } from './strategyDeskReview.js';
-import { DESK_RESULT_SCHEMA } from './strategyDeskRules.js';
+import { DeskFindingSchema, LENS_NAMES } from './strategyDeskReview.js';
 
 /**
  * Boundary authoring on the harness (Plan 343 Part C). At a campaign boundary
@@ -190,8 +193,16 @@ const ITEM = {
 };
 
 /**
+ * A finding as the approved set holds it, derived from the schema the
+ * cycle's tally parses. Any set the tally accepts copies as it stands, an
+ * empty resolution and a skipped blocking finding included. The desk-run
+ * contract is stricter, and a set the operator writes passes only this one.
+ */
+const { $schema: _draft, ...SET_FINDING_SCHEMA } = toJsonSchemaSync(DeskFindingSchema);
+
+/**
  * One approved set as the boundary reads it: its candidates and every
- * finding, each with its severity and status, as the desk wrote them.
+ * finding, each with its severity and status, as the set holds them.
  */
 const LENS_REVIEW_ITEM = {
   type: 'object',
@@ -201,7 +212,7 @@ const LENS_REVIEW_ITEM = {
     path: { type: 'string', minLength: 1 },
     tradingDay: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
     candidates: { type: 'array' },
-    findings: DESK_RESULT_SCHEMA.properties.findings,
+    findings: { type: 'array', items: SET_FINDING_SCHEMA },
   },
 };
 
@@ -628,7 +639,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const CAMPAIGN_SUCCESSOR: SkillCatalogEntry = {
   catalogId: CAMPAIGN_SUCCESSOR_SLUG,
-  version: 5,
+  version: 6,
   name: 'Campaign Successor',
   tagline:
     "A strategist on the harness drafts the next campaign's contract at a boundary, and six review lenses review it.",

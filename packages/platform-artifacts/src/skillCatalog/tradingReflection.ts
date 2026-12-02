@@ -16,7 +16,9 @@ import {
   campaignContractBindings,
 } from './tradingCampaignRead.js';
 import {
+  STRATEGY_DOC_MAX_CHARS,
   STRATEGY_DOC_PATH,
+  STRATEGY_DOC_UPKEEP,
   STRATEGY_HISTORY_PATH,
   STRATEGY_HISTORY_PATH_TEMPLATE,
 } from './tradingStrategyDoc.js';
@@ -146,7 +148,7 @@ Then write your result:
 - \`headline\` — one sentence on the day.
 - \`entry\` — the journal entry, in Markdown. Cover each slot's cycle and desk: what the desk proposed, the findings and their resolutions, and what opened. Cover each resolution against its written criteria and the lens findings its approved candidate carried. Cover what the day says about each hypothesis arm. Quote every number from the records. Never read daily P&L as a signal.
 - \`followUps\` — what the next desk should weigh, one item each. An empty list is an answer.
-- \`strategy\` — the whole strategy doc, rewritten in Markdown from \`day.strategy\` and the day's outcome. Keep its sections. Record each resolution under the hypothesis it tested, and update what the record says and the open questions. Change only the lines the evidence supports, and keep a line the day does not test. Keep the campaign's universe as the tradeable set. Add one line for this day to the change log. Where \`day.strategy\` is missing, write the doc from the day and the campaign alone.`;
+- \`strategy\` — the whole strategy doc, rewritten in Markdown from \`day.strategy\` and the day's outcome. Keep its sections. Record each resolution under the hypothesis it tested, and update what the record says and the open questions. Change only the lines the evidence supports, and keep a line the day does not test. Keep the campaign's universe as the tradeable set. Add one line for this day to the change log. Where \`day.strategy\` is missing, write the doc from the day and the campaign alone. ${STRATEGY_DOC_UPKEEP} A doc over ${String(STRATEGY_DOC_MAX_CHARS)} characters fails your whole result, the journal entry with it.`;
 
 const INGEST_CLOCK_TASK = {
   taskId: INGEST_CLOCK_TASK_ID,
@@ -273,7 +275,7 @@ const ENTRY_LOOKUP_CONTRACT = {
 const READ_JOURNAL_ENTRY_TASK = {
   taskId: READ_JOURNAL_ENTRY_TASK_ID,
   name: "Look up the day's journal entry in memory",
-  goal: "Look up the day's journal entry in memory. A day the journal already holds is not reflected on again, so the run writes no second entry.",
+  goal: "Look up the day's journal entry in memory. The memory journal says whether the day is reflected: a day it holds is not reflected on again, so the run writes no second entry.",
   type: 'operation' as const,
   operation: 'memory.store.get',
   dependsOn: [TRADING_DAY_TASK_ID],
@@ -298,7 +300,7 @@ const READ_JOURNAL_ENTRY_TASK = {
 const READ_FOLDER_JOURNAL_ENTRY_TASK = {
   taskId: READ_FOLDER_JOURNAL_ENTRY_TASK_ID,
   name: "Look up the day's journal entry in the folder",
-  goal: "Look up the day's journal entry in the folder, at journal/{tradingDay}.md. A day the folder's journal already holds is not reflected on again, so the run writes no second entry.",
+  goal: "Look up the day's journal entry in the folder, at journal/{tradingDay}.md. A day the folder's journal holds keeps its entry there, and the run writes no folder copy. The day is still reflected on where the memory journal lacks it.",
   type: 'operation' as const,
   operation: 'host.file.get',
   dependsOn: [TRADING_DAY_TASK_ID],
@@ -345,12 +347,11 @@ const READ_DAY_TASK = {
   type: 'operation' as const,
   operation: 'memory.store.collect',
   dependsOn: [TRADING_DAY_TASK_ID, READ_JOURNAL_ENTRY_TASK_ID, READ_FOLDER_JOURNAL_ENTRY_TASK_ID],
-  // Only a day neither journal holds is read, so the run never writes a second entry.
+  // Only a day the memory journal lacks is read. A folder entry alone does not
+  // stop it: a run whose memory write failed after its folder copy landed has
+  // written no strategy, and its rerun must reflect on the day.
   when: {
-    allOf: [
-      `tasks.${READ_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
-      `tasks.${READ_FOLDER_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
-    ],
+    expression: `tasks.${READ_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
     onMissingRef: SKIP,
   },
   // A store that cannot be reached stops the reflection through the settlement, which names it.
@@ -421,7 +422,7 @@ const ANALYST_TASK = {
         entry: { ...PROSE(60000), description: 'The journal entry, in Markdown.' },
         followUps: { type: 'array', maxItems: 10, items: PROSE(1000) },
         strategy: {
-          ...PROSE(60000),
+          ...PROSE(STRATEGY_DOC_MAX_CHARS),
           description: `The whole strategy doc, rewritten from the day's outcome, in Markdown. The run writes it to ${STRATEGY_DOC_PATH}, and the next desk run reads it.`,
         },
       },
@@ -471,11 +472,19 @@ const WRITE_JOURNAL_TASK = {
 const WRITE_FOLDER_JOURNAL_TASK = {
   taskId: WRITE_FOLDER_JOURNAL_TASK_ID,
   name: 'Write the journal entry to the folder',
-  goal: "Write the analyst's entry into the folder's journal, at journal/{tradingDay}.md, creating the journal directory where the folder has none. A folder that allows no writes, or an entry already there, keeps the folder as it is, and the settlement names it.",
+  goal: "Write the analyst's entry into the folder's journal, at journal/{tradingDay}.md, creating the journal directory where the folder has none. A folder whose journal already holds the day keeps that entry, and no copy is written. A folder that allows no writes keeps the folder as it is, and the settlement names it.",
   type: 'operation' as const,
   operation: 'host.file.put',
-  dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID],
-  when: HAS_ENTRY,
+  dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID, READ_FOLDER_JOURNAL_ENTRY_TASK_ID],
+  // Only where the lookup found no entry: a rerun after a failed memory write
+  // meets the copy its first run left, and the write is create-only.
+  when: {
+    allOf: [
+      `tasks.${ANALYST_TASK_ID}.output.entry != null`,
+      `tasks.${READ_FOLDER_JOURNAL_ENTRY_TASK_ID}.output.absent == false`,
+    ],
+    onMissingRef: SKIP,
+  },
   optional: true,
   // Create-only: a second attempt would meet the file the first wrote.
   retryability: 'unsafe' as const,
@@ -606,7 +615,7 @@ const WRITE_STRATEGY_TASK = {
 const SETTLE_TASK = {
   taskId: SETTLE_REFLECTION_TASK_ID,
   name: 'Settle the reflection',
-  goal: 'Decide by rule whether the journal entry is written to memory and to the folder, or why not: the clock and calendar give no completed session, a journal already holds the day, a journal lookup failed, the memory store did not answer, memory holds no cycle doc and no snapshot for the day, the analyst returned no result, the rewritten strategy could not be written, or the folder copy failed. No model is asked.',
+  goal: 'Decide by rule whether the journal entry is written to memory and to the folder, or why not: the clock and calendar give no completed session, the memory journal already holds the day, its lookup failed, the memory store did not answer, memory holds no cycle doc and no snapshot for the day, the analyst returned no result, the rewritten strategy could not be written, or the folder copy failed. No model is asked.',
   type: 'operation' as const,
   operation: 'workflow.run.decide',
   dependsOn: [
@@ -626,7 +635,6 @@ const SETTLE_TASK = {
     memoryEntry: out(READ_JOURNAL_ENTRY_TASK_ID, 'entry'),
     memoryAbsent: out(READ_JOURNAL_ENTRY_TASK_ID, 'absent'),
     folderEntry: out(READ_FOLDER_JOURNAL_ENTRY_TASK_ID, 'entry'),
-    folderAbsent: out(READ_FOLDER_JOURNAL_ENTRY_TASK_ID, 'absent'),
     cycleCount: out(READ_DAY_TASK_ID, 'cycleCount'),
     snapshotCount: out(READ_DAY_TASK_ID, 'snapshotCount'),
     journalPath: out(WRITE_JOURNAL_TASK_ID, 'path'),
@@ -640,7 +648,6 @@ const SETTLE_TASK = {
       memoryEntry: bind('memoryEntry'),
       memoryAbsent: bind('memoryAbsent'),
       folderEntry: bind('folderEntry'),
-      folderAbsent: bind('folderAbsent'),
       cycleCount: bind('cycleCount'),
       snapshotCount: bind('snapshotCount'),
       journalPath: bind('journalPath'),
@@ -655,16 +662,16 @@ const SETTLE_TASK = {
           'The exchange clock and calendar give no completed session to reflect on: the session is still open, or the calendar read holds no closed session. No day is read and no journal entry is written. The trading-day task says why.',
       },
       {
-        when: { anyOf: ['state.memoryEntry != null', 'state.folderEntry != null'] },
+        when: { expression: 'state.memoryEntry != null' },
         decision: 'already_reflected',
         reason:
-          'The journal already holds an entry for the day, in memory or in the folder. The run writes no second entry and leaves both journals as they stand. A run after midnight, on a weekend or on a market holiday meets the session that closed last, which an earlier run has reflected on.',
+          'The memory journal already holds an entry for the day. The run writes no second entry and leaves both journals as they stand. A run after midnight, on a weekend or on a market holiday meets the session that closed last, which an earlier run has reflected on.',
       },
       {
-        when: { anyOf: ['state.memoryAbsent == null', 'state.folderAbsent == null'] },
+        when: { expression: 'state.memoryAbsent == null' },
         decision: 'journal_unread',
         reason:
-          "The day's journal entry could not be looked up in memory or in the folder, so the run cannot tell whether the day has an entry. No day is read and no journal entry is written. The read-journal-entry and read-folder-journal-entry tasks say why.",
+          "The day's journal entry could not be looked up in memory, so the run cannot tell whether the day has an entry. No day is read and no journal entry is written. The read-journal-entry task says why.",
       },
       {
         when: { expression: 'state.cycleCount == null' },
@@ -681,7 +688,7 @@ const SETTLE_TASK = {
       {
         when: { expression: 'state.journalPath == null' },
         decision: 'no_entry',
-        reason: `The analyst returned no result, or its entry could not be written to memory, so no journal entry is written. The strategy doc at ${STRATEGY_DOC_PATH} stands as it was, because it is replaced only after the day's entry is written. The analyst and write-journal tasks say why.`,
+        reason: `The analyst returned no result, or its entry could not be written to memory, so no journal entry is written. The strategy doc at ${STRATEGY_DOC_PATH} stands as it was, because it is replaced only after the day's entry is written. A rerun reflects on the day again, whether or not the folder's journal holds a copy. The analyst and write-journal tasks say why.`,
       },
       {
         when: { expression: 'state.strategyPath == null' },
@@ -689,10 +696,16 @@ const SETTLE_TASK = {
         reason: `The journal entry is written, but the rewritten strategy is not written to ${STRATEGY_DOC_PATH}. The doc it would replace could not be read or kept under ${STRATEGY_HISTORY_PATH_TEMPLATE}, or the write failed, so the doc stands as it was. The read-current-strategy, archive-strategy and write-strategy tasks say why.`,
       },
       {
-        when: { expression: 'state.folderJournalPath == null' },
+        when: { allOf: ['state.folderJournalPath == null', 'state.folderEntry == null'] },
         decision: 'folder_unwritten',
         reason:
-          "The journal entry is written to memory, but its copy to the folder failed. The folder may allow no writes, or may hold the day's entry already. The write-folder-journal task says why.",
+          'The journal entry is written to memory, but no copy is written to the folder. The folder lookup failed, or the folder allows no writes. The read-folder-journal-entry and write-folder-journal tasks say why.',
+      },
+      {
+        when: { expression: 'state.folderJournalPath == null' },
+        decision: 'written',
+        reason:
+          "The analyst's journal entry for the day is written to the journal in memory, and its rewritten strategy to the strategy doc. The folder's journal already held the day's entry from an earlier run, and keeps it.",
       },
     ],
     otherwise: {
@@ -740,7 +753,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const TRADING_REFLECTION: SkillCatalogEntry = {
   catalogId: TRADING_REFLECTION_SLUG,
-  version: 11,
+  version: 12,
   name: 'Trading Reflection',
   tagline: "An analyst on the harness writes the trading day's journal entry after the close.",
   description: `Fits the step after the after_close cycle of each trading day. The run reads the trading day from the exchange clock and calendar, so no caller names it. Code reads the day’s cycle docs, snapshot, approved set, strategy doc, resolutions and recent journal entries from memory. An **analyst** on the machine’s coding agent is handed them as data, judges the day and writes its entry to the journal at \`${JOURNAL_MEMORY_PATH_TEMPLATE}\`, and at \`${JOURNAL_FOLDER_PATH_TEMPLATE}\` in the connected folder where the folder allows writes. It also rewrites the strategy doc at \`${STRATEGY_DOC_PATH}\` from the day's outcome, and the run keeps the version it replaced. The Strategy Desk reads the journal and the strategy before the next slots. The Helmsman’s after-close schedule starts it and supervises it. The analysis is the harness’s.`,
@@ -768,7 +781,7 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
         ],
         pitfalls: [
           "What it needs: the connected folder holding the journals and strategy records. Run it after the day's after_close cycle, so the day's records are complete.",
-          'Pass no trading day. The run reads it from the exchange clock and calendar, and reports it in tradingDay. A run that fires after midnight, on a weekend or on a market holiday reflects on the session that closed last. A session the journal already holds, in memory or in the folder, settles already_reflected and writes nothing. An open session settles no_session.',
+          'Pass no trading day. The run reads it from the exchange clock and calendar, and reports it in tradingDay. A run that fires after midnight, on a weekend or on a market holiday reflects on the session that closed last. A session the memory journal already holds settles already_reflected and writes nothing. A session only the journal in the folder holds is reflected on, and the folder keeps its entry. An open session settles no_session.',
           `A ${READ_CALENDAR_TASK_ID} failure saying the stored ${EXCHANGE_CALENDAR_READ.inputTemplate.apiId} definition declares no endpoint "${EXCHANGE_CALENDAR_READ.inputTemplate.endpointId}" means the space installed the bundle before it read the exchange calendar. Tell the operator to update the bundle through Store → Update, which rewrites that definition. Installing the bundle again keeps the stored definition. Every run fails there until the update.`,
           'Never write the reflection yourself. Start this run, read reflectionOutcome and reflectionReason, and report them.',
           'The entry lands at /research/journal/{tradingDay}.md in memory, and at journal/{tradingDay}.md in the folder. A folder copy that fails settles folder_unwritten, and the memory entry still stands.',
@@ -794,7 +807,7 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
         stateVariable(
           'reflectionOutcome',
           'Reflection outcome',
-          'written when the journal entry is written to memory and to the folder, and the rewritten strategy to the strategy doc. already_reflected when the journal held the day before the run, which then writes nothing. no_session, journal_unread, memory_unreachable, day_unread, no_entry, strategy_unwritten or folder_unwritten otherwise, and reflectionReason says why.',
+          'written when the journal entry is written to memory, the folder holds a copy, and the rewritten strategy is written to the strategy doc. already_reflected when the memory journal held the day before the run, which then writes nothing. no_session, journal_unread, memory_unreachable, day_unread, no_entry, strategy_unwritten or folder_unwritten otherwise, and reflectionReason says why.',
         ),
         stateVariable(
           'tradingDay',
