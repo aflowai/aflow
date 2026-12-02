@@ -14,6 +14,7 @@ import { ABANDON_TASKS } from './localPrShepherdAbandon.js';
 import { REMEDY_QUESTION, REMEDY_QUESTION_NAME } from './localPrShepherdDecisions.js';
 import { HANDOFF_READ_TASKS, HANDOFF_WRITE_TASKS } from './localPrShepherdHandoff.js';
 import { HAND_OVER_TASKS } from './localPrShepherdHandOver.js';
+import { HEAD_CI_TASKS } from './localPrShepherdCi.js';
 import { LEASE_READ_TASKS, leaseTask, RELEASE_TASK } from './localPrShepherdLease.js';
 import { MERGE_READ_TASKS, MERGE_TASKS, REQUIRED_CHECKS_TASK } from './localPrShepherdMerge.js';
 import {
@@ -48,8 +49,10 @@ import {
   DECIDED_FIX,
   FORGE,
   FORGE_READ_PROJECTION,
+  HEAD_CI_TASK,
   HEAD_REF,
   handoffBindings,
+  headChecksView,
   handoffValue,
   LEASE_TAKERS,
   OURS,
@@ -176,12 +179,8 @@ const DECIDE_STATE = {
     'data.headSha',
     'data.mergeable',
   ]),
-  checks: outputFields('checks', 'read-pr-checks', [
-    'statusCode',
-    'data.state',
-    'data.firstFailing.id',
-    'data.required.state',
-  ]),
+  checks: headChecksView('checks'),
+  ci: outputFields('ci', HEAD_CI_TASK, ['statusCode', 'data.configured']),
   base: outputFields('base', 'read-base', ['sha']),
   pinned: outputFields('pinned', 'read-pr-handoff-pinned', ['statusCode']),
   lease: outputFields('lease', 'read-in-flight-lease', [
@@ -221,7 +220,7 @@ const DECIDE_STATE = {
 
 /** What the Helmsman needs once it has chosen the skill: carried as the skill's usage pitfalls. */
 const SHEPHERD_PITFALLS: string[] = [
-  `When it merges: only where the folder's merge posture, \`mergePosture\` beside the push approval, is \`when-green\` — \`never\` is the default, and leaves every merge to the operator. Then a green pull request is merged by squash, pinned to the head it read, when every check the base branch requires — by its rulesets or its classic protection — passed on that head, no person's standing review requests changes, and GitHub says the head merges into its base. Which verdict merges follows the space's autonomy. Under \`full\`, the publication's review must return \`approve\` or \`comment\` for the head. Under \`ratify\`, the default for a space that never chose, the review must return \`approve\`: a \`comment\` head is left to the operator. The merge is a medium-tier write. The space's stored write policy decides whether it asks the operator's approval of exactly that request, and the autonomy sets only the default: unasked under \`full\`, asked under \`ratify\`. Under either, an \`overrideCheck\` of \`operator\`, recorded with \`pushDecision: ask\` at the push approval, stands in for the verdict. Each condition that does not hold leaves it, saying which. A mergeability GitHub has not computed yet is read again next pass, never merged on. A declined or refused merge of a head is not asked for again until a push moves it. One refusal is not of the head: GitHub answering 405 \`Base branch was modified\` because another pull request merged first, while the head, read again, is still the one pinned and green. That merge is sent once more in the same pass, and if GitHub refuses it again the pass hands back \`merge\` with nothing recorded against the head, so the next pass asks again.`,
+  `When it merges: only where the folder's merge posture, \`mergePosture\` beside the push approval, is \`when-green\` — \`never\` is the default, and leaves every merge to the operator. Then a green pull request is merged by squash, pinned to the head it read, when every check the base branch requires — by its rulesets or its classic protection — passed on that head, no person's standing review requests changes, and GitHub says the head merges into its base. Which verdict merges follows the space's autonomy. Under \`full\`, the publication's review must return \`approve\` or \`comment\` for the head. Under \`ratify\`, the default for a space that never chose, the review must return \`approve\`: a \`comment\` head is left to the operator. The merge is a medium-tier write. The space's stored write policy decides whether it asks the operator's approval of exactly that request, and the autonomy sets only the default: unasked under \`full\`, asked under \`ratify\`. Under either, an \`overrideCheck\` of \`operator\`, recorded with \`pushDecision: ask\` at the push approval, stands in for the verdict. Each condition that does not hold leaves it, saying which. A mergeability GitHub has not computed yet is read again next pass, never merged on. A declined or refused merge of a head is not asked for again until a push moves it. One refusal is not of the head: GitHub answering 405 \`Base branch was modified\` because another pull request merged first, while the head, read again, is still the one pinned and green. That merge is sent once more in the same pass, and if GitHub refuses it again the pass hands back \`merge\` with nothing recorded against the head, so the next pass asks again. Where GitHub refuses the check runs, as it refuses a fine-grained token on a private repository with 403, the pass judges CI from the commit statuses, the Actions runs and the workflows the repository configures. A repository with no workflow, under a base that requires no check, has nothing to wait for, and its merge follows the posture. A verdict it cannot judge waits, and its reason names the 403.`,
   `What it needs: the connected folder, \`bindingId\`, connected with a publish prefix and an \`origin\` on GitHub, and the GitHub connection for the space. \`pullNumber\` aims a pass at one pull request, which must still be one the loop opened; without it a pass tends the one after the pull request the last such pass tended, so passes on a schedule take them in turn. \`attemptBudget\` is how many failures of one pull request it acts on before it stops — ${String(SHEPHERD_ATTEMPT_BUDGET_DEFAULT)} unless named.`,
   `When it stops: a pull request whose budget is spent and whose CI fails again is \`abandon\`: the handoff comment says why. Under the space's autonomy \`full\` the case is handed to the Helmsman once per head, and no item is raised. Elsewhere one Action Center item asks a person to take it, one per head however many passes find it so, and nothing is handed to the Helmsman. A push that moves the head is read again.`,
   `What it hands to the agent: a pass that ends on a case its rules cannot act on — GitHub refused the merge for anything but a base that moved, the head does not merge into its base while CI has not failed on it and the shepherd would merge it, reviews or check runs past the one page a pass reads, or a repository whose open pull requests the connection has refused to list on every pass for ${String(SHEPHERD_UNLISTED_PERSISTS_AFTER_MS / 60_000)} minutes — starts a Helmsman conversation on it, carrying what the pass read, what it decided and why, and what the handoff records as tried, for the Helmsman to decide and act on with the skills it has. A read that failed once is read again by the next pass, and a draft, or a folder whose merge is the operator's, stays with them. A case is handed over once: a pull request's once per head and case, so a push that moves the head is a new case, and so is another case on the same head; a repository's once until a pass lists its pull requests again. A case on a branch a Helmsman conversation drives is not handed over while that conversation has neither ended nor failed: a publication of the branch that conversation started makes it the branch's owner, and two publications on one branch refuse each other. The pass says so in \`handOverReason\`, and a pass after the owner has ended or failed hands the case over.`,
@@ -238,7 +237,7 @@ const SHEPHERD_PITFALLS: string[] = [
 
 const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
   catalogId: 'local-pr-shepherd',
-  version: 23,
+  version: 24,
   name: 'Local PR Shepherd',
   tagline:
     "Tend the pull requests the loop opened: read their CI, fix and publish a red check through Local Publish, and merge a green one where the folder's merge posture allows — never approving or closing.",
@@ -464,6 +463,8 @@ const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
           }),
           outputProjection: FORGE_READ_PROJECTION,
         },
+
+        ...HEAD_CI_TASKS,
 
         {
           taskId: 'read-base',

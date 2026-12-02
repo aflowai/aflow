@@ -41,6 +41,17 @@ export const GITHUB_FORGE_HOSTS: readonly string[] = ['github.com'];
  * passed it. Names travel as {@link encodeRequiredChecks} writes them, since a
  * template joins text and nothing else. `reviews` shapes one page of reviews
  * into each person's standing verdict.
+ *
+ * Where the check runs are refused or hold none — GitHub grants a
+ * fine-grained personal access token no Checks permission, so it answers 403
+ * on a private repository — `commitStatuses` shapes the head's combined
+ * status, `ciRuns` the Actions runs started for the head, and `ciVerdict`
+ * shapes the repository's Actions workflows into the verdict. `ciVerdict`
+ * takes, each after a colon, the check runs' status code, the statuses'
+ * state, the contexts that passed, the runs' state and, where they were read,
+ * the required checks: `loop_head_ci:403:none::none:` is a head nothing
+ * reported on, under a base that requires none. A read that did not answer is
+ * `unread`.
  */
 export const SHEPHERD_RESPONSE_PRESETS = {
   pullRequests: 'loop_pulls',
@@ -51,6 +62,9 @@ export const SHEPHERD_RESPONSE_PRESETS = {
   requiredRules: 'loop_required_rules',
   requiredProtection: 'loop_required_protection',
   reviews: 'loop_reviews',
+  commitStatuses: 'loop_statuses',
+  ciRuns: 'loop_ci_runs',
+  ciVerdict: 'loop_head_ci',
 } as const;
 
 /** `getJobLogs`' own transform: the log cut to its excerpt. */
@@ -109,6 +123,7 @@ export const GITHUB_FORGE_FIELD_NAMES: readonly string[] = [
   'comment_id',
   'details_url',
   'full_name',
+  'head_sha',
   'html_url',
   'issue_number',
   'issue_url',
@@ -122,6 +137,7 @@ export const GITHUB_FORGE_FIELD_NAMES: readonly string[] = [
   'timed_out',
   'total_count',
   'updated_at',
+  'workflow_runs',
   'CHANGES_REQUESTED',
   'api.github.com',
   'X-GitHub-Api-Version',

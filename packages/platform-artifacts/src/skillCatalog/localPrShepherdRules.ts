@@ -22,6 +22,13 @@ export const SHEPHERD_BUDGET_SPENT_CASE = 'budget_spent';
 
 const GREEN = "state.checks.data.state == 'passing'";
 
+/**
+ * False only where the CI verdict found no CI on the repository: no workflow,
+ * and nothing reported on the head. Null, and so held, where no verdict was
+ * judged because the check runs answered with runs.
+ */
+const CI_CONFIGURED = 'state.ci.data.configured != false';
+
 /** The publication review verdicts the shepherd merges on under `when-green` (Plan 345 A). */
 const MERGING_VERDICTS = ['approve', 'comment'] as const;
 
@@ -117,14 +124,29 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
     'state.requiredProtectionStatus != 200',
     `GitHub did not return the base branch's protection, so which checks it requires is unknown.${READ_AGAIN}`,
   ),
-  greenAnd(
-    "state.checks.data.required.state == 'none'",
-    "The base branch requires no check, so it has not said what green is: the merge is the operator's. Name a required check on it for the shepherd to merge.",
-  ),
-  greenAnd(
-    "state.checks.data.required.state != 'passed'",
-    "A check the base branch requires has not passed on the head — it failed, is still running, was skipped, or has no check run on it, as a context reported only as a commit status has none. The handoff names each: the merge is the operator's.",
-  ),
+  // A repository that configures no CI, under a base that requires no check,
+  // has nothing to wait for and nothing to say green: its merge follows the
+  // posture and the publication's verdict alone.
+  {
+    when: {
+      allOf: [GREEN, "state.checks.data.required.state == 'none'", CI_CONFIGURED],
+    },
+    decision: 'leave',
+    reason:
+      "The base branch requires no check, so it has not said what green is: the merge is the operator's. Name a required check on it for the shepherd to merge.",
+  },
+  {
+    when: {
+      allOf: [
+        GREEN,
+        "state.checks.data.required.state != 'passed'",
+        "state.checks.data.required.state != 'none'",
+      ],
+    },
+    decision: 'leave',
+    reason:
+      "A check the base branch requires has not passed on the head — it failed, is still running, was skipped, or no check run or commit status of its name passed. The handoff names each: the merge is the operator's.",
+  },
   greenWait(
     'state.reviewsStatus != 200',
     `GitHub did not return the pull request's reviews, so whether a person requests changes is unknown.${READ_AGAIN}`,
@@ -304,6 +326,44 @@ const UNLISTED_FIRST: WorkflowRunDecideRule = {
     "GitHub did not list the repository's open pull requests, so nothing was read to act on. The next pass reads them again; only a listing GitHub goes on refusing is handed to the Helmsman.",
 };
 
+/**
+ * The head's check runs could not tell what CI says, and neither could the
+ * commit statuses, the Actions runs and the workflows read in their place.
+ * A 403 is the token's limit, not a passing outage: GitHub grants a
+ * fine-grained personal access token no Checks permission, so the reason
+ * names it rather than waiting in silence.
+ */
+const CHECKS_403 = 'state.checks.statusCode == 403';
+const CI_NOT_JUDGED = 'state.ci.statusCode != 200';
+const CI_UNREADABLE = "state.checks.data.state == 'unreadable'";
+const CHECKS_403_REASON =
+  'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The commit statuses, Actions runs and workflows read instead did not all answer, so what CI says is unknown.';
+const CHECKS_UNREAD_REASON =
+  "GitHub did not return the head's check runs, and the commit statuses, Actions runs and workflows read instead did not all answer, so what CI says is unknown.";
+
+const CHECKS_UNREADABLE: readonly WorkflowRunDecideRule[] = [
+  { when: { allOf: [CHECKS_403, CI_NOT_JUDGED] }, decision: 'wait', reason: CHECKS_403_REASON },
+  {
+    when: { allOf: ['state.checks.statusCode != 200', CI_NOT_JUDGED] },
+    decision: 'wait',
+    reason: CHECKS_UNREAD_REASON,
+  },
+  { when: { allOf: [CHECKS_403, CI_UNREADABLE] }, decision: 'wait', reason: CHECKS_403_REASON },
+  { when: { expression: CI_UNREADABLE }, decision: 'wait', reason: CHECKS_UNREAD_REASON },
+];
+
+/**
+ * CI failed on the head as its commit statuses or its Actions runs report,
+ * where no check run could be read: no check run names the failure, so no
+ * remedy of the shepherd's acts on it.
+ */
+const CI_FAILED_UNNAMED: WorkflowRunDecideRule = {
+  when: { expression: "state.checks.data.state == 'failed'" },
+  decision: 'leave',
+  reason:
+    "CI failed on the head, as its commit statuses or Actions runs report, and no readable check run names the failure. The shepherd acts only on a failing check run, so the fix is the operator's.",
+};
+
 const CI_NOT_FAILED_REASON =
   'CI has not failed on the head: its checks are still running, stopped short, or not there yet.';
 
@@ -419,13 +479,12 @@ export const SHEPHERD_RULES: readonly WorkflowRunDecideRule[] = [
       'GitHub did not return the handoff comment pinned for this pull request, and it is not gone, so its record may exist unread: what was acted on before, and how many attempts are spent, is unknown. Nothing is written until it reads.',
   },
   {
-    when: {
-      anyOf: ['state.checks.statusCode != 200', 'state.handoff.statusCode != 200'],
-    },
+    when: { expression: 'state.handoff.statusCode != 200' },
     decision: 'wait',
     reason:
-      "GitHub did not return the head's check runs or the pull request's comments, so what CI says, or what was done before, is unknown.",
+      "GitHub did not return the pull request's comments, so what was done before is unknown.",
   },
+  ...CHECKS_UNREADABLE,
   // A lease is live while its run is: running or paused, and taken within the
   // stated bound. One whose run ended, or that is older, is stale, and this
   // pass takes it over (`lease-takeover`).
@@ -496,6 +555,7 @@ export const SHEPHERD_RULES: readonly WorkflowRunDecideRule[] = [
   // so it is not handed over but read again. Past the conflict rule, every
   // rule before `CI_NOT_FAILED` holds only on a head that is green or whose
   // check runs fill more than a page, so the pass ends as it would there.
+  CI_FAILED_UNNAMED,
   CI_RUNNING,
   // A red head's fix is commissioned with its base merged in, conflicts and
   // all; any other head GitHub says does not merge has nothing a remedy

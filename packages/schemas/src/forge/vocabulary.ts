@@ -40,6 +40,10 @@ export const FORGE_ACTS = {
   nameProvider: "Name the provider for a folder from the repo coordinate's host.",
   readRepository: 'Read a repository, to show the credential can see it.',
   readChecks: "Read the checks on a change request's head.",
+  readCommitStatuses: "Read the commit statuses reported on a change request's head.",
+  readCiRuns: "Read the CI runs started for a change request's head.",
+  readCiVerdict:
+    "Judge a head's CI from its statuses, its CI runs and the CI the repository configures, where its checks are unreadable or absent.",
   readBranchHead: 'Read the commit a branch points at.',
   readRequiredRules: "Read the check names a branch's rules require.",
   readRequiredChecks: "Read the check names a branch's protection requires.",
@@ -235,6 +239,55 @@ export const CheckRunsSummarySchema = z.object({
   required: RequiredChecksVerdictSchema.optional(),
 });
 export type CheckRunsSummary = z.infer<typeof CheckRunsSummarySchema>;
+
+/**
+ * The commit statuses reported on the head, one page, as the shepherd reads
+ * them where its checks are refused or absent: `failing` where any context
+ * failed or errored, else `pending` while any is pending, else `unknown` where
+ * the forge holds more than the page read, else `passing`, or `none` where the
+ * head has no status. `passed` is the set of contexts that succeeded, written
+ * as `encodeRequiredChecks` writes a set, so the next read can judge the
+ * required checks on it.
+ */
+export const CommitStatusesSummarySchema = z.object({
+  state: z.enum(['failing', 'pending', 'passing', 'none', 'unknown']),
+  total: z.number().int().nonnegative(),
+  passed: z.string(),
+});
+export type CommitStatusesSummary = z.infer<typeof CommitStatusesSummarySchema>;
+
+/**
+ * The CI runs started for the head, one page: `failing` where any concluded
+ * failed, else `pending` while any has not finished, else `unknown` where the
+ * forge holds more than the page read, else `stopped` where one was cancelled
+ * or needs an action, else `passing`, or `none` where no run was started.
+ */
+export const CiRunsSummarySchema = z.object({
+  state: z.enum(['failing', 'pending', 'passing', 'stopped', 'none', 'unknown']),
+  total: z.number().int().nonnegative(),
+});
+export type CiRunsSummary = z.infer<typeof CiRunsSummarySchema>;
+
+/**
+ * What CI says of the head where its checks were refused or held none, judged
+ * from the commit statuses, the CI runs and the CI workflows the repository
+ * configures. `failed` where a status or a run failed: no check names the
+ * failure, so no remedy acts on it. `unreadable` where a read it needs did not
+ * answer. `none` where CI is configured and has reported nothing on the head
+ * yet. `passing` where what reported passed, or where the repository
+ * configures no CI at all and nothing reported — `configured` is false then,
+ * and nothing is waited for. `reads` says in words what was read and what was
+ * refused, the checks' refusal first.
+ */
+export const HeadCiVerdictSchema = z.object({
+  state: z.enum(['failed', 'pending', 'passing', 'stopped', 'none', 'unreadable']),
+  configured: z.boolean(),
+  workflows: z.number().int().nonnegative(),
+  reads: z.string(),
+  /** Present only where the read was given the base branch's required checks. */
+  required: RequiredChecksVerdictSchema.optional(),
+});
+export type HeadCiVerdict = z.infer<typeof HeadCiVerdictSchema>;
 
 /** The shepherd's last handoff on a change request, read back. */
 export const ShepherdHandoffReadSchema = z.object({

@@ -167,7 +167,7 @@ const KAGGLE_COMPETITION_BUNDLE: AuthoredSkillBundle = {
 
 const CODING_PR_LOOP_BUNDLE: AuthoredSkillBundle = {
   bundleId: 'coding-pr-loop',
-  revision: 3,
+  revision: 4,
   name: 'Coding PR Loop',
   tagline: 'Open, review, and iterate pull requests on your repo with a coding agent.',
   description: `Wires up the **GitHub REST API** and the three coding skills that drive the **implement ↔ review loop**: open a PR from a request, adversarially review it, and revise it on the same branch toward passing.
@@ -257,7 +257,7 @@ const LOCAL_CODE_REVIEW_BUNDLE: AuthoredSkillBundle = {
 
 const LOCAL_PUBLISH_BUNDLE: AuthoredSkillBundle = {
   bundleId: 'local-publish',
-  revision: 3,
+  revision: 4,
   name: 'Local Publish',
   tagline:
     'Commit a patch onto a branch of a connected repository, clear the push, and open the pull request.',

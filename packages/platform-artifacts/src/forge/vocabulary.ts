@@ -89,6 +89,25 @@ export interface SkillForge extends Record<SkillForgeAct, unknown> {
   readChangeRequest(args: ForgeChangeRequestRef & { prefix: TemplateValue }): ForgeCall;
   /** Read the checks on the head, judged against the base's required checks where they were read. */
   readChecks(args: ForgeRepository & { head: TemplateValue; required: TemplateValue }): ForgeCall;
+  /** Read the commit statuses reported on the head, with the contexts that passed. */
+  readCommitStatuses(args: ForgeRepository & { head: TemplateValue }): ForgeCall;
+  /** Read the CI runs started for the head. */
+  readCiRuns(args: ForgeRepository & { head: TemplateValue }): ForgeCall;
+  /**
+   * Read the CI the repository configures, and judge the head's CI from it,
+   * the checks' status code, the statuses' state and the contexts that
+   * passed, the runs' state and, where they were read, the required checks.
+   * A read that did not answer is given as `unread`.
+   */
+  readCiVerdict(
+    args: ForgeRepository & {
+      checksStatus: TemplateValue;
+      statuses: TemplateValue;
+      passed: TemplateValue;
+      runs: TemplateValue;
+      required: TemplateValue;
+    },
+  ): ForgeCall;
   /** Read the commit the base branch points at now. */
   readBranchHead(args: ForgeRepository & { branch: TemplateValue }): ForgeCall;
   /** `statusCode` and `sha`: the branch's commit, null where it was not read. */

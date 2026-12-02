@@ -16,6 +16,7 @@ import {
   bind,
   ctx,
   FORGE,
+  HEAD_CI_TASK,
   handoffBindings,
   handoffText,
   optionalPart,
@@ -187,7 +188,8 @@ const BRIEF = {
     ),
     optionalPart('\nWhether it merges into its base, as GitHub says: ', text('mergeable')),
     optionalPart(' (`', bind('mergeableState'), '`)'),
-    optionalPart('\nCI on the head: ', text('checksState')),
+    optionalPart('\nCI on the head: ', { $firstOf: [text('ciState'), text('checksState')] }),
+    optionalPart(' (', text('ciReads'), ')'),
     optionalPart(
       '; the failing check run it reads: `',
       bind('failingName'),
@@ -195,7 +197,9 @@ const BRIEF = {
       text('failingId'),
       ')',
     ),
-    optionalPart('\nRequired checks not passed on the head: ', text('requiredUnmet')),
+    optionalPart('\nRequired checks not passed on the head: ', {
+      $firstOf: [text('ciRequiredUnmet'), text('requiredUnmet')],
+    }),
     optionalPart(
       '\nThe Local Code Review of the publication that pushed the head: `',
       text('verdict'),
@@ -375,6 +379,9 @@ export const HAND_OVER_TASKS = [
       mergeable: out('read-pr', 'data.mergeable'),
       mergeableState: out('read-pr', 'data.mergeableState'),
       checksState: out('read-pr-checks', 'data.state'),
+      ciState: out(HEAD_CI_TASK, 'data.state'),
+      ciReads: out(HEAD_CI_TASK, 'data.reads'),
+      ciRequiredUnmet: out(HEAD_CI_TASK, 'data.required.summary'),
       failingName: out('read-pr-checks', 'data.firstFailing.name'),
       failingId: out('read-pr-checks', 'data.firstFailing.id'),
       requiredUnmet: out('read-pr-checks', 'data.required.summary'),
