@@ -38,13 +38,15 @@ it('carries a revised desk proposal into the cycle execution input', () => {
       resolution: 'Skipped: the horizon ends first.',
     },
   ];
+  const campaign = { regimeName: 'momentum-1', universe: ['SPY'] };
   const desk = runSkillTasks(
     STRATEGY_DESK.bundle.workflow.tasks,
-    { bindingId: 'desk', tradingDay: '2026-07-14' },
+    { bindingId: 'desk', tradingDay: '2026-07-14', campaign },
     (taskId, input) => {
       if (taskId === 'read-strategy') return { data: 'Trade failed breakouts.' };
       if (taskId === 'desk-run') {
         expect(input['strategy']).toBe('Trade failed breakouts.');
+        expect(input['campaign']).toEqual(campaign);
         events.push('propose', 'blocking finding', 'revise', 'approve', 'advisory skip');
         const result = { candidates: [candidate], findings, memo: 'The desk reviewed the setup.' };
         expect(outputContractViolations(DESK_RESULT_SCHEMA, result)).toEqual([]);

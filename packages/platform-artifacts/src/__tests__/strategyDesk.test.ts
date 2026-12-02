@@ -11,6 +11,15 @@ describe('Strategy Desk', () => {
     ]);
     expect(STRATEGY_DESK_TASKS[1].dependsOn).toEqual(['read-strategy']);
     expect(STRATEGY_DESK_TASKS[2].dependsOn).toEqual(['desk-run']);
+    expect(STRATEGY_DESK_TASKS[1].context?.capabilities.operations).toContain(
+      'workflow.campaign.list',
+    );
+    expect(STRATEGY_DESK_TASKS[1].inputBindings.campaign).toEqual({
+      kind: 'run_input',
+      path: 'campaign',
+    });
+    expect(DESK_STRATEGIST_TASK).toContain('campaign with workflow.campaign.list');
+    expect(DESK_STRATEGIST_TASK).not.toMatch(/maxPositionSizePct|maxGrossExposurePct|regimeCaps/);
   });
   it('treats blocking and advisory findings separately', () => {
     expect(DESK_STRATEGIST_TASK).toContain('A finding above minor blocks approval');

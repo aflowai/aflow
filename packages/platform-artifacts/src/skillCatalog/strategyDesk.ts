@@ -23,6 +23,12 @@ const RUN_INPUTS = [
     schema: { type: 'string', minLength: 1 },
   },
   {
+    id: 'campaign',
+    required: false,
+    description: 'The active cycle campaign, when supplied by the cycle.',
+    schema: { type: 'object' },
+  },
+  {
     id: 'tradingDay',
     required: true,
     description: 'The exchange trading day.',
@@ -41,6 +47,7 @@ const DESK_RUN = {
   dependsOn: [READ_STRATEGY_TASK_ID],
   inputBindings: {
     bindingId: runInput('bindingId'),
+    campaign: runInput('campaign'),
     tradingDay: runInput('tradingDay'),
     strategy: out(READ_STRATEGY_TASK_ID, 'content'),
   },
@@ -48,7 +55,11 @@ const DESK_RUN = {
     ...DESK_AGENT_CONTEXT,
     capabilities: {
       ...DESK_AGENT_CONTEXT.capabilities,
-      operations: [...DESK_AGENT_CONTEXT.capabilities.operations, 'host.file.get'],
+      operations: [
+        ...DESK_AGENT_CONTEXT.capabilities.operations,
+        'host.file.get',
+        'workflow.campaign.list',
+      ],
     },
   },
   outputContract: { schema: DESK_RESULT_SCHEMA },

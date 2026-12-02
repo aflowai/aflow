@@ -10,6 +10,7 @@ import { APPROVED_THESES_PATH_TEMPLATE, DESK_TALLY_DERIVER } from './dailyTradin
 import { CYCLE_PROCEED_GATE } from './dailyTradingCycleGather.js';
 import { bind } from './localPrShepherdWiring.js';
 import { STRATEGY_DESK_SLUG } from './strategyDeskRules.js';
+import { CAMPAIGN_CONTRACT_FIELDS } from './tradingCampaignRead.js';
 
 export const CHECK_SET_TASK_ID = 'check-set';
 export const SET_STATE_TASK_ID = 'set-state';
@@ -94,11 +95,23 @@ const RUN_DESK_TASK = {
   inputBindings: {
     tradingDay: TRADING_DAY,
     bindingId: { kind: 'run_input' as const, path: 'bindingId' },
+    ...Object.fromEntries(
+      CAMPAIGN_CONTRACT_FIELDS.map((field) => [
+        `campaign_${field}`,
+        { kind: 'campaign_input' as const, path: field },
+      ]),
+    ),
   },
   inputTemplate: {
     slug: STRATEGY_DESK_SLUG,
     catalogId: STRATEGY_DESK_SLUG,
-    inputs: { bindingId: bind('bindingId'), tradingDay: bind('tradingDay') },
+    inputs: {
+      bindingId: bind('bindingId'),
+      tradingDay: bind('tradingDay'),
+      campaign: Object.fromEntries(
+        CAMPAIGN_CONTRACT_FIELDS.map((field) => [field, bind(`campaign_${field}`)]),
+      ),
+    },
     wait: 'until_complete',
   },
   outputProjection: {

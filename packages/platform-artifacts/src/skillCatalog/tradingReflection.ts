@@ -1,6 +1,5 @@
 import type { SkillCatalogEntry } from '@aflow/schemas';
 import { CYCLE_WORKFLOW_SLUG } from './dailyTradingCycleApproved.js';
-import { HARD_BOUNDARY_RULE } from './dailyTradingCycleCampaign.js';
 import {
   EXCHANGE_CALENDAR_READ,
   EXCHANGE_CLOCK_READ,
@@ -135,7 +134,7 @@ The run has read the day from memory and hands it to you in \`day\`. Each docume
 - \`day.missing\` — every path that arrived missing.
 - \`day.incomplete\` — the keys of the lists above that hold more documents than the read could scan, so some may be absent.
 
-Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. ${HARD_BOUNDARY_RULE} Name a rule you think wrong, and change none.
+Read also the journal and the strategy records in this folder, and \`campaign\`, the campaign contract. Its hypotheses, universe, horizon bounds and boundary rules are frozen for the window. Every field is null when no campaign is active. Name a rule you think wrong, and change none.
 
 Judge the day with what arrived. Where a document is missing, say so in the entry, and say what its absence leaves unknown.
 

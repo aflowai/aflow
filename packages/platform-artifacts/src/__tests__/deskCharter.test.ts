@@ -154,7 +154,7 @@ describe('Desk Charter', () => {
       expect(JSON.stringify(harness.inputs), id).not.toMatch(
         /maxThesesPerDay|maxPositionSizePct|maxGrossExposurePct|regimeCaps/,
       );
-      expect(harness.task, id).toContain('No rule caps a size, a count or an exposure.');
+      expect(harness.task, id).not.toMatch(/maxPositionSizePct|maxGrossExposurePct|regimeCaps/);
     }
     // With no active campaign the analyst still drafts, every declared field null.
     const none = charter('approved', {}, { 'read-campaign': { campaigns: [] } });

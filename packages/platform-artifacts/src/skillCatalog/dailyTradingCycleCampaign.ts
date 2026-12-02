@@ -1,16 +1,17 @@
 /**
- * The Daily Trading Cycle's campaign contract and the per-hypothesis table its
- * record step reports. The campaign holds what the operator sets: the window
- * the desk is judged over, the boundary rules that judge it, and the one hard
- * risk boundary, a cap per position and a cap on gross exposure. It holds no
- * strategy. What to trade lives in the strategy doc the agent owns
- * (`tradingStrategyDoc.ts`). Every field is frozen mid-campaign.
+ * The Daily Trading Cycle's campaign contract and the per-arm table its
+ * record step reports. The campaign defines what a trade is: the named
+ * hypotheses it tests side by side, one arm each, the universe and the
+ * horizon bounds. It also declares the boundary rules the window is judged
+ * by. It caps no size, count or exposure: the agent sizes each trade, and
+ * execution checks what the account can express. Every field is frozen
+ * mid-campaign.
  */
 import type { SkillCampaignContract } from '@aflow/schemas';
 import { RESOLUTION_OUTCOMES } from './dailyTradingCycleSlots.js';
 
 /** Rules between campaign fields, run over the whole config at campaign start. */
-const CAMPAIGN_RULES = 'trading.campaign-rules';
+const CAMPAIGN_ARMS_RULE = 'trading.campaign-arms';
 
 /**
  * Campaign start moves every thesis doc of an earlier campaign or skill
@@ -19,14 +20,14 @@ const CAMPAIGN_RULES = 'trading.campaign-rules';
  */
 const THESIS_LEDGER_ARCHIVE_MIGRATION = 'trading.archive-thesis-ledger';
 
+const HYPOTHESIS_ID_PATTERN = '^[a-z0-9][a-z0-9-]{1,31}$';
 const PROBABILITY = { type: 'number', minimum: 0, maximum: 1 };
-const PERCENT = { type: 'number', exclusiveMinimum: 0, maximum: 1000 };
 
 /** The longest evaluation window a campaign may declare, in trading days. */
 export const WINDOW_TRADING_DAYS_MAX = 60;
 
 export const DAILY_TRADING_CYCLE_CAMPAIGN: SkillCampaignContract = {
-  validatorRefs: [CAMPAIGN_RULES],
+  validatorRefs: [CAMPAIGN_ARMS_RULE],
   startMigrations: [THESIS_LEDGER_ARCHIVE_MIGRATION],
   fields: {
     regimeName: {
@@ -38,42 +39,73 @@ export const DAILY_TRADING_CYCLE_CAMPAIGN: SkillCampaignContract = {
       },
       identity: true,
       label: 'Regime name',
-      description: 'Short slug naming this campaign (e.g. "paper-desk-2"). Identifies the campaign.',
-    },
-    maxPositionSizePct: {
-      schema: PERCENT,
-      mutable: false,
-      label: 'Position cap (% of equity)',
       description:
-        'The largest size one thesis may take, as a percent of equity. The decide contract refuses a thesis over it.',
+        'Short slug naming this strategy regime (e.g. "momentum-breakouts-1"). Identifies the campaign.',
     },
-    maxGrossExposurePct: {
-      schema: PERCENT,
+    hypotheses: {
+      schema: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 8,
+        items: {
+          type: 'object',
+          required: ['id', 'name', 'statement'],
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string', pattern: HYPOTHESIS_ID_PATTERN },
+            name: { type: 'string', minLength: 3, maxLength: 80 },
+            statement: { type: 'string', minLength: 20, maxLength: 4000 },
+          },
+        },
+      },
       mutable: false,
-      label: 'Gross exposure cap (% of equity)',
+      label: 'Hypotheses',
       description:
-        'The largest gross exposure the account may project after a cycle’s orders, as a percent of equity. The decide contract refuses a projection over it.',
+        'The named, falsifiable hypotheses this campaign tests side by side, one arm each: a kebab-case id, a name and the statement. Every thesis cites one arm by id. Frozen for the campaign window.',
+    },
+    universe: {
+      schema: {
+        type: 'array',
+        items: { type: 'string', pattern: '^[A-Z][A-Z.]{0,9}$' },
+        minItems: 1,
+        maxItems: 30,
+      },
+      mutable: false,
+      label: 'Universe',
+      description: 'Tickers theses may trade. The desk proposes candidates from this list alone.',
+    },
+    minHorizonTradingDays: {
+      schema: { type: 'integer', minimum: 1, maximum: 5 },
+      mutable: false,
+      label: 'Minimum thesis horizon (trading days)',
+      description: 'Shortest allowed thesis deadline. Must not exceed the maximum horizon.',
+    },
+    maxHorizonTradingDays: {
+      schema: { type: 'integer', minimum: 1, maximum: 5 },
+      mutable: false,
+      label: 'Maximum thesis horizon (trading days)',
+      description: 'Longest allowed thesis deadline.',
     },
     windowTradingDays: {
       schema: { type: 'integer', minimum: 5, maximum: WINDOW_TRADING_DAYS_MAX },
       mutable: false,
       label: 'Evaluation window (trading days)',
       description:
-        'The pre-registered window this campaign is evaluated over. Layer-2 outcome metrics (benchmark-relative return, Sharpe, drawdown) are read only at the weekly checkpoint and at the window boundary — never daily.',
+        'The pre-registered window this regime is evaluated over. Layer-2 outcome metrics (benchmark-relative return, Sharpe, drawdown) are read only at the weekly checkpoint and at the window boundary — never daily.',
     },
     pooledSampleFloor: {
       schema: { type: 'integer', minimum: 1, maximum: 1000 },
       mutable: false,
       label: 'Pooled sample floor',
       description:
-        'The fewest resolutions of filled entries (confirmed, falsified, expired or tactical_exit), pooled across every hypothesis, before the boundary reads a verdict. A window below it reads inconclusive. Declared at campaign start and never tuned mid-campaign.',
+        'The fewest resolutions of filled entries (confirmed, falsified, expired or tactical_exit), pooled across every arm, before the boundary reads a verdict. A window below it reads inconclusive. Declared at campaign start and never tuned mid-campaign.',
     },
     expectancyFloorR: {
       schema: { type: 'number', minimum: -10, maximum: 10 },
       mutable: false,
       label: 'Expectancy floor (R)',
       description:
-        'The expectancy in R a hypothesis must reach at the boundary to count as earned. R is one filled thesis’s realized return over its risk at entry, the distance from entry to its falsification level. Expectancy is the mean R over the hypothesis’s filled resolutions.',
+        'The expectancy in R an arm must reach at the boundary to carry into the next campaign. R is one filled thesis’s realized return over its risk at entry, the distance from entry to its falsification level. Expectancy is the mean R over the arm’s filled resolutions.',
     },
     calibrationRule: {
       schema: {
@@ -95,10 +127,6 @@ export const DAILY_TRADING_CYCLE_CAMPAIGN: SkillCampaignContract = {
   },
 };
 
-/** The one sentence every trading prompt quotes about limits, so the rule lives here alone. */
-export const HARD_BOUNDARY_RULE =
-  'The campaign sets the one hard risk boundary: maxPositionSizePct of equity per thesis and maxGrossExposurePct of projected gross exposure. The contracts refuse a size or a projection over either. No other rule caps a size, a count or an exposure.';
-
 const COUNT = { type: 'integer', minimum: 0 };
 
 const ARM_ROW_SCHEMA = {
@@ -107,14 +135,8 @@ const ARM_ROW_SCHEMA = {
   additionalProperties: false,
   properties: {
     hypothesisId: { type: 'string' },
-    opened: {
-      ...COUNT,
-      description: 'Theses of this hypothesis in the ledger: open plus resolved.',
-    },
-    open: {
-      ...COUNT,
-      description: 'Theses of this hypothesis with an open doc and no resolved doc.',
-    },
+    opened: { ...COUNT, description: 'Theses of this arm in the ledger: open plus resolved.' },
+    open: { ...COUNT, description: 'Theses of this arm with an open doc and no resolved doc.' },
     resolved: {
       type: 'object',
       required: [...RESOLUTION_OUTCOMES],
@@ -125,17 +147,17 @@ const ARM_ROW_SCHEMA = {
 };
 
 /**
- * One row per hypothesis label the campaign's thesis docs name, counted over
- * the open and resolved thesis docs whose `regimeName` is this campaign's. The
- * labels are the strategist's, so no campaign field lists them, and a
- * registered validator refuses any row the ledger does not give.
+ * One row per campaign arm, counted over the open and resolved thesis docs
+ * whose `regimeName` is this campaign's. The record contract pins the arm set
+ * to the campaign and a registered validator refuses any row the ledger does
+ * not give.
  */
 export const ARM_TABLE_SCHEMA = {
   type: ['object', 'null'],
   required: ['regimeName', 'arms'],
   additionalProperties: false,
   description:
-    'The per-hypothesis table on after_close, null on every other slot. One row per hypothesisId the campaign’s thesis docs name, counted after this cycle’s writes. The contract refuses a row the ledger does not give.',
+    'The per-arm table on after_close, null on every other slot. Count it from the thesis docs after this cycle’s writes. The contract refuses a row the ledger does not give.',
   properties: {
     regimeName: { type: 'string' },
     arms: { type: 'array', items: ARM_ROW_SCHEMA },
@@ -166,33 +188,27 @@ export const RECORD_ARM_TABLE_RULES = [
   },
 ];
 
-/**
- * The record contract's binding to the campaign: the table names the
- * campaign's regime. trading.arm-table refuses, on every slot, a thesis doc
- * without its thesisId, regimeName or hypothesisId, and on after_close any row
- * the ledger does not give.
- */
-export const RECORD_ARM_BINDINGS = [
-  {
-    bindingId: 'arm-table-regime-pin',
-    from: '$campaign',
-    binding: 'value:$.regimeName',
-    target: '$.armTable.regimeName.const',
-  },
-];
+const campaignArmIds = 'enum:$.hypotheses[*].id';
+const campaignArmCount = 'count:$.hypotheses';
 
-/** decide's hard risk boundary, pinned from the campaign the cycle runs under. */
-export const DECIDE_CAP_BINDINGS = [
-  {
-    bindingId: 'position-size-cap',
-    from: '$campaign',
-    binding: 'value:$.maxPositionSizePct',
-    target: '$.theses.items.sizePct.maximum',
-  },
-  {
-    bindingId: 'gross-exposure-cap',
-    from: '$campaign',
-    binding: 'value:$.maxGrossExposurePct',
-    target: '$.projectedGrossExposurePct.maximum',
-  },
-];
+/**
+ * The record contract's bindings to the campaign arms. The arm table has one
+ * row per hypothesis, each id a campaign id, and the cycle doc's resolved
+ * theses cite only those ids. Campaign start archives every doc of an earlier
+ * campaign, so a resolved thesis always cites one of them. trading.arm-table
+ * refuses, on every slot, a thesis doc without its thesisId, regimeName or
+ * hypothesisId, and on after_close any row the ledger does not give.
+ */
+export const RECORD_ARM_BINDINGS = (
+  [
+    ['arm-table-regime-pin', 'value:$.regimeName', '$.armTable.regimeName.const'],
+    ['arm-table-arm-ids', campaignArmIds, '$.armTable.arms.items.hypothesisId.enum'],
+    [
+      'cycle-doc-resolved-arm-ids',
+      campaignArmIds,
+      '$.cycleDoc.thesesResolved.items.hypothesisId.enum',
+    ],
+    ['arm-table-arm-floor', campaignArmCount, '$.armTable.arms.minItems'],
+    ['arm-table-arm-ceiling', campaignArmCount, '$.armTable.arms.maxItems'],
+  ] as const
+).map(([bindingId, binding, target]) => ({ bindingId, from: '$campaign', binding, target }));

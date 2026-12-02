@@ -1,5 +1,4 @@
 import { APPROVED_THESES_PATH_TEMPLATE } from './dailyTradingCycleApproved.js';
-import { HARD_BOUNDARY_RULE } from './dailyTradingCycleCampaign.js';
 import {
   PRE_MARKET_EVIDENCE_MAX_CHARS,
   PRE_MARKET_NOTE_PATH_TEMPLATE,
@@ -124,7 +123,6 @@ For each approved candidate you trade, write one thesis:
 
 Read daily bars cache-first: \`/portfolio/market-data/{symbol}.json\`, then fetch from your market-data tools only the days the cache lacks. You read the cache and never write it: resolution keeps it. Today's bar is still forming until the market close passes.
 
-${HARD_BOUNDARY_RULE}
 
 Trading none is a decision too: say why in \`decisionRationale\`. Set \`bias\` to the direction of what you open, or null. \`projectedGrossExposurePct\` records the gross after everything queued lands: start from the absolute notionals of \`positions\`, exclude \`orphanFlattens\`, subtract this cycle's closes, the pending close intentions and the repairCloses notionals, add the pending entry intentions and your proposed entries, then divide by equity and multiply by 100.
 
@@ -171,7 +169,6 @@ Inputs (already in your task context):
 - \`equity\`, \`buyingPower\` — the account facts every entry is sized from. An entry the account cannot pay for fails as \`not_submitted\` with the shortfall in \`error\`.
 - \`fractionalTrading\` — the fractional_trading attribute of the account configuration, null where the configuration omits it. It is absent where the configuration read failed: then write null. It picks the short sizing rule (rule 4). Copy it: it is pinned.
 
-${HARD_BOUNDARY_RULE}
 
 Rule 0 — the clock gates every submission. Submit orders ONLY when \`marketIsOpen\` is true. Otherwise submit nothing: write each proposed order (closes and entries alike) as a deferred intention doc at \`/portfolio/intentions/{clientOrderId}.json\` — clientOrderId, thesisId, approvedId (null for closes), intent, symbol, side, qty/notional, entryCondition (null for closes), proposedTradingDay, proposedSlot, proposedSlotIndex, and expiresAfterTradingDay (the thesis deadline date; null for closes) — report every one with \`disposition: "deferred"\`, and stop. A close intention stores the held qty; a LONG entry intention stores its notional; a SHORT entry intention stores its target notional with qty null — its qty derives at submission (rule 4), never at deferral, so the price is never stale. Deferral is the correct action, not a failure.
 

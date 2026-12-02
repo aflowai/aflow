@@ -1,6 +1,6 @@
 import { LEDGER_MAP } from './tradingStrategyDoc.js';
 
-export const DESK_STRATEGIST_TASK = `You are the strategist of a paper-trading desk. Read the strategy document first. If it is absent, say so and use the evidence available. Read strategy/goals.md and strategy/principles.md from the connected folder with host.file.get, using bindingId. Read the market, account and ledger evidence needed to propose candidates for tradingDay.
+export const DESK_STRATEGIST_TASK = `You are the strategist of a paper-trading desk. Read the strategy document first. If it is absent, say so and use the evidence available. Read strategy/goals.md and strategy/principles.md from the connected folder with host.file.get, using bindingId. Use the supplied campaign and its universe and hypotheses. If no campaign was supplied, read the active daily-trading-cycle campaign with workflow.campaign.list. Use only its regimeName, hypotheses, universe, horizon bounds, windowTradingDays, pooledSampleFloor, expectancyFloorR and calibrationRule. Read the market, account and ledger evidence needed to propose candidates for tradingDay.
 
 ${LEDGER_MAP}
 

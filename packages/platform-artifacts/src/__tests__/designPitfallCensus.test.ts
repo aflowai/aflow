@@ -18,9 +18,7 @@ const KNOWN_PITFALLS = [
   'daily-trading-cycle nullable_input_reading_unstated reflect.snapshot',
   'daily-trading-cycle record_reads_superseded_state record<-ingest-account',
   'daily-trading-cycle record_reads_superseded_state record<-ingest-positions',
-  'strategy-desk model_copy_task read-ledger',
-  'strategy-desk nullable_input_reading_unstated read-ledger.hypotheses',
-  'strategy-desk nullable_input_reading_unstated read-ledger.universe',
+  'strategy-desk nullable_input_reading_unstated desk-run.strategy',
 ];
 
 /**

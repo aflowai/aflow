@@ -1803,7 +1803,7 @@ describe('daily-trading-cycle approved set', () => {
     expect(withDesk.statuses.get('run-desk')).toBe('succeeded');
     expect(withDesk.inputs.get('run-desk')).toMatchObject({
       slug: 'strategy-desk',
-      inputs: { bindingId: 'hb_desk', tradingDay: '2026-07-14' },
+      inputs: { bindingId: 'hb_desk', tradingDay: '2026-07-14', campaign: CAMPAIGN },
       wait: 'until_complete',
     });
     expect(withDesk.inputs.get('decide')!['approvedCandidates']).toEqual([
