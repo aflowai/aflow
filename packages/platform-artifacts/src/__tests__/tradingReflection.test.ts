@@ -23,6 +23,7 @@ import { getSkillCatalogEntry } from '../skillCatalog.js';
 import { reflectionCalendarWindow, reflectionTradingDay } from '../skillCatalog/exchangeClock.js';
 import {
   ANALYST_TASK_ID,
+  ARCHIVE_STRATEGY_TASK_ID,
   CALENDAR_WINDOW_TASK_ID,
   INGEST_CLOCK_TASK_ID,
   READ_CALENDAR_TASK_ID,
@@ -37,7 +38,9 @@ import {
   TRADING_REFLECTION_SLUG,
   WRITE_FOLDER_JOURNAL_TASK_ID,
   WRITE_JOURNAL_TASK_ID,
+  WRITE_STRATEGY_TASK_ID,
 } from '../skillCatalog/tradingReflection.js';
+import { SEED_STRATEGY_DOC, STRATEGY_DOC_PATH } from '../skillCatalog/tradingStrategyDoc.js';
 import { CAMPAIGN_CONTRACT_FIELDS } from '../skillCatalog/tradingCampaignRead.js';
 import { failWith, runSkillTasks, type TaskAnswer } from '@aflow/cybernetic-runtime';
 import { PRODUCTION_UNIVERSE } from './productionSize.js';
@@ -127,11 +130,20 @@ function dayDocs(day: string): Memory {
     [`/portfolio/snapshots/${day}-after_close.json`]: { tradingDay: day, equity: 100_412.5 },
     [`/research/${day}/approved-theses.json`]: {
       tradingDay: day,
+      reviewRunId: `desk-${day}`,
       candidates: [{ candidateId: 'c1', instrument: 'AAPL' }],
-      lenses: { macro: [{ candidateId: 'c1', verdict: 'rejected', reason: 'Rates.' }] },
-      vetoes: [{ candidateId: 'c1', reason: 'The macro lens rejected it.' }],
+      findings: [
+        {
+          candidateId: 'c1',
+          lens: 'macro',
+          severity: 'major',
+          status: 'answered',
+          finding: 'Rates rise before the horizon ends.',
+          resolution: 'The futures curve prices no move before the horizon ends.',
+        },
+      ],
+      memo: 'One candidate on AAPL.',
     },
-    [`/research/${day}/desk-runs/run-1.json`]: { tradingDay: day, outcome: 'set_written' },
   };
 }
 
@@ -140,6 +152,7 @@ const MEMORY: Memory = {
   ...dayDocs('2026-07-13'),
   ...dayDocs(TRADING_DAY),
   ...dayDocs('2026-11-20'),
+  [STRATEGY_DOC_PATH]: SEED_STRATEGY_DOC,
   '/portfolio/theses/resolved/aapl-1.json': {
     thesisId: 'aapl-1',
     resolvedTradingDay: TRADING_DAY,
@@ -209,6 +222,7 @@ function memoryStore(
 }
 
 const ENTRY = `# ${TRADING_DAY}\n\nThe macro lens vetoed one candidate. One thesis falsified.`;
+const REWRITTEN = `${SEED_STRATEGY_DOC}\n- ${TRADING_DAY}: breakout falsified once.\n`;
 
 function reflect(
   overrides: Record<string, TaskAnswer> = {},
@@ -243,6 +257,7 @@ function reflect(
             headline: 'A veto held, and a falsification taught.',
             entry: ENTRY,
             followUps: ['Weigh the macro veto rate against tomorrow’s resolutions.'],
+            strategy: REWRITTEN,
           },
           harness: { id: 'claude' },
         };
@@ -282,9 +297,14 @@ describe('Trading Reflection', () => {
     });
     expect(day['approvedSet']).toMatchObject({
       path: `/research/${TRADING_DAY}/approved-theses.json`,
-      content: { lenses: { macro: [{ verdict: 'rejected' }] } },
+      content: { findings: [{ lens: 'macro', severity: 'major', status: 'answered' }] },
     });
-    expect(paths('deskRuns')).toEqual([`/research/${TRADING_DAY}/desk-runs/run-1.json`]);
+    // The strategy doc the desk read, which the analyst rewrites.
+    expect(day['strategy']).toEqual({
+      path: STRATEGY_DOC_PATH,
+      docType: 'markdown',
+      content: SEED_STRATEGY_DOC,
+    });
     // The resolutions resolved on the day, not every resolved thesis.
     expect(paths('resolutions')).toEqual(['/portfolio/theses/resolved/aapl-1.json']);
     // The 5 latest journal entries before the day, latest first.
@@ -346,12 +366,11 @@ describe('Trading Reflection', () => {
     expect(REFLECTION_ANALYST_TASK).toContain('The run has read the day from memory');
     expect(REFLECTION_ANALYST_TASK).not.toMatch(/memory\.store|copy/i);
     const validate = ajv.compile(call.outputSchema!);
-    expect(validate({ tradingDay: TRADING_DAY, headline: 'h', entry: 'e', followUps: [] })).toBe(
-      true,
-    );
-    expect(validate({ tradingDay: '2026-07-13', headline: 'h', entry: 'e', followUps: [] })).toBe(
-      false,
-    );
+    const result = { tradingDay: TRADING_DAY, headline: 'h', entry: 'e', followUps: [] };
+    expect(validate({ ...result, strategy: 's' })).toBe(true);
+    expect(validate({ ...result, tradingDay: '2026-07-13', strategy: 's' })).toBe(false);
+    // The rewrite is required: a reflection that rewrites no strategy teaches the desk nothing.
+    expect(validate(result)).toBe(false);
 
     const journal = MemoryPutInputSchema.parse(run.inputs.get(WRITE_JOURNAL_TASK_ID));
     expect(journal.path).toBe(`/research/journal/${TRADING_DAY}.md`);
@@ -373,6 +392,47 @@ describe('Trading Reflection', () => {
     // The bundle defines the same path, and the desk reads it.
     const doc = getSkillBundleEntry('alpaca-thesis-trading')!.memorySeed[0]!.content;
     expect(doc).toContain('## Journal — `/research/journal/{tradingDay}.md`');
+  });
+
+  it('rewrites the strategy doc the desk reads, after keeping the version it replaced', () => {
+    const run = reflect();
+    const archive = MemoryPutInputSchema.parse(run.inputs.get(ARCHIVE_STRATEGY_TASK_ID));
+    expect(archive.path).toBe(`/strategy/history/${TRADING_DAY}.md`);
+    expect(archive.content).toEqual({ inlineText: SEED_STRATEGY_DOC });
+    const rewrite = MemoryPutInputSchema.parse(run.inputs.get(WRITE_STRATEGY_TASK_ID));
+    expect(rewrite).toMatchObject({ path: STRATEGY_DOC_PATH, docType: 'markdown' });
+    expect(rewrite.content).toEqual({ inlineText: REWRITTEN });
+    // The replaced version is kept before the rewrite lands.
+    expect(run.ran.indexOf(ARCHIVE_STRATEGY_TASK_ID)).toBeLessThan(
+      run.ran.indexOf(WRITE_STRATEGY_TASK_ID),
+    );
+    expect(run.state).toMatchObject({
+      reflectionOutcome: 'written',
+      strategyPath: STRATEGY_DOC_PATH,
+    });
+    // The desk reads the path the reflection writes.
+    const desk = getSkillCatalogEntry('strategy-desk')!.bundle.workflow.tasks;
+    expect(desk.find((t) => t.taskId === 'read-strategy')!.inputTemplate).toMatchObject({
+      target: { path: STRATEGY_DOC_PATH },
+    });
+    // The bundle seeds the doc once, and an update never replaces the rewrite.
+    const seed = getSkillBundleEntry('alpaca-thesis-trading')!.memorySeed.find(
+      (s) => s.path === STRATEGY_DOC_PATH,
+    );
+    expect(seed).toMatchObject({ content: SEED_STRATEGY_DOC, seedPolicy: 'skip' });
+
+    // A space whose memory holds no strategy doc keeps nothing, and the rewrite still lands.
+    const none = reflect({}, without(MEMORY, STRATEGY_DOC_PATH));
+    expect(none.statuses.get(ARCHIVE_STRATEGY_TASK_ID)).toBe('skipped');
+    expect(none.statuses.get(WRITE_STRATEGY_TASK_ID)).toBe('succeeded');
+    expect(none.state['reflectionOutcome']).toBe('written');
+
+    // A rewrite that cannot be written is named, and the journal entry still stands.
+    const unwritten = reflect({ [WRITE_STRATEGY_TASK_ID]: failWith('The store refused.') });
+    expect(unwritten.state).toMatchObject({
+      reflectionOutcome: 'strategy_unwritten',
+      journalPath: `/research/journal/${TRADING_DAY}.md`,
+    });
   });
 
   it('reads only the resolved theses written since the day began, never the whole ledger', () => {

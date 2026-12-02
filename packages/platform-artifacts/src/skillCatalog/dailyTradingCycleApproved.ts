@@ -1,6 +1,12 @@
 /** The approved set the desk writes and the cycle reads. */
 import { z } from 'zod';
-import { SetCandidateSchema, type CandidateTally } from './strategyDeskReview.js';
+import {
+  blockingFindingsOn,
+  DeskFindingSchema,
+  describeBlocking,
+  SetCandidateSchema,
+  type CandidateTally,
+} from './strategyDeskReview.js';
 import { cycleDocSlotKey } from './dailyTradingCycleDayResolutions.js';
 import { type CycleSlot } from './dailyTradingCycleSlots.js';
 
@@ -23,25 +29,40 @@ export { REVIEWER_VERDICTS } from './dailyTradingCycleLenses.js';
 
 /**
  * One day's set. Unknown fields pass through, so a set the operator writes
- * by hand needs only its day, a review label and its candidates.
+ * by hand needs only its day, a review label and its candidates. Each
+ * finding it holds carries its severity and status, which the tally reads.
  */
 export const ApprovedSetSchema = z
   .object({
     tradingDay: z.string().regex(new RegExp(TRADING_DAY_PATTERN)),
     reviewRunId: z.string().min(1),
     candidates: z.array(SetCandidateSchema),
-    findings: z.array(z.unknown()).default([]),
+    findings: z.array(DeskFindingSchema).default([]),
   })
   .passthrough();
 export type ApprovedSet = z.infer<typeof ApprovedSetSchema>;
 
-/** The tally of every candidate the set holds. */
+/**
+ * The tally of every candidate the set holds. A candidate is approved only
+ * when no critical or major finding on it is unresolved. Minor and nit
+ * findings are advisory and never turn a candidate down.
+ */
 export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
-  return set.candidates.map((candidate) => ({
-    ...candidate,
-    approved: true,
-    why: `${candidate.candidateId} was approved by the desk.`,
-  }));
+  return set.candidates.map((candidate) => {
+    const blocking = blockingFindingsOn(candidate.candidateId, set.findings);
+    if (blocking.length === 0) {
+      return {
+        ...candidate,
+        approved: true,
+        why: `${candidate.candidateId} carries no unresolved critical or major finding.`,
+      };
+    }
+    return {
+      ...candidate,
+      approved: false,
+      why: `${candidate.candidateId} is turned down: it carries ${blocking.map(describeBlocking).join('. It also carries ')}.`,
+    };
+  });
 }
 
 // ── The tally the cycle reads before it decides ───────────────────────────
@@ -52,7 +73,7 @@ export const DESK_TALLY_DERIVER = 'trading.desk-tally' as const;
 export interface DeskTallyValue {
   /** The approved candidates as the strategist proposed them. */
   approved: Array<Record<string, unknown>>;
-  /** Every candidate the review turned down, with why. */
+  /** Every candidate of the set with an unresolved critical or major finding, with why. */
   turnedDown: Array<{ candidateId: string; why: string }>;
   /** What the set read gave: none, a set, or a set that does not parse. */
   setNote: string;

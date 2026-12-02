@@ -263,6 +263,7 @@ export * from './scheduling/tradingRealizedRValidator.js';
 export * from './scheduling/tradingDayResolutionsValidator.js';
 export * from './scheduling/tradingArmTable.js';
 export * from './scheduling/tradingCampaignArms.js';
+export * from './scheduling/tradingDeskApprovalValidator.js';
 export * from './scheduling/tradingLedgerMigration.js';
 export * from './scheduling/tradingMarketRegime.js';
 export * from './scheduling/mlAnalysisDerivers.js';

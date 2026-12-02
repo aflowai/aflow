@@ -178,7 +178,7 @@ export const ALPACA_THESIS_TRADING_REHEARSAL: BundleRehearsalPlan = BundleRehear
         skillCatalogId: 'trading-reflection',
         inputs: { bindingId: FOLDER },
         timeoutMinutes: 45,
-        requiredTasks: ['ingest-clock', 'trading-day', 'write-journal', 'settle'],
+        requiredTasks: ['ingest-clock', 'trading-day', 'write-journal', 'write-strategy', 'settle'],
         toleratedFailures: [],
         exchangeWindow: 'session_closed',
       },

@@ -31,14 +31,14 @@ Seed version. No hypothesis below has a resolved sample behind it. Treat every l
 
 ## What we trade
 
-- Any US-listed stock or ETF the market-data feed carries. No list fixes the instruments.
+- The campaign's universe is the tradeable set for this campaign. Propose only its members.
 - Long and short.
-- Horizons of one to several sessions. Choose the horizon the setup needs.
+- Horizons within the campaign's horizon bounds. Choose the horizon the setup needs.
 
 ## How we look for trades
 
-- Read the data a setup needs before you propose it: daily bars over the depth it needs, intraday bars of the session, snapshots, news and the market calendar.
-- Look past the index ETFs. Single names with news, earnings, unusual volume or a clean level may carry a cleaner setup.
+- Read the data a setup needs before you propose it: daily bars over the depth it needs, intraday bars of the session, snapshots, news and the market calendar. Any symbol the feed carries may inform a setup, but only a universe member is proposed.
+- Look past the index ETFs in the universe. Its single names with news, earnings, unusual volume or a clean level may carry a cleaner setup.
 - Prefer setups whose entry, invalidation and confirmation are price levels a later cycle can check on observed prices.
 - An entry condition that may never print leaves the day with no trade. Say what the desk does if it does not print.
 
@@ -61,6 +61,19 @@ Name each candidate's hypothesis with a short kebab-case label. Reuse a label wh
 
 - Seed version.
 `;
+
+/**
+ * The bundle's seed of the strategy doc. `skip` writes it only where the
+ * space holds no doc at the path, so an update never replaces a rewrite.
+ */
+export const STRATEGY_DOC_SEED = {
+  path: STRATEGY_DOC_PATH,
+  content: SEED_STRATEGY_DOC,
+  docType: 'markdown' as const,
+  description:
+    "The desk's strategy. Every Strategy Desk run reads it, and the Trading Reflection rewrites it after each close.",
+  seedPolicy: 'skip' as const,
+};
 
 export const READ_STRATEGY_TASK_ID = 'read-strategy';
 
@@ -147,4 +160,5 @@ export const LEDGER_MAP = `The ledger is in memory. Read it with your memory too
 - \`/portfolio/theses/cycles/\` — one doc per cycle: what it opened and resolved, and why.
 - \`/research/journal/\` — the reflection's entry for each closed day.
 - \`/research/{tradingDay}/\` — each day's approved set, findings and memo.
+- \`/strategy/history/\` — each earlier version of the strategy, one per trading day the reflection rewrote it.
 - \`/research/notes/\` and \`/portfolio/notes/\` — the operator's notes.`;

@@ -138,7 +138,7 @@ const READ_SET_TASK = {
 const TALLY_SET_TASK = {
   taskId: TALLY_SET_TASK_ID,
   name: 'Tally the set',
-  goal: 'Compute by code which candidates of the day’s set the review approved, and why each other one was turned down. No model is asked.',
+  goal: 'Compute by code which candidates of the day’s set pass the severity gate. A candidate with an unresolved critical or major finding is turned down, with why. Minor and nit findings turn nothing down. No model is asked.',
   type: 'operation' as const,
   operation: 'workflow.run.derive',
   dependsOn: [READ_SET_TASK_ID],

@@ -316,6 +316,7 @@ function reflectionTask(
         headline: 'No approved set, so the day opened nothing.',
         entry: `# ${TRADING_DAY}\n\nEvery slot ran, and no thesis opened.`,
         followUps: [],
+        strategy: '# Strategy\n\nNo resolution yet, so every hypothesis stays under test.',
       });
     default:
       return undefined;

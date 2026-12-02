@@ -3,6 +3,7 @@ import { entryContract } from './localBrowserRule.js';
 import { bind, ctx, out, runInput } from './localPrShepherdWiring.js';
 import { DESK_STRATEGIST_TASK } from './strategyDeskProse.js';
 import {
+  DESK_APPROVAL_VALIDATOR_REF,
   DESK_RESULT_SCHEMA,
   DESK_RUN_TASK_ID,
   SET_PATH,
@@ -62,7 +63,7 @@ const DESK_RUN = {
       ],
     },
   },
-  outputContract: { schema: DESK_RESULT_SCHEMA },
+  outputContract: { schema: DESK_RESULT_SCHEMA, validatorRefs: [DESK_APPROVAL_VALIDATOR_REF] },
 };
 const WRITE_SET = {
   taskId: WRITE_SET_TASK_ID,
@@ -102,7 +103,7 @@ const WRITE_SET = {
 export const STRATEGY_DESK_TASKS = [READ_STRATEGY, DESK_RUN, WRITE_SET];
 export const STRATEGY_DESK: SkillCatalogEntry = {
   catalogId: STRATEGY_DESK_SLUG,
-  version: 11,
+  version: 12,
   name: 'Strategy Desk',
   tagline: 'Review and approve trading candidates in one desk session.',
   description:

@@ -27,6 +27,11 @@ import {
   CLOSE_REPORT_SECTIONS,
   REFLECTION_PATH_TEMPLATE,
 } from '../skillCatalog/dailyTradingCycleCloseReport.js';
+import {
+  STRATEGY_DOC_PATH,
+  STRATEGY_DOC_SEED,
+  STRATEGY_HISTORY_PATH_TEMPLATE,
+} from '../skillCatalog/tradingStrategyDoc.js';
 
 const ALPACA_THESIS_LEDGER_SCHEMA_DOC = `# /portfolio/theses/ — the thesis ledger
 
@@ -77,7 +82,7 @@ to the archive.
 
 ## Approved set — \`/research/{tradingDay}/approved-theses.json\`
 
-One set per trading day. The **Strategy Desk** reviews candidates in one session and writes only approved candidates. Each finding records its severity and resolution. A blocking finding must be resolved before approval. Minor and nit findings are advisory.
+One set per trading day. The **Strategy Desk** reviews candidates in one session and writes only approved candidates. Each finding records its severity (critical, major, minor or nit), its status (open, revised, answered or skipped) and its resolution. A blocking finding must be resolved before approval. A critical or major finding counts as resolved only when its status is revised or answered. Minor and nit findings are advisory. The cycle turns down any candidate of the set that still carries an unresolved critical or major finding.
 
 The set names its trading day, desk run, approved candidates, findings and research memo. Each candidate carries its instrument, direction and hypothesisId. A cycle reads the set before it decides which candidates to trade.
 
@@ -332,7 +337,7 @@ not give, so the table is never a reported number.
 ## Journal — \`/research/journal/{tradingDay}.md\`
 
 The **Trading Reflection** skill writes one entry per trading day after the
-close. Code reads the day's cycle docs, snapshot, approved set, desk runs,
+close. Code reads the day's cycle docs, snapshot, approved set, strategy doc,
 resolutions and recent entries from memory, and marks each one absent or
 unreadable as missing. An analyst on the machine's coding agent is handed them as
 data, judges the day and writes the entry here. A day with no cycle doc and
@@ -349,6 +354,13 @@ before it proposes, and its prior-learnings lens reads it before it judges.
 
 The journal is the one record of the day the Strategy Desk reads. The close
 report below is another artifact, and no desk reads it.
+
+## Strategy — \`${STRATEGY_DOC_PATH}\`
+
+The desk's strategy, in Markdown. The bundle seeds it where the space holds
+none, and an update never replaces it. Every Strategy Desk run reads it first.
+The Trading Reflection rewrites it after each close from the day's outcome, and
+keeps the version it replaced at \`${STRATEGY_HISTORY_PATH_TEMPLATE}\`.
 
 ## Close report — \`${CLOSE_REPORT_PATH_TEMPLATE}\`
 
@@ -513,6 +525,7 @@ export const ALPACA_THESIS_TRADING: AuthoredSkillBundle = {
 - The **Desk Charter** skill — one run, or one when the plan changes. It drafts goals.md and principles.md for the folder.
 - The **Performance Review** skill — weekly after the Friday close and once at the window boundary.
 - The thesis-ledger schema doc — the contract every process metric derives from.
+- The strategy doc at \`${STRATEGY_DOC_PATH}\` — seeded once. The desk reads it before it proposes, and the reflection rewrites it after each close.
 
 **Market regime, as information**: every cycle computes the regime by rule from the market-data binding: SPY, QQQ and IWM against their 20-day and 50-day averages, SPY's realized volatility, and the breadth of the universe members with enough sessions. decide reads it, and it gates nothing.
 
@@ -641,6 +654,7 @@ export const ALPACA_THESIS_TRADING: AuthoredSkillBundle = {
       // deliver the approved-set shape the cycle now reads.
       seedPolicy: 'overwrite' as const,
     },
+    STRATEGY_DOC_SEED,
   ],
   helmsmanHints: [
     'Add the Alpaca paper key id + secret in Integrations: one pair serves all three bindings.',

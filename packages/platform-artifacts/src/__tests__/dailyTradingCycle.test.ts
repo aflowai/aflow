@@ -1765,6 +1765,61 @@ describe('daily-trading-cycle approved set', () => {
       ]);
   });
 
+  it('the set deriver turns down a candidate with an unresolved critical or major finding', async () => {
+    const finding = (candidateId: string, severity: string, status: string) => ({
+      candidateId,
+      lens: 'risk',
+      severity,
+      status,
+      finding: `A ${severity} risk finding.`,
+      resolution: status === 'open' ? 'Not yet resolved.' : `Marked ${status}.`,
+    });
+    const set = {
+      ...setOf([
+        candidate('aapl-open-major'),
+        candidate('aapl-skipped-critical'),
+        candidate('aapl-revised-major'),
+        candidate('aapl-answered-critical'),
+        candidate('aapl-open-minor'),
+        candidate('aapl-skipped-nit'),
+      ]),
+      findings: [
+        finding('aapl-open-major', 'major', 'open'),
+        finding('aapl-skipped-critical', 'critical', 'skipped'),
+        finding('aapl-revised-major', 'major', 'revised'),
+        finding('aapl-answered-critical', 'critical', 'answered'),
+        finding('aapl-open-minor', 'minor', 'open'),
+        finding('aapl-skipped-nit', 'nit', 'skipped'),
+      ],
+    };
+    const derived = deskTallyDerivation({ set });
+    if (!derived.ok) throw new Error(derived.message);
+    expect(derived.value.approved.map((c) => c['candidateId'])).toEqual([
+      'aapl-revised-major',
+      'aapl-answered-critical',
+      'aapl-open-minor',
+      'aapl-skipped-nit',
+    ]);
+    expect(derived.value.turnedDown.map((t) => t.candidateId)).toEqual([
+      'aapl-open-major',
+      'aapl-skipped-critical',
+    ]);
+    expect(derived.value.turnedDown[0]!.why).toContain(
+      'unresolved major finding from the risk lens',
+    );
+    // decide's validator refuses a thesis of a turned-down candidate.
+    const issues = await approvedThesesIssues(
+      decision([{ ...thesis('aapl-2', null), approvedId: 'aapl-open-major' }]),
+      reader(set),
+    );
+    expect(paths(issues)).toEqual(['theses.0.approvedId']);
+    // A finding with no severity or status does not parse, so the set approves nothing.
+    const bare = { ...setOf([candidate()]), findings: [{ candidateId: 'aapl-breakout-1' }] };
+    const faulted = deskTallyDerivation({ set: bare });
+    expect(faulted.ok && faulted.value.approved).toEqual([]);
+    expect(faulted.ok && faulted.value.setNote).toContain('does not parse');
+  });
+
   it('a day with no set and a desk folder runs the desk in the same firing; without the folder it does not', () => {
     const answer =
       (bindingSet: boolean) =>
@@ -2302,7 +2357,10 @@ describe('alpaca-thesis-trading bundle', () => {
   });
 
   it('seeds the thesis-ledger schema doc', () => {
-    expect(bundle.memorySeed.map((s) => s.path)).toEqual(['portfolio/theses/SCHEMA.md']);
+    expect(bundle.memorySeed.map((s) => s.path)).toEqual([
+      'portfolio/theses/SCHEMA.md',
+      '/strategy/strategy.md',
+    ]);
     const doc = bundle.memorySeed[0]!.content;
     expect(doc).toContain('/portfolio/theses/open/{thesisId}.json');
     expect(doc).toContain('/portfolio/theses/resolved/{thesisId}.json');

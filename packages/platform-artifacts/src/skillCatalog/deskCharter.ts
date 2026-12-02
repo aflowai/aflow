@@ -175,7 +175,8 @@ This checkout is the space's folder. Change no file in it. The run writes the fi
 
 Read first:
 - The plan doc at \`planPath\` in this folder, or the plan doc a listing of the folder finds where \`planPath\` is absent.
-- \`campaign\` — the campaign contract, one field each: ${CAMPAIGN_CONTRACT_FIELDS.join(', ')}. Its hypotheses, universe, horizon bounds, window and boundary rules (pooledSampleFloor, expectancyFloorR, calibrationRule) are frozen for the window. Every field is null when no campaign is active. - \`current\` — the files as the folder holds them now, or null where it holds none. Keep what still holds.
+- \`campaign\` — the campaign contract, one field each: ${CAMPAIGN_CONTRACT_FIELDS.join(', ')}. Its hypotheses, universe, horizon bounds, window and boundary rules (pooledSampleFloor, expectancyFloorR, calibrationRule) are frozen for the window. Every field is null when no campaign is active.
+- \`current\` — the files as the folder holds them now, or null where it holds none. Keep what still holds.
 
 Then write your result:
 - \`goals\` — goals.md in \`markdown\`, and its \`thresholds\`. Say what success means per campaign window and per quarter in both layers. Layer 1 is process: cycle reliability, thesis discipline, resolution rate, fill discipline, calibration, arm attribution. Layer 2 is outcome: equity against SPY buy-and-hold, Sharpe, max drawdown and expectancy in R. Pre-register each threshold as a number with its comparator. Never set a threshold the campaign's boundary rules contradict.
@@ -185,6 +186,7 @@ Then write your result:
 export const CHARTER_REVIEWER_TASK = `You are the reviewer of a paper-trading desk's standing files. The analyst has drafted goals.md and principles.md, in \`draft\`. Nothing is written to the folder before you approve.
 
 This checkout is the space's folder. Change no file in it. Read the plan doc the drafts cite, and \`campaign\`, the campaign contract. Every field of it is null when no campaign is active.
+
 Check:
 - Every threshold is a number fixed before the window, and none contradicts the campaign's boundary rules.
 - Each layer has a threshold per window and per quarter, and no Layer 2 threshold is read daily.
@@ -546,7 +548,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const DESK_CHARTER: SkillCatalogEntry = {
   catalogId: DESK_CHARTER_SLUG,
-  version: 2,
+  version: 3,
   name: 'Desk Charter',
   tagline:
     'An analyst on the harness drafts the desk’s goals and principles, and a reviewer checks them before they are written.',

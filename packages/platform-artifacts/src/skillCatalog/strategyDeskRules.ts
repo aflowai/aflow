@@ -1,4 +1,11 @@
 import { bind } from './localPrShepherdWiring.js';
+import {
+  ADVISORY_SEVERITIES,
+  BLOCKING_SEVERITIES,
+  FINDING_SEVERITIES,
+  FINDING_STATUSES,
+  RESOLVING_STATUSES,
+} from './strategyDeskReview.js';
 
 export const STRATEGY_DESK_SLUG = 'strategy-desk';
 export const DESK_RUN_TASK_ID = 'desk-run';
@@ -46,6 +53,9 @@ export const CANDIDATE_SCHEMA = {
     },
   },
 };
+/** The desk-run validator: no returned candidate carries an unresolved blocking finding. */
+export const DESK_APPROVAL_VALIDATOR_REF = 'trading.desk-approval' as const;
+
 export const DESK_RESULT_SCHEMA = {
   type: 'object',
   required: ['candidates', 'findings', 'memo'],
@@ -56,15 +66,29 @@ export const DESK_RESULT_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['candidateId', 'lens', 'severity', 'finding', 'resolution'],
+        required: ['candidateId', 'lens', 'severity', 'status', 'finding', 'resolution'],
         additionalProperties: false,
         properties: {
           candidateId: text,
           lens: text,
-          severity: { enum: ['critical', 'major', 'moderate', 'minor', 'nit'] },
+          severity: {
+            enum: [...FINDING_SEVERITIES],
+            description: `${BLOCKING_SEVERITIES.join(' and ')} block approval until resolved. ${ADVISORY_SEVERITIES.join(' and ')} are advisory.`,
+          },
+          status: {
+            enum: [...FINDING_STATUSES],
+            description:
+              'revised: the candidate changed to meet the finding. answered: evidence shows the finding does not apply. skipped: an advisory finding passed with one line. open: unresolved.',
+          },
           finding: text,
-          resolution: text,
+          resolution: {
+            ...text,
+            description: 'What resolved the finding, or the one line that skips an advisory one.',
+          },
         },
+        // A blocking finding is never skipped.
+        if: { properties: { severity: { enum: [...BLOCKING_SEVERITIES] } } },
+        then: { properties: { status: { enum: ['open', ...RESOLVING_STATUSES] } } },
       },
     },
     memo: text,
