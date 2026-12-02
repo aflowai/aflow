@@ -43,6 +43,7 @@ export const READ_DAY_TASK_ID = 'read-day';
 export const ANALYST_TASK_ID = 'analyst';
 export const WRITE_JOURNAL_TASK_ID = 'write-journal';
 export const WRITE_FOLDER_JOURNAL_TASK_ID = 'write-folder-journal';
+export const READ_CURRENT_STRATEGY_TASK_ID = 'read-current-strategy';
 export const ARCHIVE_STRATEGY_TASK_ID = 'archive-strategy';
 export const WRITE_STRATEGY_TASK_ID = 'write-strategy';
 export const SETTLE_REFLECTION_TASK_ID = 'settle';
@@ -131,7 +132,7 @@ The run has read the day from memory and hands it to you in \`day\`. Each docume
 - \`day.cycles\` — the day's cycle docs, one per slot that ran.
 - \`day.snapshot\` — the day's after_close snapshot.
 - \`day.approvedSet\` — the day's approved set, which the desk run wrote: the candidates it approved, every finding with its severity, status and resolution, and its research memo.
-- \`day.strategy\` — the strategy doc the desk read before it proposed. The run keeps this version at ${STRATEGY_HISTORY_PATH_TEMPLATE} when it writes yours.
+- \`day.strategy\` — the strategy doc the desk read before it proposed. Before it writes yours, the run reads the doc memory holds and keeps it at ${STRATEGY_HISTORY_PATH_TEMPLATE}.
 - \`day.resolutions\` — the theses resolved on the day.
 - \`day.journal\` — the 5 latest journal entries before the day, latest first.
 - \`day.missing\` — every path that arrived missing.
@@ -366,8 +367,6 @@ const READ_DAY_TASK = {
     incomplete: { path: 'incomplete', onMissing: 'error' as const },
     cycleCount: { path: 'found.cycles', onMissing: 'error' as const },
     snapshotCount: { path: 'found.snapshot', onMissing: 'error' as const },
-    // The version the analyst's rewrite replaces. Null where memory holds none.
-    strategyContent: { path: 'docs.strategy.content', onMissing: 'null' as const },
   },
 };
 
@@ -497,28 +496,49 @@ const WRITE_FOLDER_JOURNAL_TASK = {
 };
 
 /**
- * The strategy doc as the desk read it, kept per trading day before the
- * rewrite replaces it. A space whose memory holds no doc has nothing to keep.
+ * The strategy doc as memory holds it when the rewrite is about to replace
+ * it. The day read is not reused: a doc it marked missing may still exist,
+ * and replacing it unread would lose that version. `found` is false only
+ * where memory holds no doc, and null where it holds one.
+ */
+const READ_CURRENT_STRATEGY_TASK = {
+  taskId: READ_CURRENT_STRATEGY_TASK_ID,
+  name: 'Read the strategy it replaces',
+  goal: `Read the strategy doc at ${STRATEGY_DOC_PATH} as memory holds it now, so the version the rewrite replaces is kept. A read that fails leaves the doc unreplaced.`,
+  type: 'operation' as const,
+  operation: 'memory.store.get',
+  dependsOn: [ANALYST_TASK_ID],
+  when: { expression: `tasks.${ANALYST_TASK_ID}.output.strategy != null`, onMissingRef: SKIP },
+  optional: true,
+  retryability: 'safe' as const,
+  context: ctx('memory.store.get'),
+  inputTemplate: { target: { path: STRATEGY_DOC_PATH }, view: 'content', ifMissing: 'absent' },
+  outputProjection: {
+    found: { path: 'found', onMissing: 'null' as const },
+    content: { path: 'data', onMissing: 'null' as const },
+  },
+};
+
+/**
+ * The strategy doc the rewrite replaces, kept per trading day. A space whose
+ * memory holds no doc has nothing to keep.
  */
 const ARCHIVE_STRATEGY_TASK = {
   taskId: ARCHIVE_STRATEGY_TASK_ID,
   name: 'Keep the replaced strategy',
-  goal: `Write the strategy doc the desk read today to ${STRATEGY_HISTORY_PATH_TEMPLATE}, before the analyst's rewrite replaces it. A space whose memory holds no strategy doc has nothing to keep.`,
+  goal: `Write the strategy doc memory holds now to ${STRATEGY_HISTORY_PATH_TEMPLATE}, before the analyst's rewrite replaces it. A space whose memory holds no strategy doc has nothing to keep.`,
   type: 'operation' as const,
   operation: 'memory.store.put',
-  dependsOn: [TRADING_DAY_TASK_ID, READ_DAY_TASK_ID, ANALYST_TASK_ID],
+  dependsOn: [TRADING_DAY_TASK_ID, READ_CURRENT_STRATEGY_TASK_ID],
   when: {
-    allOf: [
-      `tasks.${ANALYST_TASK_ID}.output.strategy != null`,
-      `tasks.${READ_DAY_TASK_ID}.output.strategyContent != null`,
-    ],
+    expression: `tasks.${READ_CURRENT_STRATEGY_TASK_ID}.output.content != null`,
     onMissingRef: SKIP,
   },
   optional: true,
   retryability: 'safe' as const,
   inputBindings: {
     tradingDay: TRADING_DAY,
-    replaced: out(READ_DAY_TASK_ID, 'strategyContent'),
+    replaced: out(READ_CURRENT_STRATEGY_TASK_ID, 'content'),
   },
   context: ctx('memory.store.put'),
   inputTemplate: {
@@ -531,15 +551,30 @@ const ARCHIVE_STRATEGY_TASK = {
   outputProjection: { path: { path: 'path', onMissing: 'error' as const } },
 };
 
-/** The learning loop: the next desk run proposes from the strategy this day rewrote. */
+/**
+ * The learning loop: the next desk run proposes from the strategy this day
+ * rewrote. The rewrite replaces a doc only once its version is kept, or where
+ * memory holds none. A read or a keep that failed leaves the doc as it is.
+ */
 const WRITE_STRATEGY_TASK = {
   taskId: WRITE_STRATEGY_TASK_ID,
   name: 'Rewrite the strategy',
-  goal: `Write the analyst's rewritten strategy to ${STRATEGY_DOC_PATH}, after the replaced version is kept. The next Strategy Desk run reads it before it proposes.`,
+  goal: `Write the analyst's rewritten strategy to ${STRATEGY_DOC_PATH}, once the version it replaces is kept or memory holds none. The next Strategy Desk run reads it before it proposes.`,
   type: 'operation' as const,
   operation: 'memory.store.put',
-  dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID, ARCHIVE_STRATEGY_TASK_ID],
-  when: { expression: `tasks.${ANALYST_TASK_ID}.output.strategy != null`, onMissingRef: SKIP },
+  dependsOn: [
+    TRADING_DAY_TASK_ID,
+    ANALYST_TASK_ID,
+    READ_CURRENT_STRATEGY_TASK_ID,
+    ARCHIVE_STRATEGY_TASK_ID,
+  ],
+  when: {
+    anyOf: [
+      `tasks.${ARCHIVE_STRATEGY_TASK_ID}.output.path != null`,
+      `tasks.${READ_CURRENT_STRATEGY_TASK_ID}.output.found == false`,
+    ],
+    onMissingRef: SKIP,
+  },
   optional: true,
   retryability: 'safe' as const,
   inputBindings: { strategy: out(ANALYST_TASK_ID, 'strategy') },
@@ -639,7 +674,7 @@ const SETTLE_TASK = {
       {
         when: { expression: 'state.strategyPath == null' },
         decision: 'strategy_unwritten',
-        reason: `The journal entry is written, but the rewritten strategy could not be written to ${STRATEGY_DOC_PATH}. The next desk run reads the version before it. The write-strategy task says why.`,
+        reason: `The journal entry is written, but the rewritten strategy is not written to ${STRATEGY_DOC_PATH}. The doc it would replace could not be read or kept under ${STRATEGY_HISTORY_PATH_TEMPLATE}, or the write failed, so the doc stands as it was. The read-current-strategy, archive-strategy and write-strategy tasks say why.`,
       },
       {
         when: { expression: 'state.folderJournalPath == null' },
@@ -676,6 +711,7 @@ export const TRADING_REFLECTION_TASKS = [
   ANALYST_TASK,
   WRITE_JOURNAL_TASK,
   WRITE_FOLDER_JOURNAL_TASK,
+  READ_CURRENT_STRATEGY_TASK,
   ARCHIVE_STRATEGY_TASK,
   WRITE_STRATEGY_TASK,
   SETTLE_TASK,
@@ -692,7 +728,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const TRADING_REFLECTION: SkillCatalogEntry = {
   catalogId: TRADING_REFLECTION_SLUG,
-  version: 9,
+  version: 10,
   name: 'Trading Reflection',
   tagline: "An analyst on the harness writes the trading day's journal entry after the close.",
   description: `Fits the step after the after_close cycle of each trading day. The run reads the trading day from the exchange clock and calendar, so no caller names it. Code reads the day’s cycle docs, snapshot, approved set, strategy doc, resolutions and recent journal entries from memory. An **analyst** on the machine’s coding agent is handed them as data, judges the day and writes its entry to the journal at \`${JOURNAL_MEMORY_PATH_TEMPLATE}\`, and at \`${JOURNAL_FOLDER_PATH_TEMPLATE}\` in the connected folder where the folder allows writes. It also rewrites the strategy doc at \`${STRATEGY_DOC_PATH}\` from the day's outcome, and the run keeps the version it replaced. The Strategy Desk reads the journal and the strategy before the next slots. The Helmsman’s after-close schedule starts it and supervises it. The analysis is the harness’s.`,
@@ -724,7 +760,7 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
           `A ${READ_CALENDAR_TASK_ID} failure saying the stored ${EXCHANGE_CALENDAR_READ.inputTemplate.apiId} definition declares no endpoint "${EXCHANGE_CALENDAR_READ.inputTemplate.endpointId}" means the space installed the bundle before it read the exchange calendar. Tell the operator to update the bundle through Store → Update, which rewrites that definition. Installing the bundle again keeps the stored definition. Every run fails there until the update.`,
           'Never write the reflection yourself. Start this run, read reflectionOutcome and reflectionReason, and report them.',
           'The entry lands at /research/journal/{tradingDay}.md in memory, and at journal/{tradingDay}.md in the folder. A folder copy that fails settles folder_unwritten, and the memory entry still stands.',
-          `The analyst rewrites the strategy doc at ${STRATEGY_DOC_PATH}, and the run keeps the version it replaced at ${STRATEGY_HISTORY_PATH_TEMPLATE}. A rewrite that cannot be written settles strategy_unwritten, and the journal entry still stands.`,
+          `The analyst rewrites the strategy doc at ${STRATEGY_DOC_PATH}, and the run keeps the version it replaced at ${STRATEGY_HISTORY_PATH_TEMPLATE}. It replaces the doc only once that version is kept, or where memory holds none. A doc that cannot be read or kept stays as it was, the run settles strategy_unwritten, and the journal entry still stands.`,
         ],
       },
       goal: "Return the day's journal entry, written to the journal path, or the reason none was written.",

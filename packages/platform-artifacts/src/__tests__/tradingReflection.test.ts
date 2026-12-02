@@ -27,6 +27,7 @@ import {
   CALENDAR_WINDOW_TASK_ID,
   INGEST_CLOCK_TASK_ID,
   READ_CALENDAR_TASK_ID,
+  READ_CURRENT_STRATEGY_TASK_ID,
   READ_DAY_TASK_ID,
   READ_FOLDER_JOURNAL_ENTRY_TASK_ID,
   READ_JOURNAL_ENTRY_TASK_ID,
@@ -262,6 +263,12 @@ function reflect(
           harness: { id: 'claude' },
         };
       }
+      if (taskId === READ_CURRENT_STRATEGY_TASK_ID) {
+        const path = (input['target'] as { path: string }).path;
+        if (unreadable.has(path))
+          return failWith('MEMORY_PAYLOAD_EXPIRED: document content has expired.');
+        return path in memory ? { stat: { path }, data: memory[path] } : { found: false };
+      }
       return { path: input['path'] ?? null };
     },
     wf.stateVariables,
@@ -433,6 +440,41 @@ describe('Trading Reflection', () => {
       reflectionOutcome: 'strategy_unwritten',
       journalPath: `/research/journal/${TRADING_DAY}.md`,
     });
+  });
+
+  it('keeps the doc it replaces even where the day read marked it missing', () => {
+    // The day read could not give the doc, but memory still holds it at replace time.
+    const learned = `${SEED_STRATEGY_DOC}\n- 2026-07-13: breakout confirmed twice.\n`;
+    const run = reflect(
+      { [READ_CURRENT_STRATEGY_TASK_ID]: { stat: { path: STRATEGY_DOC_PATH }, data: learned } },
+      MEMORY,
+      new Set([STRATEGY_DOC_PATH]),
+    );
+    const day = run.outputs.get(READ_DAY_TASK_ID)!;
+    expect(day['strategy']).toMatchObject({ path: STRATEGY_DOC_PATH, missing: true });
+    expect(MemoryGetInputSchema.parse(run.inputs.get(READ_CURRENT_STRATEGY_TASK_ID))).toMatchObject(
+      { target: { path: STRATEGY_DOC_PATH }, ifMissing: 'absent' },
+    );
+    const archive = MemoryPutInputSchema.parse(run.inputs.get(ARCHIVE_STRATEGY_TASK_ID));
+    expect(archive).toMatchObject({
+      path: `/strategy/history/${TRADING_DAY}.md`,
+      content: { inlineText: learned },
+    });
+    expect(run.state).toMatchObject({
+      reflectionOutcome: 'written',
+      strategyPath: STRATEGY_DOC_PATH,
+    });
+
+    // A doc that cannot be read or kept at replace time is never replaced.
+    for (const failed of [READ_CURRENT_STRATEGY_TASK_ID, ARCHIVE_STRATEGY_TASK_ID]) {
+      const kept = reflect({ [failed]: failWith('The store did not answer.') });
+      expect(kept.statuses.get(WRITE_STRATEGY_TASK_ID), failed).toBe('skipped');
+      expect(kept.state, failed).toMatchObject({
+        reflectionOutcome: 'strategy_unwritten',
+        journalPath: `/research/journal/${TRADING_DAY}.md`,
+      });
+      expect(kept.state['reflectionReason'], failed).toContain('could not be read or kept');
+    }
   });
 
   it('reads only the resolved theses written since the day began, never the whole ledger', () => {

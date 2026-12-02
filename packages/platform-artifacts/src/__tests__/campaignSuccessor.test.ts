@@ -136,6 +136,35 @@ describe('Campaign Successor', () => {
     });
   });
 
+  it('reads the findings of each desk review, and lenses and vetoes only from an earlier set', () => {
+    const goal = task(READ_LEDGER_TASK_ID).goal;
+    expect(goal).toContain("Copy each doc's tradingDay, candidates and findings");
+    expect(goal).toContain('holds lenses and vetoes and no findings');
+    const validate = ajv.compile(task(READ_LEDGER_TASK_ID).outputContract!.schema!);
+    const ledgerWith = (review: Record<string, unknown>) => ({
+      ...LEDGER,
+      lensReviews: [
+        { path: '/research/2026-07-14/approved-theses.json', tradingDay: '2026-07-14', ...review },
+      ],
+    });
+    const candidates = [{ candidateId: 'aapl-1', instrument: 'AAPL' }];
+    const findings = [
+      {
+        candidateId: 'aapl-1',
+        lens: 'risk',
+        severity: 'major',
+        status: 'revised',
+        finding: 'Too wide.',
+        resolution: 'Tightened.',
+      },
+    ];
+    expect(validate(ledgerWith({ candidates, findings }))).toBe(true);
+    const lenses = { macro: [{ candidateId: 'aapl-1', verdict: 'rejected', reason: 'Rates.' }] };
+    expect(validate(ledgerWith({ candidates, lenses, vetoes: [] }))).toBe(true);
+    // A record with no review content carries nothing the boundary lenses can read.
+    expect(validate(ledgerWith({ candidates }))).toBe(false);
+  });
+
   it('ships in the alpaca-thesis-trading bundle', () => {
     expect(getSkillCatalogEntry(CAMPAIGN_SUCCESSOR_SLUG)).toEqual(CAMPAIGN_SUCCESSOR);
     expect(getSkillBundleEntry('alpaca-thesis-trading')!.skillCatalogIds).toContain(

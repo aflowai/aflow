@@ -86,6 +86,28 @@ One set per trading day. The **Strategy Desk** reviews candidates in one session
 
 The set names its trading day, desk run, approved candidates, findings and research memo. Each candidate carries its instrument, direction and hypothesisId. A cycle reads the set before it decides which candidates to trade.
 
+\`\`\`json
+{
+  "tradingDay": "<YYYY-MM-DD>",
+  "reviewRunId": "<the desk run that wrote the set, or the operator's own review label>",
+  "candidates": [
+    { "candidateId": "<kebab-case>", "instrument": "<ticker>", "direction": "long | short", "hypothesisId": "<a campaign arm>", "entryLevel": 187.4, "invalidationLevel": 184.0, "confirmationLevel": 195.0, "sizePct": 5, "horizonTradingDays": 3, "hypothesis": "...", "entryPlan": "...", "evidence": [ ... ] }
+  ],
+  "findings": [
+    { "candidateId": "...", "lens": "<lens>", "severity": "critical | major | minor | nit", "status": "open | revised | answered | skipped", "finding": "...", "resolution": "..." }
+  ],
+  "memo": "<the desk's research memo>"
+}
+\`\`\`
+
+A set the operator writes needs \`tradingDay\`, \`reviewRunId\`, candidates with an instrument, a direction and an arm, and \`findings\`, which may be empty. A set with no \`findings\` array does not parse and approves nothing. A set the desk wrote before the severity gate holds lenses and vetoes in its place. Run the desk for that day again to rewrite it. Where a set still carries \`lenses\` or \`vetoes\`, a lens verdict other than approved and every veto turn their candidate down.
+
+A desk run that runs again replaces the set with its own view of the day. A cycle reads the set as it stands when it decides. A cycle whose schedule passes \`bindingId\` and finds no set for its day runs the desk first and waits for it.
+
+A thesis instantiates an approved candidate by its \`approvedId\` and keeps the candidate's instrument, direction and arm. Each approved candidate opens one thesis a day. Its size, timing, levels and deadline are the decision's.
+
+The decide contract accepts the set only from the operator, through Memory or the API, or from a task of one completed desk run of this space, the run the set names in \`reviewRunId\`. A set any Daily Trading Cycle run or agent conversation wrote is refused. A refused set opens nothing and stops nothing else, and the cycle doc names the fault in \`approvedSetFault\`.
+
 ## Market regime — gathered every cycle, read as information
 
 After resolution, every cycle reads the daily bars of SPY, QQQ and IWM, and

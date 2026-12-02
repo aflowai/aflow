@@ -188,6 +188,32 @@ const ITEM = {
   properties: { path: { type: 'string', minLength: 1 } },
 };
 
+/**
+ * One approved set as the boundary reads it. A current set carries its
+ * findings. A set the desk wrote before the severity gate carries lenses and
+ * vetoes instead, so a record holds one review shape or the other.
+ */
+const LENS_REVIEW_ITEM = {
+  type: 'object',
+  required: ['path', 'tradingDay', 'candidates'],
+  additionalProperties: true,
+  properties: {
+    path: { type: 'string', minLength: 1 },
+    tradingDay: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    candidates: { type: 'array' },
+    findings: { type: 'array', description: "The set's findings, as the set holds them." },
+    lenses: {
+      type: 'object',
+      description: 'Only where a set from before the severity gate holds them.',
+    },
+    vetoes: {
+      type: 'array',
+      description: 'Only where a set from before the severity gate holds them.',
+    },
+  },
+  anyOf: [{ required: ['findings'] }, { required: ['lenses'] }],
+};
+
 const READ_LEDGER_TASK = {
   taskId: READ_LEDGER_TASK_ID,
   name: 'Read the campaign ledger',
@@ -213,7 +239,7 @@ const READ_LEDGER_TASK = {
         resolvedTheses: { type: 'array', maxItems: 200, items: ITEM },
         openTheses: { type: 'array', maxItems: 60, items: ITEM },
         armTable: { type: ['object', 'null'] },
-        lensReviews: { type: 'array', maxItems: 60, items: ITEM },
+        lensReviews: { type: 'array', maxItems: 60, items: LENS_REVIEW_ITEM },
         journal: { type: 'array', maxItems: 20, items: ITEM },
         ledgerNote: {
           ...PROSE(8000),
@@ -611,7 +637,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const CAMPAIGN_SUCCESSOR: SkillCatalogEntry = {
   catalogId: CAMPAIGN_SUCCESSOR_SLUG,
-  version: 3,
+  version: 4,
   name: 'Campaign Successor',
   tagline:
     "A strategist on the harness drafts the next campaign's contract at a boundary, and six review lenses review it.",
