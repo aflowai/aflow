@@ -477,6 +477,31 @@ describe('Trading Reflection', () => {
     }
   });
 
+  it('replaces the strategy only after the day’s journal entry is in memory', () => {
+    const run = reflect();
+    expect(run.ran.indexOf(WRITE_JOURNAL_TASK_ID)).toBeLessThan(
+      run.ran.indexOf(READ_CURRENT_STRATEGY_TASK_ID),
+    );
+    // A failed journal write leaves the doc as it was and names the failure.
+    const failed = reflect({ [WRITE_JOURNAL_TASK_ID]: failWith('The store refused.') });
+    for (const taskId of [
+      READ_CURRENT_STRATEGY_TASK_ID,
+      ARCHIVE_STRATEGY_TASK_ID,
+      WRITE_STRATEGY_TASK_ID,
+    ]) {
+      expect(failed.ran, taskId).not.toContain(taskId);
+    }
+    expect(failed.state['reflectionOutcome']).toBe('no_entry');
+    expect(failed.state['reflectionReason']).toContain('write-journal');
+    expect(failed.state['reflectionReason']).toContain(`${STRATEGY_DOC_PATH} stands as it was`);
+    expect(failed.state['strategyPath']).toBeUndefined();
+    // The rerun meets the doc as the day began, and keeps that version as the day's history.
+    const rerun = reflect();
+    expect(MemoryPutInputSchema.parse(rerun.inputs.get(ARCHIVE_STRATEGY_TASK_ID)).content).toEqual({
+      inlineText: SEED_STRATEGY_DOC,
+    });
+  });
+
   it('reads only the resolved theses written since the day began, never the whole ledger', () => {
     const run = reflect();
     const input = MemoryCollectInputSchema.parse(run.inputs.get(READ_DAY_TASK_ID));

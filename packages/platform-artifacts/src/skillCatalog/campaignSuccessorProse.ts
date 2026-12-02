@@ -21,7 +21,7 @@ Read, newest first:
 - Resolved theses: every doc under \`/portfolio/theses/resolved/\` whose regimeName is the campaign's, at most 200. Copy each doc's thesisId, hypothesisId, instrument, direction, outcome, entryFillState, statedConfidence, resolvedTradingDay and approvedId.
 - Open theses: every doc under \`/portfolio/theses/open/\`. Copy each doc's thesisId, hypothesisId, instrument, direction and sizePct.
 - The arm table: the most recent \`/portfolio/snapshots/*-after_close.json\` doc. Copy its armTable, or null.
-- Desk reviews: the 60 most recent approved sets at \`/research/*/approved-theses.json\`. Copy each doc's tradingDay, candidates and findings. A set the desk wrote before the severity gate holds lenses and vetoes and no findings. Copy those where a set holds them, and write no findings for it.
+- Desk reviews: the 60 most recent approved sets at \`/research/*/approved-theses.json\`. Copy each doc's tradingDay, candidates and findings, each finding with its severity and status. A set with no findings array is not a desk review: leave it out and name its path in \`ledgerNote\`.
 - Journal: the 20 most recent docs under \`/research/journal/\`. Copy each doc's tradingDay, from its name, and its text.
 
 Every item carries the memory \`path\` it was read from. Copy values as they stand. Never compute, round or summarise a number. Where a read fails or finds nothing, leave its list empty and say so in \`ledgerNote\`.`;

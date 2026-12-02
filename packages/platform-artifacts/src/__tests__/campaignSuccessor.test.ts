@@ -136,10 +136,10 @@ describe('Campaign Successor', () => {
     });
   });
 
-  it('reads the findings of each desk review, and lenses and vetoes only from an earlier set', () => {
+  it('reads each desk review as its findings, and refuses a record without them', () => {
     const goal = task(READ_LEDGER_TASK_ID).goal;
     expect(goal).toContain("Copy each doc's tradingDay, candidates and findings");
-    expect(goal).toContain('holds lenses and vetoes and no findings');
+    expect(goal).toContain('A set with no findings array is not a desk review');
     const validate = ajv.compile(task(READ_LEDGER_TASK_ID).outputContract!.schema!);
     const ledgerWith = (review: Record<string, unknown>) => ({
       ...LEDGER,
@@ -159,10 +159,14 @@ describe('Campaign Successor', () => {
       },
     ];
     expect(validate(ledgerWith({ candidates, findings }))).toBe(true);
-    const lenses = { macro: [{ candidateId: 'aapl-1', verdict: 'rejected', reason: 'Rates.' }] };
-    expect(validate(ledgerWith({ candidates, lenses, vetoes: [] }))).toBe(true);
-    // A record with no review content carries nothing the boundary lenses can read.
+    // A record without findings, or with lens verdicts in their place, is refused.
     expect(validate(ledgerWith({ candidates }))).toBe(false);
+    const lenses = { macro: [{ candidateId: 'aapl-1', verdict: 'rejected', reason: 'Rates.' }] };
+    expect(validate(ledgerWith({ candidates, lenses, vetoes: [] }))).toBe(false);
+    expect(validate(ledgerWith({ candidates, findings, lenses }))).toBe(false);
+    // A finding carries its severity and status.
+    const { status: _status, ...unstated } = findings[0]!;
+    expect(validate(ledgerWith({ candidates, findings: [unstated] }))).toBe(false);
   });
 
   it('ships in the alpaca-thesis-trading bundle', () => {

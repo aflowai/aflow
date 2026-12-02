@@ -452,6 +452,8 @@ const WRITE_JOURNAL_TASK = {
   operation: 'memory.store.put',
   dependsOn: [TRADING_DAY_TASK_ID, ANALYST_TASK_ID],
   when: HAS_ENTRY,
+  // A failed write settles no_entry, which names it, and the strategy stays as it was.
+  optional: true,
   retryability: 'safe' as const,
   inputBindings: { tradingDay: TRADING_DAY, entry: out(ANALYST_TASK_ID, 'entry') },
   context: ctx('memory.store.put'),
@@ -500,15 +502,26 @@ const WRITE_FOLDER_JOURNAL_TASK = {
  * it. The day read is not reused: a doc it marked missing may still exist,
  * and replacing it unread would lose that version. `found` is false only
  * where memory holds no doc, and null where it holds one.
+ *
+ * The replace starts only once the day's journal entry is in memory. A run
+ * whose journal write failed leaves the day unreflected, and its rerun must
+ * meet the doc as the day began, or it would keep the rewrite as the day's
+ * history and lose the version the day replaced.
  */
 const READ_CURRENT_STRATEGY_TASK = {
   taskId: READ_CURRENT_STRATEGY_TASK_ID,
   name: 'Read the strategy it replaces',
-  goal: `Read the strategy doc at ${STRATEGY_DOC_PATH} as memory holds it now, so the version the rewrite replaces is kept. A read that fails leaves the doc unreplaced.`,
+  goal: `Once the day's journal entry is written to memory, read the strategy doc at ${STRATEGY_DOC_PATH} as memory holds it now, so the version the rewrite replaces is kept. A journal write or a read that fails leaves the doc unreplaced.`,
   type: 'operation' as const,
   operation: 'memory.store.get',
-  dependsOn: [ANALYST_TASK_ID],
-  when: { expression: `tasks.${ANALYST_TASK_ID}.output.strategy != null`, onMissingRef: SKIP },
+  dependsOn: [ANALYST_TASK_ID, WRITE_JOURNAL_TASK_ID],
+  when: {
+    allOf: [
+      `tasks.${ANALYST_TASK_ID}.output.strategy != null`,
+      `tasks.${WRITE_JOURNAL_TASK_ID}.output.path != null`,
+    ],
+    onMissingRef: SKIP,
+  },
   optional: true,
   retryability: 'safe' as const,
   context: ctx('memory.store.get'),
@@ -668,8 +681,7 @@ const SETTLE_TASK = {
       {
         when: { expression: 'state.journalPath == null' },
         decision: 'no_entry',
-        reason:
-          'The analyst returned no result, or its entry could not be written, so no journal entry is written. The analyst task says why.',
+        reason: `The analyst returned no result, or its entry could not be written to memory, so no journal entry is written. The strategy doc at ${STRATEGY_DOC_PATH} stands as it was, because it is replaced only after the day's entry is written. The analyst and write-journal tasks say why.`,
       },
       {
         when: { expression: 'state.strategyPath == null' },
@@ -728,7 +740,7 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const TRADING_REFLECTION: SkillCatalogEntry = {
   catalogId: TRADING_REFLECTION_SLUG,
-  version: 10,
+  version: 11,
   name: 'Trading Reflection',
   tagline: "An analyst on the harness writes the trading day's journal entry after the close.",
   description: `Fits the step after the after_close cycle of each trading day. The run reads the trading day from the exchange clock and calendar, so no caller names it. Code reads the day’s cycle docs, snapshot, approved set, strategy doc, resolutions and recent journal entries from memory. An **analyst** on the machine’s coding agent is handed them as data, judges the day and writes its entry to the journal at \`${JOURNAL_MEMORY_PATH_TEMPLATE}\`, and at \`${JOURNAL_FOLDER_PATH_TEMPLATE}\` in the connected folder where the folder allows writes. It also rewrites the strategy doc at \`${STRATEGY_DOC_PATH}\` from the day's outcome, and the run keeps the version it replaced. The Strategy Desk reads the journal and the strategy before the next slots. The Helmsman’s after-close schedule starts it and supervises it. The analysis is the harness’s.`,
@@ -760,7 +772,7 @@ export const TRADING_REFLECTION: SkillCatalogEntry = {
           `A ${READ_CALENDAR_TASK_ID} failure saying the stored ${EXCHANGE_CALENDAR_READ.inputTemplate.apiId} definition declares no endpoint "${EXCHANGE_CALENDAR_READ.inputTemplate.endpointId}" means the space installed the bundle before it read the exchange calendar. Tell the operator to update the bundle through Store → Update, which rewrites that definition. Installing the bundle again keeps the stored definition. Every run fails there until the update.`,
           'Never write the reflection yourself. Start this run, read reflectionOutcome and reflectionReason, and report them.',
           'The entry lands at /research/journal/{tradingDay}.md in memory, and at journal/{tradingDay}.md in the folder. A folder copy that fails settles folder_unwritten, and the memory entry still stands.',
-          `The analyst rewrites the strategy doc at ${STRATEGY_DOC_PATH}, and the run keeps the version it replaced at ${STRATEGY_HISTORY_PATH_TEMPLATE}. It replaces the doc only once that version is kept, or where memory holds none. A doc that cannot be read or kept stays as it was, the run settles strategy_unwritten, and the journal entry still stands.`,
+          `The analyst rewrites the strategy doc at ${STRATEGY_DOC_PATH}, and the run keeps the version it replaced at ${STRATEGY_HISTORY_PATH_TEMPLATE}. It replaces the doc only after the day's journal entry is written to memory, and only once that version is kept or where memory holds none. A doc that cannot be read or kept stays as it was, the run settles strategy_unwritten, and the journal entry still stands.`,
         ],
       },
       goal: "Return the day's journal entry, written to the journal path, or the reason none was written.",

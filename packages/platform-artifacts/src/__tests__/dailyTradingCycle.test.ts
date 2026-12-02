@@ -982,7 +982,7 @@ describe('DAILY_TRADING_CYCLE', () => {
     expect(ids).toEqual([
       'calibration',
       'cycle-reliability',
-      'lens-predictiveness',
+      'finding-predictiveness',
       'loop-health',
       'resolution-rate',
       'thesis-discipline',
@@ -1538,25 +1538,6 @@ describe('daily-trading-cycle approved set', () => {
     };
   }
 
-  /** A set as the Strategy Desk wrote it before the severity gate: lenses and vetoes, no findings. */
-  function legacySetOf(candidates: unknown[]) {
-    return {
-      tradingDay: '2026-07-14',
-      reviewRunId: DESK_RUN,
-      candidates,
-      lenses: {
-        macro: [
-          { candidateId: 'aapl-lens-rejected', verdict: 'rejected', reason: 'Rates rise first.' },
-          { candidateId: 'aapl-clean', verdict: 'approved', reason: 'No macro event.' },
-        ],
-        risk: [{ candidateId: 'aapl-clean', verdict: 'approved', reason: 'Size fits.' }],
-      },
-      vetoes: [
-        { candidateId: 'aapl-vetoed', by: 'desk', reason: 'Earnings fall inside the horizon.' },
-      ],
-    };
-  }
-
   const SPACE = 'space-1';
   const OPERATOR: ApprovedSetWriter = { kind: 'operator', actor: 'api' };
   const runWriter = (
@@ -1783,58 +1764,19 @@ describe('daily-trading-cycle approved set', () => {
       ]);
   });
 
-  it('a set written before the severity gate approves nothing, and names the migration', async () => {
-    const candidates = [
-      candidate('aapl-lens-rejected'),
-      candidate('aapl-vetoed'),
-      candidate('aapl-clean'),
-    ];
-    const legacy = legacySetOf(candidates);
-    // No findings field: the gate is closed, not open.
-    const derived = deskTallyDerivation({ set: JSON.stringify(legacy) });
+  it('a set with no findings array faults, approves nothing and names the fix', async () => {
+    const { findings: _findings, ...unreviewed } = setOf([candidate()]);
+    const derived = deskTallyDerivation({ set: JSON.stringify(unreviewed) });
     if (!derived.ok) throw new Error(derived.message);
     expect(derived.value.approved).toEqual([]);
     expect(derived.value.setNote).toContain('findings: is required');
     expect(derived.value.setNote).toContain('Run the Strategy Desk for the day again');
-    // decide's validator faults the set for any thesis, the clean candidate's included.
-    for (const approvedId of ['aapl-lens-rejected', 'aapl-vetoed', 'aapl-clean']) {
-      const issues = await approvedThesesIssues(
-        decision([{ ...thesis('aapl-2', null), approvedId }]),
-        reader(legacy),
-      );
-      expect(paths(issues), approvedId).toEqual(['theses', 'approvedSetFault']);
-      expect(issues[0]!.message, approvedId).toContain('before the severity gate');
-    }
-    // A set that carries findings and the earlier lenses and vetoes: every rejection and veto still gates.
-    const mixed = { ...legacy, findings: [] };
-    const tallied = deskTallyDerivation({ set: mixed });
-    if (!tallied.ok) throw new Error(tallied.message);
-    expect(tallied.value.approved.map((c) => c['candidateId'])).toEqual(['aapl-clean']);
-    expect(tallied.value.turnedDown).toEqual([
-      {
-        candidateId: 'aapl-lens-rejected',
-        why: expect.stringContaining(
-          'rejected verdict from the macro lens: Rates rise first.',
-        ) as string,
-      },
-      {
-        candidateId: 'aapl-vetoed',
-        why: expect.stringContaining('a desk veto: Earnings fall inside the horizon.') as string,
-      },
-    ]);
-    for (const approvedId of ['aapl-lens-rejected', 'aapl-vetoed']) {
-      const issues = await approvedThesesIssues(
-        decision([{ ...thesis('aapl-2', null), approvedId }]),
-        reader(mixed),
-      );
-      expect(paths(issues), approvedId).toEqual(['theses.0.approvedId']);
-    }
-    expect(
-      await approvedThesesIssues(
-        decision([{ ...thesis('aapl-2', null), approvedId: 'aapl-clean' }]),
-        reader(mixed),
-      ),
-    ).toEqual([]);
+    const issues = await approvedThesesIssues(
+      decision([thesis('aapl-2', null)]),
+      reader(unreviewed),
+    );
+    expect(paths(issues)).toEqual(['theses', 'approvedSetFault']);
+    expect(issues[0]!.message).toContain('Run the Strategy Desk for the day again');
   });
 
   it('the set deriver turns down a candidate with an unresolved critical or major finding', async () => {

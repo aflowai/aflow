@@ -106,9 +106,8 @@ describe('trading.review-period', () => {
           tradingDay: '2026-11-24',
           reviewRunId: 'run-1',
           candidates: [],
-          lenses: {},
-          vetoes: [],
-          extra: 'not copied',
+          findings: [],
+          memo: 'not copied',
         }),
         doc('/research/journal/2026-11-24.md', '# The day'),
         doc(
@@ -160,8 +159,7 @@ describe('trading.review-period', () => {
         path: '/research/2026-11-24/approved-theses.json',
         tradingDay: '2026-11-24',
         candidates: [],
-        lenses: {},
-        vetoes: [],
+        findings: [],
       },
     ]);
     expect(period.journal).toEqual([
@@ -184,7 +182,11 @@ describe('trading.review-period', () => {
           doc(`/research/${day}/desk-runs/${slot}-run-${String(run)}.json`, { run }),
         ),
       ]),
-      doc(`/research/${day}/approved-theses.json`, { tradingDay: day, candidates: [], lenses: {} }),
+      doc(`/research/${day}/approved-theses.json`, {
+        tradingDay: day,
+        candidates: [],
+        findings: [],
+      }),
     ]);
     const period = reviewPeriodOf(docs, {
       ...REQUEST,

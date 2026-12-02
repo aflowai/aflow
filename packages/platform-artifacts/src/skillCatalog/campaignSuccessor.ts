@@ -12,11 +12,12 @@ import { DAILY_TRADING_CYCLE_CAMPAIGN } from './dailyTradingCycleCampaign.js';
 import { entryContract } from './localBrowserRule.js';
 import { bind, ctx, out, runInput, SKIP } from './localPrShepherdWiring.js';
 import { LENS_NAMES } from './strategyDeskReview.js';
+import { DESK_RESULT_SCHEMA } from './strategyDeskRules.js';
 
 /**
  * Boundary authoring on the harness (Plan 343 Part C). At a campaign boundary
  * the strategist, a harness run, drafts the successor campaign's contract
- * from the ledger, the lens records and the goals. Six lens runs review the
+ * from the ledger, the desk findings and the goals. Six lens runs review the
  * draft the way the desk reviews theses, each with its own focus, and one
  * rejection vetoes it. The verdict is decided by rule and recorded with the
  * draft. The draft is data: this skill starts and ends no campaign. The
@@ -189,29 +190,19 @@ const ITEM = {
 };
 
 /**
- * One approved set as the boundary reads it. A current set carries its
- * findings. A set the desk wrote before the severity gate carries lenses and
- * vetoes instead, so a record holds one review shape or the other.
+ * One approved set as the boundary reads it: its candidates and every
+ * finding, each with its severity and status, as the desk wrote them.
  */
 const LENS_REVIEW_ITEM = {
   type: 'object',
-  required: ['path', 'tradingDay', 'candidates'],
-  additionalProperties: true,
+  required: ['path', 'tradingDay', 'candidates', 'findings'],
+  additionalProperties: false,
   properties: {
     path: { type: 'string', minLength: 1 },
     tradingDay: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
     candidates: { type: 'array' },
-    findings: { type: 'array', description: "The set's findings, as the set holds them." },
-    lenses: {
-      type: 'object',
-      description: 'Only where a set from before the severity gate holds them.',
-    },
-    vetoes: {
-      type: 'array',
-      description: 'Only where a set from before the severity gate holds them.',
-    },
+    findings: DESK_RESULT_SCHEMA.properties.findings,
   },
-  anyOf: [{ required: ['findings'] }, { required: ['lenses'] }],
 };
 
 const READ_LEDGER_TASK = {
@@ -259,7 +250,7 @@ const CYCLE_GOALS = CYCLE_GOAL.type === 'objective' ? CYCLE_GOAL.criteria : [];
 const DRAFT_TASK = {
   taskId: DRAFT_TASK_ID,
   name: 'Draft the successor campaign',
-  goal: "Run the strategist on the harness over the folder: draft the successor campaign's complete contract from the ledger, the lens records and the goals, with a decision on every arm of the ending campaign.",
+  goal: "Run the strategist on the harness over the folder: draft the successor campaign's complete contract from the ledger, the desk findings and the goals, with a decision on every arm of the ending campaign.",
   type: 'operation' as const,
   operation: 'host.harness.run',
   dependsOn: [READ_CAMPAIGN_TASK_ID, READ_LEDGER_TASK_ID],
@@ -637,11 +628,11 @@ const stateVariable = (variableId: string, name: string, description: string) =>
 
 export const CAMPAIGN_SUCCESSOR: SkillCatalogEntry = {
   catalogId: CAMPAIGN_SUCCESSOR_SLUG,
-  version: 4,
+  version: 5,
   name: 'Campaign Successor',
   tagline:
     "A strategist on the harness drafts the next campaign's contract at a boundary, and six review lenses review it.",
-  description: `Fits the campaign boundary of the Daily Trading Cycle, before the ending campaign ends. A **strategist** on the machine’s coding agent drafts the successor campaign’s complete contract from the ledger, the lens records of every desk review and the cycle’s goals, with a carry, revise or drop decision on every arm. Six **review lenses** review the draft, each its own run with its own verdict, and one rejection vetoes it. The verdict is decided by rule and recorded with the draft at \`${SUCCESSOR_DRAFT_PATH_TEMPLATE}\`.
+  description: `Fits the campaign boundary of the Daily Trading Cycle, before the ending campaign ends. A **strategist** on the machine’s coding agent drafts the successor campaign’s complete contract from the ledger, the findings of every desk review and the cycle’s goals, with a carry, revise or drop decision on every arm. Six **review lenses** review the draft, each its own run with its own verdict, and one rejection vetoes it. The verdict is decided by rule and recorded with the draft at \`${SUCCESSOR_DRAFT_PATH_TEMPLATE}\`.
 
 The draft is data. This skill starts and ends no campaign. The boundary applies an approved draft: end the campaign, then start the successor with workflow.campaign.start and the draft’s config, which holds it to the campaign contract.`,
   tags: ['alpaca', 'trading', 'paper', 'campaigns', 'review'],

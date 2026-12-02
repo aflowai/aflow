@@ -100,7 +100,7 @@ The set names its trading day, desk run, approved candidates, findings and resea
 }
 \`\`\`
 
-A set the operator writes needs \`tradingDay\`, \`reviewRunId\`, candidates with an instrument, a direction and an arm, and \`findings\`, which may be empty. A set with no \`findings\` array does not parse and approves nothing. A set the desk wrote before the severity gate holds lenses and vetoes in its place. Run the desk for that day again to rewrite it. Where a set still carries \`lenses\` or \`vetoes\`, a lens verdict other than approved and every veto turn their candidate down.
+A set the operator writes needs \`tradingDay\`, \`reviewRunId\`, candidates with an instrument, a direction and an arm, and \`findings\`, which may be empty. A set with no \`findings\` array does not parse and approves nothing. Run the desk for that day again to rewrite it.
 
 A desk run that runs again replaces the set with its own view of the day. A cycle reads the set as it stands when it decides. A cycle whose schedule passes \`bindingId\` and finds no set for its day runs the desk first and waits for it.
 
@@ -500,10 +500,13 @@ or a fresh fetch — never from prose in earlier ledger docs.
   arm's theses opened, open and resolved by outcome.
 - Loop health: learnings per resolution ≤ 1, each with a resolved-doc
   \`detailRef\`.
-- Review lenses: every opened thesis carries its \`approvedId\`, and the day's
-  set keeps what each lens said on that candidate. Joined by approvedId, each
-  lens's rejection rate can be set against the falsification rate of the
-  theses the desk approved over it, read over the window.
+- Review findings: every opened thesis carries its \`approvedId\`, and the day's
+  set keeps every finding on that candidate with its lens, severity and status.
+  Joined by approvedId, the falsification rate of filled theses whose candidate
+  carried a critical or major finding can be set against that of theses whose
+  candidate carried none. It splits by lens and by status, revised or answered.
+  Advisory findings skipped with one line split the same way. It is read over
+  the window.
 - Exposure: each snapshot's thesis-attributed \`grossExposurePct\` — the
   cross-check on the previous cycle's projection; the raw
   \`brokerGrossExposurePct\` stays alongside.

@@ -27,70 +27,34 @@ const TRADING_DAY_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$';
 
 export { REVIEWER_VERDICTS } from './dailyTradingCycleLenses.js';
 
-/**
- * Why a set with no findings array approves nothing. A desk before the
- * severity gate wrote lenses and vetoes and no findings, and its sets are
- * still on disk. Read as an empty findings list, each would approve every
- * candidate, a lens rejection and a desk veto included.
- */
-export const LEGACY_SET_FAULT =
-  'is required. A set the Strategy Desk wrote before the severity gate holds lenses and vetoes and no findings, so it approves nothing. Run the Strategy Desk for the day again to rewrite the set. An operator who writes a set by hand writes findings: [] where the review found nothing';
-
-/** A lens verdict as a set written before the severity gate records it. */
-const LegacyLensVerdictSchema = z
-  .object({ candidateId: z.string().min(1), verdict: z.string(), reason: z.string().optional() })
-  .passthrough();
-/** A desk veto as a set written before the severity gate records it. */
-const LegacyVetoSchema = z
-  .object({ candidateId: z.string().min(1), reason: z.string().optional() })
-  .passthrough();
+/** The parse error of a set with no findings array, naming the fix. */
+export const MISSING_FINDINGS_FAULT =
+  'is required, so the set approves nothing. Run the Strategy Desk for the day again to rewrite the set. An operator who writes a set by hand writes findings: [] where the review found nothing';
 
 /**
  * One day's set. Unknown fields pass through, so a set the operator writes
  * by hand needs only its day, a review label, its candidates and its
  * findings. Each finding carries its severity and status, which the tally
- * reads. A set with no findings array does not parse. Lenses and vetoes from
- * the earlier shape still gate where a set carries them.
+ * reads. A set with no findings array does not parse.
  */
 export const ApprovedSetSchema = z
   .object({
     tradingDay: z.string().regex(new RegExp(TRADING_DAY_PATTERN)),
     reviewRunId: z.string().min(1),
     candidates: z.array(SetCandidateSchema),
-    findings: z.array(DeskFindingSchema, { required_error: LEGACY_SET_FAULT }),
-    lenses: z.record(z.array(LegacyLensVerdictSchema)).optional(),
-    vetoes: z.array(LegacyVetoSchema).optional(),
+    findings: z.array(DeskFindingSchema, { required_error: MISSING_FINDINGS_FAULT }),
   })
   .passthrough();
 export type ApprovedSet = z.infer<typeof ApprovedSetSchema>;
 
-/** What turns one candidate down: unresolved blocking findings, lens verdicts other than approved, and vetoes. */
-function turnDownReasons(set: ApprovedSet, candidateId: string): string[] {
-  const reasons = blockingFindingsOn(candidateId, set.findings).map(describeBlocking);
-  for (const [lens, verdicts] of Object.entries(set.lenses ?? {})) {
-    for (const said of verdicts) {
-      if (said.candidateId !== candidateId || said.verdict === 'approved') continue;
-      reasons.push(
-        `a ${said.verdict} verdict from the ${lens} lens${said.reason ? `: ${said.reason}` : ''}`,
-      );
-    }
-  }
-  for (const veto of set.vetoes ?? []) {
-    if (veto.candidateId !== candidateId) continue;
-    reasons.push(`a desk veto${veto.reason ? `: ${veto.reason}` : ''}`);
-  }
-  return reasons;
-}
-
 /**
  * The tally of every candidate the set holds. A candidate is approved only
- * when no critical or major finding on it is unresolved, and no lens verdict
- * or veto the set carries turns it down. Minor and nit findings are advisory
- * and never turn a candidate down.
+ * when no critical or major finding on it is unresolved. Minor and nit
+ * findings are advisory and never turn a candidate down.
  */
 export function tallyApprovedSet(set: ApprovedSet): CandidateTally[] {
   return set.candidates.map((candidate) => {
-    const reasons = turnDownReasons(set, candidate.candidateId);
+    const reasons = blockingFindingsOn(candidate.candidateId, set.findings).map(describeBlocking);
     if (reasons.length === 0) {
       return {
         ...candidate,
@@ -232,7 +196,7 @@ export const OPENED_APPROVALS_SCHEMA = {
   openedApprovals: {
     type: 'array',
     description:
-      'One entry per thesis this cycle opened: its thesisId and the approvedId it instantiates. The set at that day keeps what each lens said on it.',
+      'One entry per thesis this cycle opened: its thesisId and the approvedId it instantiates. The set at that day keeps every finding on it, with its lens, severity and status.',
     items: {
       type: 'object',
       required: ['thesisId', 'approvedId'],
