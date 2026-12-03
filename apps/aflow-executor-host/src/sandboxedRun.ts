@@ -28,7 +28,7 @@ import { buildBaseEnv, createWorkloadDirs } from './baseEnv.js';
 import type { ExecutionPermitted, HostBinding } from './bindings.js';
 import { createSecretsScrubber } from './credentialFetch.js';
 import { assertSafeEnv } from './envPolicy.js';
-import { forgetSpawn, recordSpawn } from './orphans.js';
+import { forgetSpawn, recordSpawn, sweepRunWorkdir } from './orphans.js';
 import { compileSandboxPolicy, type SandboxWidening } from './sandboxPolicy.js';
 import { transportEnv } from './worktree.js';
 
@@ -139,6 +139,25 @@ export function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   } catch {
     // Already gone, or never got a group. Either way there is nothing to signal.
   }
+}
+
+/**
+ * What a harness run left behind once its leader has exited. The group is
+ * killed outright, since the escalation a timeout or a cancel starts is
+ * cleared when the leader closes, and a member that trapped SIGTERM would
+ * otherwise keep running. While any member is left the kernel keeps the
+ * group's id, so this reaches only what is still this run's.
+ */
+async function endRunRemnants(
+  child: ChildProcess,
+  ending: RunningProcess,
+  workdir: string,
+): Promise<void> {
+  signalGroup(child, 'SIGKILL');
+  const held = [...running.values()]
+    .filter((entry) => entry !== ending && !entry.exited)
+    .flatMap((entry) => (entry.child.pid === undefined ? [] : [entry.child.pid]));
+  await sweepRunWorkdir(workdir, { spareGroups: held }).catch(() => []);
 }
 
 /**
@@ -366,6 +385,14 @@ export interface SupervisedRun {
    * Left open for anything `host.process.input` must be able to answer.
    */
   readonly closeStdin?: boolean;
+  /**
+   * A harness run's own scratch directory. Given, the run's end — finished,
+   * failed, timed out or cancelled — kills its whole group, then every process
+   * that left the group and still names this directory. An agent's background
+   * process otherwise outlives the run it was started for, reparented to init.
+   * Applies to a run this function waits on, never a detached one.
+   */
+  readonly runWorkdir?: string;
   /**
    * Credentials this run was given. Removed from captured output and from
    * every live delta before either leaves this function — the deltas go to a
@@ -884,6 +911,7 @@ async function superviseSpawn(input: SupervisedSpawn): Promise<SandboxedRunResul
   clearTimeout(timer);
   if (escalation !== undefined) clearTimeout(escalation);
   input.signal.removeEventListener('abort', onAbort);
+  if (input.runWorkdir !== undefined) await endRunRemnants(child, entry, input.runWorkdir);
 
   // Whatever each scrubber held back, released once nothing more can complete a
   // match — and with a trailing partial credential redacted rather than emitted.
