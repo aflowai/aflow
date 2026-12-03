@@ -413,6 +413,12 @@ interface PublicationRecord {
   merged?: { commit: string; branchCommit: string };
   /** Its review failed and was retried in place: the read carries the review run's final attempt. */
   retriedInPlace?: boolean;
+  /**
+   * It published its branch as it stands and reused the approving review on
+   * record for the head: the review run that wrote it, and the publication it
+   * was read from. Its own review task then recorded nothing.
+   */
+  reused?: { reviewRunId: string; from: string };
 }
 
 function publicationsOf(s: Scenario): PublicationRecord[] {
@@ -688,21 +694,62 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
         activeWaiters: [],
         // As `workflow.run.detail` reads a task that waited on a run: where
         // the review failed and its retry in place completed, from the
-        // review run's final attempt, marked `fromRun`.
-        taskOutput: {
-          taskId: 'review-commit',
-          output: {
-            verdict: publication.verdict,
-            reviewSummary: 'Read.',
-            findings: [],
-            outcome: 'completed',
-            reviewRunId: 'review-run',
-            reviewed: { bindingId: 'hb_aflow', from: 'b'.repeat(40), at: publication.reviewed },
-          },
-          ...(publication.retriedInPlace === true
-            ? { fromRun: { runId: 'review-run', status: 'completed' } }
-            : {}),
-        },
+        // review run's final attempt, marked `fromRun`. A publication that
+        // reused a review ran none, so its review task recorded nothing.
+        ...(publication.reused === undefined
+          ? {
+              taskOutput: {
+                taskId: 'review-commit',
+                output: {
+                  verdict: publication.verdict,
+                  reviewSummary: 'Read.',
+                  findings: [],
+                  outcome: 'completed',
+                  reviewRunId: 'review-run',
+                  reviewed: {
+                    bindingId: 'hb_aflow',
+                    from: 'b'.repeat(40),
+                    at: publication.reviewed,
+                  },
+                },
+                ...(publication.retriedInPlace === true
+                  ? { fromRun: { runId: 'review-run', status: 'completed' } }
+                  : {}),
+              },
+            }
+          : {}),
+      });
+    }
+    // The record a publication of its branch as it stands holds where it
+    // reused the approving review on record for its head, and none otherwise.
+    case 'read-publication-reused-review': {
+      const publication = publicationsOf(s).find((p) => p.id === input['runId']);
+      if (publication === undefined) return { ok: false };
+      return ok({
+        result: { output: {} },
+        run: { runId: publication.id, status: 'completed' },
+        tasks: [],
+        activeWaiters: [],
+        ...(publication.reused !== undefined
+          ? {
+              taskOutput: {
+                taskId: 'reuse-review',
+                output: {
+                  verdict: publication.verdict,
+                  reviewSummary: 'Read.',
+                  findings: [],
+                  outcome: 'completed',
+                  reviewRunId: publication.reused.reviewRunId,
+                  reviewed: {
+                    bindingId: 'hb_aflow',
+                    from: 'b'.repeat(40),
+                    at: publication.reviewed,
+                  },
+                  reusedFrom: publication.reused.from,
+                },
+              },
+            }
+          : {}),
       });
     }
     case 'merge': {
@@ -2140,6 +2187,7 @@ const MERGE_READS = [
   'read-publication',
   'read-merged-publication',
   'read-publication-merge',
+  'read-publication-reused-review',
   'read-publication-review',
 ];
 
@@ -2595,6 +2643,53 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
       expect(left.statuses.get('read-publication-review')).toBe('skipped');
       expect(left.outputs.get('decide')?.['reason']).toMatch(
         /no publication of the branch pushed it/,
+      );
+    });
+  });
+
+  describe('a head a publication of the branch as it stands pushed on a reused review', () => {
+    const REVIEW_RUN = '1c212149-0000-4000-8000-0000000000aa';
+    const EARLIER = '1caafc28-0000-4000-8000-0000000000bb';
+    const reusedHead = {
+      id: PUBLICATION_RUN,
+      verdict: 'approve',
+      reviewed: HEAD,
+      pushed: HEAD,
+      pushDecision: 'push',
+      reused: { reviewRunId: REVIEW_RUN, from: EARLIER },
+    };
+
+    it('merges a green head on the approving review the publication reused for that exact head', () => {
+      const merged = green({ publications: [reusedHead] });
+      expect(merged.inputs.get('read-publication-reused-review')).toEqual({
+        runId: PUBLICATION_RUN,
+        compact: true,
+        taskOutput: 'reuse-review',
+      });
+      const state = merged.inputs.get('decide')?.['state'] as Record<string, unknown>;
+      expect(state['publicationReview']).toEqual({ verdict: 'approve', reviewed: { at: HEAD } });
+      expect(merged.decision).toBe('merge');
+      expect(merged.ran).toContain('merge');
+    });
+
+    it('leaves it, no review on record, where the reused review was of another commit', () => {
+      const left = green({ publications: [{ ...reusedHead, reviewed: 'e'.repeat(40) }] });
+      expect(left.decision).toBe('leave');
+      expect(left.outputs.get('decide')?.['reason']).toMatch(
+        /neither ran nor reused a review of it/,
+      );
+    });
+
+    it('reads the review the publication ran before any it reused', () => {
+      const merged = green({
+        publications: [{ id: PUBLICATION_RUN, verdict: 'approve', reviewed: HEAD, pushed: HEAD }],
+      });
+      expect(merged.decision).toBe('merge');
+      const decide = taskById.get('decide');
+      const bindings = decide?.inputBindings as Record<string, { taskId?: string }>;
+      expect(bindings['publicationReview_verdict']?.taskId).toBe('read-publication-review');
+      expect(bindings['publicationReview_verdictReused']?.taskId).toBe(
+        'read-publication-reused-review',
       );
     });
   });

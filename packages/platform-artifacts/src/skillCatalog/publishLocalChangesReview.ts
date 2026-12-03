@@ -1,5 +1,9 @@
-import type { HostPushApproval, WorkflowRunDecideRule } from '@aflow/schemas';
-import { bind, ctx, out, runInput, SKIP } from './localPrShepherdWiring.js';
+import {
+  TERMINAL_RUN_STATUSES,
+  type HostPushApproval,
+  type WorkflowRunDecideRule,
+} from '@aflow/schemas';
+import { bind, ctx, out, runInput, SKIP, text } from './localPrShepherdWiring.js';
 import {
   BRIEF_MAX_TURNS,
   REVIEW_FINDING_SCHEMA,
@@ -11,12 +15,23 @@ import {
  * deep it reads, decided by rules from the commit's shape, and the review
  * itself — retried once, as a task of its own, where it ended without a
  * result. Every task after it reads the review that counts: the retry's,
- * where it ran, and the first one's otherwise.
+ * where it ran, the first one's otherwise, and the approving review on record
+ * for the head where a publication of its branch as it stands reused one.
  */
 
 export const REVIEW_TASK_ID = 'review-commit';
 export const RETRY_REVIEW_TASK_ID = 'retry-review';
 export const REVIEW_DEPTH_TASK_ID = 'decide-review-depth';
+export const FIND_REVIEWED_HEAD_TASK_ID = 'find-reviewed-head';
+export const REUSE_REVIEW_TASK_ID = 'reuse-review';
+export const DECIDE_REVIEW_REUSE_TASK_ID = 'decide-review-reuse';
+
+/**
+ * The slug of the publication itself, whose earlier runs hold the review
+ * records a publication of a branch as it stands reuses. Written out rather
+ * than imported, since the skill imports this module; a test holds the two equal.
+ */
+export const PUBLICATION_SLUG = 'publish-local-changes';
 
 /**
  * The skill whose verdict on the commit, or the decision on whose findings,
@@ -42,6 +57,16 @@ const REVIEW_GATED_POSTURE: HostPushApproval = 'unless-unreviewed';
 const REVIEW_RUNS = [
   `tasks.read-push-approval.output.branchPolicy.pushApproval == '${REVIEW_GATED_POSTURE}'`,
   'tasks.scan-commit.output.clean == true',
+];
+
+/**
+ * Where the publication runs a review of its own: wherever a review runs at
+ * all, unless it reuses the approving review on record for the exact head it
+ * publishes as it stands. A commit made by this run is always reviewed.
+ */
+const FRESH_REVIEW_RUNS = [
+  ...REVIEW_RUNS,
+  `tasks.${DECIDE_REVIEW_REUSE_TASK_ID}.output.decision == 'review'`,
 ];
 
 // --- How deep the review reads -----------------------------------------------
@@ -130,8 +155,8 @@ export const DECIDE_REVIEW_DEPTH_TASK = {
   goal: "Decide, by rules over what the commit task counted of the push's changes, the depth the review reads at and the turns it is given: `deep` where any file is under the schemas, the orchestrator, the host executor or a database migration, however small the change; `brief` where only documentation and tests change, or fewer than 30 lines; `standard` otherwise. No model is asked.",
   type: 'operation' as const,
   operation: 'workflow.run.decide',
-  dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
-  when: { allOf: REVIEW_RUNS, onMissingRef: SKIP },
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit', DECIDE_REVIEW_REUSE_TASK_ID],
+  when: { allOf: FRESH_REVIEW_RUNS, onMissingRef: SKIP },
   retryability: 'safe' as const,
   maxAttempts: 1,
   inputBindings: { changes: out('commit', 'commit.pushChanges') },
@@ -200,7 +225,7 @@ function reviewTask(retry: boolean) {
     // a coding agent, whose provider would read it.
     dependsOn: retry
       ? [REVIEW_TASK_ID, REVIEW_DEPTH_TASK_ID]
-      : ['read-push-approval', 'scan-commit', REVIEW_DEPTH_TASK_ID],
+      : ['read-push-approval', 'scan-commit', DECIDE_REVIEW_REUSE_TASK_ID, REVIEW_DEPTH_TASK_ID],
     // A run cancelled by a person is their answer, not a missing result.
     when: retry
       ? {
@@ -210,7 +235,7 @@ function reviewTask(retry: boolean) {
           ],
           onMissingRef: SKIP,
         }
-      : { allOf: REVIEW_RUNS, onMissingRef: SKIP },
+      : { allOf: FRESH_REVIEW_RUNS, onMissingRef: SKIP },
     // A review that could not run is no verdict, not a failed publication:
     // the approval reads its status and asks.
     optional: true,
@@ -266,36 +291,226 @@ function reviewTask(retry: boolean) {
 
 export const REVIEW_TASKS = [reviewTask(false), reviewTask(true)];
 
-/** Both review tasks, for a task that reads the review that counts to wait on. */
-export const REVIEW_TASK_IDS = [REVIEW_TASK_ID, RETRY_REVIEW_TASK_ID];
-
-const retried = (name: string) => `retried${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+// --- Reusing the approving review on record for the head ---------------------
 
 /**
- * One output of the review that counts, as a pair of bindings — the first
- * review's under `name`, the retry's beside it — that `reviewValue(name)`
- * reads in a template. `path` absent binds the whole output.
+ * A publication of a branch as it stands makes no commit, so its head may be
+ * one an earlier publication already reviewed. Where a Local Code Review that
+ * approved that exact sha is on record, the publication reuses it rather than
+ * reviewing the same commit again. Its review then is that verdict, recorded
+ * as `reuse-review` with the original review run's id, so the push gate and
+ * the Local PR Shepherd's merge gate read one record. A nearby commit is never
+ * reused: the record must name the head's own sha.
+ */
+const AS_IT_STANDS = 'tasks.commit.output.commit.asItStands == true';
+
+/**
+ * The newest finished publication of this branch whose own review was of
+ * exactly this head and approved it, as that review task recorded it. The
+ * review task of a publication that reused a review records nothing, so the
+ * record found is always the one a review run wrote.
+ */
+export const FIND_REVIEWED_HEAD_TASK = {
+  taskId: FIND_REVIEWED_HEAD_TASK_ID,
+  name: 'Find an approving review on record for this head',
+  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's sha and approved it. Only the exact sha counts, never a commit near it.",
+  type: 'operation' as const,
+  operation: 'workflow.run.list',
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
+  when: { allOf: [...REVIEW_RUNS, AS_IT_STANDS], onMissingRef: SKIP },
+  // A read that fails finds nothing to reuse, and the review runs.
+  optional: true,
+  retryability: 'safe' as const,
+  maxAttempts: 2,
+  inputBindings: {
+    branch: out('commit', 'commit.branch'),
+    headSha: out('commit', 'commit.sha'),
+  },
+  context: ctx('workflow.run.list'),
+  inputTemplate: {
+    slug: PUBLICATION_SLUG,
+    // As text: the list compares a bounded string, which a sha and a branch name are.
+    input: { field: 'branch', equals: text('branch') },
+    succeeded: [
+      { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.at', equals: text('headSha') } },
+      { taskId: REVIEW_TASK_ID, output: { path: 'verdict', equals: 'approve' } },
+    ],
+    status: [...TERMINAL_RUN_STATUSES],
+    limit: 1,
+  },
+};
+
+const REUSED_REVIEW_OUTPUT_SCHEMA = {
+  ...REVIEW_OUTPUT_SCHEMA,
+  required: [...REVIEW_OUTPUT_SCHEMA.required, 'reusedFrom'],
+  properties: {
+    ...REVIEW_OUTPUT_SCHEMA.properties,
+    reviewRunId: {
+      type: 'string',
+      format: 'uuid',
+      description: 'The review run that wrote the verdict this publication reuses.',
+    },
+    reusedFrom: {
+      type: 'string',
+      format: 'uuid',
+      description: "The earlier publication whose review task recorded that run's verdict.",
+    },
+  },
+};
+
+/**
+ * The record the publication reuses, read from the earlier publication's own
+ * review task as it stands — its final attempt, where the review was retried
+ * in place. The same shape as a review this run started, so every task after
+ * it reads either one alike, and the original review run's id travels with it.
+ */
+export const REUSE_REVIEW_TASK = {
+  taskId: REUSE_REVIEW_TASK_ID,
+  name: 'Read the approving review on record for this head',
+  goal: "Read the review record the earlier publication holds for this head — the verdict, the findings, the commit reviewed and the review run that wrote them — as this publication's own review record, pointing at that run.",
+  type: 'operation' as const,
+  operation: 'workflow.run.detail',
+  dependsOn: [FIND_REVIEWED_HEAD_TASK_ID],
+  when: {
+    expression: `tasks.${FIND_REVIEWED_HEAD_TASK_ID}.output.runs[0].id != null`,
+    onMissingRef: SKIP,
+  },
+  // A record that cannot be read whole is not reused, and the review runs.
+  optional: true,
+  retryability: 'safe' as const,
+  maxAttempts: 2,
+  inputBindings: { runId: out(FIND_REVIEWED_HEAD_TASK_ID, 'runs[0].id') },
+  context: ctx('workflow.run.detail'),
+  inputTemplate: { runId: bind('runId'), compact: true, taskOutput: REVIEW_TASK_ID },
+  outputProjection: {
+    verdict: { path: 'taskOutput.output.verdict', onMissing: 'error' as const },
+    reviewSummary: { path: 'taskOutput.output.reviewSummary', onMissing: 'null' as const },
+    findings: { path: 'taskOutput.output.findings', onMissing: 'null' as const },
+    outcome: { path: 'taskOutput.output.outcome', onMissing: 'error' as const },
+    reviewRunId: { path: 'taskOutput.output.reviewRunId', onMissing: 'error' as const },
+    reviewed: { path: 'taskOutput.output.reviewed', onMissing: 'error' as const },
+    reusedFrom: { path: 'run.runId', onMissing: 'error' as const },
+  },
+  promoteOutputs: [
+    { kind: 'output_path' as const, path: 'reviewRunId', toState: 'reviewRunId' },
+    { kind: 'output_path' as const, path: 'reusedFrom', toState: 'reviewReusedFrom' },
+  ],
+  outputContract: { schema: REUSED_REVIEW_OUTPUT_SCHEMA },
+};
+
+export const REUSE_REASON =
+  'An approving Local Code Review is on record for this exact head, which the branch is published at as it stands: it is reused, and no review runs.';
+export const NEW_COMMIT_REASON =
+  'The publication carries a commit of its own, so the review runs on everything the push adds.';
+export const NO_RECORD_REASON =
+  'No approving Local Code Review is on record for this exact head, so the review runs on everything the push adds, as for a new commit.';
+
+/**
+ * Reuse holds only where the branch stands as it was, the record approves,
+ * names a review run and was of exactly the head this run pushes — compared
+ * here again, so no record of another commit is ever taken.
+ */
+export const REVIEW_REUSE_RULES: readonly WorkflowRunDecideRule[] = [
+  {
+    when: { expression: 'state.asItStands != true' },
+    decision: 'review',
+    reason: NEW_COMMIT_REASON,
+  },
+  {
+    when: {
+      allOf: [
+        "state.verdict == 'approve'",
+        'state.reviewRunId != null',
+        'state.reviewedAt != null',
+        'state.reviewedAt == state.head',
+      ],
+    },
+    decision: 'reuse',
+    reason: REUSE_REASON,
+  },
+];
+
+export const REVIEW_REUSE_OTHERWISE = { decision: 'review', reason: NO_RECORD_REASON };
+
+export const DECIDE_REVIEW_REUSE_TASK = {
+  taskId: DECIDE_REVIEW_REUSE_TASK_ID,
+  name: 'Decide whether the review on record is reused',
+  goal: "Decide, by rules, whether this publication reuses the approving review on record for its head or runs its own: `reuse` only for a branch published as it stands whose record approved exactly this head's sha; `review` otherwise, and always for a commit this run made. No model is asked.",
+  type: 'operation' as const,
+  operation: 'workflow.run.decide',
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit', REUSE_REVIEW_TASK_ID],
+  when: { allOf: REVIEW_RUNS, onMissingRef: SKIP },
+  retryability: 'safe' as const,
+  maxAttempts: 1,
+  inputBindings: {
+    asItStands: out('commit', 'commit.asItStands'),
+    head: out('commit', 'commit.sha'),
+    verdict: out(REUSE_REVIEW_TASK_ID, 'verdict'),
+    reviewRunId: out(REUSE_REVIEW_TASK_ID, 'reviewRunId'),
+    reviewedAt: out(REUSE_REVIEW_TASK_ID, 'reviewed.at'),
+  },
+  context: ctx('workflow.run.decide'),
+  inputTemplate: {
+    state: {
+      asItStands: bind('asItStands'),
+      head: bind('head'),
+      verdict: bind('verdict'),
+      reviewRunId: bind('reviewRunId'),
+      reviewedAt: bind('reviewedAt'),
+    },
+    rules: REVIEW_REUSE_RULES,
+    otherwise: REVIEW_REUSE_OTHERWISE,
+  },
+  outputProjection: {
+    decision: { path: 'decision', onMissing: 'error' as const },
+    reason: { path: 'reason', onMissing: 'error' as const },
+  },
+};
+
+/** The reuse, in the order its tasks run: before the depth, which only a review of its own needs. */
+export const REVIEW_REUSE_TASKS = [
+  FIND_REVIEWED_HEAD_TASK,
+  REUSE_REVIEW_TASK,
+  DECIDE_REVIEW_REUSE_TASK,
+];
+
+// --- The review that counts --------------------------------------------------
+
+/** Every task that can hold the review that counts, for a task that reads it to wait on. */
+export const REVIEW_TASK_IDS = [REVIEW_TASK_ID, RETRY_REVIEW_TASK_ID, REUSE_REVIEW_TASK_ID];
+
+const prefixed = (prefix: string, name: string) =>
+  `${prefix}${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+const retried = (name: string) => prefixed('retried', name);
+const reused = (name: string) => prefixed('reused', name);
+
+/**
+ * One output of the review that counts, as bindings — the first review's
+ * under `name`, the retry's and the reused record's beside it — that
+ * `reviewValue(name)` reads in a template. `path` absent binds the whole output.
  */
 export function reviewBindings(name: string, path?: string) {
-  return { [name]: out(REVIEW_TASK_ID, path), [retried(name)]: out(RETRY_REVIEW_TASK_ID, path) };
+  return {
+    [name]: out(REVIEW_TASK_ID, path),
+    [retried(name)]: out(RETRY_REVIEW_TASK_ID, path),
+    [reused(name)]: out(REUSE_REVIEW_TASK_ID, path),
+  };
 }
 
 /**
- * The retry's value where it ran, the first review's otherwise. A retry runs
- * only where the first returned no verdict, so its value — null included —
- * is the one that counts.
+ * The retry's value where it ran, the first review's otherwise, and the
+ * reused record's where this run started no review. A retry runs only where
+ * the first returned no verdict, so its value — null included — is the one
+ * that counts. A review this run started always outranks a record it read.
  */
 export function reviewValue(name: string) {
-  return { $firstOf: [bind(retried(name)), bind(name)] };
+  return { $firstOf: [bind(retried(name)), bind(name), bind(reused(name))] };
 }
 
-/** Holds where the review that counts has `path` — the first review's, or the retry's. */
+/** Holds where the review that counts has `path` — the first review's, the retry's or the reused record's. */
 export function reviewHas(path: string) {
   return {
-    anyOf: [
-      `tasks.${REVIEW_TASK_ID}.output.${path} != null`,
-      `tasks.${RETRY_REVIEW_TASK_ID}.output.${path} != null`,
-    ],
+    anyOf: REVIEW_TASK_IDS.map((taskId) => `tasks.${taskId}.output.${path} != null`),
     onMissingRef: SKIP,
   };
 }

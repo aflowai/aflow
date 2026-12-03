@@ -27,8 +27,10 @@ import {
   out,
   REPOSITORY,
   SKIP,
+  text,
 } from './localPrShepherdWiring.js';
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
+import { REUSE_REVIEW_TASK_ID, REVIEW_TASK_ID } from './publishLocalChangesReview.js';
 
 /**
  * The merge of the Local PR Shepherd (Plan 321 D6): what a folder whose merge
@@ -46,7 +48,40 @@ export const REQUIRED_CHECKS_TASK = 'read-required-protection';
 const REFUSAL_CHECKS = headChecksView('checks');
 
 /** The publication's task whose verdict, and the head it reviewed, the merge reads. */
-const REVIEW_TASK = 'review-commit';
+const REVIEW_TASK = REVIEW_TASK_ID;
+
+/**
+ * The read of each place a publication keeps its review record: the review it
+ * ran, or the approving review on record for the same head that a publication
+ * of the branch as it stands reused. Only one of them holds a record for any
+ * one publication, and the review it ran is read first.
+ */
+const PUBLICATION_REVIEW_READ = 'read-publication-review';
+const PUBLICATION_REUSED_REVIEW_READ = 'read-publication-reused-review';
+
+const reusedName = (name: string) => `${name}Reused`;
+
+/**
+ * One field of the publication's review record, as a pair of bindings —
+ * `path` under the review the publication ran, and under the review it
+ * reused — that `publicationReviewValue(name)` reads.
+ */
+export function publicationReviewBindings(name: string, path: string) {
+  return {
+    [name]: out(PUBLICATION_REVIEW_READ, `taskOutput.output.${path}`),
+    [reusedName(name)]: out(PUBLICATION_REUSED_REVIEW_READ, `taskOutput.output.${path}`),
+  };
+}
+
+/** The field from the review the publication ran, else from the review it reused. */
+export function publicationReviewValue(name: string) {
+  return { $firstOf: [bind(name), bind(reusedName(name))] };
+}
+
+/** The same field as text, for a brief: absent where neither record holds it. */
+export function publicationReviewText(name: string) {
+  return { $firstOf: [text(name), text(reusedName(name))] };
+}
 
 /**
  * The publication's tasks that say which commit it pushed: `commit`'s output
@@ -212,7 +247,25 @@ export const MERGE_READ_TASKS = [
   },
 
   {
-    taskId: 'read-publication-review',
+    taskId: PUBLICATION_REUSED_REVIEW_READ,
+    name: 'Read the review the publication reused',
+    goal: 'Read, from the same publication run, the approving review it reused for the head where it published its branch as it stands: the verdict, the commit reviewed and the original review run it points at. The merge reads it only where the publication ran no review of its own, so the push gate and the merge gate read one record.',
+    type: 'operation' as const,
+    operation: 'workflow.run.detail',
+    when: PUBLICATION_FOUND,
+    optional: true,
+    retryability: 'safe' as const,
+    inputBindings: PUBLICATION_RUN_BINDINGS,
+    context: ctx('workflow.run.detail'),
+    inputTemplate: {
+      runId: PUBLICATION_RUN_ID,
+      compact: true,
+      taskOutput: REUSE_REVIEW_TASK_ID,
+    },
+  },
+
+  {
+    taskId: PUBLICATION_REVIEW_READ,
     name: "Read the publication's review and override",
     goal: "Read the pushed head's publication review, its reviewed commit, and its overrideCheck and pushDecision from result.output, trusted only from that publication run. Read the verdict from the review run's final attempt, including a review retried in place.",
     type: 'operation' as const,
