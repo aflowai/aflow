@@ -30,7 +30,7 @@ export const CHECKS_STOPPED =
  * made no commit reports no `commit.sha`, so it names the head another way.
  */
 export function publishAsItStands(baseSha: string): string {
-  return `To publish this branch as it stands, start Publish Local Changes again with \`bindingId\`, \`round\` and \`findings\` as this run had them — and \`owner\`, \`repo\` and \`base\` where it was given them — \`branch\` this branch, \`baseSha\` ${baseSha}, and no \`patchRef\`, \`patch\`, \`mergeFrom\` or \`commitMessage\`: nothing is committed, the branch is published at its head — even where it has moved on from that sha — and the checks, the scan, the review and the push run on it again. An approving review on record for that exact head is reused rather than run again.`;
+  return `To publish this branch as it stands, start Publish Local Changes again with \`bindingId\`, \`round\` and \`findings\` as this run had them — and \`owner\`, \`repo\` and \`base\` where it was given them — \`branch\` this branch, \`baseSha\` ${baseSha}, and no \`patchRef\`, \`patch\`, \`mergeFrom\` or \`commitMessage\`: nothing is committed, the branch is published at its head — even where it has moved on from that sha — and the checks, the scan, the review and the push run on it again. An approving review on record for that exact head, over the same range, is reused rather than run again.`;
 }
 
 export const PUBLISH_AS_IT_STANDS = publishAsItStands(

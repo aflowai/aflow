@@ -168,7 +168,7 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   // D3) is reviewed where the review is of the commit that merge was made
   // from: the two rules hold together only where the review is of neither.
   // A publication of the branch as it stands that reused the approving review
-  // on record for its exact head records that review as its own, with the
+  // on record for its exact range records that review as its own, with the
   // original review run's id, and `publicationReview` reads it: the push gate
   // that let the head go and this rule read the same record.
   {

@@ -61,7 +61,7 @@ const REVIEW_RUNS = [
 
 /**
  * Where the publication runs a review of its own: wherever a review runs at
- * all, unless it reuses the approving review on record for the exact head it
+ * all, unless it reuses the approving review on record for the exact range it
  * publishes as it stands. A commit made by this run is always reviewed.
  */
 const FRESH_REVIEW_RUNS = [
@@ -300,20 +300,23 @@ export const REVIEW_TASKS = [reviewTask(false), reviewTask(true)];
  * reviewing the same commit again. Its review then is that verdict, recorded
  * as `reuse-review` with the original review run's id, so the push gate and
  * the Local PR Shepherd's merge gate read one record. A nearby commit is never
- * reused: the record must name the head's own sha.
+ * reused: the record must name the head's own sha. Nor is a review of another
+ * range: the record must have read from the base this run's review would read
+ * from, `pushBaseSha`, since an approval of `a..head` says nothing of `b..head`.
  */
 const AS_IT_STANDS = 'tasks.commit.output.commit.asItStands == true';
 
 /**
  * The newest finished publication of this branch whose own review was of
- * exactly this head and approved it, as that review task recorded it. The
+ * exactly this head's range — from `pushBaseSha`, at the head's sha — and
+ * approved it, as that review task recorded it. The
  * review task of a publication that reused a review records nothing, so the
  * record found is always the one a review run wrote.
  */
 export const FIND_REVIEWED_HEAD_TASK = {
   taskId: FIND_REVIEWED_HEAD_TASK_ID,
   name: 'Find an approving review on record for this head',
-  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's sha and approved it. Only the exact sha counts, never a commit near it.",
+  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's range — the same base, at the head's sha — and approved it. Only the exact range counts, never a commit near the head or a review from another base.",
   type: 'operation' as const,
   operation: 'workflow.run.list',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
@@ -325,6 +328,7 @@ export const FIND_REVIEWED_HEAD_TASK = {
   inputBindings: {
     branch: out('commit', 'commit.branch'),
     headSha: out('commit', 'commit.sha'),
+    pushBaseSha: out('commit', 'commit.pushBaseSha'),
   },
   context: ctx('workflow.run.list'),
   inputTemplate: {
@@ -333,6 +337,7 @@ export const FIND_REVIEWED_HEAD_TASK = {
     input: { field: 'branch', equals: text('branch') },
     succeeded: [
       { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.at', equals: text('headSha') } },
+      { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.from', equals: text('pushBaseSha') } },
       { taskId: REVIEW_TASK_ID, output: { path: 'verdict', equals: 'approve' } },
     ],
     status: [...TERMINAL_RUN_STATUSES],
@@ -399,16 +404,17 @@ export const REUSE_REVIEW_TASK = {
 };
 
 export const REUSE_REASON =
-  'An approving Local Code Review is on record for this exact head, which the branch is published at as it stands: it is reused, and no review runs.';
+  'An approving Local Code Review is on record for this exact range — the same base, at the head the branch is published at as it stands: it is reused, and no review runs.';
 export const NEW_COMMIT_REASON =
   'The publication carries a commit of its own, so the review runs on everything the push adds.';
 export const NO_RECORD_REASON =
-  'No approving Local Code Review is on record for this exact head, so the review runs on everything the push adds, as for a new commit.';
+  'No approving Local Code Review is on record for this exact range — the same base, at this head — so the review runs on everything the push adds, as for a new commit.';
 
 /**
  * Reuse holds only where the branch stands as it was, the record approves,
- * names a review run and was of exactly the head this run pushes — compared
- * here again, so no record of another commit is ever taken.
+ * names a review run and was of exactly the range this run's review would
+ * read — the same base, at the head this run pushes. Both ends are compared
+ * here again, so no record of another commit or another range is ever taken.
  */
 export const REVIEW_REUSE_RULES: readonly WorkflowRunDecideRule[] = [
   {
@@ -423,6 +429,8 @@ export const REVIEW_REUSE_RULES: readonly WorkflowRunDecideRule[] = [
         'state.reviewRunId != null',
         'state.reviewedAt != null',
         'state.reviewedAt == state.head',
+        'state.reviewedFrom != null',
+        'state.reviewedFrom == state.base',
       ],
     },
     decision: 'reuse',
@@ -435,7 +443,7 @@ export const REVIEW_REUSE_OTHERWISE = { decision: 'review', reason: NO_RECORD_RE
 export const DECIDE_REVIEW_REUSE_TASK = {
   taskId: DECIDE_REVIEW_REUSE_TASK_ID,
   name: 'Decide whether the review on record is reused',
-  goal: "Decide, by rules, whether this publication reuses the approving review on record for its head or runs its own: `reuse` only for a branch published as it stands whose record approved exactly this head's sha; `review` otherwise, and always for a commit this run made. No model is asked.",
+  goal: "Decide, by rules, whether this publication reuses the approving review on record for its head or runs its own: `reuse` only for a branch published as it stands whose record approved exactly this range — the same base, at this head's sha; `review` otherwise, and always for a commit this run made. No model is asked.",
   type: 'operation' as const,
   operation: 'workflow.run.decide',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit', REUSE_REVIEW_TASK_ID],
@@ -445,18 +453,22 @@ export const DECIDE_REVIEW_REUSE_TASK = {
   inputBindings: {
     asItStands: out('commit', 'commit.asItStands'),
     head: out('commit', 'commit.sha'),
+    base: out('commit', 'commit.pushBaseSha'),
     verdict: out(REUSE_REVIEW_TASK_ID, 'verdict'),
     reviewRunId: out(REUSE_REVIEW_TASK_ID, 'reviewRunId'),
     reviewedAt: out(REUSE_REVIEW_TASK_ID, 'reviewed.at'),
+    reviewedFrom: out(REUSE_REVIEW_TASK_ID, 'reviewed.from'),
   },
   context: ctx('workflow.run.decide'),
   inputTemplate: {
     state: {
       asItStands: bind('asItStands'),
       head: bind('head'),
+      base: bind('base'),
       verdict: bind('verdict'),
       reviewRunId: bind('reviewRunId'),
       reviewedAt: bind('reviewedAt'),
+      reviewedFrom: bind('reviewedFrom'),
     },
     rules: REVIEW_REUSE_RULES,
     otherwise: REVIEW_REUSE_OTHERWISE,

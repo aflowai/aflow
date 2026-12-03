@@ -1258,6 +1258,8 @@ interface ReviewOnRecord {
   publicationRunId: string;
   reviewRunId: string;
   at: string;
+  /** The base the review read from; absent, the one this run's review would read from. */
+  from?: string;
   verdict: string | null;
   findings?: readonly Finding[];
 }
@@ -1274,7 +1276,12 @@ function recordedReview(record: ReviewOnRecord): Record<string, unknown> {
     findings: record.findings ?? [],
     outcome: 'completed',
     reviewRunId: record.reviewRunId,
-    reviewed: { bindingId: 'folder-1', from: ORIGIN_BASE, at: record.at, depth: 'standard' },
+    reviewed: {
+      bindingId: 'folder-1',
+      from: record.from ?? ORIGIN_BASE,
+      at: record.at,
+      depth: 'standard',
+    },
   };
 }
 
@@ -2951,7 +2958,7 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       });
     });
 
-    it('is looked for by the exact head sha and an approving verdict, among this branch’s publications', () => {
+    it('is looked for by the exact range, the head sha and an approving verdict, among this branch’s publications', () => {
       const outcome = asItStands([APPROVED_HEAD]);
       expect(PUBLICATION_SLUG).toBe(PUBLISH_LOCAL_CHANGES.bundle.workflow.slug);
       expect(WorkflowRunListInputSchema.parse(outcome.inputs.get('find-reviewed-head'))).toEqual({
@@ -2959,6 +2966,7 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
         input: { field: 'branch', equals: 'aflow/x' },
         succeeded: [
           { taskId: 'review-commit', output: { path: 'reviewed.at', equals: STRANDED } },
+          { taskId: 'review-commit', output: { path: 'reviewed.from', equals: ORIGIN_BASE } },
           { taskId: 'review-commit', output: { path: 'verdict', equals: 'approve' } },
         ],
         status: ['completed', 'failed', 'cancelled'],
@@ -2985,6 +2993,21 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
       expect(outcome.state['reviewReusedFrom']).toBeUndefined();
       expect(outcome.pushed).toBe(true);
+    });
+
+    it('is never an approval of another range: the head’s sha with another base leaves the head reviewed', () => {
+      const outcome = asItStands([{ ...APPROVED_HEAD, from: HEAD }]);
+      expect(outcome.statuses.get('reuse-review')).toBe('skipped');
+      expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+        decision: 'review',
+        reason: NO_RECORD_REASON,
+      });
+      expect(outcome.statuses.get('review-commit')).toBe('succeeded');
+      expect(outcome.inputs.get('review-commit')).toMatchObject({
+        inputs: { from: ORIGIN_BASE, at: STRANDED },
+      });
+      expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
+      expect(outcome.state['reviewReusedFrom']).toBeUndefined();
     });
 
     it('is not a review of the head that did not approve it: the head is reviewed again', () => {
@@ -3030,7 +3053,7 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
     });
 
-    it('compares the sha the record reviewed with the head again, whatever the list returned', () => {
+    it('compares the range the record reviewed with the head’s again, whatever the list returned', () => {
       const decide = (state: Record<string, unknown>) =>
         decideByRules({
           state,
@@ -3040,12 +3063,18 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       const exact = {
         asItStands: true,
         head: STRANDED,
+        base: ORIGIN_BASE,
         verdict: 'approve',
         reviewRunId: ON_RECORD_REVIEW_RUN,
         reviewedAt: STRANDED,
+        reviewedFrom: ORIGIN_BASE,
       };
       expect(decide(exact)).toBe('reuse');
       expect(decide({ ...exact, reviewedAt: HEAD })).toBe('review');
+      // The head's own sha over another range is not the review this run would run.
+      expect(decide({ ...exact, reviewedFrom: HEAD })).toBe('review');
+      expect(decide({ ...exact, reviewedFrom: null })).toBe('review');
+      expect(decide({ ...exact, base: null })).toBe('review');
       expect(decide({ ...exact, reviewedAt: STRANDED.slice(0, 12) })).toBe('review');
       expect(decide({ ...exact, verdict: 'comment' })).toBe('review');
       expect(decide({ ...exact, reviewRunId: null })).toBe('review');
