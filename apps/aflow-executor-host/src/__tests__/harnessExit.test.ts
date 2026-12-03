@@ -226,6 +226,15 @@ describe('a genuine result problem', () => {
     expect(report).toEqual({ line: 'stream disconnected before completion', rateLimited: false });
     expect(errorFor(report).classification).toBe('validation');
   });
+
+  it('does not classify a diagnostic mentioning a rate limit as a refusal', async () => {
+    const sources = {
+      stderr: 'Warning: rate limit settings are configured\nError: Cannot find module ./build',
+      stdout: '',
+    };
+    expect(readHarnessExit(sources).rateLimited).toBe(false);
+    expect(await harnessRateLimited(sources, undefined, undefined)).toBe(false);
+  });
 });
 
 describe('a harness that printed nothing readable', () => {

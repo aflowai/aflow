@@ -24,9 +24,8 @@ const TAIL_LINES = 40;
 const SESSION_LOG_TAIL_BYTES = 256 * 1024;
 
 const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
-  /\brate[\s_-]?limit/i,
-  /\busage limit/i,
-  /\b(?:session|weekly|spend|credit|5-hour|five-hour|hourly|daily|monthly) limit\b/i,
+  /\b(?:rate[\s_-]?|usage |session |weekly |spend |credit |5-hour |five-hour |hourly |daily |monthly )limit\b\s*(?:has been |was |is )?(?:reached|exceeded|exhausted)/i,
+  /\b(?:hit|reached|exceeded|exhausted) (?:your |the )?(?:rate[\s_-]?|usage |session |weekly |spend |credit |5-hour |five-hour |hourly |daily |monthly )limit\b/i,
   /\btoo many requests\b/i,
   /\(429\)|\b(?:status|code|error|http)\W{0,3}429\b|\b429 too many/i,
   /\bquota (?:exceeded|exhausted)|exceeded (?:your|the) (?:current )?quota/i,

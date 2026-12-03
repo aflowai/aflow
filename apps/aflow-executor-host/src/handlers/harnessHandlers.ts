@@ -33,6 +33,7 @@ import {
 } from '@aflow/executor-runtime';
 import {
   buildOperationId,
+  describeInputIssues,
   HOST_HARNESS_MAX_TURNS_DEFAULT,
   HOST_HARNESS_PREVIEW_IF_AVAILABLE,
   HostHarnessRunInputSchema,
@@ -155,7 +156,6 @@ import {
 } from '../previewSupervisor.js';
 import { browserFailure, jobScopeOf } from './browserHandler.js';
 import { browserRefusal, previewRefusal, previewUnavailableLine } from './harnessPreview.js';
-
 /**
  * Where a task that declared an output schema leaves its answer. It is inside
  * the isolated checkout because that is the one place the harness may write,
@@ -176,7 +176,6 @@ const CHECKOUT_SCRATCH_PREFIXES = [
 ] as const;
 /** A result is an answer, not a dataset; past this it is a mistake, not a big one. */
 const RESULT_CAP_BYTES = 1_000_000;
-
 interface ResultValidator {
   (data: unknown): boolean;
   errors?: Array<{ instancePath?: string; message?: string }> | null;
@@ -186,10 +185,8 @@ type AjvConstructor = new (opts: { allErrors?: boolean; strict?: boolean }) => {
 };
 const Ajv = ((AjvModule as unknown as { default?: AjvConstructor }).default ??
   AjvModule) as unknown as AjvConstructor;
-
 export type HarnessResultCheck =
   { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly problem: string };
-
 /**
  * One instance per schema: Ajv keeps every compiled schema by its `$id`, so a
  * shared instance refuses the second run that sends the same id.
@@ -197,14 +194,12 @@ export type HarnessResultCheck =
 export function compileResultValidator(schema: Record<string, unknown>): ResultValidator {
   return new Ajv({ allErrors: true, strict: false }).compile(schema);
 }
-
 /**
  * The files a repository states its own rules in. Every one present is named,
  * whatever the harness: one that discovers a file itself reads it twice, and
  * one that discovers neither would otherwise miss the rules (Plan 326 D8).
  */
 const REPOSITORY_RULES_FILES = ['CLAUDE.md', 'AGENTS.md'] as const;
-
 /** A repository rules file in a checkout, as the harness is told of it. */
 export interface RepositoryRulesFile {
   /** Its path from where the harness works, the folder's place in the clone. */
@@ -212,7 +207,6 @@ export interface RepositoryRulesFile {
   /** Where it is, in the words the brief uses. */
   readonly where: string;
 }
-
 /**
  * The rules files in the checkout: at the folder's place in the clone and, for a
  * folder inside a repository, at the clone's top as well — a package is bound
@@ -242,7 +236,6 @@ export async function repositoryRulesFiles(
   }
   return found;
 }
-
 /**
  * A harness starts the way its profile starts it, and a bare one skips rules
  * discovery, so a repository's own rules reach the harness only if the task
@@ -257,7 +250,6 @@ export function repositoryRulesSentence(files: readonly RepositoryRulesFile[]): 
     'binding for every change.'
   );
 }
-
 function resolvingConflict({ path, kind }: MergeConflict, from: string): string {
   const named = `\`${path}\` (${kind})`;
   switch (kind) {
@@ -573,6 +565,14 @@ export interface HarnessBrowserService {
   storeScreenshot(tenantId: string, image: { data: string; mimeType: string }): Promise<PayloadRef>;
 }
 
+/** A refused run input as the caller reads it: each field it lacks, with what that field holds. */
+export function harnessRunInputRefusal(error: z.ZodError): string {
+  return `Invalid input for host.harness.run:\n${describeInputIssues(
+    HostHarnessRunInputSchema,
+    error.issues,
+  )}`;
+}
+
 async function runHarness(
   ctx: ExecutorContext,
   policyPath: string,
@@ -581,7 +581,7 @@ async function runHarness(
   const raw = await ctx.readPayload(ctx.job.inputRef);
   const parsed = HostHarnessRunInputSchema.safeParse(raw);
   if (!parsed.success) {
-    return await failureWithError(ctx, validationError(parsed.error.message));
+    return await failureWithError(ctx, validationError(harnessRunInputRefusal(parsed.error)));
   }
   const input = parsed.data;
 
