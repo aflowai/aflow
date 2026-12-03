@@ -138,6 +138,17 @@ describe('a harness that names when to try again', () => {
     "You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) " +
     'or try again at 9:29 PM.';
 
+  it('retains a usage-limit refusal when a later error is generic', () => {
+    const stream = streamOf('codex-jsonl', [
+      { type: 'error', message: CODEX_LIMIT },
+      { type: 'turn.failed', error: { message: 'The session failed' } },
+    ]);
+    const report = readHarnessExit({ stream, stderr: '', stdout: '', now: NOW });
+    expect(report.rateLimited).toBe(true);
+    expect(errorFor(report).classification).toBe('rate_limit');
+    expect(report.line).toContain(CODEX_LIMIT);
+  });
+
   it('surfaces the time as retry-after metadata', () => {
     const stream = streamOf('codex-jsonl', [
       { type: 'thread.started', thread_id: 't_1' },

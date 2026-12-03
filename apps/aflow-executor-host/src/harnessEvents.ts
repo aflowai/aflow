@@ -304,10 +304,12 @@ export function createHarnessEventReader(
   const narratedItems = new Set<string>();
   let streamError: HarnessStreamError | undefined;
 
-  // A later report replaces the words and never takes back a limit an earlier
-  // one named: a failed result after a refused request says less about why.
   const noteError = (text: string | undefined, rateLimited = false, resetsAtMs?: number): void => {
-    const said = text ?? streamError?.text;
+    const previous = streamError?.text;
+    const said =
+      previous !== undefined && text !== undefined && previous !== text
+        ? `${previous}\n${text}`
+        : (text ?? previous);
     const resets = resetsAtMs ?? streamError?.resetsAtMs;
     streamError = {
       ...(said !== undefined ? { text: said } : {}),
