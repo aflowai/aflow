@@ -184,11 +184,18 @@ export function readHarnessExit(sources: HarnessExitSources): HarnessExitReport 
   const resetsAtMs = sources.stream?.resetsAtMs ?? sources.sessionLog?.resetsAtMs;
   const named = said.map((text) => retryAfterOf(text, now)).find((found) => found !== undefined);
   const atMs = resetsAtMs ?? named?.atMs;
+  const safeSaid =
+    named?.said !== undefined &&
+    /^(?:\d+|\s|[:,./()-]|am|pm|utc|gmt|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)+$/i.test(
+      named.said,
+    )
+      ? named.said
+      : undefined;
   const retryAfter: HarnessRetryAfter | undefined =
-    named === undefined && atMs === undefined
+    safeSaid === undefined && atMs === undefined
       ? undefined
       : {
-          ...(named?.said !== undefined ? { said: named.said } : {}),
+          ...(safeSaid !== undefined ? { said: safeSaid } : {}),
           ...(atMs !== undefined ? { at: new Date(atMs).toISOString() } : {}),
         };
   return {
@@ -242,6 +249,15 @@ export async function readSessionLogError(
     return undefined;
   }
   return undefined;
+}
+
+export async function harnessRateLimited(
+  sources: HarnessExitSources,
+  configDir: string | undefined,
+  conversationId: string | undefined,
+): Promise<boolean> {
+  const sessionLog = await readSessionLogError(configDir, conversationId);
+  return readHarnessExit({ ...sources, sessionLog }).rateLimited;
 }
 
 async function readTail(path: string): Promise<string | undefined> {

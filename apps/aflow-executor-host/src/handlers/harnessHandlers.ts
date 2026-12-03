@@ -117,7 +117,7 @@ import {
 import { createChatterStripper } from '../egressRefusals.js';
 import { addHarnessUsage, createHarnessEventReader, type HarnessUsage } from '../harnessEvents.js';
 import type { HarnessStreamError } from '../harnessEvents.js';
-import { harnessExitError, readHarnessExit, readSessionLogError } from '../harnessExit.js';
+import * as harnessExit from '../harnessExit.js';
 import { isRealDirectory } from '../checkoutDependencies.js';
 import {
   borrowedReads,
@@ -1134,15 +1134,16 @@ async function runHarness(
       await rm(resultPath, { force: true });
       result = await runTurn(task + resultInstruction(schema), resuming, conversationId);
       check = await readHarnessResult(resultPath, validate);
-      // A turn a usage limit refused is not asked again: the next is refused too.
-      const limited = (): boolean =>
-        readHarnessExit({ stream: streamError, stderr: result.stderr, stdout: '' }).rateLimited;
+      const limited = (): Promise<boolean> =>
+        harnessExit.harnessRateLimited(
+          { stream: streamError, stderr: result.stderr, stdout: '' },
+          configDir,
+          conversationId,
+        );
       let retriesLeft = input.resultRetries;
-      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted && !limited()) {
+      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted && !(await limited())) {
         retriesLeft -= 1;
         await rm(resultPath, { force: true });
-        // A harness that cannot be resumed gets a conversation of its own: the
-        // id that named the first one is taken.
         const continued = canContinue && conversationId !== undefined;
         const conversation = continued
           ? conversationId
@@ -1344,15 +1345,15 @@ async function runHarness(
       // The step fails, and the work still comes back: a check that rejects an
       // answer has said nothing about the files the harness edited, and an
       // operator who cannot see them has to pay for the run again to get them.
-      const report = readHarnessExit({
+      const report = harnessExit.readHarnessExit({
         stream: streamError,
-        sessionLog: await readSessionLogError(configDir, conversationId),
+        sessionLog: await harnessExit.readSessionLogError(configDir, conversationId),
         stderr: scrubbed.text,
         stdout: result.stdout,
       });
       return await failureWithError(
         ctx,
-        harnessExitError({
+        harnessExit.harnessExitError({
           problem: check.problem,
           exitCode: result.exitCode,
           timedOut: result.timedOut,

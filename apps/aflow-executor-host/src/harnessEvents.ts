@@ -410,6 +410,8 @@ export function createHarnessEventReader(
             failed === 'rate_limit',
             isRecord(params) ? resetTimeOf(params['rate_limit_info']) : undefined,
           );
+        } else if (event['isApiErrorMessage'] !== true && isRecord(message)) {
+          streamError = undefined;
         }
         return;
       }

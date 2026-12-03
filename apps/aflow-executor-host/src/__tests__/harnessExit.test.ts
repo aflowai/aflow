@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarnessEventReader, type HarnessStreamError } from '../harnessEvents.js';
 import {
   harnessExitError,
+  harnessRateLimited,
   lastErrorLine,
   readHarnessExit,
   readSessionLogError,
@@ -107,6 +108,32 @@ describe('a harness that hit a 429', () => {
 });
 
 describe('a harness that names when to try again', () => {
+  it('excludes credentials from retry metadata while retaining the reset time', () => {
+    const report = readHarnessExit({
+      sessionLog: {
+        text: 'Usage limit reached. Retry in 2 hours token=sk-secret',
+        rateLimited: true,
+      },
+      stderr: '',
+      stdout: '',
+      now: NOW,
+    });
+    expect(report.retryAfter).toEqual({ at: new Date(NOW + 7_200_000).toISOString() });
+    expect(JSON.stringify(errorFor(report))).not.toContain('sk-secret');
+  });
+
+  it('clears a refusal after a successful assistant reply', () => {
+    const stream = streamOf('claude-stream-json', [
+      {
+        type: 'assistant',
+        error: 'rate_limit',
+        message: { content: [{ type: 'text', text: 'Usage limit reached' }] },
+      },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Resumed' }] } },
+      { type: 'result', is_error: true, result: 'Invalid result' },
+    ]);
+    expect(readHarnessExit({ stream, stderr: '', stdout: '' }).rateLimited).toBe(false);
+  });
   const CODEX_LIMIT =
     "You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) " +
     'or try again at 9:29 PM.';
@@ -277,6 +304,7 @@ describe("Claude Code's session log", () => {
       },
     ]);
     const sessionLog = await readSessionLogError(configDir, 'conv-1');
+    expect(await harnessRateLimited({ stderr: '', stdout: '' }, configDir, 'conv-1')).toBe(true);
     expect(sessionLog).toEqual({
       text: 'Session limit reached ∙ resets 8:19pm',
       rateLimited: true,
