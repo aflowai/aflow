@@ -408,6 +408,48 @@ describe('plan.node.create / get / list', () => {
     expect(emitted()['status']).toBe('SUCCEEDED');
   });
 
+  it('refuses a card without affects by naming every field a card holds', async () => {
+    const card = {
+      change: { today: 'Prose.', after: 'A card.' },
+      why: ['The operator reads the decision.'],
+      risks: [],
+      questions: [],
+      notDoing: [],
+    };
+    await handlePlanNodeInline(
+      makeArgs('plan.node.create', { kind: 'decide', title: 't', goal: 'g', criteria: 'c', card }),
+    );
+    expect(mockCreatePlanNode).not.toHaveBeenCalled();
+    const error = emitted()['error'] as { code: string; message: string };
+    expect(error.code).toBe('PLAN_NODE_INVALID_INPUT');
+    expect(error.message).toContain('card.affects: Required.');
+    expect(error.message).toContain('`card` takes these fields:');
+    for (const field of [
+      'change (required): an object {today, after}',
+      'why (required): a list of text',
+      'affects (required): a list of text',
+      'risks (required): a list of objects {risk, mitigation?}',
+      'questions (required): a list of objects {question, recommended}',
+      'notDoing (required): a list of text',
+      'waitsOn (optional)',
+    ]) {
+      expect(error.message).toContain(field);
+    }
+  });
+
+  it.each([{}, { kind: 'run' }])(
+    'refuses a missing or unknown kind (%o) by listing the kinds it takes',
+    async (kind) => {
+      await handlePlanNodeInline(
+        makeArgs('plan.node.create', { ...kind, title: 't', goal: 'g', criteria: 'c' }),
+      );
+      expect(mockCreatePlanNode).not.toHaveBeenCalled();
+      const error = emitted()['error'] as { code: string; message: string };
+      expect(error.code).toBe('PLAN_NODE_INVALID_INPUT');
+      expect(error.message).toMatch(/kind: .* It takes one of execute, investigate, decide\./);
+    },
+  );
+
   it('reads the user from the durable session once hot state is gone', async () => {
     mockGetSessionStateSafe.mockResolvedValue({ ok: false });
     mockReadDurableSessionCreatedBy.mockResolvedValue(OPERATOR);
