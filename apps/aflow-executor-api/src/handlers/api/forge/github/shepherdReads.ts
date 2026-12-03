@@ -453,7 +453,7 @@ function checksRead(status: string): string {
  * workflows: CI from outside Actions reports as commit statuses. Where
  * something reported and passed, it passes. Where workflows exist and nothing
  * has reported yet, it is `none`. Only where the repository has no workflow
- * and both reads completed and found nothing does it pass with `configured`
+ * and all reads completed and found nothing does it pass with `configured`
  * false. A check run from outside Actions stays unseen under a refused read.
  *
  * Each required check passes only on a commit status of its name that
@@ -464,17 +464,15 @@ export function loopHeadCi(body: unknown, arg: string | undefined): HeadCiVerdic
   const workflows = count(record(body, 'the workflows')['total_count'], 'total_count');
   const { statuses, runs } = given;
   const reported = statuses === 'passing' || (runs !== 'none' && runs !== UNREAD);
-  // No CI only where both reads completed and found nothing: CI from outside
-  // Actions reports as commit statuses, so an unread or partly read page
-  // cannot say the repository has none.
-  const configured = !(workflows === 0 && statuses === 'none' && runs === 'none');
+  const empty = workflows === 0 && statuses === 'none' && runs === 'none';
+  const configured = !(empty && given.checksStatus === '200');
   const unseen = (state: string) => state === UNREAD || state === 'unknown';
   const state: HeadCiVerdict['state'] =
     statuses === 'failing' || runs === 'failing'
       ? 'failed'
       : statuses === 'pending' || runs === 'pending'
         ? 'pending'
-        : unseen(statuses) || unseen(runs)
+        : unseen(statuses) || unseen(runs) || (empty && given.checksStatus !== '200')
           ? 'unreadable'
           : runs === 'stopped'
             ? 'stopped'

@@ -33,6 +33,7 @@ import {
 } from '@aflow/executor-runtime';
 import {
   buildOperationId,
+  describeInputIssues,
   HOST_HARNESS_MAX_TURNS_DEFAULT,
   HOST_HARNESS_PREVIEW_IF_AVAILABLE,
   HostHarnessRunInputSchema,
@@ -571,6 +572,14 @@ export interface HarnessBrowserService {
   storeScreenshot(tenantId: string, image: { data: string; mimeType: string }): Promise<PayloadRef>;
 }
 
+/** A refused run input as the caller reads it: each field it lacks, with what that field holds. */
+export function harnessRunInputRefusal(error: z.ZodError): string {
+  return `Invalid input for host.harness.run:\n${describeInputIssues(
+    HostHarnessRunInputSchema,
+    error.issues,
+  )}`;
+}
+
 async function runHarness(
   ctx: ExecutorContext,
   policyPath: string,
@@ -579,7 +588,7 @@ async function runHarness(
   const raw = await ctx.readPayload(ctx.job.inputRef);
   const parsed = HostHarnessRunInputSchema.safeParse(raw);
   if (!parsed.success) {
-    return await failureWithError(ctx, validationError(parsed.error.message));
+    return await failureWithError(ctx, validationError(harnessRunInputRefusal(parsed.error)));
   }
   const input = parsed.data;
 

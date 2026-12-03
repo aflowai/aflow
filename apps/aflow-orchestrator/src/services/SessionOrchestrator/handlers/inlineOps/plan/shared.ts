@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { describeInputIssues } from '@aflow/schemas';
 import { getDatabase } from '@aflow/database';
 import {
   createPlanNodeStore,
@@ -27,13 +28,10 @@ export async function parsePlanInput<Output>(
 ): Promise<Output | null> {
   const parsed = schema.safeParse((await readInlineOpInput(args)) ?? {});
   if (parsed.success) return parsed.data;
-  const issues = parsed.error.issues
-    .map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message))
-    .join('; ');
   await emitStepError(
     args,
     'PLAN_NODE_INVALID_INPUT',
-    `Invalid input for ${args.stepDef.operation}: ${issues}`,
+    `Invalid input for ${args.stepDef.operation}:\n${describeInputIssues(schema, parsed.error.issues)}`,
     startTime,
     'validation',
   );

@@ -328,14 +328,22 @@ describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check ru
     );
   });
 
-  it('passes a repository with no workflow and no required check once both reads found nothing', () => {
-    const verdict = loopHeadCi(workflows(0), '403:none::none:');
+  it('passes a repository with no workflow and no required check once all reads found nothing', () => {
+    const verdict = loopHeadCi(workflows(0), '200:none::none:');
     expect(verdict).toMatchObject({
       state: 'passing',
       configured: false,
       required: { state: 'none' },
     });
     expect(verdict.reads).toMatch(/no CI configured$/);
+  });
+
+  it('waits when an empty repository has a refused or failed checks read', () => {
+    for (const status of ['403', '500', 'unread']) {
+      const verdict = loopHeadCi(workflows(0), `${status}:none::none:`);
+      expect(verdict).toMatchObject({ state: 'unreadable', configured: true });
+      expect(verdict.reads).not.toContain('no CI configured');
+    }
   });
 
   it('judges nothing on a repository with no workflow where the statuses or runs were not read whole', () => {
@@ -356,13 +364,13 @@ describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check ru
   });
 
   it('passes a repository with no CI whose required checks were not read, and names it unconfigured', () => {
-    const verdict = loopHeadCi(workflows(0), '403:none::none');
+    const verdict = loopHeadCi(workflows(0), '200:none::none');
     expect(verdict).toMatchObject({ state: 'passing', configured: false });
     expect(verdict).not.toHaveProperty('required');
   });
 
   it('holds a required check nothing reported as unmet, so the merge stays the operator’s', () => {
-    const verdict = loopHeadCi(workflows(0), '403:none::none:Test');
+    const verdict = loopHeadCi(workflows(0), '200:none::none:Test');
     expect(verdict.state).toBe('passing');
     expect(verdict.required).toMatchObject({
       state: 'unmet',
