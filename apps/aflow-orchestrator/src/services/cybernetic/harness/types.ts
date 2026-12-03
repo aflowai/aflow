@@ -108,8 +108,8 @@ interface NotifyWaitersCommonArgs {
   /**
    * For `cancelled` outcome — cancellation provenance. The wake-up envelope
    * derives its `cancellation` block (actor + retryPolicy) from this via
-   * `buildWakeupCancellation` so the parked Helmsman sees an operator stop
-   * as deliberate intent, not a transient platform failure.
+   * `buildWakeupCancellation` so the parked Helmsman reads who cancelled and
+   * that the cancel ends this run only.
    */
   cancellation?: WorkflowRunCancellation;
   runDetail?: WorkflowRunDetail;

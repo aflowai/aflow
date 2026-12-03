@@ -456,10 +456,9 @@ async function buildWaiterOutputRef(
     ...(args.payloadRef !== undefined ? { payloadRef: args.payloadRef } : {}),
     ...(args.handoffPayload ? { handoffPayload: args.handoffPayload } : {}),
     ...(humanDecisions && humanDecisions.length > 0 ? { humanDecisions: [...humanDecisions] } : {}),
-    // Operator-cancel legibility — the cancellation block carries the actor
-    // AND the retry affordance (`retryPolicy`) in the envelope value itself,
-    // so an operator's deliberate stop is never mistaken for a transient
-    // platform failure the agent should auto-retry.
+    // The cancellation block carries the actor and the retry affordance
+    // (`retryPolicy`) in the envelope value itself. An operator cancel ends
+    // this run only, so the workflow's next start runs normally.
     ...(args.outcome === 'cancelled' && args.cancellation
       ? { cancellation: buildWakeupCancellation(args.cancellation) }
       : {}),

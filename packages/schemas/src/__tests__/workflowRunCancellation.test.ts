@@ -23,11 +23,11 @@ describe('WorkflowRunCancellationSchema', () => {
 });
 
 describe('buildWakeupCancellation', () => {
-  it('operator cancels carry the deliberate-stop retry policy', () => {
+  it('operator cancels end their own run only', () => {
     expect(buildWakeupCancellation({ cancelledBy: 'operator', reason: 'done' })).toEqual({
       cancelledBy: 'operator',
       reason: 'done',
-      retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+      retryPolicy: 'cancel_ends_this_run_only',
     });
   });
 
