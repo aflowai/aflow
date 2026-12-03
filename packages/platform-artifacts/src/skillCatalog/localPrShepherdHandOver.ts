@@ -6,6 +6,7 @@ import {
   type WorkflowRunDecideRule,
 } from '@aflow/schemas';
 import { COMMISSION_CHANGE } from './commissionChange.js';
+import { publicationReviewBindings, publicationReviewText } from './localPrShepherdMerge.js';
 import {
   DECIDED_HAND_OVER,
   HAND_OVER_CASE_OTHERWISE,
@@ -202,9 +203,9 @@ const BRIEF = {
     }),
     optionalPart(
       '\nThe Local Code Review of the publication that pushed the head: `',
-      text('verdict'),
+      publicationReviewText('verdict'),
       '`, for `',
-      text('reviewedAt'),
+      publicationReviewText('reviewedAt'),
       '`',
     ),
     optionalPart('\nA person’s review requests changes: ', text('changesRequestedBy')),
@@ -385,8 +386,8 @@ export const HAND_OVER_TASKS = [
       failingName: out('read-pr-checks', 'data.firstFailing.name'),
       failingId: out('read-pr-checks', 'data.firstFailing.id'),
       requiredUnmet: out('read-pr-checks', 'data.required.summary'),
-      verdict: out('read-publication-review', 'taskOutput.output.verdict'),
-      reviewedAt: out('read-publication-review', 'taskOutput.output.reviewed.at'),
+      ...publicationReviewBindings('verdict', 'verdict'),
+      ...publicationReviewBindings('reviewedAt', 'reviewed.at'),
       changesRequestedBy: out('read-pr-reviews', 'data.changesRequestedBy[0]'),
       ...handoffBindings('attempts', 'data.attemptCount'),
       ...handoffBindings('priorDecision', 'data.decision'),

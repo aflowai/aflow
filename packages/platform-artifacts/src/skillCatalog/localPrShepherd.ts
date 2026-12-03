@@ -16,7 +16,13 @@ import { HANDOFF_READ_TASKS, HANDOFF_WRITE_TASKS } from './localPrShepherdHandof
 import { HAND_OVER_TASKS } from './localPrShepherdHandOver.js';
 import { HEAD_CI_TASKS } from './localPrShepherdCi.js';
 import { LEASE_READ_TASKS, leaseTask, RELEASE_TASK } from './localPrShepherdLease.js';
-import { MERGE_READ_TASKS, MERGE_TASKS, REQUIRED_CHECKS_TASK } from './localPrShepherdMerge.js';
+import {
+  MERGE_READ_TASKS,
+  MERGE_TASKS,
+  publicationReviewBindings,
+  publicationReviewValue,
+  REQUIRED_CHECKS_TASK,
+} from './localPrShepherdMerge.js';
 import {
   BASE_MOVED_BRIEF,
   BUMP_BRIEF,
@@ -204,12 +210,18 @@ const DECIDE_STATE = {
     ['overrideCheck', 'pushDecision'],
     'result.output',
   ),
-  publicationReview: outputFields(
-    'publicationReview',
-    'read-publication-review',
-    ['verdict', 'reviewed.at'],
-    'taskOutput.output',
-  ),
+  // The review the publication ran, else the approving one on record for the
+  // same head that it reused, publishing its branch as it stands.
+  publicationReview: {
+    bindings: {
+      ...publicationReviewBindings('publicationReview_verdict', 'verdict'),
+      ...publicationReviewBindings('publicationReview_reviewed_at', 'reviewed.at'),
+    },
+    value: {
+      verdict: publicationReviewValue('publicationReview_verdict'),
+      reviewed: { at: publicationReviewValue('publicationReview_reviewed_at') },
+    },
+  },
   publicationMerge: outputFields(
     'publicationMerge',
     'read-publication-merge',
@@ -237,7 +249,7 @@ const SHEPHERD_PITFALLS: string[] = [
 
 const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
   catalogId: 'local-pr-shepherd',
-  version: 24,
+  version: 25,
   name: 'Local PR Shepherd',
   tagline:
     "Tend the pull requests the loop opened: read their CI, fix and publish a red check through Local Publish, and merge a green one where the folder's merge posture allows — never approving or closing.",
