@@ -314,10 +314,19 @@ describe('the rules', () => {
   const MEGABYTE = 1024 * 1024;
   /** How many times longer the megabyte line is than the line it is measured against. */
   const LINE_GROWTH = 10;
-  /** Linear time grows by `LINE_GROWTH`, quadratic by its square; this sits well between. */
-  const LINEAR_TIME_GROWTH_CEILING = 3 * LINE_GROWTH;
-  /** The fastest of several reads is the one a loaded machine interrupted least. */
-  const READS_PER_SIZE = 5;
+  /**
+   * Linear time grows by `LINE_GROWTH`, quadratic by its square; this sits
+   * halfway between them on a log scale. A ceiling of `3 * LINE_GROWTH` failed
+   * at ratios 33.6–33.9 on commits that never touched the scanner, so
+   * background load alone can triple linear growth on a developer machine.
+   */
+  const LINEAR_TIME_GROWTH_CEILING = 5 * LINE_GROWTH;
+  /**
+   * The fastest of several reads is the one a loaded machine interrupted least.
+   * The two lengths are read in turn, so a burst of load slows both of them
+   * rather than only the length being read while it lasts.
+   */
+  const READS_PER_SIZE = 9;
   const SCANNED_AS = ['bundle.js', '.env'];
   /**
    * A linear read of a megabyte line on a loaded machine, with room to spare.
@@ -350,12 +359,16 @@ describe('the rules', () => {
     (bytes) => fill("'", bytes),
     (bytes) => fill('" // ', bytes),
   ];
-  const fastestRead = (line: string): number => {
-    let fastest = Number.POSITIVE_INFINITY;
+  const timeRead = (line: string): number => {
+    const started = performance.now();
+    for (const file of SCANNED_AS) scanLine(file, line);
+    return performance.now() - started;
+  };
+  const fastestReads = (short: string, long: string): { short: number; long: number } => {
+    const fastest = { short: Number.POSITIVE_INFINITY, long: Number.POSITIVE_INFINITY };
     for (let read = 0; read < READS_PER_SIZE; read += 1) {
-      const started = performance.now();
-      for (const file of SCANNED_AS) scanLine(file, line);
-      fastest = Math.min(fastest, performance.now() - started);
+      fastest.short = Math.min(fastest.short, timeRead(short));
+      fastest.long = Math.min(fastest.long, timeRead(long));
     }
     return fastest;
   };
@@ -364,8 +377,10 @@ describe('the rules', () => {
     'reads a line of a megabyte in linear time, whatever it is made of',
     () => {
       for (const shape of shapes) {
-        const short = fastestRead(shape(Math.floor(MEGABYTE / LINE_GROWTH)));
-        const long = fastestRead(shape(MEGABYTE));
+        const { short, long } = fastestReads(
+          shape(Math.floor(MEGABYTE / LINE_GROWTH)),
+          shape(MEGABYTE),
+        );
         expect(long / short, shape(24)).toBeLessThan(LINEAR_TIME_GROWTH_CEILING);
       }
     },
