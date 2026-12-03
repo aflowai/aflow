@@ -369,18 +369,30 @@ export function loopCiRuns(body: unknown): CiRunsSummary {
   const runs = list(page['workflow_runs'], 'workflow_runs').map((value) =>
     record(value, 'a workflow run'),
   );
-  const state: CiRunsSummary['state'] = runs.some(
+  const latest = new Map<unknown, Json>();
+  for (const run of runs) {
+    const workflow = run['workflow_id'] ?? run['id'];
+    const previous = latest.get(workflow);
+    if (
+      previous === undefined ||
+      count(run['id'], 'a workflow run id') > count(previous['id'], 'a workflow run id')
+    ) {
+      latest.set(workflow, run);
+    }
+  }
+  const current = [...latest.values()];
+  const state: CiRunsSummary['state'] = current.some(
     (run) =>
       run['status'] === 'completed' && CHECK_RUN_FAILED_CONCLUSIONS.has(String(run['conclusion'])),
   )
     ? 'failing'
-    : runs.some((run) => run['status'] !== 'completed')
+    : current.some((run) => run['status'] !== 'completed')
       ? 'pending'
       : total > runs.length
         ? 'unknown'
         : total === 0
           ? 'none'
-          : runs.some((run) => CHECK_RUN_STOPPED_CONCLUSIONS.has(String(run['conclusion'])))
+          : current.some((run) => CHECK_RUN_STOPPED_CONCLUSIONS.has(String(run['conclusion'])))
             ? 'stopped'
             : 'passing';
   return { state, total };

@@ -313,6 +313,23 @@ describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check ru
     );
   });
 
+  it.each([
+    ['success', 'failure', 'passing'],
+    ['failure', 'success', 'failing'],
+  ])('judges the newest workflow run when it is %s', (newest, older, state) => {
+    const runs = {
+      total_count: 2,
+      workflow_runs: [
+        { id: 101, workflow_id: 1, status: 'completed', conclusion: newest },
+        { id: 100, workflow_id: 1, status: 'completed', conclusion: older },
+      ],
+    };
+    expect(loopCiRuns(runs).state).toBe(state);
+    expect(loopCiRuns({ ...runs, workflow_runs: [...runs.workflow_runs].reverse() }).state).toBe(
+      state,
+    );
+  });
+
   it('passes check runs refused with 403, statuses green and no workflow', () => {
     const verdict = HeadCiVerdictSchema.parse(
       applyRecordTransformPreset('loop_head_ci:403:passing:Test:none:Test', workflows(0)),
