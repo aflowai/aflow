@@ -273,10 +273,11 @@ export type CiRunsSummary = z.infer<typeof CiRunsSummarySchema>;
  * from the commit statuses, the CI runs and the CI workflows the repository
  * configures. `failed` where a status or a run failed: no check names the
  * failure, so no remedy acts on it. `unreadable` where a read it needs did not
- * answer. `none` where CI is configured and has reported nothing on the head
- * yet. `passing` where what reported passed, or where the repository
- * configures no CI at all and nothing reported — `configured` is false then,
- * and nothing is waited for. `reads` says in words what was read and what was
+ * answer or saw one page of more. `none` where CI is configured and has
+ * reported nothing on the head yet. `passing` where what reported passed, or
+ * where the repository has no workflow and the statuses and runs were both
+ * read whole and found empty — `configured` is false then, and nothing is
+ * waited for. `reads` says in words what was read and what was
  * refused, the checks' refusal first.
  */
 export const HeadCiVerdictSchema = z.object({

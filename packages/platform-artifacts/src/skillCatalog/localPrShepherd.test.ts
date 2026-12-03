@@ -4370,16 +4370,40 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
     );
   });
 
-  it('treats a repository with no workflow and no required check as green, though no check read answered', () => {
+  it('treats a repository with no workflow and no required check as green, though the check runs answered 403', () => {
     const merged = green({
       checksStatus: 403,
-      headStatuses: 500,
-      headRuns: 500,
+      headStatuses: { state: 'none', total: 0, passed: '' },
+      headRuns: NO_RUNS,
       required: { rules: [], protection: [] },
     });
-    expect(presetOf(merged.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:unread::unread:');
+    expect(presetOf(merged.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:none::none:');
     expect(merged.decision).toBe('merge');
     expect(reasonOf(merged)).not.toMatch(/requires no check/);
+  });
+
+  it('merges nothing on a repository with no workflow whose statuses were not read, and names the read', () => {
+    const reads =
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: not read; Actions runs: none; Actions workflows: 0';
+    const held = green({
+      checksStatus: 403,
+      headStatuses: 500,
+      headRuns: NO_RUNS,
+      required: { rules: [], protection: [] },
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 0,
+        reads,
+        required: { state: 'none', required: [], unmet: [] },
+      },
+    });
+    expect(presetOf(held.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:unread::none:');
+    expect(held.decision).toBe('wait');
+    expect(held.ran).not.toContain('merge');
+    expect(reasonOf(held)).toMatch(/^Check runs 403/);
+    expect(reasonOf(held)).toContain('The handoff names each read.');
+    expect(bodyOf(held)).toContain(reads);
   });
 
   it('leaves a repository with no CI to the posture where the posture is the operator’s', () => {
@@ -4412,7 +4436,9 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
     expect(reasonOf(unjudged)).toContain(
       'GitHub grants a fine-grained personal access token no Checks permission',
     );
-    expect(reasonOf(unjudged)).toContain('commit statuses, Actions runs and workflows');
+    expect(reasonOf(unjudged)).toContain(
+      'statuses, Actions runs and workflows read instead were not all read whole',
+    );
 
     const unreadable = green({
       checksStatus: 403,

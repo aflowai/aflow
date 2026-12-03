@@ -428,6 +428,13 @@ function ciVerdictArgument(arg: string | undefined): CiVerdictArgument {
   };
 }
 
+/** One read's state in words: a read that did not answer, or saw one page of more, says so. */
+function readWord(state: string): string {
+  if (state === UNREAD) return 'not read';
+  if (state === 'unknown') return 'more than one page, not all read';
+  return state;
+}
+
 /** The checks' read in words: a 403 names the token's missing permission. */
 function checksRead(status: string): string {
   if (status === '403') {
@@ -441,12 +448,13 @@ function checksRead(status: string): string {
  * `listRepoWorkflows` → the head's CI, judged where its check runs were
  * refused or held none: from the commit statuses, the Actions runs and
  * whether the repository configures any workflow. A failure reported by
- * either is `failed`, a pending one `pending`. Where neither read answered,
- * or one could not see all, it is `unreadable` — except that a repository
- * with no workflow, under a base that requires no check, has nothing to wait
- * for and passes. Where something reported and passed, it passes. Where
- * workflows exist and nothing has reported yet, it is `none`. Where nothing
- * is configured and nothing reported, it passes, with `configured` false.
+ * either is `failed`, a pending one `pending`. Where either read did not
+ * answer, or saw one page of more, it is `unreadable`, whatever the
+ * workflows: CI from outside Actions reports as commit statuses. Where
+ * something reported and passed, it passes. Where workflows exist and nothing
+ * has reported yet, it is `none`. Only where the repository has no workflow
+ * and both reads completed and found nothing does it pass with `configured`
+ * false. A check run from outside Actions stays unseen under a refused read.
  *
  * Each required check passes only on a commit status of its name that
  * succeeded: no check run could be read to pass it.
@@ -456,29 +464,27 @@ export function loopHeadCi(body: unknown, arg: string | undefined): HeadCiVerdic
   const workflows = count(record(body, 'the workflows')['total_count'], 'total_count');
   const { statuses, runs } = given;
   const reported = statuses === 'passing' || (runs !== 'none' && runs !== UNREAD);
-  const configured = workflows > 0 || reported || statuses === 'failing' || statuses === 'pending';
-  const requiresNone = given.required?.length === 0;
+  // No CI only where both reads completed and found nothing: CI from outside
+  // Actions reports as commit statuses, so an unread or partly read page
+  // cannot say the repository has none.
+  const configured = !(workflows === 0 && statuses === 'none' && runs === 'none');
   const unseen = (state: string) => state === UNREAD || state === 'unknown';
   const state: HeadCiVerdict['state'] =
     statuses === 'failing' || runs === 'failing'
       ? 'failed'
       : statuses === 'pending' || runs === 'pending'
         ? 'pending'
-        : workflows === 0 && requiresNone && !reported
-          ? 'passing'
-          : unseen(statuses) || unseen(runs)
-            ? 'unreadable'
-            : runs === 'stopped'
-              ? 'stopped'
-              : reported
-                ? 'passing'
-                : workflows > 0
-                  ? 'none'
-                  : 'passing';
+        : unseen(statuses) || unseen(runs)
+          ? 'unreadable'
+          : runs === 'stopped'
+            ? 'stopped'
+            : reported || !configured
+              ? 'passing'
+              : 'none';
   const reads = [
     checksRead(given.checksStatus),
-    `commit statuses: ${statuses === UNREAD ? 'not read' : statuses}`,
-    `Actions runs: ${runs === UNREAD ? 'not read' : runs}`,
+    `commit statuses: ${readWord(statuses)}`,
+    `Actions runs: ${readWord(runs)}`,
     `Actions workflows: ${String(workflows)}`,
     ...(configured ? [] : ['no CI configured']),
   ].join('; ');

@@ -328,15 +328,31 @@ describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check ru
     );
   });
 
-  it('passes a repository with no workflow and no required check, though no read answered', () => {
-    const verdict = loopHeadCi(workflows(0), '403:unread::unread:');
+  it('passes a repository with no workflow and no required check once both reads found nothing', () => {
+    const verdict = loopHeadCi(workflows(0), '403:none::none:');
     expect(verdict).toMatchObject({
       state: 'passing',
       configured: false,
       required: { state: 'none' },
     });
-    expect(verdict.reads).toContain('commit statuses: not read; Actions runs: not read');
     expect(verdict.reads).toMatch(/no CI configured$/);
+  });
+
+  it('judges nothing on a repository with no workflow where the statuses or runs were not read whole', () => {
+    // CI from outside Actions — CircleCI, Buildkite, Vercel — reports as commit
+    // statuses, so a page not read cannot say there is none.
+    for (const [arg, unread] of [
+      ['403:unread::unread:', 'commit statuses: not read; Actions runs: not read'],
+      ['403:unread::none:', 'commit statuses: not read'],
+      ['403:none::unread:', 'Actions runs: not read'],
+      ['403:unknown::none:', 'commit statuses: more than one page, not all read'],
+      ['403:none::unknown:', 'Actions runs: more than one page, not all read'],
+    ] as const) {
+      const verdict = loopHeadCi(workflows(0), arg);
+      expect([arg, verdict.state, verdict.configured]).toEqual([arg, 'unreadable', true]);
+      expect(verdict.reads).toContain(unread);
+      expect(verdict.reads).not.toMatch(/no CI configured/);
+    }
   });
 
   it('passes a repository with no CI whose required checks were not read, and names it unconfigured', () => {
