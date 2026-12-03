@@ -42,9 +42,9 @@ import {
 } from './publishLocalChangesProse.js';
 import {
   DECIDE_REVIEW_DEPTH_TASK,
-  RETRY_REVIEW_TASK_ID,
   REVIEW_DEPTH_AREAS,
-  REVIEW_TASK_ID,
+  REVIEW_REUSE_TASKS,
+  REVIEW_TASK_IDS,
   REVIEW_TASKS,
   reviewBindings,
   reviewValue,
@@ -317,7 +317,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 57,
+  version: 58,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -755,6 +755,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           },
         },
 
+        ...REVIEW_REUSE_TASKS,
         DECIDE_REVIEW_DEPTH_TASK,
         ...REVIEW_TASKS,
 
@@ -775,8 +776,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             'check-commit',
             'recheck-commit',
             'scan-commit',
-            REVIEW_TASK_ID,
-            RETRY_REVIEW_TASK_ID,
+            ...REVIEW_TASK_IDS,
             SETTLE_AFTER_REVIEW_TASK.taskId,
             'verify-override',
           ],
@@ -1243,11 +1243,20 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'reviewRunId',
           name: 'Review run',
           description:
-            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
+            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more — or, for a branch published as it stands, the review run whose approval of that exact head, over the same range, it reused: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
           required: false,
           sensitive: false,
           immutable: false,
           writers: 'alternatives' as const,
+        },
+        {
+          variableId: 'reviewReusedFrom',
+          name: 'Review reused from',
+          description:
+            'The earlier publication of this branch whose approving review of this exact head, over the same range, this run reused, publishing the branch as it stands; `reviewRunId` names that review run. Null where this run ran its own review or none.',
+          required: false,
+          sensitive: false,
+          immutable: false,
         },
         {
           variableId: 'verdict',
