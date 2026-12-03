@@ -20,6 +20,7 @@ import {
   FORGE,
   FORGE_READ_PROJECTION,
   HEAD_REF,
+  headChecksView,
   LEASE_TAKERS,
   NUMBER,
   OURS_WHEN_GREEN,
@@ -40,6 +41,9 @@ import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
 
 /** The task whose output names the base branch's required checks, for the check-run read's argument. */
 export const REQUIRED_CHECKS_TASK = 'read-required-protection';
+
+/** The head's checks as the refusal is judged on them: as the pass's own rules read them. */
+const REFUSAL_CHECKS = headChecksView('checks');
 
 /** The publication's task whose verdict, and the head it reviewed, the merge reads. */
 const REVIEW_TASK = 'review-commit';
@@ -369,7 +373,7 @@ export const MERGE_TASKS = [
       merge: out('merge'),
       pr: out('reread-pr-after-refusal'),
       pinnedHead: out('read-pr', 'data.headSha'),
-      checks: out('read-pr-checks'),
+      ...REFUSAL_CHECKS.bindings,
     },
     context: ctx('workflow.run.decide'),
     inputTemplate: {
@@ -377,7 +381,7 @@ export const MERGE_TASKS = [
         merge: bind('merge'),
         pr: bind('pr'),
         pinnedHead: bind('pinnedHead'),
-        checks: bind('checks'),
+        checks: REFUSAL_CHECKS.value,
       },
       rules: MERGE_REFUSAL_RULES,
       otherwise: MERGE_REFUSAL_OTHERWISE,

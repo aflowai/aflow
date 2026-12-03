@@ -31,6 +31,12 @@ import {
   WORKFLOW_TASKS_MAX,
   type CheckRunsSummary,
   CheckRunsSummarySchema,
+  type CiRunsSummary,
+  CiRunsSummarySchema,
+  type CommitStatusesSummary,
+  CommitStatusesSummarySchema,
+  type HeadCiVerdict,
+  HeadCiVerdictSchema,
   decodeRequiredChecks,
   encodeRequiredChecks,
   HostHarnessRunInputSchema,
@@ -178,6 +184,54 @@ const NO_REVIEWS: PullRequestReviews = {
   complete: true,
 };
 const GREEN: CheckRunsSummary = { state: 'passing', total: 2, failing: [] };
+
+/**
+ * The CI verdict `loop_head_ci:403:none::none:` answers: check runs refused,
+ * no workflow, and statuses and runs read whole and empty — nothing to wait for.
+ */
+const NO_CI: HeadCiVerdict = {
+  state: 'passing',
+  configured: false,
+  workflows: 0,
+  reads:
+    'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
+  required: { state: 'none', required: [], unmet: [] },
+};
+
+/** The same repository where the check runs answered and held none. */
+const NO_CI_NO_CHECK_RUNS: HeadCiVerdict = {
+  ...NO_CI,
+  reads:
+    'check runs: none on the head; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
+};
+
+/**
+ * A scenario that names no verdict gets the no-CI one only where the verdict
+ * read's preset is the no-CI case: check runs refused (403) or none, statuses
+ * and runs read whole and empty. Each required check is then unmet, since no
+ * status of its name passed. Any other read names its verdict.
+ */
+function defaultHeadCi(preset: string): HeadCiVerdict {
+  const match = /^loop_head_ci:(403|200):none::none(?::(.*))?$/.exec(preset);
+  if (match === null) {
+    throw new Error(`${preset} is not the no-CI case: name the scenario's headCi`);
+  }
+  const { required: _required, ...verdict } = match[1] === '403' ? NO_CI : NO_CI_NO_CHECK_RUNS;
+  if (match[2] === undefined) return verdict;
+  const names = decodeRequiredChecks(match[2]);
+  const unmet = names.map((name) => ({ name, conclusion: 'no check run' }));
+  return {
+    ...verdict,
+    required: {
+      state: names.length === 0 ? 'none' : 'unmet',
+      required: names,
+      unmet,
+      ...(unmet.length > 0
+        ? { summary: unmet.map((u) => `\`${u.name}\` (${u.conclusion})`).join(', ') }
+        : {}),
+    },
+  };
+}
 const OWN_LEASE_HASH = 'own-lease-hash';
 const HAND_OVER_SCHEDULE = '0f000000-0000-4000-8000-0000000000a1';
 
@@ -201,6 +255,20 @@ interface Scenario {
   buried?: boolean;
   pullRequest?: Partial<LoopPullRequest>;
   checks?: CheckRunsSummary;
+  /**
+   * GitHub refuses the head's check runs with this status: 403 is its answer
+   * to a fine-grained personal access token on a private repository.
+   */
+  checksStatus?: number;
+  /**
+   * Where the check runs were refused or held none: the commit statuses, the
+   * Actions runs and the CI verdict as GitHub's provider shapes them, or the
+   * status GitHub answered each read with. Unnamed, nothing reported on the
+   * head and the repository configures no workflow.
+   */
+  headStatuses?: CommitStatusesSummary | number;
+  headRuns?: CiRunsSummary | number;
+  headCi?: HeadCiVerdict | number;
   handoff?: ShepherdHandoffRead;
   /** A lease on the branch: its run's status (`gone` where it cannot be read) and its age. */
   lease?: {
@@ -492,6 +560,12 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
     case 'read-pr-checks': {
       // Given the base branch's required checks, the read judges each on the
       // head, as the executor's `loop_checks` does.
+      if (s.checksStatus !== undefined) {
+        return github(
+          { message: 'Resource not accessible by personal access token' },
+          s.checksStatus,
+        );
+      }
       const preset = presetOf(input);
       const colon = preset.indexOf(':');
       const summary = s.checks ?? FAILING;
@@ -515,6 +589,24 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
           },
         }),
       );
+    }
+    case 'read-head-statuses': {
+      const statuses = s.headStatuses ?? { state: 'none', total: 0, passed: '' };
+      return typeof statuses === 'number'
+        ? github({ message: 'Server Error' }, statuses)
+        : github(CommitStatusesSummarySchema.parse(statuses));
+    }
+    case 'read-head-runs': {
+      const runs = s.headRuns ?? { state: 'none', total: 0 };
+      return typeof runs === 'number'
+        ? github({ message: 'Server Error' }, runs)
+        : github(CiRunsSummarySchema.parse(runs));
+    }
+    case 'read-head-ci': {
+      const verdict = s.headCi ?? defaultHeadCi(presetOf(input));
+      return typeof verdict === 'number'
+        ? github({ message: 'Server Error' }, verdict)
+        : github(HeadCiVerdictSchema.parse(verdict));
     }
     case 'read-required-rules': {
       if (s.required?.rulesStatus !== undefined) {
@@ -811,8 +903,10 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
       // The run pauses here until a person answers; the item is the pause.
       return ok({ note: '' });
     case 'read-in-flight-lease':
+      // No lease is no failure: the read asks for `found: false` where there is none.
+      expect(input['ifMissing']).toBe('absent');
       return s.lease === undefined
-        ? { ok: false }
+        ? ok({ found: false })
         : ok({
             stat: { path: input['target'], contentHash: 'stale-lease-hash' },
             dataJson: {
@@ -4259,5 +4353,245 @@ describe("Plan 339 P3 — the node card's four lines", () => {
     expect(brief).toContain(
       'A kept coding session belongs to the conversation or the run that made it',
     );
+  });
+});
+
+describe('Local PR Shepherd — CI where the check runs are refused or absent', () => {
+  const FALLBACK_READS = ['read-head-statuses', 'read-head-runs', 'read-head-ci'];
+  const STATUSES_GREEN: CommitStatusesSummary = {
+    state: 'passing',
+    total: 1,
+    passed: encodeRequiredChecks(['Test']),
+  };
+  const NO_RUNS: CiRunsSummary = { state: 'none', total: 0 };
+  const CHECKS_REFUSED =
+    'check runs refused (403): a fine-grained personal access token is granted no Checks permission';
+  /** The base's required `Test` as `loop_head_ci` judges it where no status of that name passed. */
+  const TEST_UNMET: HeadCiVerdict['required'] = {
+    state: 'unmet',
+    required: ['Test'],
+    unmet: [{ name: 'Test', conclusion: 'no check run' }],
+    summary: '`Test` (no check run)',
+  };
+
+  function reasonOf(run: Pass): string {
+    return String(run.outputs.get('decide')?.['reason']);
+  }
+
+  function bodyOf(run: Pass): string {
+    const written = run.inputs.get('handoff') ?? run.inputs.get('handoff-edit');
+    return (written!['params'] as { body: { body: string } }).body.body;
+  }
+
+  it('reads no fallback where the check runs answer with runs', () => {
+    const merged = green();
+    expect(merged.decision).toBe('merge');
+    for (const taskId of FALLBACK_READS) expect(merged.statuses.get(taskId)).toBe('skipped');
+  });
+
+  it('merges on check runs refused with 403, statuses green and no workflow', () => {
+    const merged = green({
+      checksStatus: 403,
+      headStatuses: STATUSES_GREEN,
+      headRuns: NO_RUNS,
+      headCi: {
+        state: 'passing',
+        configured: true,
+        workflows: 0,
+        reads:
+          'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: passing; Actions runs: none; Actions workflows: 0',
+        required: { state: 'passed', required: ['Test'], unmet: [] },
+      },
+    });
+    expect(merged.ran).toEqual(expect.arrayContaining(FALLBACK_READS));
+    // The verdict is judged from the refusal, the statuses, the contexts that
+    // passed, the runs and the base's required checks, in that order.
+    expect(presetOf(merged.inputs.get('read-head-ci')!)).toBe(
+      'loop_head_ci:403:passing:Test:none:Test',
+    );
+    expect(merged.inputs.get('read-head-runs')!['params']).toMatchObject({ head_sha: HEAD });
+    expect(merged.decision).toBe('merge');
+    expect(merged.statuses.get('merge')).toBe('succeeded');
+    expect(bodyOf(merged)).toContain(
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission',
+    );
+  });
+
+  it('treats a repository with no workflow and no required check as green, though the check runs answered 403', () => {
+    const merged = green({
+      checksStatus: 403,
+      headStatuses: { state: 'none', total: 0, passed: '' },
+      headRuns: NO_RUNS,
+      required: { rules: [], protection: [] },
+    });
+    expect(presetOf(merged.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:none::none:');
+    expect(merged.outputs.get('read-head-ci')).toMatchObject({
+      statusCode: 200,
+      data: { state: 'passing', configured: false },
+    });
+    expect(merged.decision).toBe('merge');
+    expect(reasonOf(merged)).not.toMatch(/requires no check/);
+    expect(bodyOf(merged)).toContain(NO_CI.reads);
+  });
+
+  it('waits where the check runs answered 403 and the statuses signal CI not read whole', () => {
+    const reads =
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: more than one page, not all read; Actions runs: none; Actions workflows: 0';
+    const held = green({
+      checksStatus: 403,
+      headStatuses: { state: 'unknown', total: 120, passed: '' },
+      headRuns: NO_RUNS,
+      required: { rules: [], protection: [] },
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 0,
+        reads,
+        required: { state: 'none', required: [], unmet: [] },
+      },
+    });
+    expect(presetOf(held.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:unknown::none:');
+    expect(held.decision).toBe('wait');
+    expect(held.ran).not.toContain('merge');
+    expect(reasonOf(held)).toBe(
+      'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The commit statuses or Actions runs read in their place were not read whole, so CI is unknown. The handoff names each read.',
+    );
+    expect(bodyOf(held)).toContain(reads);
+  });
+
+  it('merges nothing on a repository with no workflow whose statuses were not read, and names the read', () => {
+    const reads =
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: not read; Actions runs: none; Actions workflows: 0';
+    const held = green({
+      checksStatus: 403,
+      headStatuses: 500,
+      headRuns: NO_RUNS,
+      required: { rules: [], protection: [] },
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 0,
+        reads,
+        required: { state: 'none', required: [], unmet: [] },
+      },
+    });
+    expect(presetOf(held.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:unread::none:');
+    expect(held.decision).toBe('wait');
+    expect(held.ran).not.toContain('merge');
+    expect(reasonOf(held)).toMatch(/^Check runs 403/);
+    expect(reasonOf(held)).toContain('The handoff names each read.');
+    expect(bodyOf(held)).toContain(reads);
+  });
+
+  it('leaves a repository with no CI to the posture where the posture is the operator’s', () => {
+    const left = pass({ checksStatus: 403, pinned: 'found', handoff: EARLIER_ROUND });
+    expect(left.decision).toBe('leave');
+    expect(reasonOf(left)).toMatch(/merge posture is `never`/);
+  });
+
+  it('still asks for a required check where CI is configured and the base requires none', () => {
+    const left = green({
+      checksStatus: 403,
+      headStatuses: STATUSES_GREEN,
+      required: { rules: [], protection: [] },
+      headCi: {
+        state: 'passing',
+        configured: true,
+        workflows: 1,
+        reads: 'commit statuses: passing',
+        required: { state: 'none', required: [], unmet: [] },
+      },
+    });
+    expect(left.decision).toBe('leave');
+    expect(reasonOf(left)).toMatch(/requires no check/);
+  });
+
+  it('names the token’s permission limit where the checks cannot be read at all', () => {
+    const unjudged = green({ checksStatus: 403, headCi: 500 });
+    expect(unjudged.decision).toBe('wait');
+    expect(reasonOf(unjudged)).toMatch(/^Check runs 403/);
+    expect(reasonOf(unjudged)).toContain(
+      'GitHub grants a fine-grained personal access token no Checks permission',
+    );
+    expect(reasonOf(unjudged)).toContain(
+      'The read of the workflows that judges CI in their place did not answer',
+    );
+    expect(reasonOf(unjudged)).not.toMatch(/statuses|Actions runs/);
+
+    const unreadable = green({
+      checksStatus: 403,
+      headStatuses: 500,
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 2,
+        reads: `${CHECKS_REFUSED}; commit statuses: not read; Actions runs: none; Actions workflows: 2`,
+        required: {
+          ...TEST_UNMET,
+          unmet: [{ name: 'Test', conclusion: 'unread' }],
+          summary: '`Test` (unread)',
+        },
+      },
+    });
+    expect(unreadable.decision).toBe('wait');
+    expect(reasonOf(unreadable)).toMatch(/^Check runs 403/);
+    expect(reasonOf(unreadable)).toContain(
+      'The commit statuses or Actions runs read in their place were not read whole',
+    );
+    expect(reasonOf(unreadable)).not.toMatch(/workflows/);
+
+    const outage = green({ checksStatus: 502, headCi: 500 });
+    expect(outage.decision).toBe('wait');
+    expect(reasonOf(outage)).toMatch(/^GitHub did not return the head's check runs/);
+  });
+
+  it('leaves a failure only statuses or Actions runs report to the operator, and commissions nothing', () => {
+    const failed = green({
+      checksStatus: 403,
+      headStatuses: { state: 'failing', total: 1, passed: '' },
+      headCi: {
+        state: 'failed',
+        configured: true,
+        workflows: 1,
+        reads: `${CHECKS_REFUSED}; commit statuses: failing; Actions runs: none; Actions workflows: 1`,
+        required: TEST_UNMET,
+      },
+    });
+    expect(failed.decision).toBe('leave');
+    expect(reasonOf(failed)).toMatch(/no readable check run names the failure/);
+    expect(failed.ran).not.toContain('lease');
+    expect(failed.ran).not.toContain('fix');
+  });
+
+  it('waits where CI is configured and has not reported on the head yet', () => {
+    const waiting = green({
+      checksStatus: 403,
+      headCi: {
+        state: 'none',
+        configured: true,
+        workflows: 1,
+        reads: `${CHECKS_REFUSED}; commit statuses: none; Actions runs: none; Actions workflows: 1`,
+        required: TEST_UNMET,
+      },
+    });
+    expect(waiting.decision).toBe('wait');
+  });
+});
+
+describe('Local PR Shepherd — an absent lease is no failure', () => {
+  it('reads no lease as none: the read succeeds, and the pass takes the lease', () => {
+    const first = pass();
+    expect(first.statuses.get('read-in-flight-lease')).toBe('succeeded');
+    expect(first.outputs.get('read-in-flight-lease')).toEqual({ found: false });
+    expect(first.decision).toBe('fix');
+    expect(first.statuses.get('lease-takeover')).toBe('skipped');
+    expect(first.statuses.get('lease')).toBe('succeeded');
+    expect(first.statuses.get('read-lease-owner')).toBe('skipped');
+  });
+
+  it('takes over a stale lease it read, and does not create one beside it', () => {
+    const stale = pass({ lease: { owner: 'completed', ageMs: 60_000 } });
+    expect(stale.statuses.get('lease-takeover')).toBe('succeeded');
+    expect(stale.statuses.get('lease')).toBe('skipped');
   });
 });

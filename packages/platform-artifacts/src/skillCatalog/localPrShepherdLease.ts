@@ -59,6 +59,14 @@ const LEASED_WORK = [
   'release-merge-claim',
 ];
 
+/** A lease was read: the read found a document, which names the run that took it. */
+const LEASE_FOUND = [
+  "tasks.read-in-flight-lease.status == 'succeeded'",
+  'tasks.read-in-flight-lease.output.dataJson.runId != null',
+];
+
+const TAKEOVER_SKIPPED = "tasks.lease-takeover.status == 'skipped'";
+
 /**
  * The lease, taken before anything is commissioned or merged: the run that
  * holds it, when it was taken, what it decided, and the check run and head it
@@ -79,14 +87,14 @@ export function leaseTask(taskId: (typeof LEASE_TAKERS)[number]) {
       : "Write the branch's lease in the space's memory before anything is commissioned or merged, holding the run, the time, the decision, and the check run and head this pass acts on.",
     type: 'operation' as const,
     operation: 'memory.store.put',
-    // A merge takes the lease as a fix does.
+    // A merge takes the lease as a fix does. A lease is taken over only where
+    // one was read. It is created wherever the takeover did not run: no lease
+    // was found, or the read failed, and a create fails where one exists.
     when: {
-      allOf: [
-        ...DECIDED_TO_ACT,
-        `tasks.read-in-flight-lease.status ${takeover ? '==' : '!='} 'succeeded'`,
-      ],
+      allOf: [...DECIDED_TO_ACT, ...(takeover ? LEASE_FOUND : [TAKEOVER_SKIPPED])],
       onMissingRef: SKIP,
     },
+    ...(takeover ? {} : { dependsOn: ['lease-takeover'] }),
     // Not optional: a lease another pass took first ends this one, and only
     // the pass that holds a lease releases it.
     retryability: 'safe' as const,
@@ -139,18 +147,20 @@ export const LEASE_READ_TASKS = [
   {
     taskId: 'read-in-flight-lease',
     name: "Read the branch's lease",
-    goal: "Read the lease on the pull request's branch in the space's memory, where there is one — the run that took it and when — taken for the length of a fix and released at its end.",
+    goal: "Read the lease on the pull request's branch in the space's memory, where there is one — the run that took it and when — taken for the length of a fix and released at its end. No lease reads as none, never as a failure.",
     type: 'operation' as const,
     operation: 'memory.store.get',
     when: OURS,
-    // No lease is the usual case. The read only advises: the lease is
-    // taken by a write that fails where another holds it.
+    // No lease is the usual case, and it succeeds as `found: false`: a
+    // failure here is a read that failed, never an absent lease. The read
+    // only advises: the lease is taken by a write that fails where another
+    // holds it.
     optional: true,
     retryability: 'safe' as const,
     maxAttempts: 1,
     inputBindings: { ...REPOSITORY, ...HEAD_REF },
     context: ctx('memory.store.get'),
-    inputTemplate: { target: { path: LEASE_PATH }, view: 'content' },
+    inputTemplate: { target: { path: LEASE_PATH }, view: 'content', ifMissing: 'absent' },
   },
 
   {

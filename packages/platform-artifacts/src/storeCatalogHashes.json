@@ -28,12 +28,12 @@
     "contentHash": "814ea9d7d423194beaa22fd9e22a10053bd5426d3d352de9df4cfbbc044296df"
   },
   "coding-loop": {
-    "version": 117,
-    "contentHash": "5b6a8efb163df3ac9b53667740828144d55a13d753c9d2db1b2050c74acde971"
+    "version": 118,
+    "contentHash": "04b59e1482a27264d7e04e630593bf81232bd41a1ee01c3bf81a7944b0dcc9d3"
   },
   "coding-pr-loop": {
-    "version": 8,
-    "contentHash": "2f060c50c0368062ff3a505cc74a139a6064c73636f96e461d2586c4e283bc75"
+    "version": 9,
+    "contentHash": "e01de6f5ec6a50eaa37f94326f9f7ec8ed5e5b715b37189d9a3204a8004d550f"
   },
   "coding-with-github": {
     "version": 2,
@@ -72,8 +72,8 @@
     "contentHash": "b610570fe219f32c317bdd686215aaeb2ee5aa4eb30acf9f0cecca40ac62bc06"
   },
   "github": {
-    "version": 7,
-    "contentHash": "acc3c324dc9dbb7efdec12c83539212f399f0bd626534136157241e267815cf0"
+    "version": 8,
+    "contentHash": "57d3669bdb9443d9b0e3b3c5b723127997e4d790e6e6ee448cd39d1d5779e42f"
   },
   "gmail": {
     "version": 2,
@@ -112,8 +112,8 @@
     "contentHash": "087550116c8a38b7e2c401dd34a5e8002568a3db0ab8dd8d22ecb2a0e6d83d75"
   },
   "local-publish": {
-    "version": 60,
-    "contentHash": "bdd67cd269dce6f26e22ac05ca5ea54f11db88b4f4e2b48056dcb129e57f8488"
+    "version": 61,
+    "contentHash": "9d4c2dee2269eb8bafc567ca1ac6f66755bec8ae5b2691f1b307f8a0ca817161"
   },
   "local-review-quick-start": {
     "version": 1,
@@ -124,8 +124,8 @@
     "contentHash": "e666a0939d9992fa113324d722da596dbfc26c94342b8d40678bd1f63e53fa9e"
   },
   "local-shepherd": {
-    "version": 29,
-    "contentHash": "8ef5cc9cd0f4dc787495d4d067dc16263802bf3c9c6bfc97d68b8ff281340b0f"
+    "version": 30,
+    "contentHash": "c5b09e1691cf81c161fd92f730584a8c7c443df42bfc1934cee435726ff4ae19"
   },
   "newsapi": {
     "version": 1,

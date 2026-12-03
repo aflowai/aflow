@@ -146,6 +146,39 @@ export const FORGE_READ_PROJECTION = {
   data: { path: 'data', onMissing: 'null' as const },
 };
 
+/** The read that judges the head's CI where its check runs were refused or held none. */
+export const HEAD_CI_TASK = 'read-head-ci';
+
+/**
+ * The head's checks as a rule step reads them, its fields bound under
+ * `prefix`: the CI verdict's state and required checks where the verdict was
+ * judged, else the check runs'. The check runs' status code and the failing
+ * check run are theirs alone: no other read names a check run a remedy acts on.
+ */
+export function headChecksView(prefix: string) {
+  const name = (field: string) => `${prefix}_${field}`;
+  return {
+    bindings: {
+      [name('statusCode')]: out('read-pr-checks', 'statusCode'),
+      [name('state')]: out('read-pr-checks', 'data.state'),
+      [name('firstFailing')]: out('read-pr-checks', 'data.firstFailing.id'),
+      [name('required')]: out('read-pr-checks', 'data.required.state'),
+      [name('ciState')]: out(HEAD_CI_TASK, 'data.state'),
+      [name('ciRequired')]: out(HEAD_CI_TASK, 'data.required.state'),
+    },
+    value: {
+      statusCode: bind(name('statusCode')),
+      data: {
+        state: { $firstOf: [bind(name('ciState')), bind(name('state'))] },
+        firstFailing: { id: bind(name('firstFailing')) },
+        required: {
+          state: { $firstOf: [bind(name('ciRequired')), bind(name('required'))] },
+        },
+      },
+    },
+  };
+}
+
 const INDEXED_SEGMENT = /^([A-Za-z0-9_]+)\[(\d+)\]$/;
 
 /**

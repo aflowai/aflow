@@ -16,10 +16,13 @@ import {
   CHECK_RUN_STOPPED_CONCLUSIONS,
   type CheckRunsState,
   type CheckRunsSummary,
+  type CiRunsSummary,
+  type CommitStatusesSummary,
   decodeRequiredChecks,
   encodeRequiredChecks,
   type FailingCheckRun,
   type FailingJobs,
+  type HeadCiVerdict,
   JOB_LOG_EXCERPT_MAX_BYTES,
   JOB_LOG_EXCERPT_MAX_LINES,
   type JobLogExcerpt,
@@ -330,6 +333,205 @@ function requiredChecksVerdict(runs: Json[], required: string[]): RequiredChecks
   };
 }
 
+const FAILED_STATUSES = new Set(['failure', 'error']);
+
+/**
+ * `getCombinedStatusForRef` on the head → the commit statuses reported on it,
+ * the latest of each context as GitHub combines them. GitHub calls a head
+ * with no status `pending`; here it is `none`, since nothing reports on it.
+ */
+export function loopCommitStatuses(body: unknown): CommitStatusesSummary {
+  const combined = record(body, 'the combined status');
+  const total = count(combined['total_count'], 'total_count');
+  const statuses = list(combined['statuses'], 'statuses').map((value) => record(value, 'a status'));
+  const stateOf = (status: Json) => text(status['state'], 'a status state');
+  const state: CommitStatusesSummary['state'] = statuses.some((status) =>
+    FAILED_STATUSES.has(stateOf(status)),
+  )
+    ? 'failing'
+    : statuses.some((status) => stateOf(status) === 'pending')
+      ? 'pending'
+      : total > statuses.length
+        ? 'unknown'
+        : total === 0
+          ? 'none'
+          : 'passing';
+  const passed = statuses
+    .filter((status) => stateOf(status) === 'success')
+    .map((status) => text(status['context'], 'a status context'));
+  return { state, total, passed: encodeRequiredChecks(passed) };
+}
+
+/** `listWorkflowRunsForRepo` for the head → the Actions runs started for it. */
+export function loopCiRuns(body: unknown): CiRunsSummary {
+  const page = record(body, 'the workflow runs');
+  const total = count(page['total_count'], 'total_count');
+  const runs = list(page['workflow_runs'], 'workflow_runs').map((value) =>
+    record(value, 'a workflow run'),
+  );
+  const latest = new Map<unknown, Json>();
+  for (const run of runs) {
+    const workflow = run['workflow_id'] ?? run['id'];
+    const previous = latest.get(workflow);
+    if (
+      previous === undefined ||
+      count(run['id'], 'a workflow run id') > count(previous['id'], 'a workflow run id')
+    ) {
+      latest.set(workflow, run);
+    }
+  }
+  const current = [...latest.values()];
+  const state: CiRunsSummary['state'] = current.some(
+    (run) =>
+      run['status'] === 'completed' && CHECK_RUN_FAILED_CONCLUSIONS.has(String(run['conclusion'])),
+  )
+    ? 'failing'
+    : current.some((run) => run['status'] !== 'completed')
+      ? 'pending'
+      : total > runs.length
+        ? 'unknown'
+        : total === 0
+          ? 'none'
+          : current.some((run) => CHECK_RUN_STOPPED_CONCLUSIONS.has(String(run['conclusion'])))
+            ? 'stopped'
+            : 'passing';
+  return { state, total };
+}
+
+const UNREAD = 'unread';
+const STATUSES_STATES = new Set(['failing', 'pending', 'passing', 'none', 'unknown', UNREAD]);
+const RUNS_STATES = new Set([
+  'failing',
+  'pending',
+  'passing',
+  'stopped',
+  'none',
+  'unknown',
+  UNREAD,
+]);
+
+interface CiVerdictArgument {
+  checksStatus: string;
+  statuses: string;
+  passed: string[];
+  runs: string;
+  required?: string[];
+}
+
+function ciVerdictArgument(arg: string | undefined): CiVerdictArgument {
+  const parts = arg?.split(':') ?? [];
+  const [checksStatus = '', statuses = '', passed = '', runs = '', required] = parts;
+  if (
+    (parts.length !== 4 && parts.length !== 5) ||
+    !/^(\d{3}|unread)$/.test(checksStatus) ||
+    !STATUSES_STATES.has(statuses) ||
+    !RUNS_STATES.has(runs)
+  ) {
+    throw new Error(
+      `${SHEPHERD_RESPONSE_PRESETS.ciVerdict} judges the head's CI from the reads before it: give <checksStatus>:<statuses>:<passed>:<runs>, and :<required> where the required checks were read, after a colon`,
+    );
+  }
+  return {
+    checksStatus,
+    statuses,
+    passed: decodeRequiredChecks(passed),
+    runs,
+    ...(required !== undefined ? { required: decodeRequiredChecks(required) } : {}),
+  };
+}
+
+/** One read's state in words: a read that did not answer, or saw one page of more, says so. */
+function readWord(state: string): string {
+  if (state === UNREAD) return 'not read';
+  if (state === 'unknown') return 'more than one page, not all read';
+  return state;
+}
+
+/** The checks' read in words: a 403 names the token's missing permission. */
+function checksRead(status: string): string {
+  if (status === '403') {
+    return 'check runs refused (403): a fine-grained personal access token is granted no Checks permission';
+  }
+  if (status === '200') return 'check runs: none on the head';
+  return `check runs not read (${status})`;
+}
+
+/**
+ * `listRepoWorkflows` → the head's CI, judged where its check runs were
+ * refused or held none: from the commit statuses, the Actions runs and
+ * whether the repository configures any workflow. A failure reported by
+ * either is `failed`, a pending one `pending`. Where either read did not
+ * answer, or saw one page of more, it is `unreadable`, whatever the
+ * workflows: CI from outside Actions reports as commit statuses. Where
+ * something reported and passed, it passes. Where workflows exist and nothing
+ * has reported yet, it is `none`. Where the repository has no workflow, and
+ * the statuses and runs reads completed and found nothing, it passes with
+ * `configured` false: the check runs held none, or were refused (403), and
+ * nothing else signals CI to wait for. A check runs read that failed in any
+ * other way leaves that repository `unreadable`. A check run from outside
+ * Actions stays unseen under a refused read.
+ *
+ * Each required check passes only on a commit status of its name that
+ * succeeded: no check run could be read to pass it.
+ */
+export function loopHeadCi(body: unknown, arg: string | undefined): HeadCiVerdict {
+  const given = ciVerdictArgument(arg);
+  const workflows = count(record(body, 'the workflows')['total_count'], 'total_count');
+  const { statuses, runs } = given;
+  const reported = statuses === 'passing' || (runs !== 'none' && runs !== UNREAD);
+  const empty = workflows === 0 && statuses === 'none' && runs === 'none';
+  const checksAnswered = given.checksStatus === '200' || given.checksStatus === '403';
+  const configured = !(empty && checksAnswered);
+  const unseen = (state: string) => state === UNREAD || state === 'unknown';
+  const state: HeadCiVerdict['state'] =
+    statuses === 'failing' || runs === 'failing'
+      ? 'failed'
+      : statuses === 'pending' || runs === 'pending'
+        ? 'pending'
+        : unseen(statuses) || unseen(runs) || (empty && !checksAnswered)
+          ? 'unreadable'
+          : runs === 'stopped'
+            ? 'stopped'
+            : reported || !configured
+              ? 'passing'
+              : 'none';
+  const reads = [
+    checksRead(given.checksStatus),
+    `commit statuses: ${readWord(statuses)}`,
+    `Actions runs: ${readWord(runs)}`,
+    `Actions workflows: ${String(workflows)}`,
+    ...(configured ? [] : ['no CI configured']),
+  ].join('; ');
+  return {
+    state,
+    configured,
+    workflows,
+    reads,
+    ...(given.required !== undefined
+      ? { required: statusesVerdict(given.required, new Set(given.passed), statuses) }
+      : {}),
+  };
+}
+
+function statusesVerdict(
+  required: string[],
+  passed: ReadonlySet<string>,
+  statuses: string,
+): RequiredChecksVerdict {
+  const missing = statuses === UNREAD ? 'unread' : NO_CHECK_RUN;
+  const unmet = required
+    .filter((name) => !passed.has(name))
+    .map((name) => ({ name, conclusion: missing }));
+  return {
+    state: required.length === 0 ? 'none' : unmet.length === 0 ? 'passed' : 'unmet',
+    required,
+    unmet,
+    ...(unmet.length > 0
+      ? { summary: unmet.map((check) => `\`${check.name}\` (${check.conclusion})`).join(', ') }
+      : {}),
+  };
+}
+
 /**
  * `getBranchRules` → the check names the rulesets that apply to the branch
  * require. GitHub answers every active rule of every ruleset on the branch,
@@ -606,4 +808,7 @@ export const SHEPHERD_RECORD_PRESETS: Record<
   [SHEPHERD_RESPONSE_PRESETS.requiredRules]: (body) => loopRequiredRules(body),
   [SHEPHERD_RESPONSE_PRESETS.requiredProtection]: loopRequiredProtection,
   [SHEPHERD_RESPONSE_PRESETS.reviews]: (body) => loopReviews(body),
+  [SHEPHERD_RESPONSE_PRESETS.commitStatuses]: (body) => loopCommitStatuses(body),
+  [SHEPHERD_RESPONSE_PRESETS.ciRuns]: (body) => loopCiRuns(body),
+  [SHEPHERD_RESPONSE_PRESETS.ciVerdict]: loopHeadCi,
 };

@@ -50,7 +50,7 @@ const runIdParam = {
 
 export const GITHUB_CONNECTOR: ConnectorCatalogEntry = {
   catalogId: 'github',
-  version: 7,
+  version: 8,
   name: 'GitHub',
   tagline: 'Open pull requests, poll CI checks, read failing jobs, merge, and close PRs.',
   description:
@@ -65,7 +65,9 @@ export const GITHUB_CONNECTOR: ConnectorCatalogEntry = {
   authKind: 'bearer',
   setupNote:
     'Provide a GitHub token (a fine-grained personal access token or a GitHub App installation ' +
-    'token) with repository, pull-request, checks and actions access. It is sent as ' +
+    'token) with repository, pull-request, checks, commit-status and actions access. GitHub grants a ' +
+    'fine-grained token no Checks permission, so on a private repository its check runs answer 403 ' +
+    'and CI is read from commit statuses and Actions runs instead. It is sent as ' +
     "Authorization: Bearer <token>, to api.github.com only: a job's log is served from a signed " +
     'URL on Azure blob storage, which is followed without the token.',
   credentialPrompts: [
@@ -333,6 +335,58 @@ export const GITHUB_CONNECTOR: ConnectorCatalogEntry = {
           perPageParam,
         ],
         tags: ['ci', 'checks'],
+      },
+      {
+        endpointId: 'getCombinedStatusForRef',
+        name: 'Get the combined commit status for a ref',
+        description:
+          'The commit statuses reported on a commit ref, the latest of each context, and their combined state. Read with the Commit statuses permission, which a fine-grained token holds where it holds no Checks permission.',
+        method: 'GET',
+        pathTemplate: '/repos/{owner}/{repo}/commits/{ref}/status',
+        params: [
+          ownerParam,
+          repoParam,
+          {
+            name: 'ref',
+            location: 'path',
+            required: true,
+            description: 'The commit reference — a SHA, branch name, or tag.',
+            schema: { type: 'string' },
+          },
+          perPageParam,
+        ],
+        tags: ['ci', 'statuses'],
+      },
+      {
+        endpointId: 'listWorkflowRunsForRepo',
+        name: 'List workflow runs for a repository',
+        description:
+          'List the GitHub Actions workflow runs of a repository, newest first — those started for one commit with head_sha. Read with the Actions permission.',
+        method: 'GET',
+        pathTemplate: '/repos/{owner}/{repo}/actions/runs',
+        params: [
+          ownerParam,
+          repoParam,
+          {
+            name: 'head_sha',
+            location: 'query',
+            required: false,
+            description: 'Only the runs started for this commit.',
+            schema: { type: 'string' },
+          },
+          perPageParam,
+        ],
+        tags: ['ci', 'actions'],
+      },
+      {
+        endpointId: 'listRepoWorkflows',
+        name: 'List repository workflows',
+        description:
+          'List the GitHub Actions workflows a repository configures, with their count. A repository with none runs no Actions CI. Read with the Actions permission.',
+        method: 'GET',
+        pathTemplate: '/repos/{owner}/{repo}/actions/workflows',
+        params: [ownerParam, repoParam, perPageParam],
+        tags: ['ci', 'actions'],
       },
       {
         endpointId: 'listWorkflowRunJobs',

@@ -8,9 +8,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CheckRunsSummarySchema,
+  CiRunsSummarySchema,
+  CommitStatusesSummarySchema,
   decodeRequiredChecks,
   encodeRequiredChecks,
   FailingJobsSchema,
+  HeadCiVerdictSchema,
   JOB_LOG_EXCERPT_MAX_BYTES,
   JOB_LOG_EXCERPT_MAX_LINES,
   JobLogExcerptSchema,
@@ -27,8 +30,11 @@ import {
   JOB_LOG_READ_WINDOW_BYTES,
   jobLogTail,
   loopCheckRuns,
+  loopCiRuns,
+  loopCommitStatuses,
   loopFailingJobs,
   loopHandoff,
+  loopHeadCi,
   loopPullRequest,
   loopPullRequests,
   loopRequiredProtection,
@@ -245,6 +251,196 @@ describe('loop_checks — what CI says of the head', () => {
     expect(() => loopCheckRuns({ check_runs: [run(2, 'completed', 'success')] })).toThrow(
       'total_count is not a number',
     );
+  });
+});
+
+describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check runs are refused or absent', () => {
+  const statusesOf = (statuses: Array<{ context: string; state: string }>, total?: number) => ({
+    state: 'success',
+    total_count: total ?? statuses.length,
+    statuses,
+  });
+  const runsOf = (runs: Array<{ status: string; conclusion: string | null }>, total?: number) => ({
+    total_count: total ?? runs.length,
+    workflow_runs: runs.map((run, i) => ({ id: 100 + i, ...run })),
+  });
+  const workflows = (count: number) => ({ total_count: count, workflows: [] });
+
+  it('reads a head with no status as none, where GitHub calls it pending', () => {
+    const none = loopCommitStatuses({ state: 'pending', total_count: 0, statuses: [] });
+    expect(CommitStatusesSummarySchema.parse(none)).toEqual({
+      state: 'none',
+      total: 0,
+      passed: '',
+    });
+  });
+
+  it('reads statuses failing, pending, passing or past the page, with the contexts that passed', () => {
+    expect(
+      loopCommitStatuses(
+        statusesOf([
+          { context: 'ci/build', state: 'success' },
+          { context: 'ci/deploy', state: 'error' },
+        ]),
+      ).state,
+    ).toBe('failing');
+    expect(loopCommitStatuses(statusesOf([{ context: 'a', state: 'pending' }])).state).toBe(
+      'pending',
+    );
+    expect(loopCommitStatuses(statusesOf([{ context: 'a', state: 'success' }], 120)).state).toBe(
+      'unknown',
+    );
+    const green = loopCommitStatuses(
+      statusesOf([
+        { context: 'ci/build', state: 'success' },
+        { context: 'Test', state: 'success' },
+      ]),
+    );
+    expect(green).toEqual({ state: 'passing', total: 2, passed: 'Test,ci%2Fbuild' });
+  });
+
+  it('reads the Actions runs of the head', () => {
+    expect(CiRunsSummarySchema.parse(loopCiRuns(runsOf([])))).toEqual({ state: 'none', total: 0 });
+    expect(loopCiRuns(runsOf([{ status: 'completed', conclusion: 'failure' }])).state).toBe(
+      'failing',
+    );
+    expect(loopCiRuns(runsOf([{ status: 'in_progress', conclusion: null }])).state).toBe('pending');
+    expect(loopCiRuns(runsOf([{ status: 'completed', conclusion: 'cancelled' }])).state).toBe(
+      'stopped',
+    );
+    expect(loopCiRuns(runsOf([{ status: 'completed', conclusion: 'success' }])).state).toBe(
+      'passing',
+    );
+  });
+
+  it.each([
+    ['success', 'failure', 'passing'],
+    ['failure', 'success', 'failing'],
+  ])('judges the newest workflow run when it is %s', (newest, older, state) => {
+    const runs = {
+      total_count: 2,
+      workflow_runs: [
+        { id: 101, workflow_id: 1, status: 'completed', conclusion: newest },
+        { id: 100, workflow_id: 1, status: 'completed', conclusion: older },
+      ],
+    };
+    expect(loopCiRuns(runs).state).toBe(state);
+    expect(loopCiRuns({ ...runs, workflow_runs: [...runs.workflow_runs].reverse() }).state).toBe(
+      state,
+    );
+  });
+
+  it('passes check runs refused with 403, statuses green and no workflow', () => {
+    const verdict = HeadCiVerdictSchema.parse(
+      applyRecordTransformPreset('loop_head_ci:403:passing:Test:none:Test', workflows(0)),
+    );
+    expect(verdict).toMatchObject({
+      state: 'passing',
+      configured: true,
+      workflows: 0,
+      required: { state: 'passed', unmet: [] },
+    });
+    expect(verdict.reads).toBe(
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: passing; Actions runs: none; Actions workflows: 0',
+    );
+  });
+
+  it('passes a repository with no workflow and no required check once all reads found nothing', () => {
+    const verdict = loopHeadCi(workflows(0), '200:none::none:');
+    expect(verdict).toMatchObject({
+      state: 'passing',
+      configured: false,
+      required: { state: 'none' },
+    });
+    expect(verdict.reads).toMatch(/no CI configured$/);
+  });
+
+  it('passes a repository with no workflow, status or run though its check runs were refused (403)', () => {
+    const verdict = loopHeadCi(workflows(0), '403:none::none:');
+    expect(verdict).toMatchObject({
+      state: 'passing',
+      configured: false,
+      workflows: 0,
+      required: { state: 'none', required: [], unmet: [] },
+    });
+    expect(verdict.reads).toBe(
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
+    );
+  });
+
+  it('waits on refused check runs (403) where the other reads signal CI they did not read whole', () => {
+    for (const [count, arg] of [
+      [2, '403:unread::none:'],
+      [0, '403:unknown::none:'],
+      [1, '403:none::unknown:'],
+    ] as const) {
+      const verdict = loopHeadCi(workflows(count), arg);
+      expect([arg, verdict.state, verdict.configured]).toEqual([arg, 'unreadable', true]);
+      expect(verdict.reads).toMatch(/^check runs refused \(403\)/);
+      expect(verdict.reads).not.toContain('no CI configured');
+    }
+  });
+
+  it('waits when an empty repository has a checks read that failed', () => {
+    for (const status of ['500', 'unread']) {
+      const verdict = loopHeadCi(workflows(0), `${status}:none::none:`);
+      expect(verdict).toMatchObject({ state: 'unreadable', configured: true });
+      expect(verdict.reads).not.toContain('no CI configured');
+    }
+  });
+
+  it('judges nothing on a repository with no workflow where the statuses or runs were not read whole', () => {
+    // CI from outside Actions — CircleCI, Buildkite, Vercel — reports as commit
+    // statuses, so a page not read cannot say there is none.
+    for (const [arg, unread] of [
+      ['403:unread::unread:', 'commit statuses: not read; Actions runs: not read'],
+      ['403:unread::none:', 'commit statuses: not read'],
+      ['403:none::unread:', 'Actions runs: not read'],
+      ['403:unknown::none:', 'commit statuses: more than one page, not all read'],
+      ['403:none::unknown:', 'Actions runs: more than one page, not all read'],
+    ] as const) {
+      const verdict = loopHeadCi(workflows(0), arg);
+      expect([arg, verdict.state, verdict.configured]).toEqual([arg, 'unreadable', true]);
+      expect(verdict.reads).toContain(unread);
+      expect(verdict.reads).not.toMatch(/no CI configured/);
+    }
+  });
+
+  it('passes a repository with no CI whose required checks were not read, and names it unconfigured', () => {
+    const verdict = loopHeadCi(workflows(0), '200:none::none');
+    expect(verdict).toMatchObject({ state: 'passing', configured: false });
+    expect(verdict).not.toHaveProperty('required');
+  });
+
+  it('holds a required check nothing reported as unmet, so the merge stays the operator’s', () => {
+    const verdict = loopHeadCi(workflows(0), '200:none::none:Test');
+    expect(verdict.state).toBe('passing');
+    expect(verdict.required).toMatchObject({
+      state: 'unmet',
+      summary: '`Test` (no check run)',
+    });
+  });
+
+  it('is unreadable where workflows exist and a read it needs did not answer', () => {
+    expect(loopHeadCi(workflows(3), '403:unread::none:').state).toBe('unreadable');
+    expect(loopHeadCi(workflows(3), '403:passing:Test:unread:').state).toBe('unreadable');
+    expect(loopHeadCi(workflows(0), '403:unread::none:Test').state).toBe('unreadable');
+  });
+
+  it('fails, runs or waits on what reported', () => {
+    expect(loopHeadCi(workflows(1), '403:failing::none:').state).toBe('failed');
+    expect(loopHeadCi(workflows(1), '403:none::failing:').state).toBe('failed');
+    expect(loopHeadCi(workflows(1), '403:none::pending:').state).toBe('pending');
+    expect(loopHeadCi(workflows(1), '200:none::none:').state).toBe('none');
+    expect(loopHeadCi(workflows(1), '403:none::passing:').state).toBe('passing');
+    expect(loopHeadCi(workflows(1), '200:none::none:').reads).toMatch(
+      /^check runs: none on the head/,
+    );
+  });
+
+  it('refuses an argument it could not have been given', () => {
+    expect(() => loopHeadCi(workflows(0), undefined)).toThrow(/loop_head_ci judges/);
+    expect(() => loopHeadCi(workflows(0), '403:maybe::none')).toThrow(/loop_head_ci judges/);
   });
 });
 

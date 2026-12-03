@@ -34,6 +34,9 @@ const REPO_PATTERN = '^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$';
 /** The page size GitHub lists in: its largest. */
 const PER_PAGE = 100;
 
+/** A part of the CI verdict's argument whose read did not answer. */
+const UNREAD = 'unread';
+
 function call(endpointId: string, params: Record<string, unknown>, transformPresetId?: unknown) {
   return {
     apiId: GITHUB_API_ID,
@@ -96,11 +99,14 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
     shepherd: {
       apiId: GITHUB_API_ID,
       description:
-        "GitHub REST API — list and read the loop's pull requests, their check runs, reviews and comments, the base branch's required checks, a failing run's jobs and the end of a job's log, re-run failed jobs, write the handoff comment, and merge where the folder's posture allows.",
+        "GitHub REST API — list and read the loop's pull requests, their check runs, commit statuses, Actions runs, reviews and comments, the repository's Actions workflows, the base branch's required checks, a failing run's jobs and the end of a job's log, re-run failed jobs, write the handoff comment, and merge where the folder's posture allows.",
       requiredEndpoints: [
         'listPullRequests',
         'getPullRequest',
         'listCheckRuns',
+        'getCombinedStatusForRef',
+        'listWorkflowRunsForRepo',
+        'listRepoWorkflows',
         'listIssueComments',
         'getIssueComment',
         'listWorkflowRunJobs',
@@ -115,7 +121,7 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
       ],
       authKind: 'bearer',
       setupNote:
-        "Bind the GitHub connector for the space with a token that reads pull requests, checks, branches and Actions and writes comments — and merges pull requests, where a folder's merge posture is `when-green`. A job's log is served from a signed URL on Azure blob storage, which `getJobLogs` follows without the token; the binding allows no host but api.github.com.",
+        "Bind the GitHub connector for the space with a token that reads pull requests, checks, commit statuses, branches and Actions and writes comments — and merges pull requests, where a folder's merge posture is `when-green`. A fine-grained token is granted no Checks permission, so on a private repository the check runs answer 403 and the shepherd judges CI from the commit statuses and the Actions runs instead. A job's log is served from a signed URL on Azure blob storage, which `getJobLogs` follows without the token; the binding allows no host but api.github.com.",
     },
   },
 
@@ -184,6 +190,36 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
         $firstOf: [
           { $concat: [`${SHEPHERD_RESPONSE_PRESETS.checkRuns}:`, required] },
           SHEPHERD_RESPONSE_PRESETS.checkRuns,
+        ],
+      },
+    ),
+  readCommitStatuses: ({ owner, repo, head }) =>
+    call(
+      'getCombinedStatusForRef',
+      { owner, repo, ref: head, per_page: PER_PAGE },
+      SHEPHERD_RESPONSE_PRESETS.commitStatuses,
+    ),
+  readCiRuns: ({ owner, repo, head }) =>
+    call(
+      'listWorkflowRunsForRepo',
+      { owner, repo, head_sha: head, per_page: PER_PAGE },
+      SHEPHERD_RESPONSE_PRESETS.ciRuns,
+    ),
+  readCiVerdict: ({ owner, repo, checksStatus, statuses, passed, runs, required }) =>
+    call(
+      'listRepoWorkflows',
+      { owner, repo, per_page: 1 },
+      {
+        $concat: [
+          `${SHEPHERD_RESPONSE_PRESETS.ciVerdict}:`,
+          { $firstOf: [asText(checksStatus), UNREAD] },
+          ':',
+          { $firstOf: [asText(statuses), UNREAD] },
+          ':',
+          { $firstOf: [asText(passed), ''] },
+          ':',
+          { $firstOf: [asText(runs), UNREAD] },
+          optionalPart(':', required),
         ],
       },
     ),
