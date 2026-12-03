@@ -117,6 +117,8 @@ import {
 } from '../harnessSessions.js';
 import { createChatterStripper } from '../egressRefusals.js';
 import { addHarnessUsage, createHarnessEventReader, type HarnessUsage } from '../harnessEvents.js';
+import type { HarnessStreamError } from '../harnessEvents.js';
+import * as harnessExit from '../harnessExit.js';
 import { isRealDirectory } from '../checkoutDependencies.js';
 import {
   borrowedReads,
@@ -154,7 +156,6 @@ import {
 } from '../previewSupervisor.js';
 import { browserFailure, jobScopeOf } from './browserHandler.js';
 import { browserRefusal, previewRefusal, previewUnavailableLine } from './harnessPreview.js';
-
 /**
  * Where a task that declared an output schema leaves its answer. It is inside
  * the isolated checkout because that is the one place the harness may write,
@@ -175,7 +176,6 @@ const CHECKOUT_SCRATCH_PREFIXES = [
 ] as const;
 /** A result is an answer, not a dataset; past this it is a mistake, not a big one. */
 const RESULT_CAP_BYTES = 1_000_000;
-
 interface ResultValidator {
   (data: unknown): boolean;
   errors?: Array<{ instancePath?: string; message?: string }> | null;
@@ -185,10 +185,8 @@ type AjvConstructor = new (opts: { allErrors?: boolean; strict?: boolean }) => {
 };
 const Ajv = ((AjvModule as unknown as { default?: AjvConstructor }).default ??
   AjvModule) as unknown as AjvConstructor;
-
 export type HarnessResultCheck =
   { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly problem: string };
-
 /**
  * One instance per schema: Ajv keeps every compiled schema by its `$id`, so a
  * shared instance refuses the second run that sends the same id.
@@ -196,14 +194,12 @@ export type HarnessResultCheck =
 export function compileResultValidator(schema: Record<string, unknown>): ResultValidator {
   return new Ajv({ allErrors: true, strict: false }).compile(schema);
 }
-
 /**
  * The files a repository states its own rules in. Every one present is named,
  * whatever the harness: one that discovers a file itself reads it twice, and
  * one that discovers neither would otherwise miss the rules (Plan 326 D8).
  */
 const REPOSITORY_RULES_FILES = ['CLAUDE.md', 'AGENTS.md'] as const;
-
 /** A repository rules file in a checkout, as the harness is told of it. */
 export interface RepositoryRulesFile {
   /** Its path from where the harness works, the folder's place in the clone. */
@@ -211,7 +207,6 @@ export interface RepositoryRulesFile {
   /** Where it is, in the words the brief uses. */
   readonly where: string;
 }
-
 /**
  * The rules files in the checkout: at the folder's place in the clone and, for a
  * folder inside a repository, at the clone's top as well — a package is bound
@@ -241,7 +236,6 @@ export async function repositoryRulesFiles(
   }
   return found;
 }
-
 /**
  * A harness starts the way its profile starts it, and a bare one skips rules
  * discovery, so a repository's own rules reach the harness only if the task
@@ -256,7 +250,6 @@ export function repositoryRulesSentence(files: readonly RepositoryRulesFile[]): 
     'binding for every change.'
   );
 }
-
 function resolvingConflict({ path, kind }: MergeConflict, from: string): string {
   const named = `\`${path}\` (${kind})`;
   switch (kind) {
@@ -895,6 +888,7 @@ async function runHarness(
     let spoken: string | undefined;
     // Every turn spends, so the run's usage is the sum of its turns' reports.
     let usage: HarnessUsage | undefined;
+    let streamError: HarnessStreamError | undefined;
     const startedAt = Date.now();
     // The feed of the whole run, across every turn: a retry is more of the same
     // step, and a reader watching one card should not have the earlier turns
@@ -1073,6 +1067,7 @@ async function runHarness(
         emit(visible.flush());
         events.flush();
         spoken = events.answer();
+        streamError = events.error();
         usage = usage === undefined ? events.usage() : addHarnessUsage(usage, events.usage());
         const reported = events.conversationId();
         if (reported !== undefined) {
@@ -1139,12 +1134,16 @@ async function runHarness(
       await rm(resultPath, { force: true });
       result = await runTurn(task + resultInstruction(schema), resuming, conversationId);
       check = await readHarnessResult(resultPath, validate);
+      const limited = (): Promise<boolean> =>
+        harnessExit.harnessRateLimited(
+          { stream: streamError, stderr: result.stderr, stdout: '' },
+          configDir,
+          conversationId,
+        );
       let retriesLeft = input.resultRetries;
-      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted) {
+      while (!check.ok && retriesLeft > 0 && !ctx.signal.aborted && !(await limited())) {
         retriesLeft -= 1;
         await rm(resultPath, { force: true });
-        // A harness that cannot be resumed gets a conversation of its own: the
-        // id that named the first one is taken.
         const continued = canContinue && conversationId !== undefined;
         const conversation = continued
           ? conversationId
@@ -1346,19 +1345,22 @@ async function runHarness(
       // The step fails, and the work still comes back: a check that rejects an
       // answer has said nothing about the files the harness edited, and an
       // operator who cannot see them has to pay for the run again to get them.
-      const details = failureDetails();
+      const report = harnessExit.readHarnessExit({
+        stream: streamError,
+        sessionLog: await harnessExit.readSessionLogError(configDir, conversationId),
+        stderr: scrubbed.text,
+        stdout: result.stdout,
+      });
       return await failureWithError(
         ctx,
-        validationError(
-          scrubSecrets(
-            `The harness ended without a usable result: ${check.problem}. It exited ` +
-              (result.exitCode === null ? 'without a code' : String(result.exitCode)) +
-              `${result.timedOut ? ' after its time ran out' : ''}. Console output is ` +
-              'diagnostics, not the result; what it changed is on this error.',
-            secrets,
-          ),
-          details,
-        ),
+        harnessExit.harnessExitError({
+          problem: check.problem,
+          exitCode: result.exitCode,
+          timedOut: result.timedOut,
+          report,
+          details: failureDetails(),
+          scrub: (text) => scrubSecrets(text, secrets),
+        }),
       );
     }
 

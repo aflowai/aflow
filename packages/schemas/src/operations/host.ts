@@ -971,7 +971,8 @@ const HostHarnessRunInputObjectSchema = z.object({
     .default(1)
     .describe(
       'Further turns the harness gets to correct a missing or invalid result, each carrying ' +
-        'the validation error. Only meaningful alongside `outputSchema`.',
+        'the validation error. A turn a usage or rate limit refused gets none. Only ' +
+        'meaningful alongside `outputSchema`.',
     ),
   resultRequired: z
     .boolean()
@@ -979,7 +980,9 @@ const HostHarnessRunInputObjectSchema = z.object({
     .describe(
       'Whether a run that ends without a valid result fails. `false` returns the run without ' +
         '`result` and with `resultProblem` saying why, so a change the harness made is kept ' +
-        'when the result only accompanies it. Only meaningful alongside `outputSchema`.',
+        'when the result only accompanies it. A failed run carries the harness’s last error ' +
+        'line as `harnessError`. A usage or rate limit fails it as `rate_limit`, with ' +
+        '`retryAfter` where the harness named a time. Only meaningful alongside `outputSchema`.',
     ),
   base: HostBaseRefSchema.optional().describe(
     'The branch, tag or commit the isolated checkout starts from. Absent, the run starts from ' +

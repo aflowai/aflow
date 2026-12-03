@@ -105,6 +105,36 @@ describe('buildToolResultEnvelopes (Plan 196 §4.4a)', () => {
     expect(envelope!.nextExpectedFromAgent?.[0]?.note).toContain('Correct the arguments');
   });
 
+  it('FAILED rate_limit: waits for the limit or reports it, never corrects the arguments', () => {
+    const [envelope] = buildToolResultEnvelopes(
+      [
+        {
+          toolCallId: 'lim001_0',
+          toolId: 'host.harness.run',
+          name: 'host.harness.run',
+          status: 'FAILED',
+          operationId: 'host.harness.run',
+          error: toAgentToolError({
+            code: 'RATE_LIMIT_EXCEEDED',
+            message: 'The harness stopped on a usage or rate limit.',
+            classification: 'rate_limit',
+            retryable: false,
+            details: { retryAfter: { said: '9:29 PM' } },
+            timestamp: new Date().toISOString(),
+          }),
+        },
+      ],
+      3,
+    );
+    expect(strictEnvelope.safeParse(envelope).success).toBe(true);
+    expect(envelope!.error?.error).toBe('rate_limit');
+    expect(envelope!.error?.details?.['retryAfter']).toEqual({ said: '9:29 PM' });
+    const note = envelope!.nextExpectedFromAgent?.[0]?.note ?? '';
+    expect(note).not.toContain('Correct the arguments');
+    expect(note).toContain('retryAfter');
+    expect(note).toContain('report the limit');
+  });
+
   it('omits operationId when the summary has none (legacy/unresolvable) — lookup degrades to unknown', () => {
     const [envelope] = buildToolResultEnvelopes(
       [{ toolCallId: 'jkl000_0', toolId: 'step-x', name: 'step-x', status: 'SUCCEEDED' }],

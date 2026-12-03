@@ -48,6 +48,21 @@ export interface HarnessEventReader {
    * the harness did not report is null, never a guess.
    */
   usage(): HarnessUsage;
+  /**
+   * The last error the harness reported in its stream, if it reported one:
+   * Claude Code's API error replies, failed result and refused rate-limit
+   * event, and Codex's error and failed-turn events.
+   */
+  error(): HarnessStreamError | undefined;
+}
+
+export interface HarnessStreamError {
+  /** The harness's own words for it, when it gave any. */
+  readonly text?: string;
+  /** The harness itself said a usage or rate limit refused the request. */
+  readonly rateLimited: boolean;
+  /** When the harness said the limit lifts, in epoch milliseconds. */
+  readonly resetsAtMs?: number;
 }
 
 /**
@@ -236,6 +251,28 @@ function describeUsage(event: Record<string, unknown>): string {
   return `Finished · ${String(input)} tokens in · ${String(output)} out`;
 }
 
+/** Claude Code reports a reset in epoch seconds. A value already in milliseconds is kept. */
+export function resetTimeOf(info: unknown): number | undefined {
+  if (!isRecord(info)) return undefined;
+  const at = countOf(info['resetsAt']);
+  if (at === undefined || at === 0) return undefined;
+  return at < 1e12 ? at * 1000 : at;
+}
+
+/** The text blocks of a Claude Code message, joined. */
+export function messageTextOf(message: unknown): string | undefined {
+  if (!isRecord(message) || !Array.isArray(message['content'])) return undefined;
+  const text = message['content']
+    .map((block) =>
+      isRecord(block) && block['type'] === 'text' && typeof block['text'] === 'string'
+        ? block['text'].trim()
+        : '',
+    )
+    .filter((part) => part !== '')
+    .join(' ');
+  return text === '' ? undefined : text;
+}
+
 function errorMessageOf(value: unknown): string | undefined {
   if (typeof value === 'string' && value.trim() !== '') return value;
   if (isRecord(value) && typeof value['message'] === 'string') return value['message'];
@@ -265,6 +302,21 @@ export function createHarnessEventReader(
   // A Codex item is reported when it starts and again when it completes. The
   // call is narrated once, at whichever of the two arrives first.
   const narratedItems = new Set<string>();
+  let streamError: HarnessStreamError | undefined;
+
+  const noteError = (text: string | undefined, rateLimited = false, resetsAtMs?: number): void => {
+    const previous = streamError?.text;
+    const said =
+      previous !== undefined && text !== undefined && previous !== text
+        ? `${previous}\n${text}`
+        : (text ?? previous);
+    const resets = resetsAtMs ?? streamError?.resetsAtMs;
+    streamError = {
+      ...(said !== undefined ? { text: said } : {}),
+      rateLimited: rateLimited || streamError?.rateLimited === true,
+      ...(resets !== undefined ? { resetsAtMs: resets } : {}),
+    };
+  };
 
   const at = (): number => Math.max(0, Date.now() - startedAt);
 
@@ -350,6 +402,19 @@ export function createHarnessEventReader(
       case 'assistant': {
         const message = event['message'];
         if (isRecord(message)) readAssistant(message);
+        // Claude Code marks a reply it wrote for a refused request and names
+        // the refusal's kind.
+        const failed = event['error'];
+        if (typeof failed === 'string' && failed !== '') {
+          const params = event['apiErrorParams'];
+          noteError(
+            messageTextOf(message),
+            failed === 'rate_limit',
+            isRecord(params) ? resetTimeOf(params['rate_limit_info']) : undefined,
+          );
+        } else if (event['isApiErrorMessage'] !== true && isRecord(message)) {
+          streamError = undefined;
+        }
         return;
       }
       case 'user': {
@@ -362,6 +427,19 @@ export function createHarnessEventReader(
         if (typeof text === 'string') resultText = text;
         claudeUsage = claudeUsageOf(event);
         onLine({ kind: 'status', at: at(), text: describeResult(event) });
+        if (event['is_error'] === true) {
+          const errors = event['errors'];
+          const listed = Array.isArray(errors) ? errorMessageOf(errors.at(-1)) : undefined;
+          noteError(typeof text === 'string' && text.trim() !== '' ? text : listed);
+        }
+        return;
+      }
+      case 'rate_limit_event': {
+        const info = event['rate_limit_info'];
+        if (!isRecord(info) || info['status'] !== 'rejected') return;
+        const kind = typeof info['rateLimitType'] === 'string' ? ` (${info['rateLimitType']})` : '';
+        onLine({ kind: 'status', at: at(), text: `Usage limit reached${kind}` });
+        noteError(undefined, true, resetTimeOf(info));
         return;
       }
       default:
@@ -461,6 +539,7 @@ export function createHarnessEventReader(
         const message = errorMessageOf(item['message']);
         if (completed && message !== undefined) {
           onLine({ kind: 'status', at: at(), text: clip(message, SUMMARY_MAX) });
+          noteError(message);
         }
         return;
       }
@@ -499,6 +578,7 @@ export function createHarnessEventReader(
           at: at(),
           text: clip(`Failed: ${message ?? 'the harness reported an error'}`, SUMMARY_MAX),
         });
+        noteError(message);
         return;
       }
       default:
@@ -549,6 +629,9 @@ export function createHarnessEventReader(
     usage(): HarnessUsage {
       if (output === 'codex-jsonl') return { tokens: codexTokens ?? null, costUsd: null };
       return claudeUsage ?? { tokens: null, costUsd: null };
+    },
+    error(): HarnessStreamError | undefined {
+      return streamError;
     },
   };
 }
