@@ -557,7 +557,6 @@ export function buildSuggestedActionForFailedTask(
         slug: workflowSlug,
         wait: 'until_pause',
         concurrency: 'fail_if_active',
-        acknowledgeOperatorCancel: false,
         // A fresh run of a dry run is a dry run, so the suggestion never sends its writes live.
         dryRun,
         ...(instructions !== undefined ? { instructions } : {}),
