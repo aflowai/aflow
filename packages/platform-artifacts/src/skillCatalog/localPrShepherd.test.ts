@@ -185,7 +185,10 @@ const NO_REVIEWS: PullRequestReviews = {
 };
 const GREEN: CheckRunsSummary = { state: 'passing', total: 2, failing: [] };
 
-/** The CI verdict on a repository that configures no CI: nothing reported, and nothing to wait for. */
+/**
+ * The CI verdict `loop_head_ci:403:none::none:` answers: check runs refused,
+ * no workflow, and statuses and runs read whole and empty — nothing to wait for.
+ */
 const NO_CI: HeadCiVerdict = {
   state: 'passing',
   configured: false,
@@ -194,6 +197,41 @@ const NO_CI: HeadCiVerdict = {
     'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
   required: { state: 'none', required: [], unmet: [] },
 };
+
+/** The same repository where the check runs answered and held none. */
+const NO_CI_NO_CHECK_RUNS: HeadCiVerdict = {
+  ...NO_CI,
+  reads:
+    'check runs: none on the head; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
+};
+
+/**
+ * A scenario that names no verdict gets the no-CI one only where the verdict
+ * read's preset is the no-CI case: check runs refused (403) or none, statuses
+ * and runs read whole and empty. Each required check is then unmet, since no
+ * status of its name passed. Any other read names its verdict.
+ */
+function defaultHeadCi(preset: string): HeadCiVerdict {
+  const match = /^loop_head_ci:(403|200):none::none(?::(.*))?$/.exec(preset);
+  if (match === null) {
+    throw new Error(`${preset} is not the no-CI case: name the scenario's headCi`);
+  }
+  const { required: _required, ...verdict } = match[1] === '403' ? NO_CI : NO_CI_NO_CHECK_RUNS;
+  if (match[2] === undefined) return verdict;
+  const names = decodeRequiredChecks(match[2]);
+  const unmet = names.map((name) => ({ name, conclusion: 'no check run' }));
+  return {
+    ...verdict,
+    required: {
+      state: names.length === 0 ? 'none' : 'unmet',
+      required: names,
+      unmet,
+      ...(unmet.length > 0
+        ? { summary: unmet.map((u) => `\`${u.name}\` (${u.conclusion})`).join(', ') }
+        : {}),
+    },
+  };
+}
 const OWN_LEASE_HASH = 'own-lease-hash';
 const HAND_OVER_SCHEDULE = '0f000000-0000-4000-8000-0000000000a1';
 
@@ -565,7 +603,7 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
         : github(CiRunsSummarySchema.parse(runs));
     }
     case 'read-head-ci': {
-      const verdict = s.headCi ?? NO_CI;
+      const verdict = s.headCi ?? defaultHeadCi(presetOf(input));
       return typeof verdict === 'number'
         ? github({ message: 'Server Error' }, verdict)
         : github(HeadCiVerdictSchema.parse(verdict));
@@ -4326,6 +4364,15 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
     passed: encodeRequiredChecks(['Test']),
   };
   const NO_RUNS: CiRunsSummary = { state: 'none', total: 0 };
+  const CHECKS_REFUSED =
+    'check runs refused (403): a fine-grained personal access token is granted no Checks permission';
+  /** The base's required `Test` as `loop_head_ci` judges it where no status of that name passed. */
+  const TEST_UNMET: HeadCiVerdict['required'] = {
+    state: 'unmet',
+    required: ['Test'],
+    unmet: [{ name: 'Test', conclusion: 'no check run' }],
+    summary: '`Test` (no check run)',
+  };
 
   function reasonOf(run: Pass): string {
     return String(run.outputs.get('decide')?.['reason']);
@@ -4378,8 +4425,38 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
       required: { rules: [], protection: [] },
     });
     expect(presetOf(merged.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:none::none:');
+    expect(merged.outputs.get('read-head-ci')).toMatchObject({
+      statusCode: 200,
+      data: { state: 'passing', configured: false },
+    });
     expect(merged.decision).toBe('merge');
     expect(reasonOf(merged)).not.toMatch(/requires no check/);
+    expect(bodyOf(merged)).toContain(NO_CI.reads);
+  });
+
+  it('waits where the check runs answered 403 and the statuses signal CI not read whole', () => {
+    const reads =
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: more than one page, not all read; Actions runs: none; Actions workflows: 0';
+    const held = green({
+      checksStatus: 403,
+      headStatuses: { state: 'unknown', total: 120, passed: '' },
+      headRuns: NO_RUNS,
+      required: { rules: [], protection: [] },
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 0,
+        reads,
+        required: { state: 'none', required: [], unmet: [] },
+      },
+    });
+    expect(presetOf(held.inputs.get('read-head-ci')!)).toBe('loop_head_ci:403:unknown::none:');
+    expect(held.decision).toBe('wait');
+    expect(held.ran).not.toContain('merge');
+    expect(reasonOf(held)).toBe(
+      'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The commit statuses or Actions runs read in their place were not read whole, so CI is unknown. The handoff names each read.',
+    );
+    expect(bodyOf(held)).toContain(reads);
   });
 
   it('merges nothing on a repository with no workflow whose statuses were not read, and names the read', () => {
@@ -4437,15 +4514,31 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
       'GitHub grants a fine-grained personal access token no Checks permission',
     );
     expect(reasonOf(unjudged)).toContain(
-      'statuses, Actions runs and workflows read instead were not all read whole',
+      'The read of the workflows that judges CI in their place did not answer',
     );
+    expect(reasonOf(unjudged)).not.toMatch(/statuses|Actions runs/);
 
     const unreadable = green({
       checksStatus: 403,
-      headCi: { ...NO_CI, state: 'unreadable', configured: true, workflows: 2 },
+      headStatuses: 500,
+      headCi: {
+        state: 'unreadable',
+        configured: true,
+        workflows: 2,
+        reads: `${CHECKS_REFUSED}; commit statuses: not read; Actions runs: none; Actions workflows: 2`,
+        required: {
+          ...TEST_UNMET,
+          unmet: [{ name: 'Test', conclusion: 'unread' }],
+          summary: '`Test` (unread)',
+        },
+      },
     });
     expect(unreadable.decision).toBe('wait');
-    expect(reasonOf(unreadable)).toBe(reasonOf(unjudged));
+    expect(reasonOf(unreadable)).toMatch(/^Check runs 403/);
+    expect(reasonOf(unreadable)).toContain(
+      'The commit statuses or Actions runs read in their place were not read whole',
+    );
+    expect(reasonOf(unreadable)).not.toMatch(/workflows/);
 
     const outage = green({ checksStatus: 502, headCi: 500 });
     expect(outage.decision).toBe('wait');
@@ -4455,7 +4548,14 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
   it('leaves a failure only statuses or Actions runs report to the operator, and commissions nothing', () => {
     const failed = green({
       checksStatus: 403,
-      headCi: { ...NO_CI, state: 'failed', configured: true, workflows: 1 },
+      headStatuses: { state: 'failing', total: 1, passed: '' },
+      headCi: {
+        state: 'failed',
+        configured: true,
+        workflows: 1,
+        reads: `${CHECKS_REFUSED}; commit statuses: failing; Actions runs: none; Actions workflows: 1`,
+        required: TEST_UNMET,
+      },
     });
     expect(failed.decision).toBe('leave');
     expect(reasonOf(failed)).toMatch(/no readable check run names the failure/);
@@ -4466,7 +4566,13 @@ describe('Local PR Shepherd — CI where the check runs are refused or absent', 
   it('waits where CI is configured and has not reported on the head yet', () => {
     const waiting = green({
       checksStatus: 403,
-      headCi: { ...NO_CI, state: 'none', configured: true, workflows: 1 },
+      headCi: {
+        state: 'none',
+        configured: true,
+        workflows: 1,
+        reads: `${CHECKS_REFUSED}; commit statuses: none; Actions runs: none; Actions workflows: 1`,
+        required: TEST_UNMET,
+      },
     });
     expect(waiting.decision).toBe('wait');
   });

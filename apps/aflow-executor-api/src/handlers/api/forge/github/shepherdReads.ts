@@ -464,9 +464,12 @@ function checksRead(status: string): string {
  * answer, or saw one page of more, it is `unreadable`, whatever the
  * workflows: CI from outside Actions reports as commit statuses. Where
  * something reported and passed, it passes. Where workflows exist and nothing
- * has reported yet, it is `none`. Only where the repository has no workflow
- * and all reads completed and found nothing does it pass with `configured`
- * false. A check run from outside Actions stays unseen under a refused read.
+ * has reported yet, it is `none`. Where the repository has no workflow, and
+ * the statuses and runs reads completed and found nothing, it passes with
+ * `configured` false: the check runs held none, or were refused (403), and
+ * nothing else signals CI to wait for. A check runs read that failed in any
+ * other way leaves that repository `unreadable`. A check run from outside
+ * Actions stays unseen under a refused read.
  *
  * Each required check passes only on a commit status of its name that
  * succeeded: no check run could be read to pass it.
@@ -477,14 +480,15 @@ export function loopHeadCi(body: unknown, arg: string | undefined): HeadCiVerdic
   const { statuses, runs } = given;
   const reported = statuses === 'passing' || (runs !== 'none' && runs !== UNREAD);
   const empty = workflows === 0 && statuses === 'none' && runs === 'none';
-  const configured = !(empty && given.checksStatus === '200');
+  const checksAnswered = given.checksStatus === '200' || given.checksStatus === '403';
+  const configured = !(empty && checksAnswered);
   const unseen = (state: string) => state === UNREAD || state === 'unknown';
   const state: HeadCiVerdict['state'] =
     statuses === 'failing' || runs === 'failing'
       ? 'failed'
       : statuses === 'pending' || runs === 'pending'
         ? 'pending'
-        : unseen(statuses) || unseen(runs) || (empty && given.checksStatus !== '200')
+        : unseen(statuses) || unseen(runs) || (empty && !checksAnswered)
           ? 'unreadable'
           : runs === 'stopped'
             ? 'stopped'

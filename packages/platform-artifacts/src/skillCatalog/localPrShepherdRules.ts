@@ -336,13 +336,19 @@ const UNLISTED_FIRST: WorkflowRunDecideRule = {
 const CHECKS_403 = 'state.checks.statusCode == 403';
 const CI_NOT_JUDGED = 'state.ci.statusCode != 200';
 const CI_UNREADABLE = "state.checks.data.state == 'unreadable'";
+const CHECKS_403_UNJUDGED_REASON =
+  'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The read of the workflows that judges CI in their place did not answer, so CI is unknown. The handoff names each read.';
 const CHECKS_403_REASON =
-  'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The statuses, Actions runs and workflows read instead were not all read whole, so CI is unknown. The handoff names each read.';
+  'Check runs 403: GitHub grants a fine-grained personal access token no Checks permission. The commit statuses or Actions runs read in their place were not read whole, so CI is unknown. The handoff names each read.';
 const CHECKS_UNREAD_REASON =
   "GitHub did not return the head's check runs, and the statuses, Actions runs and workflows read instead were not all read whole, so CI is unknown. The handoff names each read.";
 
 const CHECKS_UNREADABLE: readonly WorkflowRunDecideRule[] = [
-  { when: { allOf: [CHECKS_403, CI_NOT_JUDGED] }, decision: 'wait', reason: CHECKS_403_REASON },
+  {
+    when: { allOf: [CHECKS_403, CI_NOT_JUDGED] },
+    decision: 'wait',
+    reason: CHECKS_403_UNJUDGED_REASON,
+  },
   {
     when: { allOf: ['state.checks.statusCode != 200', CI_NOT_JUDGED] },
     decision: 'wait',

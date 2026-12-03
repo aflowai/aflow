@@ -355,8 +355,34 @@ describe('loop_statuses, loop_ci_runs and loop_head_ci — CI where the check ru
     expect(verdict.reads).toMatch(/no CI configured$/);
   });
 
-  it('waits when an empty repository has a refused or failed checks read', () => {
-    for (const status of ['403', '500', 'unread']) {
+  it('passes a repository with no workflow, status or run though its check runs were refused (403)', () => {
+    const verdict = loopHeadCi(workflows(0), '403:none::none:');
+    expect(verdict).toMatchObject({
+      state: 'passing',
+      configured: false,
+      workflows: 0,
+      required: { state: 'none', required: [], unmet: [] },
+    });
+    expect(verdict.reads).toBe(
+      'check runs refused (403): a fine-grained personal access token is granted no Checks permission; commit statuses: none; Actions runs: none; Actions workflows: 0; no CI configured',
+    );
+  });
+
+  it('waits on refused check runs (403) where the other reads signal CI they did not read whole', () => {
+    for (const [count, arg] of [
+      [2, '403:unread::none:'],
+      [0, '403:unknown::none:'],
+      [1, '403:none::unknown:'],
+    ] as const) {
+      const verdict = loopHeadCi(workflows(count), arg);
+      expect([arg, verdict.state, verdict.configured]).toEqual([arg, 'unreadable', true]);
+      expect(verdict.reads).toMatch(/^check runs refused \(403\)/);
+      expect(verdict.reads).not.toContain('no CI configured');
+    }
+  });
+
+  it('waits when an empty repository has a checks read that failed', () => {
+    for (const status of ['500', 'unread']) {
       const verdict = loopHeadCi(workflows(0), `${status}:none::none:`);
       expect(verdict).toMatchObject({ state: 'unreadable', configured: true });
       expect(verdict.reads).not.toContain('no CI configured');
