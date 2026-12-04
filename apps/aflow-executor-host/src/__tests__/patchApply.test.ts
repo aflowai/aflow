@@ -26,6 +26,10 @@ import { resolvePushBase } from '../pushBase.js';
 import { issueScanReceipt, type PushApprovalReader } from '../scanReceipt.js';
 import {
   commitIdentityArgs,
+  FETCH_SCRATCH_PREFIX,
+  FETCH_SCRATCH_STALE_MS,
+  fetchBranchCommit,
+  fetchScratchRef,
   INLINE_DIFF_CAP_BYTES,
   prepareWorktree,
   removeWorktree,
@@ -1025,6 +1029,46 @@ describe('measuring what a push of the commit would add', () => {
     // Each fetch's own ref is gone once read.
     expect(await git(root, 'for-each-ref', 'refs/aflow/')).toBe('');
   }, 60_000);
+
+  it('resolves two concurrent fetches of one branch from one remote, moving no shared ref', async () => {
+    // The default refspec maps `main` to `origin/main`, so a fetch that updated
+    // it opportunistically would race the other fetch on that ref's lock.
+    expect(await git(root, 'config', '--get-all', 'remote.origin.fetch')).toBe(
+      '+refs/heads/*:refs/remotes/origin/*\n',
+    );
+    const stale = (await git(root, 'rev-parse', 'origin/main')).trim();
+    const mainNow = await pushedElsewhere();
+    await run('git', ['--git-dir', origin, 'tag', 'only-on-origin', 'main']);
+    const refsBefore = await git(root, 'for-each-ref', '--format=%(refname) %(objectname)');
+    // The folder's own fetch in `beforeEach` wrote one.
+    await rm(join(root, '.git', 'FETCH_HEAD'));
+
+    for (let round = 0; round < 5; round += 1) {
+      const results = await Promise.all([
+        fetchBranchCommit(root, 'origin', 'main'),
+        fetchBranchCommit(root, 'origin', 'main'),
+      ]);
+      expect(results, `round ${String(round)}`).toEqual([mainNow, mainNow]);
+    }
+    expect((await git(root, 'rev-parse', 'origin/main')).trim()).toBe(stale);
+    expect(await git(root, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(refsBefore);
+    await expect(readFile(join(root, '.git', 'FETCH_HEAD'), 'utf8')).rejects.toThrow();
+  }, 60_000);
+
+  it('sweeps scratch refs older than a day at the next fetch, and leaves recent ones', async () => {
+    const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+    const now = Date.now();
+    const old = fetchScratchRef(now - FETCH_SCRATCH_STALE_MS - 60_000);
+    const recent = fetchScratchRef(now - 60_000);
+    const unnamed = `${FETCH_SCRATCH_PREFIX}no-time`;
+    for (const ref of [old, recent, unnamed]) await git(root, 'update-ref', ref, head);
+
+    await fetchBranchCommit(root, 'origin', 'main');
+
+    expect(
+      (await git(root, 'for-each-ref', '--format=%(refname)', FETCH_SCRATCH_PREFIX)).trim(),
+    ).toBe(recent);
+  }, 30_000);
 
   it('refuses a base the remote does not have, with nothing made', async () => {
     const { result, commit } = await publish({ pushBase: 'no-such-branch' });

@@ -507,7 +507,7 @@ async function pushMeasure(
  * Bring the commit made in the clone into the folder's object store, and only
  * that: no destination ref and no FETCH_HEAD, so the branch is then set by a
  * compare-and-swap on its old head rather than by fetch's fast-forward rule,
- * and the FETCH_HEAD another fetch is about to read is never overwritten.
+ * and the fetch writes no file another fetch in the folder writes.
  */
 async function fetchFromClone(root: string, clone: Checkout, sha: string): Promise<void> {
   try {
