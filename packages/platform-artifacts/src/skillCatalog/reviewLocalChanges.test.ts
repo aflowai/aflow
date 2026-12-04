@@ -417,14 +417,15 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       return index;
     };
     const outputOnly = at(
-      "Write build output only to the locations the project's own build configuration names, such as its `dist` directories, and never over a tracked source file.",
+      "Write build output only to the locations the project's own build configuration names, such as its `dist` directories.",
     );
     expect(outputOnly).toBeGreaterThan(at('Build the whole project otherwise.'));
     expect(at('After each build, run `git status --porcelain`.')).toBeGreaterThan(outputOnly);
-    const detect = at(
-      'Any other tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
-    );
+    const detect = at('A build that modifies or deletes a tracked file has failed');
     expect(detect).toBeGreaterThan(outputOnly);
+    expect(
+      at('A build that failed by this rule wrote over the source this review reads.'),
+    ).toBeGreaterThan(detect);
     expect(at('Run no check on it')).toBeGreaterThan(detect);
     expect(deep).toContain(
       'read each changed file from the commit with `git show <sha>:<path>` from then on.',
@@ -439,8 +440,10 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       'The build at `deep` writes build output only, and that is not an edit.',
     );
     expect(brief).toContain(
-      'A build that would overwrite a tracked source file fails rather than proceeding.',
+      'A build that modifies or deletes any other tracked file fails rather than proceeding.',
     );
+    // One rule, stated once: no sentence forbids every tracked write outright.
+    expect(brief).not.toContain('tracked source file');
 
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
@@ -485,44 +488,38 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       return index;
     };
     const status = at('After each build, run `git status --porcelain`.');
-    const generated = at(
-      'A tracked file it reports as modified is a generated file where a codegen config the project declares names it as an output, or where a generate step the build runs writes it.',
+    // The clobber rule and its one exception are a single sentence.
+    const rule = at(
+      'A build that modifies or deletes a tracked file has failed, except a generated file the build itself refreshes, which it reports as modified.',
     );
-    expect(generated).toBeGreaterThan(status);
+    expect(rule).toBeGreaterThan(status);
+    const generated = at(
+      'A file is generated where a codegen config the project declares names it as an output, or where a generate step the build runs writes it.',
+    );
+    expect(generated).toBeGreaterThan(rule);
     expect(
       at(
         'Find that step in the build script and each script it runs, down to the line that writes the path.',
       ),
     ).toBeGreaterThan(generated);
-    const allowed = at(
-      'A generated file the build rewrote is build output, and that build has not failed.',
+    const buildContent = at(
+      "A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content.",
     );
-    expect(allowed).toBeGreaterThan(generated);
-    expect(at('the checks run on that content.')).toBeGreaterThan(allowed);
-    // A check on the build's content attests the commit only where the two match.
-    const compare = at(
-      "Compare the build's content with the commit's, with `git show <sha>:<path> | cmp - <path>`.",
-    );
-    expect(compare).toBeGreaterThan(allowed);
-    expect(
-      at(
-        "Where they match, a check run on the build's content ran on the commit's, and its outcome stands.",
-      ),
-    ).toBeGreaterThan(compare);
+    expect(buildContent).toBeGreaterThan(generated);
+    const compare = at('compare the two with `git show <sha>:<path> | cmp - <path>`.');
+    expect(compare).toBeGreaterThan(buildContent);
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(compare);
     expect(
       at(
         "The summary names each generated file the build refreshed, and each one whose content differs from the commit's.",
       ),
     ).toBeGreaterThan(compare);
-    // The allowance precedes the clobber rule, which covers every other file.
-    const clobber = at(
-      'Any other tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
-    );
-    expect(clobber).toBeGreaterThan(allowed);
-    // Only a modified generated file is allowed. A deleted one is no regeneration.
-    expect(deep?.slice(generated, clobber)).not.toContain('deleted');
+    // Only a modified generated file is excepted. A deleted one is no regeneration.
+    const exception = deep?.slice(deep.indexOf('except', rule), generated) ?? '';
+    expect(exception).toContain('reports as modified');
+    expect(exception).not.toContain('deleted');
     expect(brief).toContain(
-      'The build at `deep` writes build output only, and that is not an edit. A tracked generated file the build refreshes is build output too.',
+      'The build at `deep` writes build output only, and that is not an edit. A generated file the build refreshes is build output.',
     );
 
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
@@ -562,38 +559,21 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       expect(index, phrase).toBeGreaterThan(-1);
       return index;
     };
-    const allowed = at(
-      'A generated file the build rewrote is build output, and that build has not failed.',
-    );
     const buildContent = at(
-      "The file holds the build's content, even where the range also edits it, and the checks run on that content.",
+      "A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content.",
     );
-    expect(buildContent).toBeGreaterThan(allowed);
-    expect(
-      at("Read the range's own change to it from the commit with `git show <sha>:<path>`."),
-    ).toBeGreaterThan(buildContent);
-    expect(
-      at('Any other tracked file it reports as modified or deleted means the build wrote over'),
-    ).toBeGreaterThan(buildContent);
-
+    expect(buildContent).toBeGreaterThan(at('except a generated file the build itself refreshes'));
     const compare = at(
-      "Compare the build's content with the commit's, with `git show <sha>:<path> | cmp - <path>`.",
+      "Read the range's own change to it from the commit with `git show <sha>:<path>`, and compare the two with `git show <sha>:<path> | cmp - <path>`.",
     );
     expect(compare).toBeGreaterThan(buildContent);
-    const differ = at(
-      "Where they differ, a check that reads the file attests the build's content and not the commit's.",
-    );
-    expect(differ).toBeGreaterThan(compare);
     const failed = at(
-      "Record each such check as failed, even where it passed on the build's content, and name each path that differs as the reason.",
+      'Where they differ, record each check that reads the file as failed, even where it passed, and list each differing path in its `differsFromCommit`.',
     );
-    expect(failed).toBeGreaterThan(differ);
-    // The difference case grants no pass: only a check reading no differing
-    // file keeps its own outcome.
-    expect(deep?.slice(differ, failed)).not.toContain('outcome stands');
-    expect(at('A check that reads no differing file keeps its own outcome.')).toBeGreaterThan(
-      failed,
-    );
+    expect(failed).toBeGreaterThan(compare);
+    // The difference case grants no pass: only the checks reading no
+    // differing file keep their own outcome.
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(failed);
 
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
@@ -626,10 +606,58 @@ describe('Review Local Changes — the first harness inside a skill', () => {
             outcome: 'failed',
             detail:
               "It passed on the build's content, which differs from the commit's at packages/design-system/src/tokens.css.",
+            differsFromCommit: ['packages/design-system/src/tokens.css'],
           },
         ],
       }),
     ).toBe(true);
+  });
+
+  // A check failed on regenerated content says nothing about the commit, so
+  // the range was not judged and cannot be approved.
+  it('never approves a range whose only failed check read content differing from the commit', () => {
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const review = {
+      summary:
+        "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css, whose content differs from the commit's. yarn typecheck failed, because it read that file.",
+      findings: [],
+      checksRun: [
+        {
+          command: 'yarn build',
+          outcome: 'passed',
+          detail:
+            "Refreshed generated file: packages/design-system/src/tokens.css. Its content differs from the commit's.",
+        },
+        {
+          command: 'yarn typecheck',
+          outcome: 'failed',
+          detail: "It passed on the build's content, which differs from the commit's.",
+          differsFromCommit: ['packages/design-system/src/tokens.css'],
+        },
+        { command: 'yarn lint', outcome: 'passed' },
+      ],
+    };
+    expect(validate({ ...review, verdict: 'approve' })).toBe(false);
+    expect(validate({ ...review, verdict: 'comment' })).toBe(true);
+
+    // The marker belongs to a failed check only, so it cannot be dropped by
+    // recording the check passed.
+    const [build, typecheck, lint] = review.checksRun;
+    expect(
+      validate({
+        ...review,
+        verdict: 'comment',
+        checksRun: [build, { ...typecheck, outcome: 'passed' }, lint],
+      }),
+    ).toBe(false);
+
+    const verdict = (template?.outputSchema as { properties: Record<string, SchemaField> })
+      .properties['verdict'];
+    expect(verdict?.description).toContain(
+      'A check failed with `differsFromCommit` never allows `approve`.',
+    );
   });
 
   // A workspace can read another workspace's build output through a path
