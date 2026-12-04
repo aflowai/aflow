@@ -475,7 +475,7 @@ describe('Review Local Changes — the first harness inside a skill', () => {
   // A project whose build regenerates a tracked file — a token sheet written
   // into src, a catalog hash snapshot — reports it modified after every build
   // that changes its content, and that write is the build doing its job.
-  it('lets a build that regenerates a tracked generated file complete, and runs the checks on it', () => {
+  it("lets a build that regenerates a tracked generated file complete, and its checks stand where the content matches the commit's", () => {
     const brief = reviewBrief();
     const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
     expect(deep).toBeDefined();
@@ -499,9 +499,21 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     );
     expect(allowed).toBeGreaterThan(generated);
     expect(at('the checks run on that content.')).toBeGreaterThan(allowed);
-    expect(at('The summary names each generated file the build refreshed.')).toBeGreaterThan(
-      allowed,
+    // A check on the build's content attests the commit only where the two match.
+    const compare = at(
+      "Compare the build's content with the commit's, with `git show <sha>:<path> | cmp - <path>`.",
     );
+    expect(compare).toBeGreaterThan(allowed);
+    expect(
+      at(
+        "Where they match, a check run on the build's content ran on the commit's, and its outcome stands.",
+      ),
+    ).toBeGreaterThan(compare);
+    expect(
+      at(
+        "The summary names each generated file the build refreshed, and each one whose content differs from the commit's.",
+      ),
+    ).toBeGreaterThan(compare);
     // The allowance precedes the clobber rule, which covers every other file.
     const clobber = at(
       'Any other tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
@@ -520,14 +532,14 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       validate({
         verdict: 'approve',
         summary:
-          'The range is clean. Checks: yarn build passed and refreshed the generated packages/design-system/src/tokens.css and packages/design-system/src/tokens.ts. yarn typecheck and yarn lint passed on it.',
+          "The range is clean. Checks: yarn build passed and refreshed the generated packages/design-system/src/tokens.css and packages/design-system/src/tokens.ts, whose content matches the commit's. yarn typecheck and yarn lint passed on the commit's content.",
         findings: [],
         checksRun: [
           {
             command: 'yarn build',
             outcome: 'passed',
             detail:
-              'Refreshed generated files: packages/design-system/src/tokens.css, packages/design-system/src/tokens.ts (written by build:tokens).',
+              "Refreshed generated files: packages/design-system/src/tokens.css, packages/design-system/src/tokens.ts (written by build:tokens). Both match the commit's content.",
           },
           { command: 'yarn typecheck', outcome: 'passed' },
           { command: 'yarn lint', outcome: 'passed' },
@@ -537,8 +549,10 @@ describe('Review Local Changes — the first harness inside a skill', () => {
   });
 
   // A range can hand-edit a path its build generates. The build's write
-  // stands, and the review reads the range's edit from the commit.
-  it('allows the build to rewrite a generated path the range also hand-edits, and keeps the build content', () => {
+  // stands, and the review reads the range's edit from the commit. A check
+  // that passed on the build's content then says nothing about the commit's,
+  // so it is recorded failed with the difference named, never passed.
+  it('allows the build to rewrite a generated path the range also hand-edits, and fails each check that reads content differing from the commit', () => {
     const deep = reviewBrief()
       .split('\n')
       .find((line) => line.startsWith('- At `deep`'));
@@ -562,22 +576,57 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       at('Any other tracked file it reports as modified or deleted means the build wrote over'),
     ).toBeGreaterThan(buildContent);
 
+    const compare = at(
+      "Compare the build's content with the commit's, with `git show <sha>:<path> | cmp - <path>`.",
+    );
+    expect(compare).toBeGreaterThan(buildContent);
+    const differ = at(
+      "Where they differ, a check that reads the file attests the build's content and not the commit's.",
+    );
+    expect(differ).toBeGreaterThan(compare);
+    const failed = at(
+      "Record each such check as failed, even where it passed on the build's content, and name each path that differs as the reason.",
+    );
+    expect(failed).toBeGreaterThan(differ);
+    // The difference case grants no pass: only a check reading no differing
+    // file keeps its own outcome.
+    expect(deep?.slice(differ, failed)).not.toContain('outcome stands');
+    expect(at('A check that reads no differing file keeps its own outcome.')).toBeGreaterThan(
+      failed,
+    );
+
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
     );
     expect(
       validate({
-        verdict: 'approve',
+        verdict: 'request_changes',
         summary:
-          "The range edits packages/design-system/src/tokens.css by hand, and the build regenerated it from tokens/tokens.json. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css. yarn typecheck passed on the build's content.",
-        findings: [],
+          "major packages/design-system/src/tokens.css:4 holds a hand edit its build overwrites. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css, whose content differs from the commit's. yarn typecheck failed, because it read the build's content of that file and not the commit's.",
+        findings: [
+          {
+            severity: 'major',
+            file: 'packages/design-system/src/tokens.css',
+            line: 4,
+            claim:
+              'The hand edit to a generated file does not survive the build that generates it.',
+            evidence:
+              'git show <sha>:packages/design-system/src/tokens.css differs from the content build:tokens writes from tokens/tokens.json.',
+          },
+        ],
         checksRun: [
           {
             command: 'yarn build',
             outcome: 'passed',
-            detail: 'Refreshed generated file: packages/design-system/src/tokens.css.',
+            detail:
+              "Refreshed generated file: packages/design-system/src/tokens.css. Its content differs from the commit's.",
           },
-          { command: 'yarn typecheck', outcome: 'passed' },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail:
+              "It passed on the build's content, which differs from the commit's at packages/design-system/src/tokens.css.",
+          },
         ],
       }),
     ).toBe(true);
