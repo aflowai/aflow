@@ -1011,6 +1011,41 @@ describe('measuring what a push of the commit would add', () => {
     await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
   }, 30_000);
 
+  it("measures against the folder's own branch where `origin` has no branch of that name", async () => {
+    await git(root, 'branch', 'aflow/stacked');
+    const stacked = (await git(root, 'rev-parse', 'aflow/stacked')).trim();
+    await expect(
+      git(origin, 'rev-parse', '--verify', 'refs/heads/aflow/stacked'),
+    ).rejects.toThrow();
+
+    const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(commit?.['pushBaseSha']).toBe(stacked);
+    expect(commit?.['pushRange']).toBe(`${stacked}..${String(commit?.['sha'])}`);
+    // Nothing was pushed by hand to get here.
+    await expect(
+      git(origin, 'rev-parse', '--verify', 'refs/heads/aflow/stacked'),
+    ).rejects.toThrow();
+  }, 30_000);
+
+  it('keeps `origin` the authority where it has the branch the folder also has', async () => {
+    const now = await pushedElsewhere();
+    const local = (await git(root, 'rev-parse', 'main')).trim();
+    expect(local).not.toBe(now);
+
+    const { result, commit } = await publish({ pushBase: 'main' });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(commit?.['pushBaseSha']).toBe(now);
+  }, 30_000);
+
+  it('refuses a base `origin` cannot be reached for, though the folder has the branch', async () => {
+    await git(root, 'remote', 'set-url', 'origin', join(base, 'gone.git'));
+    const { result } = await publish({ pushBase: 'main' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.message ?? '').toContain('could not be fetched');
+    await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
+  }, 30_000);
+
   it('refuses a folder with no `origin`, naming what it measured against', async () => {
     await git(root, 'remote', 'remove', 'origin');
     const { result } = await publish({ pushBase: 'main' });

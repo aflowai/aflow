@@ -14,6 +14,7 @@ import {
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
+  remoteLacksBranch,
   remotePushUrls,
   resolveCommit,
   WorktreeError,
@@ -56,6 +57,8 @@ export function fetchHeadSource(url: string): string {
  * The remote-tracking ref moves only where the remote's fetch refspec maps
  * the branch to it, so under a narrowed refspec it stays where it was and
  * would leave out of the push range commits the remote has since lost.
+ * Where `origin` has no `pushBase` branch at all, the folder's own branch of
+ * that name is the base instead.
  */
 export async function resolvePushBase(root: string, pushBase: string): Promise<string> {
   const named = `${PUSH_REMOTE}/${pushBase}`;
@@ -67,8 +70,28 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<s
       'unknown_ref',
     );
   }
-  await fetchFromRemote(root, PUSH_REMOTE, pushBase);
+  try {
+    await fetchFromRemote(root, PUSH_REMOTE, pushBase);
+  } catch (error) {
+    const local = await localBranchWhereRemoteLacksIt(root, pushBase);
+    if (local !== undefined) return local;
+    throw error;
+  }
   return await fetchedBranch(root, PUSH_REMOTE, pushBase);
+}
+
+/**
+ * The folder's own `pushBase` branch, read only where `origin` answered and has
+ * no such branch. A stacked branch stays local until its first publication,
+ * and that publication cannot wait for a push only it would make.
+ */
+async function localBranchWhereRemoteLacksIt(
+  root: string,
+  pushBase: string,
+): Promise<string | undefined> {
+  if (!(await remoteLacksBranch(root, PUSH_REMOTE, pushBase))) return undefined;
+  const ref = pushBase.startsWith('refs/heads/') ? pushBase : `refs/heads/${pushBase}`;
+  return await resolveCommit(root, ref).catch(() => undefined);
 }
 
 /**

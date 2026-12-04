@@ -666,6 +666,30 @@ async function fetchRef(root: string, remote: string, ref: string): Promise<stri
   }
 }
 
+/**
+ * Whether `remote` answered and has no branch `branch`. Asked with
+ * `git ls-remote --exit-code`, whose exit status 2 means "no matching ref"
+ * whatever language git speaks. An unreachable remote answers false, so a
+ * failed fetch is never taken for a missing branch.
+ */
+export async function remoteLacksBranch(
+  root: string,
+  remote: string,
+  branch: string,
+): Promise<boolean> {
+  const ref = branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
+  try {
+    await run(
+      'git',
+      ['-C', root, ...GIT_SAFETY_ARGS, 'ls-remote', '--exit-code', '--end-of-options', remote, ref],
+      { timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024, env: transportEnv() },
+    );
+    return false;
+  } catch (error) {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 2;
+  }
+}
+
 /** Git's first line of complaint about reaching a remote, or why it gave none. */
 function remoteFailure(error: unknown, otherwise: string): string {
   const stderr =
