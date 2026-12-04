@@ -416,6 +416,32 @@ describe('applyOpTaskOutputContract — projection', () => {
     });
   }
 
+  it('reads a stored operator cancel wake-up through the parse and never names the stored policy', async () => {
+    const { deps } = makeDeps({
+      [RAW_REF]: {
+        runId: 'child-run',
+        outcome: 'cancelled',
+        waiterId: 'waiter-1',
+        cancellation: {
+          cancelledBy: 'operator',
+          retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+        },
+      },
+    });
+    const failed = await run(
+      deps,
+      opTaskDef({
+        outputProjection: {
+          result: { path: 'result.output.value', onMissing: 'error' as const },
+        },
+      }),
+    );
+    expect(failed.kind).toBe('failed');
+    if (failed.kind !== 'failed') return;
+    expect(failed.failureReason).toContain('The run it started, child-run, ended cancelled.');
+    expect(failed.failureReason).not.toContain('do_not_restart');
+  });
+
   it('fails Local Publish at the scan on a finding, naming where and saying nothing left the machine', async () => {
     const scan = getSkillCatalogEntry('publish-local-changes')?.bundle.workflow.tasks.find(
       (t) => t.taskId === 'scan-commit',

@@ -81,6 +81,40 @@ export type WorkflowRunCancelRetryPolicy = z.infer<typeof WorkflowRunCancelRetry
 const STORED_OPERATOR_CANCEL_RETRY_POLICY = 'do_not_restart_without_explicit_user_instruction';
 
 /**
+ * The value with every stored operator cancel name read as
+ * `cancel_ends_this_run_only`. A delivered wake-up stays in an agent's
+ * conversation as raw JSON, often inside a string, so it never meets the
+ * envelope parse again. The model request maps it here instead. Returns the
+ * same reference when nothing changes.
+ */
+export function readStoredCancelRetryPolicy<T>(value: T): T {
+  return mapStoredCancelRetryPolicy(value) as T;
+}
+
+function mapStoredCancelRetryPolicy(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.includes(STORED_OPERATOR_CANCEL_RETRY_POLICY)
+      ? value.replaceAll(STORED_OPERATOR_CANCEL_RETRY_POLICY, 'cancel_ends_this_run_only')
+      : value;
+  }
+  if (Array.isArray(value)) {
+    const mapped = value.map((item: unknown) => mapStoredCancelRetryPolicy(item));
+    return mapped.some((item, index) => item !== value[index]) ? mapped : value;
+  }
+  if (value !== null && typeof value === 'object') {
+    let changed = false;
+    const mapped: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const next = mapStoredCancelRetryPolicy(item);
+      if (next !== item) changed = true;
+      mapped[key] = next;
+    }
+    return changed ? mapped : value;
+  }
+  return value;
+}
+
+/**
  * Cancellation block of the waiter wake-up envelope (`outcome: 'cancelled'`).
  * A preprocess rather than a transform, so the envelope's JSON Schema lists
  * the current values only.

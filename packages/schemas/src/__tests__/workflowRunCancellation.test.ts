@@ -4,6 +4,7 @@ import {
   WorkflowRunCancelActorSchema,
   WorkflowRunWakeupCancellationSchema,
   buildWakeupCancellation,
+  readStoredCancelRetryPolicy,
 } from '../runtime/workflowRun.js';
 import { WorkflowRunWakeupEnvelopeSchema } from '../operations/workflow/runStart.js';
 import { toJsonSchemaSync } from '../utils/jsonSchema.js';
@@ -85,5 +86,32 @@ describe('WorkflowRunWakeupCancellationSchema', () => {
         retryPolicy: 'never_again',
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('readStoredCancelRetryPolicy', () => {
+  const stored = 'do_not_restart_without_explicit_user_instruction';
+
+  it('reads the stored name as the current one in values and in JSON text', () => {
+    const parts = [
+      {
+        kind: 'json',
+        json: { summary: JSON.stringify({ cancellation: { retryPolicy: stored } }) },
+      },
+      { kind: 'text', text: JSON.stringify({ workflowRunWakeup: { retryPolicy: stored } }) },
+      { kind: 'json', json: { cancellation: { retryPolicy: stored } } },
+    ];
+    const read = readStoredCancelRetryPolicy(parts);
+    expect(JSON.stringify(read)).not.toContain('do_not_restart');
+    expect(read[2]).toEqual({
+      kind: 'json',
+      json: { cancellation: { retryPolicy: 'cancel_ends_this_run_only' } },
+    });
+    expect(JSON.stringify(parts)).toContain(stored);
+  });
+
+  it('returns the same value when it holds no stored name', () => {
+    const parts = [{ kind: 'json', json: { cancellation: { retryPolicy: 'may_restart' } } }];
+    expect(readStoredCancelRetryPolicy(parts)).toBe(parts);
   });
 });

@@ -29,6 +29,7 @@ import {
   type AiToolCallV1,
   type AiProviderReasoningV1,
   AiConversationStateV1Schema,
+  readStoredCancelRetryPolicy,
   textMessage,
   toolResultMessage,
   contentHash,
@@ -463,7 +464,8 @@ export class ConversationStateStore {
       const parts = tierParts[tier];
       if (parts.length === 0) continue;
       const heading = tierTexts.length === 0 ? '## Context' : '## Context (continued)';
-      const text = `${heading}\n${parts.join('\n')}`;
+      // A block can carry a stored run wake-up as task data, raw.
+      const text = readStoredCancelRetryPolicy(`${heading}\n${parts.join('\n')}`);
       tierTexts.push(text);
       messages.push(textMessage('system', text));
       if (tier !== 'volatile') cacheableSystemBlockCount += 1;
