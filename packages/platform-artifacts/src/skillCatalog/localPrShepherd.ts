@@ -212,8 +212,9 @@ const DECIDE_STATE = {
   ),
   // The review the publication ran, else the approving one on record for the
   // same head that it reused, publishing its branch as it stands, else the
-  // approving Local Code Review run on record for the range its approved push
-  // sent, whoever started it.
+  // approving Local Code Review run on record beside its approved push,
+  // whoever started it, of the range that push sent or of the pull request's
+  // own range.
   publicationReview: {
     bindings: {
       ...rangeReviewBindings('publicationReview_verdict', 'verdict', 'result.output.verdict'),
@@ -255,7 +256,7 @@ const SHEPHERD_PITFALLS: string[] = [
 
 const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
   catalogId: 'local-pr-shepherd',
-  version: 28,
+  version: 29,
   name: 'Local PR Shepherd',
   tagline:
     "Tend the pull requests the loop opened: read their CI, fix and publish a red check through Local Publish, and merge a green one where the folder's merge posture allows — never approving or closing.",

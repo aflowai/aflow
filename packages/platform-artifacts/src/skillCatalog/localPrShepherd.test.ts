@@ -105,6 +105,8 @@ const tasks = materializeSkillTasks(wf.tasks as unknown as WorkflowTask[]);
 const taskById = new Map(tasks.map((task) => [task.taskId, task]));
 
 const HEAD = 'c'.repeat(40);
+/** The commit GitHub reports as the pull request's base. */
+const PR_BASE = '3a62f97'.padEnd(40, '0');
 const MERGED_FROM = 'e'.repeat(40);
 const FAILING_CHECK = '555';
 const BRANCH = 'aflow/fix-flaky-test';
@@ -121,6 +123,7 @@ const PULL_REQUEST: LoopPullRequest = {
   headRef: BRANCH,
   headSha: HEAD,
   baseRef: 'main',
+  baseSha: PR_BASE,
   ours: true,
   handsOff: false,
   draft: false,
@@ -2862,7 +2865,7 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
       expect(WorkflowRunListInputSchema.parse(merged.inputs.get('find-range-review'))).toEqual({
         slug: REVIEW_LOCAL_CHANGES.bundle.workflow.slug,
         input: [
-          { field: 'from', equals: PUSH_BASE },
+          { field: 'from', oneOf: [PUSH_BASE, PR_BASE] },
           { field: 'bindingId', equals: 'hb_aflow' },
           {
             fields: ['depth', 'maxTurns'],
@@ -3143,6 +3146,134 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
         verdict: 'request_changes',
         reviewed: { at: HEAD },
       });
+      expect(left.decision).toBe('leave');
+    });
+  });
+
+  // qualia3d PR #5: publication f28ddccc pushed head 4047ed3 from 143ddb2 on
+  // the operator's approval. Review ac137a6d approved the pull request's own
+  // range from 3a62f97, and c935e7b4 approved the pushed range from 143ddb2.
+  describe('a milestone head with approving review runs of its pull request range and of its pushed range', () => {
+    const CASE_HEAD = '4047ed3'.padEnd(40, '0');
+    const PUSHED_BASE = '143ddb2'.padEnd(40, '0');
+    const approvedPush: PublicationRecord = {
+      id: PUBLICATION_RUN,
+      verdict: null,
+      reviewed: CASE_HEAD,
+      pushed: CASE_HEAD,
+      pushDecision: 'ask',
+      pushBaseSha: PUSHED_BASE,
+      noReview: true,
+    };
+    const ofPullRequest: ReviewRunRecord = {
+      id: 'ac137a6d-0000-4000-8000-0000000000dd',
+      from: PR_BASE,
+      at: CASE_HEAD,
+      verdict: 'approve',
+    };
+    const ofPush: ReviewRunRecord = {
+      id: 'c935e7b4-0000-4000-8000-0000000000ee',
+      from: PUSHED_BASE,
+      at: CASE_HEAD,
+      verdict: 'approve',
+    };
+    const milestone = (reviewRuns: ReviewRunRecord[], publication = approvedPush) =>
+      green({
+        pullRequest: { headSha: CASE_HEAD, baseSha: PR_BASE },
+        publications: [publication],
+        reviewRuns,
+      });
+
+    it('merges on the two approving runs, asking the ledger for either base and the exact head', () => {
+      const merged = milestone([ofPullRequest, ofPush]);
+      const query = WorkflowRunListInputSchema.parse(merged.inputs.get('find-range-review'));
+      expect(query.input).toContainEqual({ field: 'from', oneOf: [PUSHED_BASE, PR_BASE] });
+      expect(query.input).toContainEqual({ field: 'bindingId', equals: 'hb_aflow' });
+      expect(query.input).toContainEqual({
+        fields: ['depth', 'maxTurns'],
+        oneOf: [
+          ['standard', null],
+          ['deep', null],
+          [null, null],
+        ],
+      });
+      expect(query.succeeded).toEqual([
+        { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'baseSha', equals: CASE_HEAD } },
+        { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'result.verdict', equals: 'approve' } },
+      ]);
+      expect(query.status).toEqual(['completed']);
+      expect(merged.inputs.get('read-range-review')).toMatchObject({ runId: ofPullRequest.id });
+      const state = merged.inputs.get('decide')?.['state'] as Record<string, unknown>;
+      expect(state['publicationReview']).toEqual({
+        verdict: 'approve',
+        reviewed: { at: CASE_HEAD },
+      });
+      expect(merged.decision).toBe('merge');
+      expect(merged.ran).toContain('merge');
+    });
+
+    it.each([
+      ['the pull request range', ofPullRequest],
+      ['the pushed range', ofPush],
+    ])('merges on an approving run of %s alone', (_shape, run) => {
+      const merged = milestone([run]);
+      expect(merged.inputs.get('read-range-review')).toMatchObject({ runId: run.id });
+      expect(merged.decision).toBe('merge');
+      expect(merged.ran).toContain('merge');
+    });
+
+    const negatives: Array<[string, Partial<ReviewRunRecord>]> = [
+      ['the head has moved past the commit it approved', { at: 'e'.repeat(40) }],
+      ['it did not approve', { verdict: 'request_changes' }],
+      ['its run did not complete', { status: 'failed' }],
+      ['it was started on another connected folder', { bindingId: 'hb_other' }],
+      ['it read at brief where the push requires standard', { depth: 'brief' }],
+      [
+        'its turn budget cut a standard review short',
+        { depth: 'standard', maxTurns: BRIEF_MAX_TURNS },
+      ],
+    ];
+
+    it.each(
+      negatives.flatMap(([why, differs]) => [
+        ['pull request', why, { ...ofPullRequest, ...differs }],
+        ['pushed', why, { ...ofPush, ...differs }],
+      ]),
+    )('answers leave, rule 43, on a run of the %s range where %s', (_shape, _why, run) => {
+      const left = milestone([run]);
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.statuses.get('read-range-review')).toBe('skipped');
+      expect(left.decision).toBe('leave');
+      expect(left.outputs.get('decide')?.['reason']).toMatch(
+        /No publication's Local Code Review is on record for this head/,
+      );
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('answers leave, rule 43, on a run of a range that starts at neither base', () => {
+      const left = milestone([{ ...ofPullRequest, from: 'a'.repeat(40) }]);
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('answers leave where the head moved after both runs approved the commit before it', () => {
+      const left = green({
+        pullRequest: { headSha: 'e'.repeat(40), baseSha: PR_BASE },
+        publications: [{ ...approvedPush, reviewed: 'e'.repeat(40), pushed: 'e'.repeat(40) }],
+        reviewRuns: [ofPullRequest, ofPush],
+      });
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('is not read where the publication kept the head local', () => {
+      const left = milestone([ofPullRequest, ofPush], {
+        ...approvedPush,
+        pushDecision: 'keep_local',
+      });
+      expect(left.statuses.get('find-range-review')).toBe('skipped');
       expect(left.decision).toBe('leave');
     });
   });

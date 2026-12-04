@@ -66,7 +66,28 @@ export function reviewRunOfRange(
   head: unknown,
   startedWith: ReadonlyArray<Record<string, unknown>> = [],
 ) {
-  const from = { field: 'from', equals: base };
+  return reviewRunStartedFrom({ field: 'from', equals: base }, head, startedWith);
+}
+
+/**
+ * The same query where the range may start at any one of `bases`, each a
+ * range that ends at the head. A base that resolves absent drops out of the
+ * list, so the list never matches a run started without `from`, which
+ * reviewed the head commit alone.
+ */
+export function reviewRunOfRanges(
+  bases: readonly unknown[],
+  head: unknown,
+  startedWith: ReadonlyArray<Record<string, unknown>> = [],
+) {
+  return reviewRunStartedFrom({ field: 'from', oneOf: bases }, head, startedWith);
+}
+
+function reviewRunStartedFrom(
+  from: Record<string, unknown>,
+  head: unknown,
+  startedWith: ReadonlyArray<Record<string, unknown>>,
+) {
   return {
     slug: REVIEW_SKILL.slug,
     input: startedWith.length === 0 ? from : [from, ...startedWith],
