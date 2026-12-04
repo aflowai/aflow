@@ -23,10 +23,13 @@
   background: var(--surface-raised-alpha);
 }
 
+/* The title row asks for a minimum width, so the pills wrap to a row of
+   their own once the card is too narrow to give the title that much. */
 .workflow-run-surface__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2) var(--space-1);
   padding: 12px;
   color: var(--color-text-primary);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -37,7 +40,7 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 320px;
 }
 
 .workflow-run-surface__label {
@@ -69,7 +72,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-1);
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 /* First-class run output — score / output values / outcome checks block. */
@@ -182,26 +185,77 @@
     margin-left: var(--space-5);
     max-width: none;
   }
+}
 
-  .workflow-run-surface__header {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-2);
-  }
+/* Timeline viewport — a long run scrolls inside the card. Its maximum height
+   is a budget the timeline shares with the output and controls under it
+   (`--below-timeline-height`, measured by BelowTimeline), down to a floor that
+   still shows the focused task with a neighbour. The fades at its edges are as
+   tall as the distance left to scroll, capped by the script, so an edge with
+   nothing beyond it stays sharp. */
+.workflow-run-surface__viewport {
+  position: relative;
+  max-height: max(
+    var(--workflow-run-surface-min-timeline-height, 240px),
+    var(--workflow-run-surface-max-height, min(68vh, 640px)) - var(--below-timeline-height, 0px)
+  );
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-default) transparent;
+  border-radius: var(--radius-md);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--fade-top, 0px),
+    #000 calc(100% - var(--fade-bottom, 0px)),
+    transparent 100%
+  );
+}
 
-  .workflow-run-surface__title-row {
-    width: 100%;
-  }
+.workflow-run-surface__viewport:focus-visible {
+  outline: 2px solid var(--color-border-strong);
+  outline-offset: -2px;
+}
 
-  .workflow-run-surface__meta-row {
-    width: 100%;
+/* flow-root so the margins of the output and controls count in its height. */
+.workflow-run-surface__below-timeline {
+  display: flow-root;
+}
+
+.workflow-run-surface__viewport-content {
+  padding: 8px 12px 12px 12px;
+}
+
+/* Focus falloff — `--focus-far` runs from 0 on the focus line to 1 a viewport
+   away, written per row by TimelineFocusViewport. The row scales about its
+   orb's centre so the orb stays on the spine. The design system's enter
+   animation holds its last keyframe, which would pin transform and opacity,
+   so this surface swaps in one that ends on the row's own values. */
+.workflow-run-surface .ds-timeline-item {
+  --focus-far-shrink: 0.08;
+  --focus-far-dim: 0.6;
+  transform-origin: calc(var(--space-2-5) + 28px) 50%;
+  transform: scale(calc(1 - var(--focus-far-shrink) * var(--focus-far, 0)));
+  opacity: calc(var(--row-opacity, 1) * (1 - var(--focus-far-dim) * var(--focus-far, 0)));
+  animation-name: workflow-run-surface-row-enter;
+  animation-fill-mode: none;
+}
+
+@keyframes workflow-run-surface-row-enter {
+  from {
+    opacity: 0;
+    translate: 0 4px;
   }
 }
 
 /* Skipped = branch not taken. Queued/scheduled share the inert orb —
-   fade the whole row so executed/queued work keeps visual weight. */
-.workflow-run-surface__row--skipped {
-  opacity: 0.22;
+   fade the whole row so executed/queued work keeps visual weight. The
+   focus falloff multiplies this fade, so a skipped row takes less of it
+   and stays legible away from the focus line. */
+.workflow-run-surface .workflow-run-surface__row--skipped {
+  --row-opacity: 0.5;
+  --focus-far-dim: 0.35;
   filter: grayscale(1);
 }
 

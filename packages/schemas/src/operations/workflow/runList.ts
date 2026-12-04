@@ -33,6 +33,33 @@ const RunListOutputPathSchema = z
     message: 'An output path is dotted keys and indexes: `commit.sha`, `jobs[0].id`.',
   });
 
+/** The most values one run input's or recorded output's `oneOf` names. */
+export const WORKFLOW_RUN_LIST_ONE_OF_MAX = 8;
+
+const RunInputValueSchema = z.union([z.string().max(512), z.number(), z.boolean()]);
+const OneOfValueSchema = z.union([RunInputValueSchema, z.null()]);
+
+/** The most run inputs, or output paths, one combined comparison names. */
+export const WORKFLOW_RUN_LIST_COMBINED_MAX = 4;
+
+const COMBINATION_MESSAGE =
+  'Each combination in `oneOf` lists one value for every field or path it is compared with, in the same order.';
+
+function combinationsSchema(description: string) {
+  return z
+    .array(z.array(OneOfValueSchema).min(2).max(WORKFLOW_RUN_LIST_COMBINED_MAX))
+    .min(1)
+    .max(WORKFLOW_RUN_LIST_ONE_OF_MAX)
+    .describe(description);
+}
+
+function combinationsFit(
+  names: readonly string[],
+  combinations: ReadonlyArray<readonly unknown[]>,
+) {
+  return combinations.every((values) => values.length === names.length);
+}
+
 export const WorkflowRunListSucceededTaskSchema = z
   .object({
     taskId: z
@@ -42,15 +69,46 @@ export const WorkflowRunListSucceededTaskSchema = z
       .regex(/^[A-Za-z0-9_-]+$/, { message: 'A task id is letters, digits, `-` and `_`.' })
       .describe('A task of that workflow, by id — `push`.'),
     output: z
-      .object({
-        path: RunListOutputPathSchema.describe(
-          'A path into the output the task recorded — `commit.sha`.',
-        ),
-        equals: z
-          .union([z.string().max(512), z.number(), z.boolean()])
-          .describe('The value the output must hold there.'),
-      })
-      .strict()
+      .union([
+        z
+          .object({
+            path: RunListOutputPathSchema.describe(
+              'A path into the output the task recorded — `commit.sha`.',
+            ),
+            equals: RunInputValueSchema.optional().describe(
+              'The value the output must hold there.',
+            ),
+            oneOf: z
+              .array(OneOfValueSchema)
+              .min(1)
+              .max(WORKFLOW_RUN_LIST_ONE_OF_MAX)
+              .optional()
+              .describe(
+                'The values the output may hold there, any one of them. A `null` among them lists a run whose output holds nothing there as well.',
+              ),
+          })
+          .strict()
+          .refine((output) => (output.equals === undefined) !== (output.oneOf === undefined), {
+            message: 'Name what the output must hold: `equals` one value or `oneOf` a list.',
+          }),
+        z
+          .object({
+            paths: z
+              .array(RunListOutputPathSchema)
+              .min(2)
+              .max(WORKFLOW_RUN_LIST_COMBINED_MAX)
+              .describe(
+                'Paths into the output the task recorded, compared together — `reviewed.depth` and `reviewed.maxTurns`.',
+              ),
+            oneOf: combinationsSchema(
+              'The values the output may hold at those paths together, any one combination of them, each listing one value per path in order. A `null` matches an output that holds nothing at that path.',
+            ),
+          })
+          .strict()
+          .refine((output) => combinationsFit(output.paths, output.oneOf), {
+            message: COMBINATION_MESSAGE,
+          }),
+      ])
       .optional()
       .describe(
         'What the task must have recorded as well. Absent, its success alone is asked for.',
@@ -58,6 +116,63 @@ export const WorkflowRunListSucceededTaskSchema = z
   })
   .strict();
 export type WorkflowRunListSucceededTask = z.infer<typeof WorkflowRunListSucceededTaskSchema>;
+
+/** The most run inputs one read names. */
+export const WORKFLOW_RUN_LIST_INPUTS_MAX = 4;
+
+const InputFieldSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
+    message: 'An input field is a run input id: letters, digits and underscores.',
+  });
+
+const WorkflowRunListOneInputSchema = z
+  .object({
+    field: InputFieldSchema.describe('A run input of that workflow, by id — `branch`.'),
+    equals: RunInputValueSchema.optional().describe(
+      'The value that input must have been started with. A run started without that input is not listed.',
+    ),
+    oneOf: z
+      .array(z.union([RunInputValueSchema, z.null()]))
+      .min(1)
+      .max(WORKFLOW_RUN_LIST_ONE_OF_MAX)
+      .optional()
+      .describe(
+        'The values that input may have been started with, any one of them. A `null` among them lists a run started without that input as well.',
+      ),
+  })
+  .strict()
+  .refine((condition) => (condition.equals === undefined) !== (condition.oneOf === undefined), {
+    message: 'Name what the run input must hold: `equals` one value or `oneOf` a list.',
+  });
+
+/**
+ * Several run inputs compared together, where what one may hold depends on
+ * another: a review's turn budget, which its depth sizes.
+ */
+const WorkflowRunListCombinedInputsSchema = z
+  .object({
+    fields: z
+      .array(InputFieldSchema)
+      .min(2)
+      .max(WORKFLOW_RUN_LIST_COMBINED_MAX)
+      .describe('Run inputs of that workflow, by id, compared together — `depth` and `maxTurns`.'),
+    oneOf: combinationsSchema(
+      'The values those inputs may have been started with together, any one combination of them, each listing one value per field in order. A `null` matches an input the run was started without.',
+    ),
+  })
+  .strict()
+  .refine((condition) => combinationsFit(condition.fields, condition.oneOf), {
+    message: COMBINATION_MESSAGE,
+  });
+
+export const WorkflowRunListInputConditionSchema = z.union([
+  WorkflowRunListOneInputSchema,
+  WorkflowRunListCombinedInputsSchema,
+]);
+export type WorkflowRunListInputCondition = z.infer<typeof WorkflowRunListInputConditionSchema>;
 
 export const WorkflowRunListInputSchema = z
   .object({
@@ -78,23 +193,13 @@ export const WorkflowRunListInputSchema = z
         'A pull request’s URL, as GitHub’s `html_url` gives it. Lists the runs of any workflow serving the plan node that pull request is linked to, or any node under it — named instead of `slug` and `input`.',
       ),
     input: z
-      .object({
-        field: z
-          .string()
-          .min(1)
-          .max(64)
-          .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
-            message: 'An input field is a run input id: letters, digits and underscores.',
-          })
-          .describe('A run input of that workflow, by id — `branch`.'),
-        equals: z
-          .union([z.string().max(512), z.number(), z.boolean()])
-          .describe('The value that input must have been started with.'),
-      })
-      .strict()
+      .union([
+        WorkflowRunListInputConditionSchema,
+        z.array(WorkflowRunListInputConditionSchema).min(1).max(WORKFLOW_RUN_LIST_INPUTS_MAX),
+      ])
       .optional()
       .describe(
-        'The one run input a listed run was started with, and the value it must equal. A run started without that input is not listed. Named with `slug`.',
+        `The run input a listed run was started with, and the value it must hold — or a list of up to ${String(WORKFLOW_RUN_LIST_INPUTS_MAX)} such inputs, every one of which must hold. Named with \`slug\`.`,
       ),
     succeeded: z
       .array(WorkflowRunListSucceededTaskSchema)
@@ -144,6 +249,14 @@ export const WorkflowRunListInputSchema = z
     }
   });
 export type WorkflowRunListInput = z.infer<typeof WorkflowRunListInputSchema>;
+
+/** The run inputs a query names, as a list: one condition or several, every one of which holds. */
+export function runListInputConditions(
+  input: WorkflowRunListInput['input'],
+): readonly WorkflowRunListInputCondition[] {
+  if (input === undefined) return [];
+  return Array.isArray(input) ? input : [input];
+}
 
 export const WorkflowRunListItemSchema = z.object({
   id: z.string().uuid().describe('The run id, as workflow.run.detail takes it.'),

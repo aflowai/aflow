@@ -15,17 +15,21 @@ import { hostPushRequestHash } from '@aflow/redis';
 import { HOST_FULL_SHA_PATTERN, HostPushBaseMergeSchema } from '@aflow/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mergeIntoCheckout } from '../baseMerge.js';
+import { fetchMergeSource, mergeIntoCheckout } from '../baseMerge.js';
 import { PUSH_REQUIRED_OPTIONS } from '../bindings.js';
 import { createHostCommitCheckHandler } from '../handlers/checkHandlers.js';
 import { createHostCommitHandler } from '../handlers/commitHandlers.js';
 import { createHostPatchHandler } from '../handlers/patchHandlers.js';
 import { createHostProcessHandler } from '../handlers/processHandlers.js';
 import { noPushApprovals, pushApprovalsHolding } from './fixtures/pushApprovals.js';
-import { fetchedBranch, fetchHeadSource, measurePushBase } from '../pushBase.js';
+import { measurePushBase, resolvePushBase } from '../pushBase.js';
 import { issueScanReceipt, type PushApprovalReader } from '../scanReceipt.js';
 import {
   commitIdentityArgs,
+  FETCH_SCRATCH_PREFIX,
+  FETCH_SCRATCH_STALE_MS,
+  fetchBranchCommit,
+  fetchScratchRef,
   INLINE_DIFF_CAP_BYTES,
   prepareWorktree,
   removeWorktree,
@@ -999,8 +1003,70 @@ describe('measuring what a push of the commit would add', () => {
     const { result, commit } = await publish({ pushBase: 'main' });
     expect(result.status).toBe('SUCCEEDED');
     expect(commit?.['pushRange']).toBe(`${now}..${String(commit?.['sha'])}`);
-    // The tracking ref never moved: the range came from FETCH_HEAD, not from it.
+    // The tracking ref never moved: the range came from the fetch's own ref, not from it.
     expect((await git(root, 'rev-parse', 'origin/main')).trim()).toBe(stale);
+  }, 30_000);
+
+  it('resolves each of two concurrent fetches in one folder to its own branch', async () => {
+    const mainNow = await pushedElsewhere();
+    const release = join(base, 'release-work');
+    await run('git', ['clone', '-q', origin, release]);
+    await writeFile(join(release, 'r.txt'), 'only on release\n');
+    await git(release, 'add', '-A');
+    await git(release, '-c', 'user.email=u@e.com', '-c', 'user.name=U', 'commit', '-q', '-m', 'r');
+    await git(release, 'push', '-q', 'origin', 'HEAD:release');
+    const releaseNow = (await git(release, 'rev-parse', 'HEAD')).trim();
+    expect(releaseNow).not.toBe(mainNow);
+    const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+    const baseOf = async (branch: string) => await (await resolvePushBase(root, branch))(head);
+
+    for (let round = 0; round < 5; round += 1) {
+      const [main, rel] = await Promise.all([baseOf('main'), baseOf('release')]);
+      expect(main, `round ${String(round)}`).toBe(mainNow);
+      expect(rel, `round ${String(round)}`).toBe(releaseNow);
+    }
+    // Each fetch's own ref is gone once read.
+    expect(await git(root, 'for-each-ref', 'refs/aflow/')).toBe('');
+  }, 60_000);
+
+  it('resolves two concurrent fetches of one branch from one remote, moving no shared ref', async () => {
+    // The default refspec maps `main` to `origin/main`, so a fetch that updated
+    // it opportunistically would race the other fetch on that ref's lock.
+    expect(await git(root, 'config', '--get-all', 'remote.origin.fetch')).toBe(
+      '+refs/heads/*:refs/remotes/origin/*\n',
+    );
+    const stale = (await git(root, 'rev-parse', 'origin/main')).trim();
+    const mainNow = await pushedElsewhere();
+    await run('git', ['--git-dir', origin, 'tag', 'only-on-origin', 'main']);
+    const refsBefore = await git(root, 'for-each-ref', '--format=%(refname) %(objectname)');
+    // The folder's own fetch in `beforeEach` wrote one.
+    await rm(join(root, '.git', 'FETCH_HEAD'));
+
+    for (let round = 0; round < 5; round += 1) {
+      const results = await Promise.all([
+        fetchBranchCommit(root, 'origin', 'main'),
+        fetchBranchCommit(root, 'origin', 'main'),
+      ]);
+      expect(results, `round ${String(round)}`).toEqual([mainNow, mainNow]);
+    }
+    expect((await git(root, 'rev-parse', 'origin/main')).trim()).toBe(stale);
+    expect(await git(root, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(refsBefore);
+    await expect(readFile(join(root, '.git', 'FETCH_HEAD'), 'utf8')).rejects.toThrow();
+  }, 60_000);
+
+  it('sweeps scratch refs older than a day at the next fetch, and leaves recent ones', async () => {
+    const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+    const now = Date.now();
+    const old = fetchScratchRef(now - FETCH_SCRATCH_STALE_MS - 60_000);
+    const recent = fetchScratchRef(now - 60_000);
+    const unnamed = `${FETCH_SCRATCH_PREFIX}no-time`;
+    for (const ref of [old, recent, unnamed]) await git(root, 'update-ref', ref, head);
+
+    await fetchBranchCommit(root, 'origin', 'main');
+
+    expect(
+      (await git(root, 'for-each-ref', '--format=%(refname)', FETCH_SCRATCH_PREFIX)).trim(),
+    ).toBe(recent);
   }, 30_000);
 
   it('refuses a base the remote does not have, with nothing made', async () => {
@@ -1130,18 +1196,20 @@ describe('measuring what a push of the commit would add', () => {
       await git(root, 'remote', 'add', 'other', other);
     });
 
-    it("is not read as origin's base when its fetch is the last FETCH_HEAD holds", async () => {
-      await git(root, 'fetch', '-q', 'origin', 'main');
-      const origins = (await git(root, 'rev-parse', 'FETCH_HEAD')).trim();
-      expect(await fetchedBranch(root, 'origin', 'main')).toBe(origins);
-
-      await git(root, 'fetch', '-q', 'other', 'main');
-      expect((await git(root, 'rev-parse', 'FETCH_HEAD')).trim()).toBe(othersMain);
-      await expect(fetchedBranch(root, 'origin', 'main')).rejects.toThrow(
-        'FETCH_HEAD no longer names it',
-      );
-      expect(await fetchedBranch(root, 'other', 'main')).toBe(othersMain);
-    }, 30_000);
+    it("is not read as origin's base when its fetch runs beside origin's", async () => {
+      const origins = (await git(root, 'ls-remote', 'origin', 'refs/heads/main')).split('\t')[0];
+      expect(origins).not.toBe(othersMain);
+      const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+      for (let round = 0; round < 5; round += 1) {
+        const [pushBase, merged] = await Promise.all([
+          resolvePushBase(root, 'main').then(async (baseOf) => await baseOf(head)),
+          fetchMergeSource(root, 'other/main'),
+        ]);
+        expect(pushBase, `round ${String(round)}`).toBe(origins);
+        expect(merged, `round ${String(round)}`).toBe(othersMain);
+      }
+      expect(await git(root, 'for-each-ref', 'refs/aflow/')).toBe('');
+    }, 60_000);
 
     it("measures against origin's base, never the other remote's", async () => {
       const origins = (await git(root, 'ls-remote', 'origin', 'refs/heads/main')).split('\t')[0];
@@ -1150,24 +1218,6 @@ describe('measuring what a push of the commit would add', () => {
       expect(commit?.['pushRange']).toBe(`${origins ?? ''}..${String(commit?.['sha'])}`);
       expect(origins).not.toBe(othersMain);
     }, 30_000);
-  });
-
-  it('names a remote the way FETCH_HEAD records it', () => {
-    for (const [url, recorded] of [
-      ['https://github.com/aflowai/aflow.git', 'https://github.com/aflowai/aflow'],
-      [
-        'https://x-access-token:t0k3n@github.com/aflowai/aflow.git',
-        'https://github.com/aflowai/aflow',
-      ],
-      ['git@github.com:aflowai/aflow.git', 'github.com:aflowai/aflow'],
-      ['ssh://git@github.com/aflowai/aflow.git/', 'ssh://github.com/aflowai/aflow'],
-      ['/srv/repos/app.git/', '/srv/repos/app'],
-      ['/srv/repos/app/.git/', '/srv/repos/app/'],
-      ['/srv/me@host/app', '/srv/me@host/app'],
-      ['https://github.com/a@b/app', 'https://github.com/a@b/app'],
-    ] as const) {
-      expect(fetchHeadSource(url), url).toBe(recorded);
-    }
   });
 
   describe("the push checks origin's base and URL in its own step", () => {

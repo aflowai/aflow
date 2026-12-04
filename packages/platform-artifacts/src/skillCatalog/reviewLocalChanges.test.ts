@@ -245,6 +245,659 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     expect(reviewBrief()).toContain('Write the summary as the deliverable');
   });
 
+  // A review checkout holds no build output, so a type check that resolves the
+  // project's packages through it can fail on files the range never touched.
+  it('builds the checkout once at deep, before its type check and linter run', () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    expect(deep).toContain('This checkout starts with no build output.');
+    expect(at("run the project's build once, before the first of those checks")).toBeGreaterThan(
+      at('its type check, its linter'),
+    );
+    expect(deep).toContain('record it as the first check run');
+    expect(deep).not.toContain('Build only what the range touches');
+    expect(deep).toContain('Build the whole project otherwise.');
+    // A check that could not run on a built checkout says so, rather than
+    // reporting a failure the range did not cause.
+    expect(deep).toContain(
+      'Where the build fails, record each check that depends on it as skipped, with the build',
+    );
+    // The build stays inside the read-only promise.
+    expect(brief).toContain('Edit no file, stage nothing and commit nothing.');
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit.',
+    );
+    // Only the deep rung builds.
+    expect(
+      brief
+        .split('\n')
+        .filter((line) => line.includes("project's build"))
+        .every((line) => line.startsWith('- At `deep`')),
+    ).toBe(true);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const cold = {
+      verdict: 'approve',
+      summary: 'The range is clean. Checks: yarn build, yarn typecheck and yarn lint passed.',
+      findings: [],
+      checksRun: [
+        { command: 'yarn build', outcome: 'passed' },
+        { command: 'yarn typecheck', outcome: 'passed' },
+        { command: 'yarn lint', outcome: 'passed' },
+      ],
+    };
+    expect(validate(cold)).toBe(true);
+    const failedBuild = {
+      verdict: 'comment',
+      summary: 'The build failed, so the type check and the linter could not run.',
+      findings: [],
+      checksRun: [
+        { command: 'yarn build', outcome: 'failed', detail: 'packages/authz: TS2307' },
+        { command: 'yarn typecheck', outcome: 'skipped', detail: 'yarn build failed: TS2307' },
+      ],
+    };
+    expect(validate(failedBuild)).toBe(true);
+  });
+
+  // A scoped build of the touched workspaces alone leaves an untouched
+  // dependency without build output, so the touched workspace's type check
+  // fails on a cold checkout exactly as an unbuilt one does.
+  it('builds the dependency closure of the touched workspaces where the build is scoped', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const scoped = at(
+      'Where the project defines a command that builds chosen workspaces, build each workspace the range touches and every workspace it depends on, directly or transitively.',
+    );
+    expect(
+      at(
+        "A touched workspace's type check reads the build output of its dependencies, so an untouched dependency is built too.",
+      ),
+    ).toBeGreaterThan(scoped);
+    // The whole-project build stays the fallback where no scoped command exists.
+    expect(at('Build the whole project otherwise.')).toBeGreaterThan(scoped);
+    expect(at("run the project's build once, before the first of those checks")).toBeLessThan(
+      scoped,
+    );
+
+    // A touched @aflow/web-product whose untouched @aflow/schemas is built
+    // first is a scoped run the result schema admits.
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The range is clean. Checks: the scoped build of @aflow/web-product and its dependencies, then yarn typecheck, passed.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+            detail: 'Built @aflow/schemas, @aflow/design-system and @aflow/web-product.',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A range that touches only root-level files maps to no workspace, so a
+  // scoped build selects nothing and the root type check stays cold.
+  it('builds the whole project where the range touches root-level files or no workspace', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const scoped = at(
+      'Where the project defines a command that builds chosen workspaces, build each workspace the range touches',
+    );
+    const rootOnly = at(
+      'Where the range touches a file outside every workspace, or touches no workspace at all, build the whole project instead.',
+    );
+    // The root-level fallback qualifies the scoped build, so it follows it and
+    // precedes the fallback for a project with no scoped command.
+    expect(rootOnly).toBeGreaterThan(scoped);
+    expect(rootOnly).toBeLessThan(at('Build the whole project otherwise.'));
+    expect(deep).toContain(
+      'A scoped build of no workspace builds nothing, and the root type check still reads the missing output.',
+    );
+
+    // A root-only range records the whole-project build, not an empty scoped one.
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The range touches only root-level files. Checks: yarn build and yarn typecheck passed.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail: 'The range touches no workspace, so the whole project was built.',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A build inside the review checkout that writes over a tracked source file
+  // makes the checks judge other bytes than the review reads.
+  it('refuses a build that writes over a tracked source file and skips its checks', () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const outputOnly = at(
+      "Write build output only to the locations the project's own build configuration names, such as its `dist` directories.",
+    );
+    expect(outputOnly).toBeGreaterThan(at('Build the whole project otherwise.'));
+    expect(at('After each build, run `git status --porcelain`.')).toBeGreaterThan(outputOnly);
+    const detect = at('A build that modifies or deletes a tracked file has failed');
+    expect(detect).toBeGreaterThan(outputOnly);
+    expect(
+      at('A build that failed by this rule wrote over the source this review reads.'),
+    ).toBeGreaterThan(detect);
+    expect(at('Run no check on it')).toBeGreaterThan(detect);
+    expect(deep).toContain(
+      'read each changed file from the commit with `git show <sha>:<path>` from then on.',
+    );
+    // The overwrite is a build failure, so its checks take the skip rule with
+    // the overwritten files as the reason.
+    expect(
+      at('For a build that wrote over the source, the reason names each tracked file it wrote.'),
+    ).toBeGreaterThan(at('Where the build fails, record each check that depends on it as skipped'));
+    expect(at('Where the build fails')).toBeGreaterThan(detect);
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit.',
+    );
+    expect(brief).toContain(
+      'A build that modifies or deletes any other tracked file fails rather than proceeding.',
+    );
+    // One rule, stated once: no sentence forbids every tracked write outright.
+    expect(brief).not.toContain('tracked source file');
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'comment',
+        summary:
+          'The build wrote over packages/lib/src/index.ts, so the type check and the linter were skipped.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'failed',
+            detail: 'The build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'skipped',
+            detail: 'yarn build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+          {
+            command: 'yarn lint',
+            outcome: 'skipped',
+            detail: 'yarn build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A project whose build regenerates a tracked file — a token sheet written
+  // into src, a catalog hash snapshot — reports it modified after every build
+  // that changes its content, and that write is the build doing its job.
+  it("lets a build that regenerates a tracked generated file complete, and its checks stand where the content matches the commit's", () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const status = at('After each build, run `git status --porcelain`.');
+    // The clobber rule and its one exception are a single sentence.
+    const rule = at(
+      'A build that modifies or deletes a tracked file has failed, except a generated file the build itself refreshes, which it reports as modified.',
+    );
+    expect(rule).toBeGreaterThan(status);
+    const generated = at(
+      'A file is generated where a codegen config the project declares names it as an output, or where a generate step the build runs writes it.',
+    );
+    expect(generated).toBeGreaterThan(rule);
+    expect(
+      at(
+        'Find that step in the build script and each script it runs, down to the line that writes the path.',
+      ),
+    ).toBeGreaterThan(generated);
+    const buildContent = at(
+      "A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content.",
+    );
+    expect(buildContent).toBeGreaterThan(generated);
+    const compare = at('compare the two with `git show <sha>:<path> | cmp - <path>`.');
+    expect(compare).toBeGreaterThan(buildContent);
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(compare);
+    expect(
+      at(
+        "The summary names each generated file the build refreshed, and each one whose content differs from the commit's.",
+      ),
+    ).toBeGreaterThan(compare);
+    // Only a modified generated file is excepted. A deleted one is no regeneration.
+    const exception = deep?.slice(deep.indexOf('except', rule), generated) ?? '';
+    expect(exception).toContain('reports as modified');
+    expect(exception).not.toContain('deleted');
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit. A generated file the build refreshes is build output.',
+    );
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          "The range is clean. Checks: yarn build passed and refreshed the generated packages/design-system/src/tokens.css and packages/design-system/src/tokens.ts, whose content matches the commit's. yarn typecheck and yarn lint passed on the commit's content.",
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail:
+              "Refreshed generated files: packages/design-system/src/tokens.css, packages/design-system/src/tokens.ts (written by build:tokens). Both match the commit's content.",
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+          { command: 'yarn lint', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A range can hand-edit a path its build generates. The build's write
+  // stands, and the review reads the range's edit from the commit. A check
+  // that passed on the build's content then says nothing about the commit's,
+  // so it is recorded failed with the difference named, never passed.
+  it('allows the build to rewrite a generated path the range also hand-edits, and fails each check that reads content differing from the commit', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const buildContent = at(
+      "A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content.",
+    );
+    expect(buildContent).toBeGreaterThan(at('except a generated file the build itself refreshes'));
+    const compare = at(
+      "Read the range's own change to it from the commit with `git show <sha>:<path>`, and compare the two with `git show <sha>:<path> | cmp - <path>`.",
+    );
+    expect(compare).toBeGreaterThan(buildContent);
+    const failed = at(
+      'Where they differ, record as failed, even where it passed, each check that reads a differing file, directly or through an import, or reads any build output.',
+    );
+    expect(failed).toBeGreaterThan(compare);
+    const listed = at("List each differing path in that check's `differsFromCommit`.");
+    expect(listed).toBeGreaterThan(failed);
+    // The difference case grants no pass: only the checks reading no
+    // differing file and no build output keep their own outcome.
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(listed);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'request_changes',
+        summary:
+          "major packages/design-system/src/tokens.css:4 holds a hand edit its build overwrites. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css, whose content differs from the commit's. yarn typecheck failed, because it read the build's content of that file and not the commit's.",
+        findings: [
+          {
+            severity: 'major',
+            file: 'packages/design-system/src/tokens.css',
+            line: 4,
+            claim:
+              'The hand edit to a generated file does not survive the build that generates it.',
+            evidence:
+              'git show <sha>:packages/design-system/src/tokens.css differs from the content build:tokens writes from tokens/tokens.json.',
+          },
+        ],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail:
+              "Refreshed generated file: packages/design-system/src/tokens.css. Its content differs from the commit's.",
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail:
+              "It passed on the build's content, which differs from the commit's at packages/design-system/src/tokens.css.",
+            differsFromCommit: ['packages/design-system/src/tokens.css'],
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A check failed on regenerated content says nothing about the commit, so
+  // the range was not judged and cannot be approved.
+  it('never approves a range whose only failed check read content differing from the commit', () => {
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const review = {
+      summary:
+        "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css, whose content differs from the commit's. yarn typecheck failed, because it read that file.",
+      findings: [],
+      checksRun: [
+        {
+          command: 'yarn build',
+          outcome: 'passed',
+          detail:
+            "Refreshed generated file: packages/design-system/src/tokens.css. Its content differs from the commit's.",
+        },
+        {
+          command: 'yarn typecheck',
+          outcome: 'failed',
+          detail: "It passed on the build's content, which differs from the commit's.",
+          differsFromCommit: ['packages/design-system/src/tokens.css'],
+        },
+        { command: 'yarn lint', outcome: 'passed' },
+      ],
+    };
+    expect(validate({ ...review, verdict: 'approve' })).toBe(false);
+    expect(validate({ ...review, verdict: 'comment' })).toBe(true);
+
+    // The marker belongs to a failed check only, so it cannot be dropped by
+    // recording the check passed.
+    const [build, typecheck, lint] = review.checksRun;
+    expect(
+      validate({
+        ...review,
+        verdict: 'comment',
+        checksRun: [build, { ...typecheck, outcome: 'passed' }, lint],
+      }),
+    ).toBe(false);
+
+    const verdict = (template?.outputSchema as { properties: Record<string, SchemaField> })
+      .properties['verdict'];
+    expect(verdict?.description).toContain(
+      'A check failed with `differsFromCommit` never allows `approve`.',
+    );
+  });
+
+  // A declaration file, a bundle or anything in dist built from a differing
+  // generated file carries the build's content, not the commit's. A check over
+  // it never opens the generated file and still judged other bytes.
+  it('fails a check that reads a built artifact of a differing generated file, and blocks approve', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const failed = at('or reads any build output.');
+    const artifact = at(
+      'A check reads build output where it resolves a declaration file, a bundle or any other artifact under a build output location such as `dist`.',
+    );
+    expect(artifact).toBeGreaterThan(failed);
+    const typeAware = at('A type check and a type-aware lint always read it.');
+    expect(typeAware).toBeGreaterThan(artifact);
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(typeAware);
+
+    const differs = (
+      template?.outputSchema as {
+        properties: { checksRun: { items: { properties: Record<string, SchemaField> } } };
+      }
+    ).properties.checksRun.items.properties['differsFromCommit'];
+    expect(differs?.description).toContain('where this check read that file or any build output');
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const review = {
+      summary:
+        "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.ts, whose content differs from the commit's. yarn workspace @aflow/web-product typecheck failed, because it read packages/design-system/dist/tokens.d.ts, which the build wrote from that file.",
+      findings: [],
+      checksRun: [
+        {
+          command: 'yarn build',
+          outcome: 'passed',
+          detail:
+            "Refreshed generated file: packages/design-system/src/tokens.ts. Its content differs from the commit's.",
+        },
+        {
+          command: 'yarn workspace @aflow/web-product typecheck',
+          outcome: 'failed',
+          detail:
+            "It passed on packages/design-system/dist/tokens.d.ts, which the build wrote from content that differs from the commit's.",
+          differsFromCommit: ['packages/design-system/src/tokens.ts'],
+        },
+      ],
+    };
+    expect(validate({ ...review, verdict: 'approve' })).toBe(false);
+    expect(validate({ ...review, verdict: 'comment' })).toBe(true);
+    const [build, typecheck] = review.checksRun;
+    expect(
+      validate({
+        ...review,
+        verdict: 'comment',
+        checksRun: [build, { ...typecheck, outcome: 'passed' }],
+      }),
+    ).toBe(false);
+  });
+
+  // A check that reads no differing file and no build output judged the
+  // commit's own bytes, so its pass or its failure stands as run.
+  it('keeps the outcome of a check that reads no differing file and no build output', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    const sentence = 'Every other check keeps its own outcome.';
+    expect(deep).toContain(sentence);
+    expect(deep?.indexOf(sentence)).toBeGreaterThan(
+      deep?.indexOf('or reads any build output.') ?? -1,
+    );
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const checksRun = (unitOutcome: 'passed' | 'failed') => [
+      {
+        command: 'yarn build',
+        outcome: 'passed',
+        detail:
+          "Refreshed generated file: packages/design-system/src/tokens.ts. Its content differs from the commit's.",
+      },
+      {
+        command: 'yarn typecheck',
+        outcome: 'failed',
+        detail: "It read build output, which carries the build's content of tokens.ts.",
+        differsFromCommit: ['packages/design-system/src/tokens.ts'],
+      },
+      {
+        command: 'node --test scripts/stackEnv.test.mjs',
+        outcome: unitOutcome,
+        ...(unitOutcome === 'failed' ? { detail: 'An assertion failed on its own input.' } : {}),
+      },
+    ];
+    const summary =
+      "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.ts, whose content differs from the commit's. yarn typecheck failed on that difference.";
+    expect(
+      validate({ verdict: 'comment', summary, findings: [], checksRun: checksRun('passed') }),
+    ).toBe(true);
+    expect(
+      validate({ verdict: 'comment', summary, findings: [], checksRun: checksRun('failed') }),
+    ).toBe(true);
+  });
+
+  // A workspace can read another workspace's build output through a path
+  // import or a generated file that no dependency declaration names, so the
+  // scoped closure can leave it unbuilt.
+  it('retries with the whole-project build where a missing artifact is an unbuilt workspace', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const missing = at(
+      'Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, find where the missing artifact resolves before acting on it.',
+    );
+    expect(missing).toBeGreaterThan(
+      at('Where the project defines a command that builds chosen workspaces'),
+    );
+    const unbuilt = at(
+      "It is an unbuilt dependency only where it belongs to a workspace this project contains — its package name is that workspace's, or its path resolves inside that workspace — and that workspace's build output is absent.",
+    );
+    expect(unbuilt).toBeGreaterThan(missing);
+    expect(
+      at(
+        "A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names.",
+      ),
+    ).toBeGreaterThan(unbuilt);
+    const retry = at(
+      'For an unbuilt dependency, run the whole-project build once, record it as its own check run, and run the check again on that build.',
+    );
+    expect(retry).toBeGreaterThan(unbuilt);
+    expect(at('Record the check as failed only where it fails again.')).toBeGreaterThan(retry);
+    // The retry build is a build like the first, so the overwrite rule covers it.
+    expect(at('After each build, run `git status --porcelain`.')).toBeLessThan(missing);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The scoped build left the generated schema catalog unbuilt, so the whole-project build ran and yarn typecheck passed on it.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail: "TS2307: Cannot find module '@aflow/schemas/dist/catalog.json'.",
+          },
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail:
+              'Whole-project retry: @aflow/schemas is a workspace of this project, and its dist was absent.',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'passed',
+            detail: 'Run again on the whole-project build.',
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A missing module the project does not contain anywhere is an import the
+  // range broke, so a retry build would report it as environmental.
+  it('records a check failing on a module that exists nowhere in the project as failed, with no retry', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const retry = at('For an unbuilt dependency, run the whole-project build once');
+    expect(retry).toBeGreaterThan(at('It is an unbuilt dependency only where'));
+    const nowhere = at(
+      "A missing artifact that resolves to no workspace and no path in this project is the range's own error, such as an import of a module that does not exist.",
+    );
+    expect(nowhere).toBeGreaterThan(retry);
+    expect(at('Record that check as failed, with no retry build.')).toBeGreaterThan(nowhere);
+    // No sentence sends every missing artifact to the retry unconditionally.
+    expect(deep).not.toContain('the scoped build has left a dependency unbuilt');
+    expect(deep).not.toContain('So run the whole-project build once');
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'request_changes',
+        summary:
+          "major packages/web-product/src/ui/page.tsx:3 imports '@aflow/not-a-package', which no workspace provides. Checks: the scoped build passed, yarn typecheck failed.",
+        findings: [
+          {
+            severity: 'major',
+            file: 'packages/web-product/src/ui/page.tsx',
+            line: 3,
+            claim:
+              "The import of '@aflow/not-a-package' names a module this project does not hold.",
+            evidence: 'No workspace has that package name, and no path in the checkout matches it.',
+          },
+        ],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail:
+              "TS2307: Cannot find module '@aflow/not-a-package'. It resolves to no workspace, so no retry build ran.",
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
   it('declares a result schema that admits a review and refuses one with no verdict', () => {
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},

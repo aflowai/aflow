@@ -6,12 +6,9 @@
  * which is measured when the commit is made and measured again in the push's
  * own step, just before git is spawned.
  */
-import { readFile } from 'node:fs/promises';
-
 import {
-  fetchFromRemote,
+  fetchBranchCommit,
   git,
-  gitPath,
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
@@ -45,24 +42,15 @@ function withoutCredentials(url: string): string {
   return `${url.slice(0, scheme + 3)}${host}`;
 }
 
-/**
- * How FETCH_HEAD names the remote a branch was fetched from: the URL without
- * its credentials, then without trailing slashes, then without one `.git`.
- */
-export function fetchHeadSource(url: string): string {
-  const trimmed = withoutCredentials(url).replace(/\/+$/, '');
-  return trimmed.length > 5 && trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
-}
-
 /** Where a push's range starts, given the commit the push sends. */
 export type PushBaseOf = (head: string) => Promise<string>;
 
 /**
  * Where a push's range starts, measured from `origin/<pushBase>` as it is now,
- * read from the fetch's own `FETCH_HEAD`. The remote-tracking ref moves only
- * where the remote's fetch refspec maps the branch to it, so under a narrowed
- * refspec it stays where it was and would leave out of the push range commits
- * the remote has since lost.
+ * read from the fetch's own ref. The remote-tracking ref moves only where the
+ * remote's fetch refspec maps the branch to it, so under a narrowed refspec it
+ * stays where it was and would leave out of the push range commits the remote
+ * has since lost.
  *
  * Where `origin` has no `pushBase` branch at all and the folder has one, the
  * range starts where the pushed head meets what `origin` holds: its merge-base
@@ -80,14 +68,14 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<P
       'unknown_ref',
     );
   }
+  let sha: string;
   try {
-    await fetchFromRemote(root, PUSH_REMOTE, pushBase);
+    sha = await fetchBranchCommit(root, PUSH_REMOTE, pushBase);
   } catch (error) {
     if (!(await localBranchWhereRemoteLacksIt(root, pushBase))) throw error;
     const held = await publishedBranchOf(root, pushBase);
     return async (head) => await mergeBase(root, head, held);
   }
-  const sha = await fetchedBranch(root, PUSH_REMOTE, pushBase);
   return () => Promise.resolve(sha);
 }
 
@@ -118,8 +106,7 @@ async function publishedBranchOf(root: string, pushBase: string): Promise<string
   const upstream = await upstreamOnRemote(root, pushBase);
   if (upstream !== undefined) {
     try {
-      await fetchFromRemote(root, PUSH_REMOTE, upstream);
-      return await fetchedBranch(root, PUSH_REMOTE, upstream);
+      return await fetchBranchCommit(root, PUSH_REMOTE, upstream);
     } catch (error) {
       if (!(await remoteLacksBranch(root, PUSH_REMOTE, upstream))) throw error;
     }
@@ -136,8 +123,7 @@ async function publishedBranchOf(root: string, pushBase: string): Promise<string
       'unknown_ref',
     );
   }
-  await fetchFromRemote(root, PUSH_REMOTE, head.branch);
-  return await fetchedBranch(root, PUSH_REMOTE, head.branch);
+  return await fetchBranchCommit(root, PUSH_REMOTE, head.branch);
 }
 
 /** The branch on `origin` that `branch` tracks, where it tracks one other than itself. */
@@ -169,27 +155,6 @@ async function mergeBase(root: string, head: string, held: string): Promise<stri
     );
   }
   return await resolveCommit(root, found);
-}
-
-/**
- * The commit FETCH_HEAD records for `branch` fetched from `remote`, refused
- * unless its first line names both. Another fetch in the same folder rewrites
- * FETCH_HEAD, and a branch of the same name fetched from another remote is not
- * where this remote's is.
- */
-export async function fetchedBranch(root: string, remote: string, branch: string): Promise<string> {
-  const source = fetchHeadSource(await remoteFetchUrl(root, remote));
-  const first = (await readFile(await gitPath(root, 'FETCH_HEAD'), 'utf8')).split('\n')[0] ?? '';
-  const [sha, , description] = first.split('\t');
-  const name = branch.replace(/^refs\/heads\//, '');
-  if (sha === undefined || description !== `branch '${name}' of ${source}`) {
-    throw new WorktreeError(
-      `\`${remote}/${branch}\` was fetched, but FETCH_HEAD no longer names it — another fetch ` +
-        'in the folder replaced it before it was read. Run this again.',
-      'fetch_failed',
-    );
-  }
-  return await resolveCommit(root, sha);
 }
 
 /**
