@@ -23,6 +23,7 @@ import {
   HANDED_ON_FINDINGS_MAX_COUNT,
   LOCAL_PUBLISH_PULL_REQUEST_MARKER,
   NEEDS_SETUP_FINDING_KIND,
+  PULL_REQUEST_BODY_CAP_CHARS,
   PULL_REQUEST_BODY_MAX_CHARS,
 } from '@aflow/schemas';
 
@@ -353,6 +354,70 @@ describe('composePullRequest', () => {
     ).body;
     expect(huge.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_MAX_CHARS);
     expect(huge.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
+  });
+
+  it("caps a description past GitHub's limit below it, keeping the title, the summary, what changes and the verification, and saying where it stops", () => {
+    const check = {
+      passed: true,
+      summary: '`node scripts/verify-commit.mjs` passed.',
+      tail: CHECK_TAIL,
+    };
+    const summary = `The publication's own account. ${'z'.repeat(PULL_REQUEST_BODY_MAX_CHARS)}`;
+    const composed = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        title: 'Their title',
+        summary: summary.slice(0, PULL_REQUEST_BODY_MAX_CHARS),
+        review: {
+          verdict: 'approve',
+          outcome: 'completed',
+          reviewSummary: `Read every file. ${'r'.repeat(PULL_REQUEST_BODY_MAX_CHARS)}`,
+        },
+        check,
+        gaps: Array.from({ length: 12 }, (_, index) => `Gap ${String(index)}: ${'g'.repeat(7000)}`),
+      }),
+      commits.map((commit) => ({ ...commit, body: `${'x'.repeat(99)}\n`.repeat(400) })),
+    );
+    const { body } = composed;
+
+    expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+    expect(PULL_REQUEST_BODY_CAP_CHARS).toBeLessThan(PULL_REQUEST_BODY_MAX_CHARS);
+    expect(composed.title).toBe('Their title');
+    expect(body.startsWith("The publication's own account. ")).toBe(true);
+    expect(body).toContain('The summary stops here');
+    expect(body).toContain(`## What changes\n\n### ${ROUNDS[0].subject}`);
+    expect(body).toContain("every commit's whole message is on the branch.");
+    // The verification record whole, the review and the gaps cut before it.
+    expect(body).toContain(
+      `## Verification\n\n${check.summary}\n\n\`\`\`\n${CHECK_TAIL.trimEnd()}\n\`\`\`\n\nThe pull request's own checks remain the proof.`,
+    );
+    expect(body).toContain('## Review\n\nThe review of this range returned `approve`.');
+    expect(body).toContain('## Known gaps');
+    expect(body).toContain('This section stops here');
+    expect(body).not.toContain('The description stops here');
+    expect(body.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
+  });
+
+  it('cuts the gaps before the review where the record passes its room', () => {
+    const { body } = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        review: { verdict: 'approve', outcome: 'completed', reviewSummary: 'Read every file.' },
+        check: { passed: true, summary: 'passed.' },
+        gaps: Array.from({ length: 12 }, (_, index) => `Gap ${String(index)}: ${'g'.repeat(7000)}`),
+      }),
+      commits,
+    );
+    expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+    const review = body.slice(body.indexOf('## Review'), body.indexOf('## Verification'));
+    expect(review).toContain('Read every file.');
+    expect(review).not.toContain('This section stops here');
+    const gaps = body.slice(body.indexOf('## Known gaps'));
+    expect(gaps).toContain('- Gap 0: ');
+    expect(gaps).toContain('This section stops here');
+    expect(body).toContain("The pull request's own checks remain the proof.");
   });
 
   /** A finding as Local Code Review returns it, its evidence and suggestion beside what the record reads. */

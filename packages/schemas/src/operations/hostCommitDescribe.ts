@@ -10,6 +10,14 @@ import { HostBindingRef, HostCommitRangeSchema, HostCommitShaSchema } from './ho
 /** GitHub's own limit on a pull request's body; a longer one is refused with a 422. */
 export const PULL_REQUEST_BODY_MAX_CHARS = 65_536;
 
+/**
+ * The length a publication composes a pull request's body to. It sits below
+ * GitHub's limit because GitHub may count a body otherwise than JavaScript's
+ * `length` does, and a body composed to the limit exactly leaves no margin
+ * for that difference.
+ */
+export const PULL_REQUEST_BODY_CAP_CHARS = 60_000;
+
 /** The longest title a publication takes from a person. */
 export const PULL_REQUEST_TITLE_MAX_CHARS = 500;
 

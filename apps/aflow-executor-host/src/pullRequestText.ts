@@ -15,7 +15,7 @@ import {
   type HostCommitDescribeCommit,
   type HostCommitDescribeInput,
   LOCAL_PUBLISH_PULL_REQUEST_MARKER,
-  PULL_REQUEST_BODY_MAX_CHARS,
+  PULL_REQUEST_BODY_CAP_CHARS,
   type PullRequestCheckRun,
   type PullRequestFinding,
   type PullRequestReviewRecord,
@@ -96,6 +96,10 @@ export const CHANGES_KEPT_BESIDE_FINDINGS = 8_000;
 /** What closes a person's summary where the rest of the body leaves it too little room. */
 const SUMMARY_CUT_NOTE =
   "\n\nThe summary stops here, at the room GitHub's limit leaves it beside the rest of the description.";
+
+/** What closes a section of the record cut to the room the verification leaves it. */
+const RECORD_CUT_NOTE =
+  "\n\nThis section stops here, at the room the body's limit leaves it beside the verification; the publication's run holds the whole of it.";
 
 /** What closes a body cut whole, where even the rest of it is past the limit. */
 const BODY_CUT_NOTE =
@@ -330,6 +334,46 @@ function gapsSection(gaps: readonly string[] | undefined): string {
   ].join(SECTION_BREAK);
 }
 
+/** The least a section of the record keeps where it is cut: its heading, and the note saying so. */
+function sectionLeast(section: string): number {
+  return section.indexOf(SECTION_BREAK) + RECORD_CUT_NOTE.length;
+}
+
+/**
+ * The review, the verification and the gaps, within `room`. Where they pass
+ * it, the gaps give way first and the review next, each down to its heading
+ * and a note saying it stops: the verification record is what a reader acts
+ * on, so it is cut last, and only where it alone passes the room.
+ */
+function recordSections(
+  input: HostCommitDescribeInput,
+  record: PullRequestReviewRecord,
+  room: number,
+): string {
+  const review = reviewSection(input, record);
+  const verification = verificationSection(input);
+  const gaps = gapsSection(input.gaps);
+  const whole = [review, verification, gaps].join(SECTION_BREAK);
+  if (whole.length <= room) return whole;
+  const breaks = 2 * SECTION_BREAK.length;
+  const keptVerification = fit(
+    verification,
+    room - breaks - sectionLeast(review) - sectionLeast(gaps),
+    RECORD_CUT_NOTE,
+  );
+  const keptReview = fit(
+    review,
+    room - breaks - keptVerification.length - sectionLeast(gaps),
+    RECORD_CUT_NOTE,
+  );
+  const keptGaps = fit(
+    gaps,
+    room - breaks - keptVerification.length - keptReview.length,
+    RECORD_CUT_NOTE,
+  );
+  return [keptReview, keptVerification, keptGaps].join(SECTION_BREAK);
+}
+
 /**
  * The pull request for `commits`, the range's every commit oldest first. A
  * title a person gave stands as it is; otherwise the title is the slice's —
@@ -340,9 +384,12 @@ function gapsSection(gaps: readonly string[] | undefined): string {
  * it whatever they wrote. The findings come last and are listed in their
  * order only as far as the room the rest leaves them — the summary and the
  * account of the commits each kept readable beside them — the remainder
- * counted; where the body would still pass GitHub's limit, the account of the
+ * counted; where the body would still pass its cap, the account of the
  * commits gives way first, then the summary: the rest is what a reader acts
- * on, and the commits are on the branch whole.
+ * on, and the commits are on the branch whole. A record too long for the room
+ * the summary and the account keep is cut in `recordSections`, the gaps
+ * before the review and both before the verification. The cap is
+ * `PULL_REQUEST_BODY_CAP_CHARS`, below GitHub's own limit.
  */
 export function composePullRequest(
   input: HostCommitDescribeInput,
@@ -350,11 +397,6 @@ export function composePullRequest(
 ): { title: string; body: string } & PullRequestReviewRecord {
   const title = input.title ?? commits[0]?.subject ?? '';
   const record = pullRequestReviewRecord(input);
-  const recorded = [
-    reviewSection(input, record),
-    verificationSection(input),
-    gapsSection(input.gaps),
-  ].join(SECTION_BREAK);
   const account = changesSection(commits);
   // What the findings leave the summary and the account at the least: each
   // whole up to what it keeps beside them, and never less than its cut note.
@@ -368,6 +410,11 @@ export function composePullRequest(
   const changesKept = Math.max(
     Math.min(account.length, CHANGES_KEPT_BESIDE_FINDINGS),
     CHANGES_LEAST.length,
+  );
+  const recorded = recordSections(
+    input,
+    record,
+    BODY_ROOM - 2 * SECTION_BREAK.length - changesKept - summaryKept,
   );
   const findings = findingsSection(
     input,
@@ -394,7 +441,7 @@ export function composePullRequest(
 
 /** What a body may hold beside the marker, which closes every one. */
 const BODY_ROOM =
-  PULL_REQUEST_BODY_MAX_CHARS - SECTION_BREAK.length - LOCAL_PUBLISH_PULL_REQUEST_MARKER.length;
+  PULL_REQUEST_BODY_CAP_CHARS - SECTION_BREAK.length - LOCAL_PUBLISH_PULL_REQUEST_MARKER.length;
 
 /**
  * Every body the loop writes ends with its marker, a person's own summary
