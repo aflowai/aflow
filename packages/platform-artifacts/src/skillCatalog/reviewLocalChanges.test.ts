@@ -420,8 +420,9 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       "Write build output only to the locations the project's own build configuration names, such as its `dist` directories, and never over a tracked source file.",
     );
     expect(outputOnly).toBeGreaterThan(at('Build the whole project otherwise.'));
+    expect(at('After each build, run `git status --porcelain`.')).toBeGreaterThan(outputOnly);
     const detect = at(
-      'After each build, run `git status --porcelain`. A tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
+      'Any other tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
     );
     expect(detect).toBeGreaterThan(outputOnly);
     expect(at('Run no check on it')).toBeGreaterThan(detect);
@@ -435,7 +436,10 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     ).toBeGreaterThan(at('Where the build fails, record each check that depends on it as skipped'));
     expect(at('Where the build fails')).toBeGreaterThan(detect);
     expect(brief).toContain(
-      'The build at `deep` writes build output only, and that is not an edit. A build that would overwrite a tracked source file fails rather than proceeding.',
+      'The build at `deep` writes build output only, and that is not an edit.',
+    );
+    expect(brief).toContain(
+      'A build that would overwrite a tracked source file fails rather than proceeding.',
     );
 
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
@@ -463,6 +467,117 @@ describe('Review Local Changes — the first harness inside a skill', () => {
             outcome: 'skipped',
             detail: 'yarn build wrote over tracked source: packages/lib/src/index.ts.',
           },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A project whose build regenerates a tracked file — a token sheet written
+  // into src, a catalog hash snapshot — reports it modified after every build
+  // that changes its content, and that write is the build doing its job.
+  it('lets a build that regenerates a tracked generated file complete, and runs the checks on it', () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const status = at('After each build, run `git status --porcelain`.');
+    const generated = at(
+      'A tracked file it reports as modified is a generated file where a codegen config the project declares names it as an output, or where a generate step the build runs writes it.',
+    );
+    expect(generated).toBeGreaterThan(status);
+    expect(
+      at(
+        'Find that step in the build script and each script it runs, down to the line that writes the path.',
+      ),
+    ).toBeGreaterThan(generated);
+    const allowed = at(
+      'A generated file the build rewrote is build output, and that build has not failed.',
+    );
+    expect(allowed).toBeGreaterThan(generated);
+    expect(at('the checks run on that content.')).toBeGreaterThan(allowed);
+    expect(at('The summary names each generated file the build refreshed.')).toBeGreaterThan(
+      allowed,
+    );
+    // The allowance precedes the clobber rule, which covers every other file.
+    const clobber = at(
+      'Any other tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
+    );
+    expect(clobber).toBeGreaterThan(allowed);
+    // Only a modified generated file is allowed. A deleted one is no regeneration.
+    expect(deep?.slice(generated, clobber)).not.toContain('deleted');
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit. A tracked generated file the build refreshes is build output too.',
+    );
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The range is clean. Checks: yarn build passed and refreshed the generated packages/design-system/src/tokens.css and packages/design-system/src/tokens.ts. yarn typecheck and yarn lint passed on it.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail:
+              'Refreshed generated files: packages/design-system/src/tokens.css, packages/design-system/src/tokens.ts (written by build:tokens).',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+          { command: 'yarn lint', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A range can hand-edit a path its build generates. The build's write
+  // stands, and the review reads the range's edit from the commit.
+  it('allows the build to rewrite a generated path the range also hand-edits, and keeps the build content', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const allowed = at(
+      'A generated file the build rewrote is build output, and that build has not failed.',
+    );
+    const buildContent = at(
+      "The file holds the build's content, even where the range also edits it, and the checks run on that content.",
+    );
+    expect(buildContent).toBeGreaterThan(allowed);
+    expect(
+      at("Read the range's own change to it from the commit with `git show <sha>:<path>`."),
+    ).toBeGreaterThan(buildContent);
+    expect(
+      at('Any other tracked file it reports as modified or deleted means the build wrote over'),
+    ).toBeGreaterThan(buildContent);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          "The range edits packages/design-system/src/tokens.css by hand, and the build regenerated it from tokens/tokens.json. Checks: yarn build passed and refreshed packages/design-system/src/tokens.css. yarn typecheck passed on the build's content.",
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail: 'Refreshed generated file: packages/design-system/src/tokens.css.',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
         ],
       }),
     ).toBe(true);
