@@ -758,6 +758,7 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
       const selected = (s.reviewRuns ?? []).filter(
         (run) =>
           query.slug === REVIEW_LOCAL_CHANGES.bundle.workflow.slug &&
+          !Array.isArray(query.input) &&
           query.input?.field === 'from' &&
           query.input.equals === run.from &&
           query.status.includes(run.status ?? 'completed') &&

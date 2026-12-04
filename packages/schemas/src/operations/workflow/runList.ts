@@ -59,6 +59,42 @@ export const WorkflowRunListSucceededTaskSchema = z
   .strict();
 export type WorkflowRunListSucceededTask = z.infer<typeof WorkflowRunListSucceededTaskSchema>;
 
+/** The most run inputs one read names. */
+export const WORKFLOW_RUN_LIST_INPUTS_MAX = 4;
+
+/** The most values one run input's `oneOf` names. */
+export const WORKFLOW_RUN_LIST_ONE_OF_MAX = 8;
+
+const RunInputValueSchema = z.union([z.string().max(512), z.number(), z.boolean()]);
+
+export const WorkflowRunListInputConditionSchema = z
+  .object({
+    field: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
+        message: 'An input field is a run input id: letters, digits and underscores.',
+      })
+      .describe('A run input of that workflow, by id — `branch`.'),
+    equals: RunInputValueSchema.optional().describe(
+      'The value that input must have been started with. A run started without that input is not listed.',
+    ),
+    oneOf: z
+      .array(z.union([RunInputValueSchema, z.null()]))
+      .min(1)
+      .max(WORKFLOW_RUN_LIST_ONE_OF_MAX)
+      .optional()
+      .describe(
+        'The values that input may have been started with, any one of them. A `null` among them lists a run started without that input as well.',
+      ),
+  })
+  .strict()
+  .refine((condition) => (condition.equals === undefined) !== (condition.oneOf === undefined), {
+    message: 'Name what the run input must hold: `equals` one value or `oneOf` a list.',
+  });
+export type WorkflowRunListInputCondition = z.infer<typeof WorkflowRunListInputConditionSchema>;
+
 export const WorkflowRunListInputSchema = z
   .object({
     slug: z
@@ -78,23 +114,13 @@ export const WorkflowRunListInputSchema = z
         'A pull request’s URL, as GitHub’s `html_url` gives it. Lists the runs of any workflow serving the plan node that pull request is linked to, or any node under it — named instead of `slug` and `input`.',
       ),
     input: z
-      .object({
-        field: z
-          .string()
-          .min(1)
-          .max(64)
-          .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
-            message: 'An input field is a run input id: letters, digits and underscores.',
-          })
-          .describe('A run input of that workflow, by id — `branch`.'),
-        equals: z
-          .union([z.string().max(512), z.number(), z.boolean()])
-          .describe('The value that input must have been started with.'),
-      })
-      .strict()
+      .union([
+        WorkflowRunListInputConditionSchema,
+        z.array(WorkflowRunListInputConditionSchema).min(1).max(WORKFLOW_RUN_LIST_INPUTS_MAX),
+      ])
       .optional()
       .describe(
-        'The one run input a listed run was started with, and the value it must equal. A run started without that input is not listed. Named with `slug`.',
+        `The run input a listed run was started with, and the value it must hold — or a list of up to ${String(WORKFLOW_RUN_LIST_INPUTS_MAX)} such inputs, every one of which must hold. Named with \`slug\`.`,
       ),
     succeeded: z
       .array(WorkflowRunListSucceededTaskSchema)
@@ -144,6 +170,14 @@ export const WorkflowRunListInputSchema = z
     }
   });
 export type WorkflowRunListInput = z.infer<typeof WorkflowRunListInputSchema>;
+
+/** The run inputs a query names, as a list: one condition or several, every one of which holds. */
+export function runListInputConditions(
+  input: WorkflowRunListInput['input'],
+): readonly WorkflowRunListInputCondition[] {
+  if (input === undefined) return [];
+  return Array.isArray(input) ? input : [input];
+}
 
 export const WorkflowRunListItemSchema = z.object({
   id: z.string().uuid().describe('The run id, as workflow.run.detail takes it.'),

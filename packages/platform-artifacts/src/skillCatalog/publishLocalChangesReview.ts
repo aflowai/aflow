@@ -27,6 +27,7 @@ export const REUSE_REVIEW_TASK_ID = 'reuse-review';
 export const DECIDE_REVIEW_REUSE_TASK_ID = 'decide-review-reuse';
 export const FIND_REVIEWED_RANGE_TASK_ID = 'find-reviewed-range';
 export const REUSE_RANGE_REVIEW_TASK_ID = 'reuse-range-review';
+export const REQUIRED_DEPTH_TASK_ID = 'decide-required-depth';
 
 /**
  * The slug of the publication itself, whose earlier runs hold the review
@@ -56,12 +57,19 @@ export const REVIEW_SKILL_TASK_ID =
  * it, as the run recorded that range: started `from` the base, its review
  * standing on the head's sha as the host resolved its `at`, and approving.
  * The shepherd reads a review on record by the same query, so the publication
- * and the merge accept one review for one range.
+ * and the merge accept one review for one range. `startedWith` names further
+ * run inputs the run must have been started with, such as the publication's
+ * folder and the depths that satisfy it.
  */
-export function reviewRunOfRange(base: unknown, head: unknown) {
+export function reviewRunOfRange(
+  base: unknown,
+  head: unknown,
+  startedWith: ReadonlyArray<Record<string, unknown>> = [],
+) {
+  const from = { field: 'from', equals: base };
   return {
     slug: REVIEW_SKILL.slug,
-    input: { field: 'from', equals: base },
+    input: startedWith.length === 0 ? from : [from, ...startedWith],
     succeeded: [
       { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'baseSha', equals: head } },
       { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'result.verdict', equals: 'approve' } },
@@ -430,21 +438,79 @@ export const REUSE_REVIEW_TASK = {
   outputContract: { schema: REUSED_REVIEW_OUTPUT_SCHEMA },
 };
 
+/** Local Code Review's depths, shallowest first. */
+export const REVIEW_DEPTHS = ['brief', 'standard', 'deep'] as const;
+
+/** The depth Local Code Review reads at where it is started without one. */
+const DEFAULT_REVIEW_DEPTH = 'standard';
+
+/**
+ * The `depth` inputs a review run may have been started with to satisfy a
+ * publication that requires `depth`: that depth and every deeper one. A run
+ * started without a depth read at the default, so it satisfies wherever the
+ * default does, which `null` names.
+ */
+export function depthsSatisfying(depth: string): Array<string | null> {
+  const rank = REVIEW_DEPTHS.findIndex((each) => each === depth);
+  if (rank < 0) throw new Error(`No review depth is named '${depth}'`);
+  const deeper: Array<string | null> = REVIEW_DEPTHS.slice(rank);
+  return deeper.includes(DEFAULT_REVIEW_DEPTH) ? [...deeper, null] : deeper;
+}
+
+/**
+ * The depth this publication's own review would read at, by the rules it
+ * would read it by, each handing on the depths that satisfy it.
+ */
+export const REQUIRED_DEPTH_RULES: readonly WorkflowRunDecideRule[] = REVIEW_DEPTH_RULES.map(
+  ({ when, decision, reason }) => ({
+    when,
+    decision,
+    reason,
+    value: { depths: depthsSatisfying(decision) },
+  }),
+);
+
+export const REQUIRED_DEPTH_OTHERWISE = {
+  ...REVIEW_DEPTH_OTHERWISE,
+  value: { depths: depthsSatisfying(REVIEW_DEPTH_OTHERWISE.decision) },
+};
+
+export const DECIDE_REQUIRED_DEPTH_TASK = {
+  taskId: REQUIRED_DEPTH_TASK_ID,
+  name: 'Decide the review depth a reused review must have read at',
+  goal: "Where the branch is published as it stands, decide by the review-depth rules the depth this publication's own review would read at, and hand on that depth and every deeper one. A review run found for the range counts only where it was started at one of them. No model is asked.",
+  type: 'operation' as const,
+  operation: 'workflow.run.decide',
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
+  when: { allOf: [...REVIEW_RUNS, AS_IT_STANDS], onMissingRef: SKIP },
+  retryability: 'safe' as const,
+  maxAttempts: 1,
+  inputBindings: { changes: out('commit', 'commit.pushChanges') },
+  context: ctx('workflow.run.decide'),
+  inputTemplate: {
+    state: { changes: bind('changes') },
+    rules: REQUIRED_DEPTH_RULES,
+    otherwise: REQUIRED_DEPTH_OTHERWISE,
+  },
+};
+
 /**
  * The Local Code Review run on record for this exact range, whoever started
  * it: a review an operator or an agent ran on its own, or one a publication
  * started. The ledger selects it by what the run recorded — started `from`
- * this run's `pushBaseSha`, its review standing on the head's sha as the host
- * resolved it, and its verdict `approve` — so neither a review of another
- * base nor one of a head that has since moved is found.
+ * this run's `pushBaseSha` on this run's own connected folder, at a depth
+ * that satisfies this publication, its review standing on the head's sha as
+ * the host resolved it, and its verdict `approve`. So neither a review of
+ * another base or another folder, nor a shallower review, nor one of a head
+ * that has since moved is found.
  */
 export const FIND_REVIEWED_RANGE_TASK = {
   taskId: FIND_REVIEWED_RANGE_TASK_ID,
   name: 'Find an approving Local Code Review run of this range',
-  goal: "Where the branch is published as it stands, find the newest completed Local Code Review run, whoever started it, that was started from this head's base and approved the head's own sha. Only the exact range counts, never a commit near the head or a review from another base.",
+  goal: "Where the branch is published as it stands, find the newest completed Local Code Review run, whoever started it, that was started on this publication's connected folder from this head's base, at a depth that satisfies this publication, and approved the head's own sha. Only the exact range counts, never a commit near the head, a review from another base or folder, or a shallower review.",
   type: 'operation' as const,
   operation: 'workflow.run.list',
-  dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit', REQUIRED_DEPTH_TASK_ID],
   when: { allOf: [...REVIEW_RUNS, AS_IT_STANDS], onMissingRef: SKIP },
   // A read that fails finds nothing to reuse, and the review runs.
   optional: true,
@@ -453,9 +519,14 @@ export const FIND_REVIEWED_RANGE_TASK = {
   inputBindings: {
     headSha: out('commit', 'commit.sha'),
     pushBaseSha: out('commit', 'commit.pushBaseSha'),
+    bindingId: runInput('bindingId'),
+    depths: out(REQUIRED_DEPTH_TASK_ID, 'value.depths'),
   },
   context: ctx('workflow.run.list'),
-  inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha')),
+  inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha'), [
+    { field: 'bindingId', equals: text('bindingId') },
+    { field: 'depth', oneOf: bind('depths') },
+  ]),
 };
 
 const REUSED_RANGE_REVIEW_OUTPUT_SCHEMA = {
@@ -519,7 +590,7 @@ export const REUSE_RANGE_REVIEW_TASK = {
 export const REUSE_REASON =
   'An approving Local Code Review is on record for this exact range — the same base, at the head the branch is published at as it stands: it is reused, and no review runs.';
 export const RANGE_REUSE_REASON =
-  'An approving Local Code Review run is on record for this exact range — started from the same base, standing on the head the branch is published at as it stands — whoever started it: it is reused, and no review runs.';
+  'An approving Local Code Review run is on record for this exact range — started on this folder from the same base, at a depth that satisfies this publication, standing on the head the branch is published at as it stands — whoever started it: it is reused, and no review runs.';
 export const NEW_COMMIT_REASON =
   'The publication carries a commit of its own, so the review runs on everything the push adds.';
 export const NO_RECORD_REASON =
@@ -623,6 +694,7 @@ export const DECIDE_REVIEW_REUSE_TASK = {
 export const REVIEW_REUSE_TASKS = [
   FIND_REVIEWED_HEAD_TASK,
   REUSE_REVIEW_TASK,
+  DECIDE_REQUIRED_DEPTH_TASK,
   FIND_REVIEWED_RANGE_TASK,
   REUSE_RANGE_REVIEW_TASK,
   DECIDE_REVIEW_REUSE_TASK,

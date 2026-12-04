@@ -244,3 +244,57 @@ describe('workflow.run.list — the runs that succeeded in named tasks', () => {
     ).rejects.toThrow(/payload store/);
   });
 });
+
+describe('workflow.run.list — the runs started with several inputs', () => {
+  it('holds every input a list names, and any one value of a `oneOf`, a `null` among them matching an input started absent', async () => {
+    const { db, queries, parameters } = fakeDb([]);
+    await listRunsByInput({
+      db,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      sessionId: SESSION_ID,
+      query: WorkflowRunListInputSchema.parse({
+        slug: 'review-local-changes',
+        input: [
+          { field: 'from', equals: HEAD },
+          { field: 'bindingId', equals: 'folder-1' },
+          { field: 'depth', oneOf: ['standard', 'deep', null] },
+        ],
+        status: ['completed'],
+        limit: 1,
+      }),
+    });
+    const index = queries.findIndex((query) => query.includes('FROM workflow_runs r'));
+    const statement = queries[index]!;
+    expect(statement.match(/'parentTaskInputs' -> 'inputs'/g)).toHaveLength(5);
+    expect(statement).toMatch(
+      /\(\(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) = \$\d+::jsonb OR \(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) = \$\d+::jsonb OR \(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) IS NULL\)/,
+    );
+    expect(parameters[index]).toEqual(
+      expect.arrayContaining([
+        'from',
+        JSON.stringify(HEAD),
+        'bindingId',
+        JSON.stringify('folder-1'),
+        'depth',
+        JSON.stringify('standard'),
+        JSON.stringify('deep'),
+      ]),
+    );
+  });
+
+  it('refuses a run input naming both `equals` and `oneOf`, or neither', () => {
+    const query = { slug: 'review-local-changes' };
+    for (const condition of [
+      { field: 'depth', equals: 'deep', oneOf: ['deep'] },
+      { field: 'depth' },
+    ]) {
+      expect(WorkflowRunListInputSchema.safeParse({ ...query, input: condition }).success).toBe(
+        false,
+      );
+      expect(WorkflowRunListInputSchema.safeParse({ ...query, input: [condition] }).success).toBe(
+        false,
+      );
+    }
+  });
+});

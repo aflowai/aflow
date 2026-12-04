@@ -693,12 +693,13 @@ export function createWorkflowOperationRegistrations(
       mutates: false,
       opTaskOnly: true,
       usage: {
-        oneLine: 'List the runs of a workflow started with one input equal to a value.',
+        oneLine: 'List the runs of a workflow started with the input values a query names.',
         whenToUse: [
           'Asking whether work on a branch is in flight before starting more on it — a publication whose `branch` is the branch, a commission whose `base` is',
           'Finding runs another conversation started on the same thing, whoever started them',
           'Asking whether a pull request’s plan node has work in flight — `servingNodeOfPullRequest`, read through the run ledger, since a skill never reads the plan through plan.*',
           'Finding the run that did one thing — the publication that pushed a commit: `succeeded` names the task that pushed and the task whose output names the commit',
+          'Finding a run started with several inputs at once — a review of one folder from one base: `input` as a list, every condition of which must hold',
         ],
         whenNotToUse: [
           'Reading what one run did — workflow.run.detail',
@@ -707,6 +708,7 @@ export function createWorkflowOperationRegistrations(
         ],
         pitfalls: [
           'The value is compared as the run was started with it: a branch given as `refs/heads/x` is not `x`.',
+          'A run input started absent holds no value, even where the workflow declares a default: name `null` in `oneOf` to list such a run as well.',
           "A run marked `own: false` is another conversation's. It is in flight all the same; leave it to that conversation.",
           'One page at most: `hasMore` says more match, and there is no cursor — narrow the status instead.',
           'An output named in `succeeded` is compared as it was recorded, with no conversion: a number is not its text.',

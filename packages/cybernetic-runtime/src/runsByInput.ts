@@ -3,7 +3,9 @@ import { type Database, createTenantContext, withTenantSchema } from '@aflow/dat
 import type { PayloadStore } from '@aflow/payload-store';
 import {
   WORKFLOW_RUN_LIST_LIMIT_MAX,
+  runListInputConditions,
   type TenantId,
+  type WorkflowRunListInputCondition,
   type WorkflowRunListInput,
   type WorkflowRunListOutput,
   type WorkflowRunListSucceededTask,
@@ -40,10 +42,11 @@ interface RunsQueryParams {
  * whose it is by the ownership the attention block reads (`isReadersWork`).
  * Selected one of two ways:
  *
- * - `slug` and `input`: one workflow's runs that were started with one input
- *   equal to a value. The value is read from the inputs the start validated
- *   and recorded on the run (`metadata.parentTaskInputs.inputs`), so a run
- *   started without the input is not one of them. The status filter and the
+ * - `slug` and `input`: one workflow's runs that were started with each input
+ *   it names holding its value, or one of its `oneOf` values. The value is
+ *   read from the inputs the start validated and recorded on the run
+ *   (`metadata.parentTaskInputs.inputs`), so a run started without the input
+ *   is not one of them unless `oneOf` names `null`. The status filter and the
  *   slug bound the rows read before the input comparison. `succeeded`
  *   narrows them to runs that succeeded in each named task; an output it
  *   names is read from the payload that task recorded, newest run first,
@@ -84,7 +87,10 @@ export async function listRunsByInput(params: RunsQueryParams): Promise<Workflow
   return listRunsWhere(
     params,
     sql`r.workflow_slug = ${slug}
-        AND (r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${input.field}) = ${JSON.stringify(input.equals)}::jsonb
+        ${sql.join(
+          runListInputConditions(input).map((condition) => sql` AND ${startedWithSql(condition)}`),
+          sql``,
+        )}
         ${startedByOwner}
         ${sql.join(
           succeeded.map((task) => sql` AND EXISTS (${succeededTaskRow(task, sql`1`)})`),
@@ -92,6 +98,19 @@ export async function listRunsByInput(params: RunsQueryParams): Promise<Workflow
         )}`,
     succeeded.filter((task) => task.output !== undefined),
   );
+}
+
+/**
+ * One run input as the run was started with it. A `null` in `oneOf` matches
+ * an input the start left absent, which the recorded inputs hold no key for.
+ */
+function startedWithSql(condition: WorkflowRunListInputCondition): SQL {
+  const recorded = sql`(r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${condition.field})`;
+  const values = condition.oneOf ?? [condition.equals ?? null];
+  const matches = values.map((value) =>
+    value === null ? sql`${recorded} IS NULL` : sql`${recorded} = ${JSON.stringify(value)}::jsonb`,
+  );
+  return sql`(${sql.join(matches, sql` OR `)})`;
 }
 
 function succeededTaskRow(task: WorkflowRunListSucceededTask, column: SQL): SQL {
