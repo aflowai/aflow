@@ -69,7 +69,8 @@ export const HostCommitScanOutputSchema = z.object({
   clean: z
     .boolean()
     .describe(
-      'True only when every file the range adds lines to, the headers and message of every ' +
+      'True only when every file the range adds lines to, bar a blob the base already holds, ' +
+        'the headers and message of every ' +
         'one of its commits and ' +
         'every text in `texts` was read whole and no rule matched any line in them, marked ' +
         'allowed or not. A range with an entry in `unscanned` or a line in `allowed` is never ' +
@@ -86,7 +87,9 @@ export const HostCommitScanOutputSchema = z.object({
     .array(HostCommitScanUnscannedSchema)
     .describe(
       'Every file, message or text the scan could not read whole, with why, capped in number ' +
-        'as findings are. Nothing the scan did not read was cleared.',
+        'as findings are. Nothing the scan did not read was cleared. A file the range leaves ' +
+        "as a blob the base's tree already holds, matched by its full hash, counts as scanned " +
+        'and is not listed.',
     ),
   allowed: z
     .array(HostCommitScanFindingSchema)

@@ -151,6 +151,8 @@ const LFS_POINTER_OID = /^oid sha256:[0-9a-f]{64}$/;
 /** One file's part of one commit's diff, one commit's headers or message, or one text. */
 interface FileSection {
   file: string | undefined;
+  /** The full blob hash of the file as the commit left it, from the diff's `index` line. */
+  blob?: string;
   addedBytes: number;
   /** Set once nothing more of the file is read. */
   stopped: boolean;
@@ -189,13 +191,33 @@ function lineKey(finding: Finding): string {
   return `${finding.file}\0${String(finding.line)}\0${finding.pattern}`;
 }
 
-function closeSection(section: FileSection | undefined, tally: ScanTally): void {
+function addUnscanned(tally: ScanTally, item: Unscanned): void {
+  tally.unscanned.add(`${item.file}\0${item.reason}`, item);
+}
+
+/**
+ * Close a section into the tally. A section that names its blob hands its
+ * unscanned reasons to `held` instead, to be weighed against the base first.
+ */
+function closeSection(
+  section: FileSection | undefined,
+  tally: ScanTally,
+  held?: HeldUnscanned[],
+): void {
   if (section?.file === undefined) return;
   for (const finding of section.findings) tally.findings.add(lineKey(finding), finding);
   for (const allowed of section.allowed) tally.allowed.add(lineKey(allowed), allowed);
   for (const reason of section.reasons) {
-    tally.unscanned.add(`${section.file}\0${reason}`, { file: section.file, reason });
+    const item = { file: section.file, reason };
+    if (held !== undefined && section.blob !== undefined) held.push({ item, blob: section.blob });
+    else addUnscanned(tally, item);
   }
+}
+
+/** A file the scan could not read whole, with the blob the commit left it as. */
+interface HeldUnscanned {
+  readonly item: Unscanned;
+  readonly blob: string;
 }
 
 function openSection(file: string | undefined): FileSection {
@@ -302,7 +324,14 @@ const ADDED_LINES_ARGS = [
   // the parser reads `b/`, and explicit prefixes override both.
   '--src-prefix=a/',
   '--dst-prefix=b/',
+  // The `index` line names each side's blob by its whole hash, which is what
+  // is matched against the base's tree.
+  '--full-index',
 ] as const;
+
+/** The new side's blob on a diff's `index` line; all zeros for a deleted file. */
+const INDEX_LINE = /^index [0-9a-f]+\.\.([0-9a-f]{40,64})(?: [0-7]+)?$/;
+const NULL_BLOB = /^0+$/;
 
 /** Config pinned for that `git log`, alongside its flags. */
 const ADDED_LINES_CONFIG = [
@@ -328,10 +357,11 @@ async function readAddedLines(
   let section: FileSection | undefined;
   let inHunk = false;
   let nextLine = 0;
+  const held: HeldUnscanned[] = [];
 
   const read = (line: string, bytes: number): void => {
     if (line.startsWith('diff --git ')) {
-      closeSection(section, tally);
+      closeSection(section, tally, held);
       section = openSection(undefined);
       inHunk = false;
       return;
@@ -344,6 +374,8 @@ async function readAddedLines(
       return;
     }
     if (!inHunk) {
+      const blob = INDEX_LINE.exec(line)?.[1];
+      if (blob !== undefined && !NULL_BLOB.test(blob)) section.blob = blob;
       if (line.startsWith('+++ ')) section.file = newSidePath(line);
       else if (line.startsWith('Binary files ')) {
         section.file = binaryPath(line);
@@ -376,7 +408,37 @@ async function readAddedLines(
     [...ADDED_LINES_CONFIG, 'log', ...ADDED_LINES_ARGS, `${base}..${head}`],
     read,
   );
-  closeSection(section, tally);
+  closeSection(section, tally, held);
+
+  if (held.length === 0) return;
+  const onBase = await baseBlobs(root, base, head);
+  for (const { item, blob } of held) {
+    if (!onBase.has(blob)) addUnscanned(tally, item);
+  }
+}
+
+/** The ls-tree line for one blob: `<mode> blob <hash>\t<path>`. */
+const TREE_BLOB_LINE = /^[0-7]+ blob ([0-9a-f]{40,64})\t/;
+
+/**
+ * Every blob in the base's tree, by its full hash. A file the range leaves as
+ * one of these is a blob `origin`'s base branch already holds, so the push
+ * sends nothing of it the base has not already published. It counts as
+ * scanned wherever its path is, because the hash names the content.
+ */
+async function baseBlobs(root: string, base: string, head: string): Promise<Set<string>> {
+  const blobs = new Set<string>();
+  await readRange(
+    root,
+    base,
+    head,
+    ['ls-tree', '-r', '--full-tree', '--end-of-options', `${base}^{tree}`],
+    (line) => {
+      const blob = TREE_BLOB_LINE.exec(line)?.[1];
+      if (blob !== undefined) blobs.add(blob);
+    },
+  );
+  return blobs;
 }
 
 /** The line `cat-file --batch` puts before each object it prints. */

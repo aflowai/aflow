@@ -656,6 +656,63 @@ describe('host.commit.scan', () => {
     expect(removed).toMatchObject({ clean: true, unscanned: [] });
   });
 
+  it("counts a file as scanned where the base's tree holds its blob, wherever the path", async () => {
+    const forkPoint = await headSha();
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 1, 2, 3, 0x00]);
+    const oversized = `${'z'.repeat(SCAN_MAX_FILE_BYTES + 1)}\n`;
+    await mkdir(join(root, 'art'));
+    // The branch's own history, as it stood before its squash landed on main.
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'art/hero.jpg': art, 'vendor.js': oversized });
+    await commitFiles({ 'art/moved.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    // The squash: the same blobs on main, one of them under another path.
+    await git(root, 'checkout', '-q', 'main');
+    await mkdir(join(root, 'art'), { recursive: true });
+    await commitFiles({ 'art/hero.jpg': art, 'vendor.js': oversized });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: true,
+      findings: [],
+      unscanned: [],
+      clearedRange: `${base}..${head}`,
+    });
+    // The same range from where the branch forked, before the squash, is not cleared.
+    const unsquashed = await scanOutput(`${forkPoint}..${head}`);
+    expect(unsquashed.clean).toBe(false);
+    expect(unsquashed.unscanned).toEqual([
+      { file: 'art/moved.jpg', reason: 'binary' },
+      { file: 'art/hero.jpg', reason: 'binary' },
+      { file: 'vendor.js', reason: 'too-large' },
+    ]);
+  });
+
+  it('still lists and holds back a file new to the base, though its path is on the base', async () => {
+    await mkdir(join(root, 'art'));
+    await commitFiles({ 'art/hero.jpg': Buffer.from([0xff, 0xd8, 0x00, 1]) });
+    const base = await headSha();
+    const binaries = await commitFiles({
+      'art/hero.jpg': Buffer.from([0xff, 0xd8, 0x00, 2]),
+      'art/new.jpg': Buffer.from([0xff, 0xd8, 0x00, 3]),
+    });
+    const unread = await scanOutput(`${base}..${binaries}`);
+    expect(unread.unscanned).toEqual([
+      { file: 'art/hero.jpg', reason: 'binary' },
+      { file: 'art/new.jpg', reason: 'binary' },
+    ]);
+    expect(unread.clean).toBe(false);
+    expect(unread.clearedRange).toBeUndefined();
+    expect(unread.unflaggedRange).toBe(`${base}..${binaries}`);
+
+    const head = await commitFiles({ 'app.ts': `${PLANTED['github-token']?.line ?? ''}\n` });
+    const flagged = await scanOutput(`${base}..${head}`);
+    expect(flagged.findings).toEqual([{ file: 'app.ts', line: 1, pattern: 'github-token' }]);
+    expect(flagged.unscanned).toHaveLength(2);
+    expect(flagged.unflaggedRange).toBeUndefined();
+  });
+
   it('does not clear a range it could not read whole, though nothing was found', async () => {
     const start = await headSha();
     const head = await commitFiles({ 'vendor.js': `${'y'.repeat(SCAN_MAX_FILE_BYTES + 1)}\n` });
