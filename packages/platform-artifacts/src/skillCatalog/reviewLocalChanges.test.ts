@@ -568,12 +568,14 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     );
     expect(compare).toBeGreaterThan(buildContent);
     const failed = at(
-      'Where they differ, record each check that reads the file as failed, even where it passed, and list each differing path in its `differsFromCommit`.',
+      'Where they differ, record as failed, even where it passed, each check that reads a differing file, directly or through an import, or reads any build output.',
     );
     expect(failed).toBeGreaterThan(compare);
+    const listed = at("List each differing path in that check's `differsFromCommit`.");
+    expect(listed).toBeGreaterThan(failed);
     // The difference case grants no pass: only the checks reading no
-    // differing file keep their own outcome.
-    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(failed);
+    // differing file and no build output keep their own outcome.
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(listed);
 
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
@@ -658,6 +660,114 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     expect(verdict?.description).toContain(
       'A check failed with `differsFromCommit` never allows `approve`.',
     );
+  });
+
+  // A declaration file, a bundle or anything in dist built from a differing
+  // generated file carries the build's content, not the commit's. A check over
+  // it never opens the generated file and still judged other bytes.
+  it('fails a check that reads a built artifact of a differing generated file, and blocks approve', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const failed = at('or reads any build output.');
+    const artifact = at(
+      'A check reads build output where it resolves a declaration file, a bundle or any other artifact under a build output location such as `dist`.',
+    );
+    expect(artifact).toBeGreaterThan(failed);
+    const typeAware = at('A type check and a type-aware lint always read it.');
+    expect(typeAware).toBeGreaterThan(artifact);
+    expect(at('Every other check keeps its own outcome.')).toBeGreaterThan(typeAware);
+
+    const differs = (
+      template?.outputSchema as {
+        properties: { checksRun: { items: { properties: Record<string, SchemaField> } } };
+      }
+    ).properties.checksRun.items.properties['differsFromCommit'];
+    expect(differs?.description).toContain('where this check read that file or any build output');
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const review = {
+      summary:
+        "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.ts, whose content differs from the commit's. yarn workspace @aflow/web-product typecheck failed, because it read packages/design-system/dist/tokens.d.ts, which the build wrote from that file.",
+      findings: [],
+      checksRun: [
+        {
+          command: 'yarn build',
+          outcome: 'passed',
+          detail:
+            "Refreshed generated file: packages/design-system/src/tokens.ts. Its content differs from the commit's.",
+        },
+        {
+          command: 'yarn workspace @aflow/web-product typecheck',
+          outcome: 'failed',
+          detail:
+            "It passed on packages/design-system/dist/tokens.d.ts, which the build wrote from content that differs from the commit's.",
+          differsFromCommit: ['packages/design-system/src/tokens.ts'],
+        },
+      ],
+    };
+    expect(validate({ ...review, verdict: 'approve' })).toBe(false);
+    expect(validate({ ...review, verdict: 'comment' })).toBe(true);
+    const [build, typecheck] = review.checksRun;
+    expect(
+      validate({
+        ...review,
+        verdict: 'comment',
+        checksRun: [build, { ...typecheck, outcome: 'passed' }],
+      }),
+    ).toBe(false);
+  });
+
+  // A check that reads no differing file and no build output judged the
+  // commit's own bytes, so its pass or its failure stands as run.
+  it('keeps the outcome of a check that reads no differing file and no build output', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    const sentence = 'Every other check keeps its own outcome.';
+    expect(deep).toContain(sentence);
+    expect(deep?.indexOf(sentence)).toBeGreaterThan(
+      deep?.indexOf('or reads any build output.') ?? -1,
+    );
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const checksRun = (unitOutcome: 'passed' | 'failed') => [
+      {
+        command: 'yarn build',
+        outcome: 'passed',
+        detail:
+          "Refreshed generated file: packages/design-system/src/tokens.ts. Its content differs from the commit's.",
+      },
+      {
+        command: 'yarn typecheck',
+        outcome: 'failed',
+        detail: "It read build output, which carries the build's content of tokens.ts.",
+        differsFromCommit: ['packages/design-system/src/tokens.ts'],
+      },
+      {
+        command: 'node --test scripts/stackEnv.test.mjs',
+        outcome: unitOutcome,
+        ...(unitOutcome === 'failed' ? { detail: 'An assertion failed on its own input.' } : {}),
+      },
+    ];
+    const summary =
+      "No findings. Checks: yarn build passed and refreshed packages/design-system/src/tokens.ts, whose content differs from the commit's. yarn typecheck failed on that difference.";
+    expect(
+      validate({ verdict: 'comment', summary, findings: [], checksRun: checksRun('passed') }),
+    ).toBe(true);
+    expect(
+      validate({ verdict: 'comment', summary, findings: [], checksRun: checksRun('failed') }),
+    ).toBe(true);
   });
 
   // A workspace can read another workspace's build output through a path
