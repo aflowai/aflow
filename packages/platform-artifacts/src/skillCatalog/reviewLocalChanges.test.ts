@@ -405,6 +405,135 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     ).toBe(true);
   });
 
+  // A build inside the review checkout that writes over a tracked source file
+  // makes the checks judge other bytes than the review reads.
+  it('refuses a build that writes over a tracked source file and skips its checks', () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const outputOnly = at(
+      "Write build output only to the locations the project's own build configuration names, such as its `dist` directories, and never over a tracked source file.",
+    );
+    expect(outputOnly).toBeGreaterThan(at('Build the whole project otherwise.'));
+    const detect = at(
+      'After each build, run `git status --porcelain`. A tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed.',
+    );
+    expect(detect).toBeGreaterThan(outputOnly);
+    expect(at('Run no check on it')).toBeGreaterThan(detect);
+    expect(deep).toContain(
+      'read each changed file from the commit with `git show <sha>:<path>` from then on.',
+    );
+    // The overwrite is a build failure, so its checks take the skip rule with
+    // the overwritten files as the reason.
+    expect(
+      at('For a build that wrote over the source, the reason names each tracked file it wrote.'),
+    ).toBeGreaterThan(at('Where the build fails, record each check that depends on it as skipped'));
+    expect(at('Where the build fails')).toBeGreaterThan(detect);
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit. A build that would overwrite a tracked source file fails rather than proceeding.',
+    );
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'comment',
+        summary:
+          'The build wrote over packages/lib/src/index.ts, so the type check and the linter were skipped.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'failed',
+            detail: 'The build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'skipped',
+            detail: 'yarn build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+          {
+            command: 'yarn lint',
+            outcome: 'skipped',
+            detail: 'yarn build wrote over tracked source: packages/lib/src/index.ts.',
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A workspace can read another workspace's build output through a path
+  // import or a generated file that no dependency declaration names, so the
+  // scoped closure can leave it unbuilt.
+  it('retries with the whole-project build where a scoped build leaves an artifact unbuilt', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const missing = at(
+      'Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, the scoped build has left a dependency unbuilt.',
+    );
+    expect(missing).toBeGreaterThan(
+      at('Where the project defines a command that builds chosen workspaces'),
+    );
+    expect(
+      at(
+        "A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names.",
+      ),
+    ).toBeGreaterThan(missing);
+    const retry = at(
+      'So run the whole-project build once, record it as its own check run, and run the check again on that build.',
+    );
+    expect(retry).toBeGreaterThan(missing);
+    expect(at('Record the check as failed only where it fails again.')).toBeGreaterThan(retry);
+    // The retry build is a build like the first, so the overwrite rule covers it.
+    expect(at('After each build, run `git status --porcelain`.')).toBeLessThan(missing);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The scoped build left the generated schema catalog unbuilt, so the whole-project build ran and yarn typecheck passed on it.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail: "TS2307: Cannot find module '@aflow/schemas/dist/catalog.json'.",
+          },
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail: 'Whole-project retry after the scoped build left a build artifact unbuilt.',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'passed',
+            detail: 'Run again on the whole-project build.',
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
   it('declares a result schema that admits a review and refuses one with no verdict', () => {
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
