@@ -879,6 +879,37 @@ describe('host.commit.scan', () => {
     expect(output.clearedRange).toBeUndefined();
   });
 
+  it("lists a Git LFS pointer the diff classifies as binary, though the base's tree holds its blob", async () => {
+    // `binary` attributes make the diff print no line of the pointer, so only
+    // its blob can show that it is one.
+    await commitFiles({ '.gitattributes': '*.bin binary\n' });
+    const pointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${randomish(64, '0123456789abcdef', 127)}`,
+      'size 4096',
+      '',
+    ].join('\n');
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 4, 5, 6, 0x00]);
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    await git(root, 'checkout', '-q', 'main');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art, 'README.md': '# main\n' });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: false,
+      findings: [],
+      unscanned: [
+        { file: 'model.bin', reason: 'binary' },
+        { file: 'model.bin', reason: 'lfs' },
+      ],
+      unflaggedRange: `${base}..${head}`,
+    });
+    expect(output.clearedRange).toBeUndefined();
+  });
+
   it('reads every commit message in the range as its own text', async () => {
     const start = await headSha();
     await commitFiles({ 'app.ts': 'export const a = 1;\n' });
