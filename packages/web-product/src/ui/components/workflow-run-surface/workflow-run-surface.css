@@ -187,12 +187,18 @@
   }
 }
 
-/* Timeline viewport — a long run scrolls inside the card. The fades at its
-   edges are as tall as the distance left to scroll, capped by the script, so
-   an edge with nothing beyond it stays sharp. */
+/* Timeline viewport — a long run scrolls inside the card. Its maximum height
+   is a budget the timeline shares with the output and controls under it
+   (`--below-timeline-height`, measured by BelowTimeline), down to a floor that
+   still shows the focused task with a neighbour. The fades at its edges are as
+   tall as the distance left to scroll, capped by the script, so an edge with
+   nothing beyond it stays sharp. */
 .workflow-run-surface__viewport {
   position: relative;
-  max-height: var(--workflow-run-surface-max-height, min(62vh, 560px));
+  max-height: max(
+    var(--workflow-run-surface-min-timeline-height, 240px),
+    var(--workflow-run-surface-max-height, min(68vh, 640px)) - var(--below-timeline-height, 0px)
+  );
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -210,6 +216,11 @@
 .workflow-run-surface__viewport:focus-visible {
   outline: 2px solid var(--color-border-strong);
   outline-offset: -2px;
+}
+
+/* flow-root so the margins of the output and controls count in its height. */
+.workflow-run-surface__below-timeline {
+  display: flow-root;
 }
 
 .workflow-run-surface__viewport-content {

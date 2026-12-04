@@ -49,6 +49,7 @@ import {
   TaskStatsLine,
 } from './WorkflowRunSurfaceParts.js';
 import { useHarnessActivityFeeds } from '../harness-activity-card.js';
+import { BelowTimeline } from './BelowTimeline.js';
 import { PausedHumanTaskRow } from './PausedHumanTaskRow.js';
 import { PauseExplanation } from './PauseExplanation.js';
 import { TaskExecutionDetails } from './TaskExecutionDetails.js';
@@ -391,25 +392,27 @@ export function WorkflowRunSurface({
         )}
       </AnimatedHeight>
 
-      {/* First-class run output — live promoted values mid-run; score /
+      <BelowTimeline>
+        {/* First-class run output — live promoted values mid-run; score /
           outcome checks / closing summary once terminal. Self-gates on
           having anything to show. */}
-      <RunOutputSection
-        outputs={runSurfaceOutputs(state)}
-        result={state.result}
-        completed={completed}
-      />
-
-      {spaceId && (
-        <WorkflowRunControls
-          runId={runId}
-          spaceId={spaceId}
-          state={state}
-          effectiveStatus={effectiveStatus}
-          {...(showOpenFullRun ? { showOpenFullRun: true } : {})}
-          {...(onStaleRun ? { onStaleRun } : {})}
+        <RunOutputSection
+          outputs={runSurfaceOutputs(state)}
+          result={state.result}
+          completed={completed}
         />
-      )}
+
+        {spaceId && (
+          <WorkflowRunControls
+            runId={runId}
+            spaceId={spaceId}
+            state={state}
+            effectiveStatus={effectiveStatus}
+            {...(showOpenFullRun ? { showOpenFullRun: true } : {})}
+            {...(onStaleRun ? { onStaleRun } : {})}
+          />
+        )}
+      </BelowTimeline>
     </div>
   );
 }
