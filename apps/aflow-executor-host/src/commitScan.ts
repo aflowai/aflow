@@ -151,6 +151,8 @@ const LFS_POINTER_OID = /^oid sha256:[0-9a-f]{64}$/;
 /** One file's part of one commit's diff, one commit's headers or message, or one text. */
 interface FileSection {
   file: string | undefined;
+  /** The full blob hash of the file as the commit left it, from the diff's `index` line. */
+  blob?: string;
   addedBytes: number;
   /** Set once nothing more of the file is read. */
   stopped: boolean;
@@ -189,13 +191,37 @@ function lineKey(finding: Finding): string {
   return `${finding.file}\0${String(finding.line)}\0${finding.pattern}`;
 }
 
-function closeSection(section: FileSection | undefined, tally: ScanTally): void {
+function addUnscanned(tally: ScanTally, item: Unscanned): void {
+  tally.unscanned.add(`${item.file}\0${item.reason}`, item);
+}
+
+/**
+ * Close a section into the tally. A section that names its blob hands its
+ * unscanned reasons to `held` instead, to be weighed against the base first.
+ * An `lfs` reason is never held: the base holding the pointer's blob says
+ * nothing of whether its LFS store holds the object the push may upload. A
+ * held blob found to be a pointer is never exempt either.
+ */
+function closeSection(
+  section: FileSection | undefined,
+  tally: ScanTally,
+  held?: HeldUnscanned[],
+): void {
   if (section?.file === undefined) return;
   for (const finding of section.findings) tally.findings.add(lineKey(finding), finding);
   for (const allowed of section.allowed) tally.allowed.add(lineKey(allowed), allowed);
   for (const reason of section.reasons) {
-    tally.unscanned.add(`${section.file}\0${reason}`, { file: section.file, reason });
+    const item = { file: section.file, reason };
+    if (held !== undefined && section.blob !== undefined && reason !== 'lfs') {
+      held.push({ item, blob: section.blob });
+    } else addUnscanned(tally, item);
   }
+}
+
+/** A file the scan could not read whole, with the blob the commit left it as. */
+interface HeldUnscanned {
+  readonly item: Unscanned;
+  readonly blob: string;
 }
 
 function openSection(file: string | undefined): FileSection {
@@ -302,7 +328,14 @@ const ADDED_LINES_ARGS = [
   // the parser reads `b/`, and explicit prefixes override both.
   '--src-prefix=a/',
   '--dst-prefix=b/',
+  // The `index` line names each side's blob by its whole hash, which is what
+  // is matched against the base's tree.
+  '--full-index',
 ] as const;
+
+/** The new side's blob on a diff's `index` line; all zeros for a deleted file. */
+const INDEX_LINE = /^index [0-9a-f]+\.\.([0-9a-f]{40,64})(?: [0-7]+)?$/;
+const NULL_BLOB = /^0+$/;
 
 /** Config pinned for that `git log`, alongside its flags. */
 const ADDED_LINES_CONFIG = [
@@ -328,10 +361,11 @@ async function readAddedLines(
   let section: FileSection | undefined;
   let inHunk = false;
   let nextLine = 0;
+  const held: HeldUnscanned[] = [];
 
   const read = (line: string, bytes: number): void => {
     if (line.startsWith('diff --git ')) {
-      closeSection(section, tally);
+      closeSection(section, tally, held);
       section = openSection(undefined);
       inHunk = false;
       return;
@@ -344,6 +378,8 @@ async function readAddedLines(
       return;
     }
     if (!inHunk) {
+      const blob = INDEX_LINE.exec(line)?.[1];
+      if (blob !== undefined && !NULL_BLOB.test(blob)) section.blob = blob;
       if (line.startsWith('+++ ')) section.file = newSidePath(line);
       else if (line.startsWith('Binary files ')) {
         section.file = binaryPath(line);
@@ -376,7 +412,109 @@ async function readAddedLines(
     [...ADDED_LINES_CONFIG, 'log', ...ADDED_LINES_ARGS, `${base}..${head}`],
     read,
   );
-  closeSection(section, tally);
+  closeSection(section, tally, held);
+
+  if (held.length === 0) return;
+  const onBase = await baseBlobs(root, base, head);
+  // A diff that classifies a pointer as binary prints none of its lines, so
+  // the pointer is read from its blob before the base exempts anything.
+  const candidates = new Set<string>();
+  for (const { blob } of held) {
+    const size = onBase.get(blob);
+    if (size !== undefined && size <= LFS_POINTER_MAX_BYTES) candidates.add(blob);
+  }
+  const pointers = await lfsPointerBlobs(root, base, head, [...candidates]);
+  for (const { item, blob } of held) {
+    const pointer = pointers.has(blob);
+    if (pointer || !onBase.has(blob)) addUnscanned(tally, item);
+    if (pointer) addUnscanned(tally, { file: item.file, reason: 'lfs' });
+  }
+}
+
+/** The ls-tree line for one blob with `-l`: `<mode> blob <hash> <size>\t<path>`. */
+const TREE_BLOB_LINE = /^[0-7]+ blob ([0-9a-f]{40,64}) +(\d+)\t/;
+
+/**
+ * Every blob in the base's tree, by its full hash, with its size. A file the
+ * range leaves as one of these is a blob `origin`'s base branch already
+ * holds, so the push sends nothing of it the base has not already published.
+ * It counts as scanned wherever its path is, because the hash names the
+ * content, unless the blob is a Git LFS pointer.
+ */
+async function baseBlobs(root: string, base: string, head: string): Promise<Map<string, number>> {
+  const blobs = new Map<string, number>();
+  await readRange(
+    root,
+    base,
+    head,
+    ['ls-tree', '-r', '-l', '--full-tree', '--end-of-options', `${base}^{tree}`],
+    (line) => {
+      const parsed = TREE_BLOB_LINE.exec(line);
+      if (parsed?.[1] !== undefined && parsed[2] !== undefined) {
+        blobs.set(parsed[1], Number(parsed[2]));
+      }
+    },
+  );
+  return blobs;
+}
+
+/** git-lfs reads no blob larger than this as a pointer, so none larger is read here. */
+const LFS_POINTER_MAX_BYTES = 1024;
+
+/** The line `cat-file --batch` puts before each blob it prints. */
+const BLOB_BATCH_HEADER = /^([0-9a-f]{40,64}) blob (\d+)$/;
+
+/** Whether a blob's text is a Git LFS pointer, by the lines the diff reads for one. */
+function isLfsPointer(text: string): boolean {
+  const lines = text.split('\n');
+  return (
+    (lines[0] ?? '').startsWith(LFS_POINTER_VERSION) ||
+    lines.some((line) => LFS_POINTER_OID.test(line))
+  );
+}
+
+/**
+ * Which of `blobs`, each no larger than a pointer can be, are Git LFS
+ * pointers, read with one `git cat-file --batch`. Output other than the blobs
+ * asked for refuses the range, since an unread pointer cannot be cleared.
+ */
+async function lfsPointerBlobs(
+  root: string,
+  base: string,
+  head: string,
+  blobs: readonly string[],
+): Promise<Set<string>> {
+  const pointers = new Set<string>();
+  if (blobs.length === 0) return pointers;
+  const chunks: Buffer[] = [];
+  await whole(base, head, async () => {
+    await forEachGitChunk(
+      root,
+      ['cat-file', '--batch'],
+      { maxBytes: SCAN_MAX_DIFF_BYTES, timeoutMs: SCAN_TIMEOUT_MS },
+      (chunk) => {
+        chunks.push(chunk);
+      },
+      `${blobs.join('\n')}\n`,
+    );
+    const output = Buffer.concat(chunks);
+    let offset = 0;
+    for (const blob of blobs) {
+      const newline = output.indexOf(0x0a, offset);
+      const header = newline === -1 ? '' : output.subarray(offset, newline).toString('utf8');
+      const parsed = BLOB_BATCH_HEADER.exec(header);
+      const end = newline + 1 + Number(parsed?.[2]);
+      if (parsed?.[1] !== blob || output[end] !== 0x0a) {
+        throw new WorktreeError(
+          'git cat-file printed something other than the blobs asked for.',
+          'git_failed',
+        );
+      }
+      if (isLfsPointer(output.subarray(newline + 1, end).toString('utf8'))) pointers.add(blob);
+      offset = end + 1;
+    }
+  });
+  return pointers;
 }
 
 /** The line `cat-file --batch` puts before each object it prints. */

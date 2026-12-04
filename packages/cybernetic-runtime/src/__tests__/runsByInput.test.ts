@@ -231,6 +231,115 @@ describe('workflow.run.list — the runs that succeeded in named tasks', () => {
     ).toBe(false);
   });
 
+  it('lists a run whose recorded output holds any one value of a `oneOf`, a `null` among them matching an output that holds nothing there', async () => {
+    const recorded: Record<string, unknown> = {
+      'inline:brief': { reviewed: { depth: 'brief' } },
+      'inline:deep': { reviewed: { depth: 'deep' } },
+      'inline:absent': { reviewed: {} },
+    };
+    const retrieve = vi.fn((ref: string) => Promise.resolve(recorded[ref]));
+    const byDepth = (oneOf: Array<string | null>) =>
+      WorkflowRunListInputSchema.parse({
+        ...PUSHED_HEAD,
+        succeeded: [{ taskId: 'review-commit', output: { path: 'reviewed.depth', oneOf } }],
+        limit: 3,
+      });
+    const rows = [
+      run('00000000-0000-4000-8000-000000000003', 'inline:brief'),
+      run('00000000-0000-4000-8000-000000000002', 'inline:deep'),
+      run('00000000-0000-4000-8000-000000000001', 'inline:absent'),
+    ];
+    const list = async (oneOf: Array<string | null>) =>
+      (
+        await listRunsByInput({
+          db: fakeDb(rows).db,
+          tenantId: TENANT_ID,
+          spaceId: SPACE_ID,
+          sessionId: SESSION_ID,
+          query: byDepth(oneOf),
+          payloadStore: { retrieve } as never,
+        })
+      ).runs.map((r) => r.id);
+
+    expect(await list(['standard', 'deep', null])).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+    expect(await list(['deep'])).toEqual(['00000000-0000-4000-8000-000000000002']);
+  });
+
+  it('lists a run whose recorded outputs at several paths hold one combination of a `oneOf` together', async () => {
+    const recorded: Record<string, unknown> = {
+      'inline:standard-capped': { reviewed: { depth: 'standard', maxTurns: 8 } },
+      'inline:brief-capped': { reviewed: { depth: 'brief', maxTurns: 8 } },
+      'inline:standard': { reviewed: { depth: 'standard' } },
+    };
+    const retrieve = vi.fn((ref: string) => Promise.resolve(recorded[ref]));
+    const rows = [
+      run('00000000-0000-4000-8000-000000000003', 'inline:standard-capped'),
+      run('00000000-0000-4000-8000-000000000002', 'inline:brief-capped'),
+      run('00000000-0000-4000-8000-000000000001', 'inline:standard'),
+    ];
+    const { runs } = await listRunsByInput({
+      db: fakeDb(rows).db,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      sessionId: SESSION_ID,
+      query: WorkflowRunListInputSchema.parse({
+        ...PUSHED_HEAD,
+        succeeded: [
+          {
+            taskId: 'review-commit',
+            output: {
+              paths: ['reviewed.depth', 'reviewed.maxTurns'],
+              oneOf: [
+                ['brief', 8],
+                ['standard', null],
+              ],
+            },
+          },
+        ],
+        limit: 3,
+      }),
+      payloadStore: { retrieve } as never,
+    });
+    // `standard` with a budget is neither combination, though each value is in one.
+    expect(runs.map((r) => r.id)).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+  });
+
+  it('refuses outputs compared together where a combination does not list one value per path', () => {
+    for (const oneOf of [[['standard']], [['standard', null, 'x']]]) {
+      expect(
+        WorkflowRunListInputSchema.safeParse({
+          ...PUSHED_HEAD,
+          succeeded: [
+            {
+              taskId: 'review-commit',
+              output: { paths: ['reviewed.depth', 'reviewed.maxTurns'], oneOf },
+            },
+          ],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('refuses an output naming both `equals` and `oneOf`, or neither', () => {
+    for (const output of [
+      { path: 'reviewed.depth', equals: 'deep', oneOf: ['deep'] },
+      { path: 'reviewed.depth' },
+    ]) {
+      expect(
+        WorkflowRunListInputSchema.safeParse({
+          ...PUSHED_HEAD,
+          succeeded: [{ taskId: 'review-commit', output }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it('refuses to compare an output with no payload store to read it from', async () => {
     const { db } = fakeDb([run('00000000-0000-4000-8000-000000000002', 'inline:x')]);
     await expect(
@@ -242,5 +351,112 @@ describe('workflow.run.list — the runs that succeeded in named tasks', () => {
         query: WorkflowRunListInputSchema.parse(PUSHED_HEAD),
       }),
     ).rejects.toThrow(/payload store/);
+  });
+});
+
+describe('workflow.run.list — the runs started with several inputs', () => {
+  it('holds every input a list names, and any one value of a `oneOf`, a `null` among them matching an input started absent', async () => {
+    const { db, queries, parameters } = fakeDb([]);
+    await listRunsByInput({
+      db,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      sessionId: SESSION_ID,
+      query: WorkflowRunListInputSchema.parse({
+        slug: 'review-local-changes',
+        input: [
+          { field: 'from', equals: HEAD },
+          { field: 'bindingId', equals: 'folder-1' },
+          { field: 'depth', oneOf: ['standard', 'deep', null] },
+        ],
+        status: ['completed'],
+        limit: 1,
+      }),
+    });
+    const index = queries.findIndex((query) => query.includes('FROM workflow_runs r'));
+    const statement = queries[index]!;
+    expect(statement.match(/'parentTaskInputs' -> 'inputs'/g)).toHaveLength(5);
+    expect(statement).toMatch(
+      /\(\(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) = \$\d+::jsonb OR \(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) = \$\d+::jsonb OR \(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\) IS NULL\)/,
+    );
+    expect(parameters[index]).toEqual(
+      expect.arrayContaining([
+        'from',
+        JSON.stringify(HEAD),
+        'bindingId',
+        JSON.stringify('folder-1'),
+        'depth',
+        JSON.stringify('standard'),
+        JSON.stringify('deep'),
+      ]),
+    );
+  });
+
+  it('holds inputs compared together where every field holds its value of one combination, a `null` matching an input started absent', async () => {
+    const { db, queries, parameters } = fakeDb([]);
+    await listRunsByInput({
+      db,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      sessionId: SESSION_ID,
+      query: WorkflowRunListInputSchema.parse({
+        slug: 'review-local-changes',
+        input: [
+          { field: 'from', equals: HEAD },
+          {
+            fields: ['depth', 'maxTurns'],
+            oneOf: [
+              ['brief', 8],
+              ['deep', null],
+            ],
+          },
+        ],
+        status: ['completed'],
+        limit: 1,
+      }),
+    });
+    const index = queries.findIndex((query) => query.includes('FROM workflow_runs r'));
+    const statement = queries[index]!;
+    const input = String.raw`\(r\.metadata -> 'parentTaskInputs' -> 'inputs' -> \$\d+\)`;
+    expect(statement).toMatch(
+      new RegExp(
+        String.raw`\(\(${input} = \$\d+::jsonb AND ${input} = \$\d+::jsonb\) OR \(${input} = \$\d+::jsonb AND ${input} IS NULL\)\)`,
+      ),
+    );
+    expect(parameters[index]).toEqual(
+      expect.arrayContaining([
+        'depth',
+        'maxTurns',
+        JSON.stringify('brief'),
+        JSON.stringify(8),
+        JSON.stringify('deep'),
+      ]),
+    );
+  });
+
+  it('refuses inputs compared together where a combination does not list one value per field', () => {
+    for (const oneOf of [[['deep']], [['deep', null, 'x']]]) {
+      expect(
+        WorkflowRunListInputSchema.safeParse({
+          slug: 'review-local-changes',
+          input: [{ fields: ['depth', 'maxTurns'], oneOf }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('refuses a run input naming both `equals` and `oneOf`, or neither', () => {
+    const query = { slug: 'review-local-changes' };
+    for (const condition of [
+      { field: 'depth', equals: 'deep', oneOf: ['deep'] },
+      { field: 'depth' },
+    ]) {
+      expect(WorkflowRunListInputSchema.safeParse({ ...query, input: condition }).success).toBe(
+        false,
+      );
+      expect(WorkflowRunListInputSchema.safeParse({ ...query, input: [condition] }).success).toBe(
+        false,
+      );
+    }
   });
 });
