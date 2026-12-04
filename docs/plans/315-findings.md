@@ -1,5 +1,39 @@
 # Plan 315 — Findings
 
+**Status:** in use, append-only, rows F1 to F137. P4, P4c and P4e are delivered, and P4f's four changes are built. P4c delivered the D13 start that P4d specifies. P3 is partly built, and P4b names no pull request. P0, P1, P2 and P5 record no delivery.
+
+**Leaves alone:**
+
+- The rows already in the table, which are never rewritten.
+- The plan's decisions, which Plan 315 §2 keeps.
+- The whole text of each phase, which Plan 315 §5 keeps.
+
+## The problem
+
+An operator who installs the local edition meets its faults one at a time. A surface names nothing, a run stops for a hand, or GitHub refuses a publication. Each fault needs a record of where the operator saw it and which phase fixes it. Kept inside the plan, every slice and every docs round edited one file, and they conflicted (F114).
+
+## Phases and their exits
+
+Each row's Phase cell names one of these. Each exit is condensed from Plan 315 §5.
+
+- P0: the copy test finds no _harness_, _Shop_ or _cybernetic_ in operator-facing copy on the local edition.
+- P1: the machine-card reader passes its tests against a space context with a machine and without one.
+- P2: a written layout answers the design questions, and P3's tickets are cut from it.
+- P3: Helmsman's first answer in a fresh local workspace names This Computer and the Store as links, in the golden transcript.
+- P4: a commission's planted `git branch -D`, hooks-path override and push leave every ref of the folder as it was.
+- P4b: one slice runs commission, review, fix and publish, and stops only at a gate the folder's posture names.
+- P4c: each of the three slices has merged after a commission through the loop itself.
+- P4d: a `wait: 'none'` start returns the run id at once, and the run's end wakes an idle session.
+- P4e: under `unless-unreviewed`, a push goes without asking only on an `approve` of the sha it pushes.
+- P4f: a review that exits without a result runs `retry-review` once, and only a second null asks.
+- P5: the heap and mount time of one chat tab are recorded on a production build.
+
+## How it is proven
+
+A row's Phase cell names the tests that answer it, such as `pullRequestText.test.ts` for F137. The row stays answered while those tests pass. The case that fails if this document is wrong is a phase marked delivered whose exit check fails. A reviewer grades the file against [the plans guide](./README.md). Nothing checks that the table stays append-only.
+
+## Findings
+
 The findings the phases of [Plan 315](./315-local-first-run-ergonomics.md) answer, moved out of the plan so that a slice editing its D-text and a docs round adding a row never touch the same file (F114). Append-only: a new finding is a new row at the end; a row already here is not rewritten.
 
 | #    | Surface       | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Phase                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |

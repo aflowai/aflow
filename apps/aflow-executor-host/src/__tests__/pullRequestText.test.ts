@@ -420,6 +420,52 @@ describe('composePullRequest', () => {
     expect(body).toContain("The pull request's own checks remain the proof.");
   });
 
+  it('keeps the review decision and its override whole at the cap, cutting a long verification record to what fits', () => {
+    const reason = 'The operator said to merge it and fix the cache in the next slice.';
+    const longTail = `${'ok   a test that passed\n'.repeat(4000)}`;
+    for (const reviewSummary of ['Read every file.', `Read every file. ${'r'.repeat(70_000)}`]) {
+      const { body, afterReviewOverride } = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          summary: 'Their own account of the change.',
+          review: {
+            verdict: 'request_changes',
+            outcome: 'completed',
+            reviewSummary,
+            findings: [MINOR_FINDING],
+          },
+          afterReview: 'fix_before_merge',
+          override: { by: 'operator', reason },
+          check: { passed: true, summary: 'passed.', tail: longTail },
+          gaps: GAPS,
+        }),
+        commits,
+      );
+      expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+      expect(body.length).toBeGreaterThan(PULL_REQUEST_BODY_CAP_CHARS - 1000);
+      expect(afterReviewOverride).toEqual({ by: 'operator', reason, overrode: 'fix_before_merge' });
+      const review = body.slice(body.indexOf('## Review'), body.indexOf('## Verification'));
+      expect(review).toContain('The review of this range returned `request_changes`.');
+      expect(review).toContain('Decided after the review: `publish_as_is`');
+      expect(review).toContain(
+        "The push went out on the operator's approval, the word that set the decision aside",
+      );
+      expect(review).toContain(
+        `The decision was \`fix_before_merge\`, set aside by the operator's word: ${reason}`,
+      );
+      const verification = body.slice(
+        body.indexOf('## Verification'),
+        body.indexOf('## Known gaps'),
+      );
+      expect(verification).toContain('ok   a test that passed');
+      expect(verification).toContain('This section stops here');
+      expect(body).toContain('## Known gaps');
+      expect(body).not.toContain('The description stops here');
+      expect(body.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
+    }
+  });
+
   /** A finding as Local Code Review returns it, its evidence and suggestion beside what the record reads. */
   const REVIEW_FINDING = {
     severity: 'major',
