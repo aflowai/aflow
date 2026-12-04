@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   WorkflowRunCancellationSchema,
   WorkflowRunCancelActorSchema,
+  WorkflowRunWakeupCancellationSchema,
   buildWakeupCancellation,
 } from '../runtime/workflowRun.js';
 
@@ -36,5 +37,30 @@ describe('buildWakeupCancellation', () => {
       cancelledBy: actor,
       retryPolicy: 'may_restart',
     });
+  });
+});
+
+describe('WorkflowRunWakeupCancellationSchema', () => {
+  it('parses a stored operator cancel that holds the earlier retry policy', () => {
+    const stored = {
+      cancelledBy: 'operator',
+      retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+    };
+    expect(WorkflowRunWakeupCancellationSchema.parse(stored)).toEqual(stored);
+  });
+
+  it('parses a new operator cancel and rejects an unknown retry policy', () => {
+    expect(
+      WorkflowRunWakeupCancellationSchema.safeParse({
+        cancelledBy: 'operator',
+        retryPolicy: 'cancel_ends_this_run_only',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkflowRunWakeupCancellationSchema.safeParse({
+        cancelledBy: 'operator',
+        retryPolicy: 'never_again',
+      }).success,
+    ).toBe(false);
   });
 });

@@ -64,11 +64,17 @@ export type WorkflowRunCancellationInput = z.input<typeof WorkflowRunCancellatio
  * - `cancel_ends_this_run_only` — an operator cancelled this run, and the
  *   cancel ends this run only. The workflow's next start, scheduled or by
  *   hand, runs normally with no acknowledgement and no question.
+ * - `do_not_restart_without_explicit_user_instruction` — the value earlier
+ *   operator cancels were stored with. It stays readable so those stored
+ *   envelopes still parse, and it means the same as
+ *   `cancel_ends_this_run_only`: the cancel ended that run only, and the
+ *   next start runs normally. No new cancellation writes it.
  * - `may_restart` — agent/system cancellation. Restarting is a normal
  *   agent decision.
  */
 export const WorkflowRunCancelRetryPolicySchema = z.enum([
   'cancel_ends_this_run_only',
+  'do_not_restart_without_explicit_user_instruction',
   'may_restart',
 ]);
 export type WorkflowRunCancelRetryPolicy = z.infer<typeof WorkflowRunCancelRetryPolicySchema>;
