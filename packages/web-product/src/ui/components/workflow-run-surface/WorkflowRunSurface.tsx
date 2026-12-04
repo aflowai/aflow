@@ -54,6 +54,8 @@ import { PauseExplanation } from './PauseExplanation.js';
 import { TaskExecutionDetails } from './TaskExecutionDetails.js';
 import { WorkflowRunControls } from './WorkflowRunControls.js';
 import { StatusOrb } from './StatusOrb.js';
+import { FOCUS_ROW_ATTRIBUTE, TimelineFocusViewport } from './TimelineFocusViewport.js';
+import { selectFocusRowId } from './timelineFocus.js';
 import { useWorkflowRunPauseRefresh } from './useWorkflowRunPauseRefresh.js';
 import './workflow-run-surface.css';
 
@@ -217,7 +219,8 @@ export function WorkflowRunSurface({
           markers (`status: 'default'`) so the user sees what's coming.
           <AnimatedHeight> makes the whole card grow/shrink gradually as
           rows materialise, sublines come and go, and the hydration
-          spinner swaps for the real timeline. */}
+          spinner swaps for the real timeline. The viewport inside it caps
+          that growth, so a long run scrolls instead. */}
       <AnimatedHeight>
         {orderedRows.length === 0 ? (
           state.needsHydration || !state.isFrozen ? (
@@ -240,7 +243,7 @@ export function WorkflowRunSurface({
             </div>
           )
         ) : (
-          <div style={{ padding: '8px 12px 12px 12px' }}>
+          <TimelineFocusViewport focusRowId={selectFocusRowId(orderedRows, completed)}>
             <Timeline progress={progress} active={hasInFlight}>
               {orderedRows.map((row) => {
                 if (row.forward) {
@@ -250,6 +253,7 @@ export function WorkflowRunSurface({
                   return (
                     <TimelineItem
                       key={row.taskId}
+                      {...{ [FOCUS_ROW_ATTRIBUTE]: row.taskId }}
                       title={row.label}
                       // Forward-DAG node not yet started. The timeline order
                       // already conveys what comes after what, so a bare
@@ -292,6 +296,7 @@ export function WorkflowRunSurface({
                 return (
                   <TimelineItem
                     key={task.taskId}
+                    {...{ [FOCUS_ROW_ATTRIBUTE]: task.taskId }}
                     title={task.label}
                     time={timeLabel}
                     status={taskTimelineStatus(task.status)}
@@ -382,7 +387,7 @@ export function WorkflowRunSurface({
                 );
               })}
             </Timeline>
-          </div>
+          </TimelineFocusViewport>
         )}
       </AnimatedHeight>
 
