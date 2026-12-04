@@ -317,7 +317,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 58,
+  version: 59,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -529,6 +529,10 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
               pushAreas: REVIEW_DEPTH_AREAS,
             },
           },
+          // The Local PR Shepherd finds a review on record for the pushed range by its base.
+          promoteOutputs: [
+            { kind: 'output_path' as const, path: 'commit.pushBaseSha', toState: 'pushBaseSha' },
+          ],
         },
 
         ...COMMIT_STOP_TASKS,
@@ -1222,6 +1226,15 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           immutable: false,
         },
         {
+          variableId: 'pushBaseSha',
+          name: 'Push range base',
+          description:
+            "Where the range this run checked, scanned and pushed starts: `origin`'s base branch as the commit task measured it. A Local Code Review run started from this sha that approved the head stands for that range, whoever started it. Null where no commit was reported.",
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
           variableId: 'findings',
           name: 'Findings',
           description:
@@ -1243,7 +1256,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'reviewRunId',
           name: 'Review run',
           description:
-            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more — or, for a branch published as it stands, the review run whose approval of that exact head, over the same range, it reused: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
+            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more — or, for a branch published as it stands, the review run whose approval of that exact head, over the same range, it reused, whoever started that run: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
           required: false,
           sensitive: false,
           immutable: false,
@@ -1253,7 +1266,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'reviewReusedFrom',
           name: 'Review reused from',
           description:
-            'The earlier publication of this branch whose approving review of this exact head, over the same range, this run reused, publishing the branch as it stands; `reviewRunId` names that review run. Null where this run ran its own review or none.',
+            'The earlier publication of this branch whose approving review of this exact head, over the same range, this run reused, publishing the branch as it stands; `reviewRunId` names that review run. Null where this run ran its own review or none, and where the review it reused was a Local Code Review run no publication recorded.',
           required: false,
           sensitive: false,
           immutable: false,

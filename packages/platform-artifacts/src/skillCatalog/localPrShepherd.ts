@@ -19,8 +19,8 @@ import { LEASE_READ_TASKS, leaseTask, RELEASE_TASK } from './localPrShepherdLeas
 import {
   MERGE_READ_TASKS,
   MERGE_TASKS,
-  publicationReviewBindings,
-  publicationReviewValue,
+  rangeReviewBindings,
+  rangeReviewValue,
   REQUIRED_CHECKS_TASK,
 } from './localPrShepherdMerge.js';
 import {
@@ -211,15 +211,21 @@ const DECIDE_STATE = {
     'result.output',
   ),
   // The review the publication ran, else the approving one on record for the
-  // same head that it reused, publishing its branch as it stands.
+  // same head that it reused, publishing its branch as it stands, else the
+  // approving Local Code Review run on record for the range its approved push
+  // sent, whoever started it.
   publicationReview: {
     bindings: {
-      ...publicationReviewBindings('publicationReview_verdict', 'verdict'),
-      ...publicationReviewBindings('publicationReview_reviewed_at', 'reviewed.at'),
+      ...rangeReviewBindings('publicationReview_verdict', 'verdict', 'result.output.verdict'),
+      ...rangeReviewBindings(
+        'publicationReview_reviewed_at',
+        'reviewed.at',
+        'taskOutput.output.baseSha',
+      ),
     },
     value: {
-      verdict: publicationReviewValue('publicationReview_verdict'),
-      reviewed: { at: publicationReviewValue('publicationReview_reviewed_at') },
+      verdict: rangeReviewValue('publicationReview_verdict'),
+      reviewed: { at: rangeReviewValue('publicationReview_reviewed_at') },
     },
   },
   publicationMerge: outputFields(
@@ -249,7 +255,7 @@ const SHEPHERD_PITFALLS: string[] = [
 
 const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
   catalogId: 'local-pr-shepherd',
-  version: 25,
+  version: 26,
   name: 'Local PR Shepherd',
   tagline:
     "Tend the pull requests the loop opened: read their CI, fix and publish a red check through Local Publish, and merge a green one where the folder's merge posture allows — never approving or closing.",

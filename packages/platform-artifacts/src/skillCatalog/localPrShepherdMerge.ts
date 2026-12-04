@@ -30,7 +30,12 @@ import {
   text,
 } from './localPrShepherdWiring.js';
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
-import { REUSE_REVIEW_TASK_ID, REVIEW_TASK_ID } from './publishLocalChangesReview.js';
+import {
+  REUSE_REVIEW_TASK_ID,
+  REVIEW_SKILL_TASK_ID,
+  REVIEW_TASK_ID,
+  reviewRunOfRange,
+} from './publishLocalChangesReview.js';
 
 /**
  * The merge of the Local PR Shepherd (Plan 321 D6): what a folder whose merge
@@ -59,7 +64,39 @@ const REVIEW_TASK = REVIEW_TASK_ID;
 const PUBLICATION_REVIEW_READ = 'read-publication-review';
 const PUBLICATION_REUSED_REVIEW_READ = 'read-publication-reused-review';
 
+/**
+ * The find and the read of the approving Local Code Review run on record for
+ * exactly the range the publication pushed — from its `pushBaseSha`, at the
+ * head — whoever started it. Read only where the publication's push was
+ * approved, so the review stands for the head only beside the push it let go.
+ */
+const RANGE_REVIEW_FIND = 'find-range-review';
+const RANGE_REVIEW_READ = 'read-range-review';
+
 const reusedName = (name: string) => `${name}Reused`;
+const rangeName = (name: string) => `${name}Range`;
+
+/**
+ * One field of the review on record for the head, as bindings — `path` under
+ * the review the publication ran and under the review it reused, and
+ * `rangePath` under the review run on record for its range — that
+ * `rangeReviewValue(name)` reads.
+ */
+export function rangeReviewBindings(name: string, path: string, rangePath: string) {
+  return {
+    ...publicationReviewBindings(name, path),
+    [rangeName(name)]: out(RANGE_REVIEW_READ, rangePath),
+  };
+}
+
+/**
+ * The field from the review the publication ran, else from the review it
+ * reused, else from the review run on record for its range: a publication's
+ * own record always outranks one it did not write.
+ */
+export function rangeReviewValue(name: string) {
+  return { $firstOf: [bind(name), bind(reusedName(name)), bind(rangeName(name))] };
+}
 
 /**
  * One field of the publication's review record, as a pair of bindings —
@@ -276,6 +313,50 @@ export const MERGE_READ_TASKS = [
     inputBindings: PUBLICATION_RUN_BINDINGS,
     context: ctx('workflow.run.detail'),
     inputTemplate: { runId: PUBLICATION_RUN_ID, compact: true, taskOutput: REVIEW_TASK },
+  },
+
+  {
+    taskId: RANGE_REVIEW_FIND,
+    name: 'Find an approving Local Code Review run of the pushed range',
+    goal: "Where the publication pushed the head as its commit and its push was approved, find the newest completed Local Code Review run, whoever started it, that started from the base of the range that publication pushed and approved the head's own sha. A review of another base, or of a head that has since moved, is not found.",
+    type: 'operation' as const,
+    operation: 'workflow.run.list',
+    // `pushDecision` is present only on a publication whose push gate
+    // decided, and the publication found pushed the head, so any decision but
+    // `keep_local` is a push the gate or the operator approved.
+    when: {
+      allOf: [
+        'tasks.read-publication.output.runs[0].id != null',
+        `tasks.${PUBLICATION_REVIEW_READ}.output.result.output.pushDecision != 'keep_local'`,
+        `tasks.${PUBLICATION_REVIEW_READ}.output.result.output.pushBaseSha != null`,
+      ],
+      onMissingRef: SKIP,
+    },
+    optional: true,
+    retryability: 'safe' as const,
+    inputBindings: {
+      headSha: out('read-pr', 'data.headSha'),
+      pushBaseSha: out(PUBLICATION_REVIEW_READ, 'result.output.pushBaseSha'),
+    },
+    context: ctx('workflow.run.list'),
+    inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha')),
+  },
+
+  {
+    taskId: RANGE_REVIEW_READ,
+    name: 'Read the Local Code Review run of the pushed range',
+    goal: 'Read the review run found for the pushed range: its verdict, and the commit its review stood on, which the merge compares with the head again.',
+    type: 'operation' as const,
+    operation: 'workflow.run.detail',
+    when: {
+      expression: `tasks.${RANGE_REVIEW_FIND}.output.runs[0].id != null`,
+      onMissingRef: SKIP,
+    },
+    optional: true,
+    retryability: 'safe' as const,
+    inputBindings: { runId: out(RANGE_REVIEW_FIND, 'runs[0].id') },
+    context: ctx('workflow.run.detail'),
+    inputTemplate: { runId: bind('runId'), compact: true, taskOutput: REVIEW_SKILL_TASK_ID },
   },
 ];
 
