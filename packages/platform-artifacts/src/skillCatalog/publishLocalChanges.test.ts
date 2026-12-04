@@ -5,6 +5,7 @@ import {
   failedChildRunOf,
   decideByRules,
   computeRejectedApprovalSkipSet,
+  evaluateWhen,
   materializeAndValidateSkillConfig,
   projectTaskOutput,
   readOutputPath,
@@ -1323,6 +1324,8 @@ interface Scenario {
    * verdict and the review run that wrote them. Absent is none.
    */
   reviewsOnRecord?: readonly ReviewOnRecord[];
+  /** The ledger read for a review on record fails, as an unreachable list would. */
+  ledgerReadFails?: boolean;
   /** The receipt the approval records, where not the one its preview resolves to. */
   approvalOf?: string;
   /** The base of the pull request the branch already has open when the push lands, where it has one. */
@@ -1846,6 +1849,11 @@ function publish(scenario: Scenario): Outcome {
         (task.taskId === 'retry-review' &&
           (scenario.retryReview ?? scenario.review) === 'not-started')
       ) {
+        statuses.set(task.taskId, 'failed');
+        if (task.optional === true) failedOptional.add(task.taskId);
+        continue;
+      }
+      if (task.taskId === 'find-reviewed-head' && scenario.ledgerReadFails === true) {
         statuses.set(task.taskId, 'failed');
         if (task.optional === true) failedOptional.add(task.taskId);
         continue;
@@ -3008,6 +3016,75 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       });
       expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
       expect(outcome.state['reviewReusedFrom']).toBeUndefined();
+    });
+
+    const REVIEW_CHAIN = [
+      'decide-review-depth',
+      'review-commit',
+      'grade-findings',
+      'rule-after-review',
+      'settle-after-review',
+    ];
+
+    /** The chain ran through a fresh review of the head, and no record stood in for it. */
+    const expectHeadReviewed = (outcome: Outcome) => {
+      for (const task of REVIEW_CHAIN) {
+        expect(outcome.statuses.get(task), task).toBe('succeeded');
+      }
+      expect(outcome.statuses.get('reuse-review')).toBe('skipped');
+      expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+        decision: 'review',
+        reason: NO_RECORD_REASON,
+      });
+      expect(outcome.inputs.get('review-commit')).toMatchObject({
+        inputs: { from: ORIGIN_BASE, at: STRANDED },
+      });
+      expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
+      expect(outcome.state['reviewReusedFrom']).toBeUndefined();
+      expect(outcome.state['afterReview']).toBe('publish_as_is');
+      expect(outcome.asked).toBe(false);
+      expect(outcome.pushed).toBe(true);
+    };
+
+    it('is absent from an empty ledger: the head runs the review chain through settle-after-review', () => {
+      const outcome = asItStands([]);
+      expect(outcome.statuses.get('find-reviewed-head')).toBe('succeeded');
+      expect(outcome.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
+      expectHeadReviewed(outcome);
+    });
+
+    it('is absent where the ledger read fails: the head runs the review chain through settle-after-review', () => {
+      const outcome = publish({
+        pushApproval: 'unless-unreviewed',
+        review: 'approve',
+        decision: 'declined',
+        asItStands: true,
+        reviewsOnRecord: [APPROVED_HEAD],
+        ledgerReadFails: true,
+      });
+      expect(outcome.statuses.get('find-reviewed-head')).toBe('failed');
+      expectHeadReviewed(outcome);
+    });
+
+    it('is absent while the guard holds — unless-unreviewed and a cleared scan — and the review still runs', () => {
+      const outcome = asItStands([]);
+      // Both conditions of the shared guard hold on this run.
+      expect(outcome.outputs.get('read-push-approval')).toMatchObject({
+        branchPolicy: { pushApproval: 'unless-unreviewed' },
+      });
+      expect(outcome.outputs.get('scan-commit')?.['clean']).toBe(true);
+      expect(outcome.outputs.get('commit')).toMatchObject({ commit: { asItStands: true } });
+      // The guard runs the chain on them: each task's own predicate passes.
+      for (const task of ['decide-review-reuse', 'decide-review-depth', 'review-commit']) {
+        expect(
+          evaluateWhen(taskOrThrow(task).when!, {
+            statuses: outcome.statuses,
+            outputs: outcome.outputs,
+          }).outcome,
+          task,
+        ).toBe('pass');
+      }
+      expectHeadReviewed(outcome);
     });
 
     it('is not a review of the head that did not approve it: the head is reviewed again', () => {
