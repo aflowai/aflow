@@ -6,16 +6,12 @@
  * which is measured when the commit is made and measured again in the push's
  * own step, just before git is spawned.
  */
-import { readFile } from 'node:fs/promises';
-
 import {
-  fetchFromRemote,
-  gitPath,
+  fetchBranchCommit,
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
   remotePushUrls,
-  resolveCommit,
   WorktreeError,
 } from './worktree.js';
 
@@ -43,16 +39,7 @@ function withoutCredentials(url: string): string {
 }
 
 /**
- * How FETCH_HEAD names the remote a branch was fetched from: the URL without
- * its credentials, then without trailing slashes, then without one `.git`.
- */
-export function fetchHeadSource(url: string): string {
-  const trimmed = withoutCredentials(url).replace(/\/+$/, '');
-  return trimmed.length > 5 && trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
-}
-
-/**
- * Where `origin/<pushBase>` is now, read from the fetch's own `FETCH_HEAD`.
+ * Where `origin/<pushBase>` is now, read from the fetch's own ref.
  * The remote-tracking ref moves only where the remote's fetch refspec maps
  * the branch to it, so under a narrowed refspec it stays where it was and
  * would leave out of the push range commits the remote has since lost.
@@ -67,29 +54,7 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<s
       'unknown_ref',
     );
   }
-  await fetchFromRemote(root, PUSH_REMOTE, pushBase);
-  return await fetchedBranch(root, PUSH_REMOTE, pushBase);
-}
-
-/**
- * The commit FETCH_HEAD records for `branch` fetched from `remote`, refused
- * unless its first line names both. Another fetch in the same folder rewrites
- * FETCH_HEAD, and a branch of the same name fetched from another remote is not
- * where this remote's is.
- */
-export async function fetchedBranch(root: string, remote: string, branch: string): Promise<string> {
-  const source = fetchHeadSource(await remoteFetchUrl(root, remote));
-  const first = (await readFile(await gitPath(root, 'FETCH_HEAD'), 'utf8')).split('\n')[0] ?? '';
-  const [sha, , description] = first.split('\t');
-  const name = branch.replace(/^refs\/heads\//, '');
-  if (sha === undefined || description !== `branch '${name}' of ${source}`) {
-    throw new WorktreeError(
-      `\`${remote}/${branch}\` was fetched, but FETCH_HEAD no longer names it — another fetch ` +
-        'in the folder replaced it before it was read. Run this again.',
-      'fetch_failed',
-    );
-  }
-  return await resolveCommit(root, sha);
+  return await fetchBranchCommit(root, PUSH_REMOTE, pushBase);
 }
 
 /**

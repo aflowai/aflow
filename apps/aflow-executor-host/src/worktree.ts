@@ -636,9 +636,11 @@ export async function fetchFromRemote(
   remote: string,
   ref: string,
   otherwise = 'name a local branch, tag or commit',
+  refspec = ref,
+  options: readonly string[] = [],
 ): Promise<void> {
   const base = `${remote}/${ref}`;
-  const reason = await fetchRef(root, remote, ref);
+  const reason = await fetchRef(root, remote, refspec, options);
   if (reason !== undefined) {
     throw new WorktreeError(
       `\`${base}\` names the remote \`${remote}\`, and \`${ref}\` could not be fetched from it: ` +
@@ -649,17 +651,121 @@ export async function fetchFromRemote(
   }
 }
 
+/** Where a fetch read by one call alone is stored, under a name no other call uses. */
+export const FETCH_SCRATCH_PREFIX = 'refs/aflow/tmp/';
+
+/** How long a scratch ref may stand before a later fetch deletes it as left behind. */
+export const FETCH_SCRATCH_STALE_MS = 24 * 60 * 60 * 1000;
+
+/** The most scratch refs one fetch deletes, so a folder with many leftovers slows no fetch much. */
+export const FETCH_SCRATCH_SWEEP_LIMIT = 64;
+
 /**
- * `git fetch <remote> <ref>` with the operator's transport: nothing when it
+ * Write nothing but the call's own ref. Without `--refmap=` the fetch also moves
+ * `refs/remotes/<remote>/<branch>` wherever the remote's refspec maps the branch,
+ * and two fetches of one branch then race on that ref's lock. Tags, FETCH_HEAD
+ * and pruning would each write a shared ref or file too.
+ */
+const SCRATCH_FETCH_OPTIONS = [
+  '--refmap=',
+  '--no-tags',
+  '--no-prune',
+  '--no-write-fetch-head',
+  '--no-recurse-submodules',
+] as const;
+
+/**
+ * A scratch ref's name carries the time it was made, zero-padded so that refs
+ * sort oldest first. Git records no age for a ref that keeps no reflog.
+ */
+export function fetchScratchRef(now = Date.now()): string {
+  return `${FETCH_SCRATCH_PREFIX}${String(now).padStart(15, '0')}-${randomUUID()}`;
+}
+
+/**
+ * Delete scratch refs made before `now - FETCH_SCRATCH_STALE_MS`, oldest first
+ * and at most `FETCH_SCRATCH_SWEEP_LIMIT` of them, best effort. A name without a
+ * time was made by no current call, so it is deleted too. A day is far longer
+ * than any fetch still reading its ref.
+ */
+export async function sweepFetchScratchRefs(root: string, now = Date.now()): Promise<void> {
+  let names: string[];
+  try {
+    names = (
+      await git(root, [
+        'for-each-ref',
+        '--sort=refname',
+        `--count=${String(FETCH_SCRATCH_SWEEP_LIMIT)}`,
+        '--format=%(refname)',
+        FETCH_SCRATCH_PREFIX,
+      ])
+    )
+      .split('\n')
+      .filter((name) => name !== '');
+  } catch {
+    return;
+  }
+  const stale = names.filter((name) => {
+    const made = /^(\d+)-/.exec(name.slice(FETCH_SCRATCH_PREFIX.length));
+    return made === null || Number(made[1]) < now - FETCH_SCRATCH_STALE_MS;
+  });
+  // One ref at a time: a batch fails whole where a concurrent sweep has
+  // already deleted one of its refs.
+  for (const name of stale) {
+    await git(root, ['update-ref', '-d', name]).catch(() => undefined);
+  }
+}
+
+/**
+ * The commit `branch` names on `remote` now, fetched into a ref of this call's
+ * own and read from it. The fetch writes no ref and no file another fetch in
+ * the folder writes, so concurrent calls do not race, even for one branch. The
+ * ref is deleted once read, best effort, and a later call sweeps a leftover.
+ */
+export async function fetchBranchCommit(
+  root: string,
+  remote: string,
+  branch: string,
+  otherwise?: string,
+): Promise<string> {
+  await sweepFetchScratchRefs(root);
+  const scratch = fetchScratchRef();
+  const source = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
+  try {
+    await fetchFromRemote(
+      root,
+      remote,
+      branch,
+      otherwise,
+      `${source}:${scratch}`,
+      SCRATCH_FETCH_OPTIONS,
+    );
+    return await resolveCommit(root, scratch);
+  } finally {
+    await git(root, ['update-ref', '-d', scratch]).catch(() => undefined);
+  }
+}
+
+/**
+ * `git fetch <remote> <refspec>` with the operator's transport: nothing when it
  * fetched, git's first line of complaint when it did not.
  */
-async function fetchRef(root: string, remote: string, ref: string): Promise<string | undefined> {
+async function fetchRef(
+  root: string,
+  remote: string,
+  refspec: string,
+  options: readonly string[] = [],
+): Promise<string | undefined> {
   try {
-    await run('git', ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', '--end-of-options', remote, ref], {
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 1024 * 1024,
-      env: transportEnv(),
-    });
+    await run(
+      'git',
+      ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', ...options, '--end-of-options', remote, refspec],
+      {
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        env: transportEnv(),
+      },
+    );
     return undefined;
   } catch (error) {
     return remoteFailure(error, 'git fetch failed');

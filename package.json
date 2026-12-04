@@ -173,8 +173,8 @@
     "node-forge": "1.4.2",
     "ws@npm:^8.16.0": "8.23.0",
     "ws@npm:^8.18.0": "8.23.0",
-    "cross-spawn@npm:^7.0.5": "7.1.0",
-    "cross-spawn@npm:^7.0.6": "7.1.0",
+    "cross-spawn@npm:^7.0.5": "7.1.1",
+    "cross-spawn@npm:^7.0.6": "7.1.1",
     "tar@npm:^7.5.2": "8.0.2"
   },
   "dependencies": {
