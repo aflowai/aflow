@@ -198,6 +198,8 @@ function addUnscanned(tally: ScanTally, item: Unscanned): void {
 /**
  * Close a section into the tally. A section that names its blob hands its
  * unscanned reasons to `held` instead, to be weighed against the base first.
+ * An `lfs` reason is never held: the base holding the pointer's blob says
+ * nothing of whether its LFS store holds the object the push may upload.
  */
 function closeSection(
   section: FileSection | undefined,
@@ -209,8 +211,9 @@ function closeSection(
   for (const allowed of section.allowed) tally.allowed.add(lineKey(allowed), allowed);
   for (const reason of section.reasons) {
     const item = { file: section.file, reason };
-    if (held !== undefined && section.blob !== undefined) held.push({ item, blob: section.blob });
-    else addUnscanned(tally, item);
+    if (held !== undefined && section.blob !== undefined && reason !== 'lfs') {
+      held.push({ item, blob: section.blob });
+    } else addUnscanned(tally, item);
   }
 }
 

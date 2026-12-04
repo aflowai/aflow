@@ -89,7 +89,8 @@ export const HostCommitScanOutputSchema = z.object({
       'Every file, message or text the scan could not read whole, with why, capped in number ' +
         'as findings are. Nothing the scan did not read was cleared. A file the range leaves ' +
         "as a blob the base's tree already holds, matched by its full hash, counts as scanned " +
-        'and is not listed.',
+        'and is not listed. A Git LFS pointer is listed as `lfs` even so, because its blob is ' +
+        'not the content the push may upload.',
     ),
   allowed: z
     .array(HostCommitScanFindingSchema)

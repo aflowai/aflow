@@ -851,6 +851,34 @@ describe('host.commit.scan', () => {
     ]);
   });
 
+  it("lists a Git LFS pointer though the base's tree holds its blob, and exempts a binary there", async () => {
+    // The base holds the pointer blob, never the object it names: that lives in
+    // the LFS store, which the push may fill for the first time.
+    const pointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${randomish(64, '0123456789abcdef', 113)}`,
+      'size 8192',
+      '',
+    ].join('\n');
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 7, 8, 9, 0x00]);
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    await git(root, 'checkout', '-q', 'main');
+    // A file of its own keeps this commit from being the branch's, byte for byte.
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art, 'README.md': '# main\n' });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: false,
+      findings: [],
+      unscanned: [{ file: 'model.bin', reason: 'lfs' }],
+      unflaggedRange: `${base}..${head}`,
+    });
+    expect(output.clearedRange).toBeUndefined();
+  });
+
   it('reads every commit message in the range as its own text', async () => {
     const start = await headSha();
     await commitFiles({ 'app.ts': 'export const a = 1;\n' });
