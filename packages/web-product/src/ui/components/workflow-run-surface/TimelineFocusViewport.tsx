@@ -5,6 +5,7 @@ import {
   distanceToSpan,
   focusFalloff,
   focusLineOffset,
+  focusPointOfSpan,
   scrollTopForFocus,
 } from './timelineFocus.js';
 
@@ -87,7 +88,7 @@ function createFocusController(viewport: HTMLElement, content: HTMLElement): Foc
       const target = spans.find((s) => s.row.getAttribute(FOCUS_ROW_ATTRIBUTE) === targetRowId);
       if (target) {
         const desired = scrollTopForFocus(
-          (target.top + target.bottom) / 2,
+          focusPointOfSpan(target.top, target.bottom, contentHeight),
           viewportHeight,
           contentHeight,
         );

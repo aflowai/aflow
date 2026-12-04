@@ -5,6 +5,7 @@ import {
   distanceToSpan,
   focusFalloff,
   focusLineOffset,
+  focusPointOfSpan,
   FOCUS_PLATEAU,
   FOCUS_REACH,
   scrollTopForFocus,
@@ -74,6 +75,24 @@ describe('focus line', () => {
       expect(scrollTop).toBeGreaterThanOrEqual(0);
       expect(scrollTop).toBeLessThanOrEqual(CONTENT - VIEWPORT);
       expect(focusLineOffset(scrollTop, VIEWPORT, CONTENT)).toBeCloseTo(offset, 6);
+    }
+  });
+
+  it('shows the whole of a followed row, wherever it sits in the content', () => {
+    const ROW = 110;
+    for (const viewport of [240, VIEWPORT]) {
+      for (let top = 0; top + ROW <= CONTENT; top += 43) {
+        const bottom = top + ROW;
+        const scrollTop = scrollTopForFocus(
+          focusPointOfSpan(top, bottom, CONTENT),
+          viewport,
+          CONTENT,
+        );
+        expect(scrollTop).toBeLessThanOrEqual(top + 1e-6);
+        expect(scrollTop + viewport).toBeGreaterThanOrEqual(bottom - 1e-6);
+        const line = focusLineOffset(scrollTop, viewport, CONTENT);
+        expect(distanceToSpan(line, top, bottom)).toBeLessThan(1e-6);
+      }
     }
   });
 

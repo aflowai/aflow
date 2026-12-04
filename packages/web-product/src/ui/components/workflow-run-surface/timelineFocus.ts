@@ -60,6 +60,19 @@ export function scrollTopForFocus(
   return Math.min(maxScroll, Math.max(0, (offset * maxScroll) / contentHeight));
 }
 
+/**
+ * The point of a row to put on the focus line. It slides from the row's top
+ * edge for a row at the start of the content to its bottom edge for one at the
+ * end, as the line itself slides down the viewport. A row followed by its
+ * centre would hang over the viewport's edge near either end.
+ */
+export function focusPointOfSpan(top: number, bottom: number, contentHeight: number): number {
+  const height = bottom - top;
+  const travel = contentHeight - height;
+  if (travel <= 0) return top;
+  return top + height * Math.min(1, Math.max(0, top / travel));
+}
+
 /** Distance from a point to a span, zero while the point is inside it. */
 export function distanceToSpan(point: number, top: number, bottom: number): number {
   if (point < top) return top - point;
