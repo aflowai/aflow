@@ -636,9 +636,10 @@ export async function fetchFromRemote(
   remote: string,
   ref: string,
   otherwise = 'name a local branch, tag or commit',
+  refspec = ref,
 ): Promise<void> {
   const base = `${remote}/${ref}`;
-  const reason = await fetchRef(root, remote, ref);
+  const reason = await fetchRef(root, remote, refspec);
   if (reason !== undefined) {
     throw new WorktreeError(
       `\`${base}\` names the remote \`${remote}\`, and \`${ref}\` could not be fetched from it: ` +
@@ -649,17 +650,50 @@ export async function fetchFromRemote(
   }
 }
 
+/** Where a fetch read by one call alone is stored, under a name no other call uses. */
+const FETCH_SCRATCH_PREFIX = 'refs/aflow/tmp/';
+
 /**
- * `git fetch <remote> <ref>` with the operator's transport: nothing when it
+ * The commit `branch` names on `remote` now, fetched into a ref of this call's
+ * own and read from it. Every fetch in the folder rewrites the one FETCH_HEAD,
+ * so a fetch read from there may be another's. The ref is deleted once read,
+ * best effort: a leftover holds a name no later call uses.
+ */
+export async function fetchBranchCommit(
+  root: string,
+  remote: string,
+  branch: string,
+  otherwise?: string,
+): Promise<string> {
+  const scratch = `${FETCH_SCRATCH_PREFIX}${randomUUID()}`;
+  const source = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
+  try {
+    await fetchFromRemote(root, remote, branch, otherwise, `${source}:${scratch}`);
+    return await resolveCommit(root, scratch);
+  } finally {
+    await git(root, ['update-ref', '-d', scratch]).catch(() => undefined);
+  }
+}
+
+/**
+ * `git fetch <remote> <refspec>` with the operator's transport: nothing when it
  * fetched, git's first line of complaint when it did not.
  */
-async function fetchRef(root: string, remote: string, ref: string): Promise<string | undefined> {
+async function fetchRef(
+  root: string,
+  remote: string,
+  refspec: string,
+): Promise<string | undefined> {
   try {
-    await run('git', ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', '--end-of-options', remote, ref], {
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 1024 * 1024,
-      env: transportEnv(),
-    });
+    await run(
+      'git',
+      ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', '--end-of-options', remote, refspec],
+      {
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        env: transportEnv(),
+      },
+    );
     return undefined;
   } catch (error) {
     return remoteFailure(error, 'git fetch failed');
