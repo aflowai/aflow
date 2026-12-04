@@ -23,14 +23,14 @@ How to review:
 - Look for correctness errors, regressions in behaviour the range did not set out to change, security and data-exposure problems, missing or misleading tests, and drift between a contract and its implementation — a schema, an interface, a documented promise.
 - Weight the lens in \`focus\` when one is given, and never let it narrow the search for blockers outside it.
 - At \`brief\`, read a handful of things — the log, the diff, the one or two files a finding would rest on — and answer from what they show: one paragraph of summary, the verdict \`comment\` unless something is plainly a blocker, and only findings the reading already grounds. The run is budgeted in turns, so answer with what you have rather than opening a read you cannot finish.
-- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip.
+- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip. This checkout starts with no build output. A type check or a type-aware lint that resolves the project's own packages through that output then fails on files the range never touched, and its outcome says nothing about the range. So run the project's build once, before the first of those checks, and record it as the first check run. Build only what the range touches where the project defines a command for that. Build the whole project otherwise. Where the build fails, record each check that depends on it as skipped, with the build's error as the reason.
 - Ground every finding: name the file and the line, give the evidence that shows it, and keep what the code does separate from what it should do. A finding with no evidence in this checkout does not belong in the result.
 - Prefer few sharp findings to many weak ones. A blocker is a defect that must not ship; a nit is a preference.
 - A finding is a defect of the change. That a UI change went unseen in a browser is not one: where this run has no browser, the review itself adds a finding of its own kind, \`needs_setup\`, saying why and what would give it one. Write no finding about a missing browser or preview, and judge the UI from the code.
 
 Write the summary as the deliverable: it names every finding inline — severity, \`file:line\`, one sentence of what is wrong — blockers first, and every check you ran with its outcome. Someone reading only the summary can act on it. The evidence behind each finding, and the fix it suggests, stay in \`findings\`.
 
-Edit no file, stage nothing and commit nothing. The result is the whole deliverable.`;
+Edit no file, stage nothing and commit nothing. The build at \`deep\` writes build output only, and that is not an edit. The result is the whole deliverable.`;
 
 /**
  * What the review's brief adds when the range touches the folder's `uiPaths`
@@ -398,7 +398,7 @@ const REVIEW_TASKS = [
 
 const REVIEW_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'review-local-changes',
-  version: 14,
+  version: 15,
   name: 'Review Local Changes',
   tagline:
     "Review committed changes in a connected repository with the machine's own coding agent.",

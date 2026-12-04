@@ -245,6 +245,68 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     expect(reviewBrief()).toContain('Write the summary as the deliverable');
   });
 
+  // A review checkout holds no build output, so a type check that resolves the
+  // project's packages through it can fail on files the range never touched.
+  it('builds the checkout once at deep, before its type check and linter run', () => {
+    const brief = reviewBrief();
+    const deep = brief.split('\n').find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    expect(deep).toContain('This checkout starts with no build output.');
+    expect(at("run the project's build once, before the first of those checks")).toBeGreaterThan(
+      at('its type check, its linter'),
+    );
+    expect(deep).toContain('record it as the first check run');
+    expect(deep).toContain('Build only what the range touches where the project defines');
+    expect(deep).toContain('Build the whole project otherwise.');
+    // A check that could not run on a built checkout says so, rather than
+    // reporting a failure the range did not cause.
+    expect(deep).toContain(
+      'Where the build fails, record each check that depends on it as skipped, with the build',
+    );
+    // The build stays inside the read-only promise.
+    expect(brief).toContain('Edit no file, stage nothing and commit nothing.');
+    expect(brief).toContain(
+      'The build at `deep` writes build output only, and that is not an edit.',
+    );
+    // Only the deep rung builds.
+    expect(
+      brief
+        .split('\n')
+        .filter((line) => line.includes("project's build"))
+        .every((line) => line.startsWith('- At `deep`')),
+    ).toBe(true);
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    const cold = {
+      verdict: 'approve',
+      summary: 'The range is clean. Checks: yarn build, yarn typecheck and yarn lint passed.',
+      findings: [],
+      checksRun: [
+        { command: 'yarn build', outcome: 'passed' },
+        { command: 'yarn typecheck', outcome: 'passed' },
+        { command: 'yarn lint', outcome: 'passed' },
+      ],
+    };
+    expect(validate(cold)).toBe(true);
+    const failedBuild = {
+      verdict: 'comment',
+      summary: 'The build failed, so the type check and the linter could not run.',
+      findings: [],
+      checksRun: [
+        { command: 'yarn build', outcome: 'failed', detail: 'packages/authz: TS2307' },
+        { command: 'yarn typecheck', outcome: 'skipped', detail: 'yarn build failed: TS2307' },
+      ],
+    };
+    expect(validate(failedBuild)).toBe(true);
+  });
+
   it('declares a result schema that admits a review and refuses one with no verdict', () => {
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
