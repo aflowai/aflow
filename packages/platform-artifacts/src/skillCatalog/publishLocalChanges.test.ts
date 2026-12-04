@@ -34,6 +34,8 @@ import {
   HostCommitScanOutputSchema,
   type HostPushApproval,
   type WorkflowRunListInput,
+  type WorkflowRunListInputCondition,
+  type WorkflowRunListSucceededTask,
   type WorkflowTask,
   WorkflowRunDecideInputSchema,
   WorkflowRunDetailInputSchema,
@@ -82,6 +84,7 @@ import {
 } from './publishLocalChangesGate.js';
 import {
   DEEP_REASON,
+  depthBudgetsSatisfying,
   depthsSatisfying,
   DOCS_TESTS_REASON,
   NEW_COMMIT_REASON,
@@ -1325,6 +1328,8 @@ interface ReviewOnRecord {
   bindingId?: string;
   /** The depth its review read at; absent is `standard`, and null a review started without one. */
   depth?: string | null;
+  /** The turn budget its review was capped at; absent is none. */
+  maxTurns?: number;
   verdict: string | null;
   findings?: readonly Finding[];
 }
@@ -1346,14 +1351,15 @@ function recordedReview(record: ReviewOnRecord): Record<string, unknown> {
       from: record.from ?? ORIGIN_BASE,
       at: record.at,
       ...(record.depth === null ? {} : { depth: record.depth ?? 'standard' }),
+      ...(record.maxTurns === undefined ? {} : { maxTurns: record.maxTurns }),
     },
   };
 }
 
 /**
  * One Local Code Review run on record, whoever started it, as the ledger
- * keeps it: the `from`, folder and depth it was started with, the commit its
- * review task stood on, and its result.
+ * keeps it: the `from`, folder, depth and turn budget it was started with,
+ * the commit its review task stood on, and its result.
  */
 interface ReviewRunOnRecord {
   runId: string;
@@ -1362,6 +1368,8 @@ interface ReviewRunOnRecord {
   bindingId?: string;
   /** The depth it was started with; absent is `standard`, and null a run started without one. */
   depth?: string | null;
+  /** The turn budget it was started with; absent is none. */
+  maxTurns?: number;
   baseSha: string;
   verdict: string;
   status?: 'completed' | 'failed';
@@ -1382,7 +1390,11 @@ function isEqualsInput(
 ): boolean {
   const conditions = runListInputConditions(input);
   return (
-    conditions.length === 1 && conditions[0]?.field === field && conditions[0].equals === value
+    conditions.length === 1 &&
+    conditions[0] !== undefined &&
+    'field' in conditions[0] &&
+    conditions[0].field === field &&
+    conditions[0].equals === value
   );
 }
 
@@ -1391,25 +1403,55 @@ function publicationInputs(record: ReviewOnRecord): Record<string, unknown> {
   return { branch: 'aflow/x', bindingId: record.bindingId ?? RUN_INPUTS['bindingId'] };
 }
 
-/** A recorded output as the ledger compares it: `equals`, or any one of `oneOf`, a null matching nothing there. */
-function recordedOutputHolds(
-  recorded: unknown,
-  output: { equals?: unknown; oneOf?: readonly unknown[] },
-): boolean {
-  if (output.oneOf === undefined) return recorded === output.equals;
-  return output.oneOf.some((value) =>
-    value === null ? recorded === undefined || recorded === null : recorded === value,
-  );
+/** One recorded value against one a query names, a null matching nothing there. */
+function holdsValue(recorded: unknown, value: unknown): boolean {
+  return value === null ? recorded === undefined || recorded === null : recorded === value;
 }
 
-/** The inputs that run was started with, as its start recorded them: an absent depth has no key. */
-function reviewRunInputs(record: ReviewRunOnRecord): Record<string, string | undefined> {
+/**
+ * A recorded output as the ledger compares it: `equals`, or any one of
+ * `oneOf`, or with `paths` any one combination of `oneOf` across them.
+ */
+function recordedOutputHolds(
+  recorded: unknown,
+  output: NonNullable<WorkflowRunListSucceededTask['output']>,
+): boolean {
+  if ('paths' in output) {
+    return output.oneOf.some((values) =>
+      output.paths.every((path, index) =>
+        holdsValue(readOutputPath(recorded, path), values[index] ?? null),
+      ),
+    );
+  }
+  const held = readOutputPath(recorded, output.path);
+  if (output.oneOf === undefined) return held === output.equals;
+  return output.oneOf.some((value) => holdsValue(held, value));
+}
+
+/** The run inputs a query names, as the ledger compares them with the inputs a run was started with. */
+function startedWithHolds(
+  started: Record<string, unknown>,
+  condition: WorkflowRunListInputCondition,
+): boolean {
+  if ('fields' in condition) {
+    return condition.oneOf.some((values) =>
+      condition.fields.every((field, index) => holdsValue(started[field], values[index] ?? null)),
+    );
+  }
+  if (condition.oneOf !== undefined)
+    return condition.oneOf.some((value) => holdsValue(started[condition.field], value));
+  return started[condition.field] !== undefined && started[condition.field] === condition.equals;
+}
+
+/** The inputs that run was started with, as its start recorded them: an absent depth or budget has no key. */
+function reviewRunInputs(record: ReviewRunOnRecord): Record<string, unknown> {
   const depth = record.depth === undefined ? 'standard' : record.depth;
   return {
     bindingId: record.bindingId ?? (RUN_INPUTS['bindingId'] as string),
     from: record.from,
     at: record.baseSha,
     ...(depth !== null ? { depth } : {}),
+    ...(record.maxTurns !== undefined ? { maxTurns: record.maxTurns } : {}),
   };
 }
 
@@ -1722,19 +1764,14 @@ function rawOutput(
         (record) =>
           query.slug === PUBLISH_LOCAL_CHANGES.bundle.workflow.slug &&
           runListInputConditions(query.input).length > 0 &&
-          runListInputConditions(query.input).every(
-            (condition) =>
-              condition.equals !== undefined &&
-              publicationInputs(record)[condition.field] === condition.equals,
+          runListInputConditions(query.input).every((condition) =>
+            startedWithHolds(publicationInputs(record), condition),
           ) &&
           (query.succeeded ?? []).every(
             (task) =>
               task.taskId === 'review-commit' &&
               task.output !== undefined &&
-              recordedOutputHolds(
-                readOutputPath(recordedReview(record), task.output.path),
-                task.output,
-              ),
+              recordedOutputHolds(recordedReview(record), task.output),
           ),
       );
       return WorkflowRunListOutputSchema.parse({
@@ -1766,18 +1803,15 @@ function rawOutput(
         (record) =>
           query.slug === REVIEW_LOCAL_CHANGES.bundle.workflow.slug &&
           runListInputConditions(query.input).length > 0 &&
-          runListInputConditions(query.input).every((condition) => {
-            const started = reviewRunInputs(record)[condition.field];
-            return condition.oneOf !== undefined
-              ? condition.oneOf.includes(started ?? null)
-              : started !== undefined && started === condition.equals;
-          }) &&
+          runListInputConditions(query.input).every((condition) =>
+            startedWithHolds(reviewRunInputs(record), condition),
+          ) &&
           query.status.includes(record.status ?? 'completed') &&
           (query.succeeded ?? []).every(
             (task) =>
               task.taskId === REVIEW_SKILL_TASK_ID &&
               task.output !== undefined &&
-              readOutputPath(reviewRunTaskOutput(record), task.output.path) === task.output.equals,
+              recordedOutputHolds(reviewRunTaskOutput(record), task.output),
           ),
       );
       return WorkflowRunListOutputSchema.parse({
@@ -3196,7 +3230,14 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
           { taskId: 'review-commit', output: { path: 'verdict', equals: 'approve' } },
           {
             taskId: 'review-commit',
-            output: { path: 'reviewed.depth', oneOf: ['standard', 'deep', null] },
+            output: {
+              paths: ['reviewed.depth', 'reviewed.maxTurns'],
+              oneOf: [
+                ['standard', null],
+                ['deep', null],
+                [null, null],
+              ],
+            },
           },
         ],
         status: ['completed', 'failed', 'cancelled'],
@@ -3435,7 +3476,14 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
         input: [
           { field: 'from', equals: ORIGIN_BASE },
           { field: 'bindingId', equals: RUN_INPUTS['bindingId'] },
-          { field: 'depth', oneOf: ['standard', 'deep', null] },
+          {
+            fields: ['depth', 'maxTurns'],
+            oneOf: [
+              ['standard', null],
+              ['deep', null],
+              [null, null],
+            ],
+          },
         ],
         succeeded: [
           { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'baseSha', equals: STRANDED } },
@@ -3467,7 +3515,11 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       expect(outcome.state['pushBaseSha']).toBe(ORIGIN_BASE);
       // The shepherd pins its own find of a review run of this range by these two.
       expect(outcome.state['pushBindingId']).toBe('hb_app');
-      expect(outcome.state['rangeReviewDepths']).toEqual(['standard', 'deep', null]);
+      expect(outcome.state['rangeReviewDepthBudgets']).toEqual([
+        ['standard', null],
+        ['deep', null],
+        [null, null],
+      ]);
       expect(outcome.outputs.get('decide-push')?.['decision']).toBe('push');
       expect(outcome.asked).toBe(false);
       expect(outcome.pushed).toBe(true);
@@ -3577,6 +3629,167 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       }
     });
 
+    describe('where a review was started with a turn budget', () => {
+      /** A publication's own record of the head, which the range lookup stands behind. */
+      const recordOfHead = (differs: Partial<ReviewOnRecord>): ReviewOnRecord => ({
+        publicationRunId: ON_RECORD_PUBLICATION,
+        reviewRunId: ON_RECORD_REVIEW_RUN,
+        at: STRANDED,
+        verdict: 'approve',
+        ...differs,
+      });
+      const briefHead = (
+        reviewRunsOnRecord: readonly ReviewRunOnRecord[],
+        reviewsOnRecord: readonly ReviewOnRecord[] = [],
+      ) =>
+        publish({
+          pushApproval: 'unless-unreviewed',
+          review: 'approve',
+          decision: 'declined',
+          asItStands: true,
+          // One line outside the sensitive paths: the publication requires `brief`.
+          commit: { ...AS_IT_STANDS, pushChanges: changesOf({ files: 1, lines: 1 }) },
+          reviewsOnRecord,
+          reviewRunsOnRecord,
+        });
+      const CAPPED: ReadonlyArray<[string, Partial<ReviewRunOnRecord>]> = [
+        ['`standard` capped at the brief budget', { depth: 'standard', maxTurns: BRIEF_MAX_TURNS }],
+        ['`deep` capped at one turn', { depth: 'deep', maxTurns: 1 }],
+        [
+          'started without a depth, capped at the brief budget',
+          { depth: null, maxTurns: BRIEF_MAX_TURNS },
+        ],
+      ];
+
+      it.each(CAPPED)(
+        'never takes a review run %s where `standard` is required: the head is reviewed again',
+        (_why, differs) => {
+          const outcome = headAtBaseSha([{ ...STANDALONE, ...differs }]);
+          expect(outcome.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
+          expect(outcome.statuses.get('reuse-range-review')).toBe('skipped');
+          expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+            decision: 'review',
+            reason: NO_RECORD_REASON,
+          });
+          expect(outcome.statuses.get('review-commit')).toBe('succeeded');
+          expect(outcome.state['reviewRunId']).toBe(REVIEW_RUN_ID);
+        },
+      );
+
+      it.each(CAPPED)(
+        'never takes a review run %s even where `brief` is required',
+        (_why, differs) => {
+          const outcome = briefHead([{ ...STANDALONE, ...differs }]);
+          expect(outcome.outputs.get('decide-required-depth')?.['decision']).toBe('brief');
+          expect(outcome.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
+          expect(outcome.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
+        },
+      );
+
+      it('takes an uncapped review run of the same depth, past a newer capped one', () => {
+        for (const depth of ['standard', 'deep', null]) {
+          const capped = { ...STANDALONE, runId: OTHER_REVIEW_RUN, depth, maxTurns: 1 };
+          const outcome = headAtBaseSha([capped, { ...STANDALONE, depth }]);
+          expect(outcome.outputs.get('find-reviewed-range'), String(depth)).toMatchObject({
+            runs: [{ id: STANDALONE_REVIEW_RUN }],
+          });
+          expect(outcome.outputs.get('decide-review-reuse'), String(depth)).toMatchObject({
+            decision: 'reuse',
+            reason: RANGE_REUSE_REASON,
+          });
+          expect(outcome.state['reviewRunId'], String(depth)).toBe(STANDALONE_REVIEW_RUN);
+        }
+      });
+
+      it('takes a `brief` review run at its own brief budget, or uncapped, where `brief` is required, and never one capped below it', () => {
+        expect(
+          WorkflowRunListInputSchema.parse(briefHead([]).inputs.get('find-reviewed-range')).input,
+        ).toContainEqual({
+          fields: ['depth', 'maxTurns'],
+          oneOf: [
+            ['brief', null],
+            ['brief', BRIEF_MAX_TURNS],
+            ['standard', null],
+            ['deep', null],
+            [null, null],
+          ],
+        });
+        for (const maxTurns of [BRIEF_MAX_TURNS, undefined]) {
+          const outcome = briefHead([
+            { ...STANDALONE, depth: 'brief', ...(maxTurns === undefined ? {} : { maxTurns }) },
+          ]);
+          expect(outcome.outputs.get('decide-review-reuse')?.['decision'], String(maxTurns)).toBe(
+            'reuse',
+          );
+        }
+        const shortOfBrief = briefHead([
+          { ...STANDALONE, depth: 'brief', maxTurns: BRIEF_MAX_TURNS - 1 },
+        ]);
+        expect(shortOfBrief.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
+        expect(shortOfBrief.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
+      });
+
+      it.each(CAPPED)(
+        'never takes a publication’s own record of a review %s, and takes the uncapped review run behind it',
+        (_why, differs) => {
+          const outcome = publish({
+            pushApproval: 'unless-unreviewed',
+            review: 'approve',
+            decision: 'declined',
+            asItStands: true,
+            reviewsOnRecord: [
+              recordOfHead({
+                depth: differs.depth ?? null,
+                ...(differs.maxTurns === undefined ? {} : { maxTurns: differs.maxTurns }),
+              }),
+            ],
+            reviewRunsOnRecord: [STANDALONE],
+          });
+          expect(outcome.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
+          expect(outcome.statuses.get('reuse-review')).toBe('skipped');
+          expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+            decision: 'reuse',
+            reason: RANGE_REUSE_REASON,
+          });
+          expect(outcome.state['reviewRunId']).toBe(STANDALONE_REVIEW_RUN);
+          expect(outcome.state['reviewReusedFrom']).toBeUndefined();
+        },
+      );
+
+      it('takes a publication’s own uncapped record of the same depth, read first', () => {
+        for (const depth of ['standard', 'deep', null]) {
+          const outcome = publish({
+            pushApproval: 'unless-unreviewed',
+            review: 'approve',
+            decision: 'declined',
+            asItStands: true,
+            reviewsOnRecord: [recordOfHead({ depth })],
+            reviewRunsOnRecord: [STANDALONE],
+          });
+          expect(outcome.statuses.get('reuse-review'), String(depth)).toBe('succeeded');
+          expect(outcome.outputs.get('decide-review-reuse')?.['reason'], String(depth)).toBe(
+            REUSE_REASON,
+          );
+          expect(outcome.state['reviewRunId'], String(depth)).toBe(ON_RECORD_REVIEW_RUN);
+        }
+      });
+
+      it('takes a publication’s own `brief` record at the brief budget its review was started with, where `brief` is required', () => {
+        const outcome = briefHead(
+          [],
+          [recordOfHead({ depth: 'brief', maxTurns: BRIEF_MAX_TURNS })],
+        );
+        expect(outcome.statuses.get('reuse-review')).toBe('succeeded');
+        expect(outcome.outputs.get('decide-review-reuse')?.['reason']).toBe(REUSE_REASON);
+        const shortOfBrief = briefHead(
+          [],
+          [recordOfHead({ depth: 'brief', maxTurns: BRIEF_MAX_TURNS - 1 })],
+        );
+        expect(shortOfBrief.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
+        expect(shortOfBrief.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
+      });
+    });
+
     describe('where the push changes a sensitive path, so the publication requires `deep`', () => {
       const deepHead = (reviewRunsOnRecord: readonly ReviewRunOnRecord[]) =>
         publish({
@@ -3599,9 +3812,9 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
         const outcome = deepHead([{ ...STANDALONE, depth }]);
         expect(outcome.outputs.get('decide-required-depth')).toMatchObject({
           decision: 'deep',
-          value: { depths: ['deep'] },
+          value: { depthBudgets: [['deep', null]] },
         });
-        expect(outcome.state['rangeReviewDepths']).toEqual(['deep']);
+        expect(outcome.state['rangeReviewDepthBudgets']).toEqual([['deep', null]]);
         expect(outcome.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
         expect(outcome.statuses.get('reuse-range-review')).toBe('skipped');
         expect(outcome.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
@@ -3640,7 +3853,13 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
             WorkflowRunListInputSchema.parse(outcome.inputs.get('find-reviewed-head')),
           ).toMatchObject({
             succeeded: expect.arrayContaining([
-              { taskId: 'review-commit', output: { path: 'reviewed.depth', oneOf: ['deep'] } },
+              {
+                taskId: 'review-commit',
+                output: {
+                  paths: ['reviewed.depth', 'reviewed.maxTurns'],
+                  oneOf: [['deep', null]],
+                },
+              },
             ]),
           });
           expect(outcome.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
@@ -3688,6 +3907,21 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
         });
         expect(outcome.outputs.get('decide-review-reuse')?.['decision']).toBe('reuse');
       });
+
+      it('never takes a `deep` review run capped at a turn budget, and takes an uncapped one past it', () => {
+        const capped = { ...STANDALONE, depth: 'deep', maxTurns: BRIEF_MAX_TURNS };
+        const alone = deepHead([capped]);
+        expect(alone.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
+        expect(alone.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
+        const outcome = deepHead([
+          { ...capped, runId: OTHER_REVIEW_RUN },
+          { ...STANDALONE, depth: 'deep' },
+        ]);
+        expect(outcome.outputs.get('find-reviewed-range')).toMatchObject({
+          runs: [{ id: STANDALONE_REVIEW_RUN }],
+        });
+        expect(outcome.outputs.get('decide-review-reuse')?.['decision']).toBe('reuse');
+      });
     });
 
     it('requires the depth this publication’s own review would read at, or a deeper one, by the same rules', () => {
@@ -3695,6 +3929,20 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       expect(depthsSatisfying('standard')).toEqual(['standard', 'deep', null]);
       expect(depthsSatisfying('deep')).toEqual(['deep']);
       expect(() => depthsSatisfying('shallow')).toThrow();
+      // A depth counts only uncapped, or for `brief` at the brief budget it is sized by.
+      expect(depthBudgetsSatisfying('brief')).toEqual([
+        ['brief', null],
+        ['brief', BRIEF_MAX_TURNS],
+        ['standard', null],
+        ['deep', null],
+        [null, null],
+      ]);
+      expect(depthBudgetsSatisfying('standard')).toEqual([
+        ['standard', null],
+        ['deep', null],
+        [null, null],
+      ]);
+      expect(depthBudgetsSatisfying('deep')).toEqual([['deep', null]]);
       expect(REQUIRED_DEPTH_RULES.map(({ when, decision }) => ({ when, decision }))).toEqual(
         REVIEW_DEPTH_RULES.map(({ when, decision }) => ({ when, decision })),
       );

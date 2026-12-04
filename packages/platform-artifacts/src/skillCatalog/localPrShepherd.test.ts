@@ -60,6 +60,7 @@ import {
   skillStarterAgentDefinition,
   substituteTemplateBinds,
   validateAgentDefinition,
+  type WorkflowRunListInputCondition,
   type WorkflowTask,
   WorkflowRunDecideInputSchema,
   WorkflowRunListInputSchema,
@@ -96,7 +97,7 @@ import {
   REQUIRED_DEPTH_RULES,
   REVIEW_SKILL_TASK_ID,
 } from './publishLocalChangesReview.js';
-import { REVIEW_LOCAL_CHANGES } from './reviewLocalChanges.js';
+import { BRIEF_MAX_TURNS, REVIEW_LOCAL_CHANGES } from './reviewLocalChanges.js';
 import { skillGuidance } from '../__tests__/skillGuidance.js';
 
 const wf = LOCAL_PR_SHEPHERD.bundle.workflow;
@@ -442,11 +443,11 @@ interface PublicationRecord {
 }
 
 /**
- * The depths a publication that recorded its range promotes for a review run
- * of it: decided by its own `decide-required-depth` over what its commit
+ * The depth and turn budget pairs a publication that recorded its range
+ * promotes for a review run of it: decided by its own `decide-required-depth` over what its commit
  * counted.
  */
-function requiredDepthsOf(publication: PublicationRecord): unknown {
+function requiredDepthBudgetsOf(publication: PublicationRecord): unknown {
   if (publication.pushBaseSha === undefined || publication.noRequiredDepths === true) {
     return undefined;
   }
@@ -457,12 +458,12 @@ function requiredDepthsOf(publication: PublicationRecord): unknown {
       otherwise: REQUIRED_DEPTH_OTHERWISE,
     }),
   );
-  return (decided.value as { depths: unknown }).depths;
+  return (decided.value as { depthBudgets: unknown }).depthBudgets;
 }
 
 /**
- * One Local Code Review run on record, whoever started it: the `from`, folder
- * and depth it was started with, the commit its review task stood on, its
+ * One Local Code Review run on record, whoever started it: the `from`, folder,
+ * depth and turn budget it was started with, the commit its review task stood on, its
  * verdict and status.
  */
 interface ReviewRunRecord {
@@ -475,11 +476,35 @@ interface ReviewRunRecord {
   bindingId?: string;
   /** The depth it was started with. Started without one where unnamed. */
   depth?: 'brief' | 'standard' | 'deep';
+  /** The turn budget it was started with. Started without one where unnamed. */
+  maxTurns?: number;
 }
 
 /** The inputs a review run was started with, as the ledger matches them: an input it was started without is absent. */
-function reviewRunInputs(run: ReviewRunRecord): Record<string, string | undefined> {
-  return { from: run.from, bindingId: run.bindingId ?? 'hb_aflow', depth: run.depth };
+function reviewRunInputs(run: ReviewRunRecord): Record<string, unknown> {
+  return {
+    from: run.from,
+    bindingId: run.bindingId ?? 'hb_aflow',
+    depth: run.depth,
+    maxTurns: run.maxTurns,
+  };
+}
+
+/** One run input condition as the ledger compares it, a null matching an input started absent. */
+function startedWithHolds(
+  started: Record<string, unknown>,
+  condition: WorkflowRunListInputCondition,
+): boolean {
+  const holds = (value: unknown, wanted: unknown) =>
+    wanted === null ? value === undefined : value === wanted;
+  if ('fields' in condition) {
+    return condition.oneOf.some((values) =>
+      condition.fields.every((field, index) => holds(started[field], values[index] ?? null)),
+    );
+  }
+  if (condition.oneOf !== undefined)
+    return condition.oneOf.some((value) => holds(started[condition.field], value));
+  return started[condition.field] !== undefined && started[condition.field] === condition.equals;
 }
 
 /** What a review run's review task recorded: the harness output, its result whole. */
@@ -745,7 +770,7 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
               ['decide-push', 'decision', publication.pushDecision],
               ['commit', 'commit.pushBaseSha', publication.pushBaseSha],
               ['read-push-approval', 'id', publication.folder ?? 'hb_aflow'],
-              ['decide-required-depth', 'value.depths', requiredDepthsOf(publication)],
+              ['decide-required-depth', 'value.depthBudgets', requiredDepthBudgetsOf(publication)],
             ]
               .filter(([, , value]) => value !== undefined)
               .map(([taskId, path, value]) => {
@@ -801,19 +826,15 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
       const selected = (s.reviewRuns ?? []).filter(
         (run) =>
           query.slug === REVIEW_LOCAL_CHANGES.bundle.workflow.slug &&
-          conditions.some((condition) => condition.field === 'from') &&
-          conditions.every((condition) => {
-            const started = reviewRunInputs(run)[condition.field];
-            return condition.oneOf !== undefined
-              ? condition.oneOf.includes(started ?? null)
-              : started !== undefined && condition.equals === started;
-          }) &&
+          conditions.some((condition) => 'field' in condition && condition.field === 'from') &&
+          conditions.every((condition) => startedWithHolds(reviewRunInputs(run), condition)) &&
           query.status.includes(run.status ?? 'completed') &&
           (s.looseLedger === true ||
             (query.succeeded ?? []).every(
               (task) =>
                 task.taskId === REVIEW_SKILL_TASK_ID &&
                 task.output !== undefined &&
+                'path' in task.output &&
                 readOutputPath(reviewRunOutput(run), task.output.path) === task.output.equals,
             )),
       );
@@ -2843,7 +2864,14 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
         input: [
           { field: 'from', equals: PUSH_BASE },
           { field: 'bindingId', equals: 'hb_aflow' },
-          { field: 'depth', oneOf: ['standard', 'deep', null] },
+          {
+            fields: ['depth', 'maxTurns'],
+            oneOf: [
+              ['standard', null],
+              ['deep', null],
+              [null, null],
+            ],
+          },
         ],
         succeeded: [
           { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'baseSha', equals: HEAD } },
@@ -2951,7 +2979,10 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
           reviewRuns: [{ ...standalone, ...at }],
         });
         const query = WorkflowRunListInputSchema.parse(left.inputs.get('find-range-review'));
-        expect(query.input).toContainEqual({ field: 'depth', oneOf: ['deep'] });
+        expect(query.input).toContainEqual({
+          fields: ['depth', 'maxTurns'],
+          oneOf: [['deep', null]],
+        });
         expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
         expect(left.decision).toBe('leave');
         expect(left.ran).not.toContain('merge');
@@ -2964,7 +2995,14 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
         reviewRuns: [{ ...standalone, depth: 'brief' }],
       });
       const query = WorkflowRunListInputSchema.parse(left.inputs.get('find-range-review'));
-      expect(query.input).toContainEqual({ field: 'depth', oneOf: ['standard', 'deep', null] });
+      expect(query.input).toContainEqual({
+        fields: ['depth', 'maxTurns'],
+        oneOf: [
+          ['standard', null],
+          ['deep', null],
+          [null, null],
+        ],
+      });
       expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
       expect(left.decision).toBe('leave');
       expect(left.ran).not.toContain('merge');
@@ -3000,11 +3038,64 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
       });
       const query = WorkflowRunListInputSchema.parse(merged.inputs.get('find-range-review'));
       expect(query.input).toContainEqual({
-        field: 'depth',
-        oneOf: ['brief', 'standard', 'deep', null],
+        fields: ['depth', 'maxTurns'],
+        oneOf: [
+          ['brief', null],
+          ['brief', BRIEF_MAX_TURNS],
+          ['standard', null],
+          ['deep', null],
+          [null, null],
+        ],
       });
       expect(merged.decision).toBe('merge');
     });
+
+    it.each([
+      ['standard', STANDARD_CHANGES, { depth: 'standard' as const, maxTurns: BRIEF_MAX_TURNS }],
+      ['standard', STANDARD_CHANGES, { maxTurns: BRIEF_MAX_TURNS }],
+      ['deep', DEEP_CHANGES, { depth: 'deep' as const, maxTurns: 1 }],
+      ['brief', BRIEF_CHANGES, { depth: 'standard' as const, maxTurns: BRIEF_MAX_TURNS }],
+      ['brief', BRIEF_CHANGES, { depth: 'brief' as const, maxTurns: BRIEF_MAX_TURNS - 1 }],
+    ])(
+      'answers leave, rule 43, where the push requires %s and the review run was capped below its own depth: %o',
+      (_required, pushChanges, capped) => {
+        const left = green({
+          publications: [{ ...handApproved, pushChanges }],
+          reviewRuns: [{ ...standalone, ...capped }],
+        });
+        expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+        expect(left.statuses.get('read-range-review')).toBe('skipped');
+        expect(left.decision).toBe('leave');
+        expect(left.outputs.get('decide')?.['reason']).toMatch(
+          /No publication's Local Code Review is on record for this head/,
+        );
+        expect(left.ran).not.toContain('merge');
+      },
+    );
+
+    it.each([
+      ['standard', STANDARD_CHANGES, { depth: 'standard' as const }],
+      ['standard', STANDARD_CHANGES, {}],
+      ['deep', DEEP_CHANGES, { depth: 'deep' as const }],
+      ['brief', BRIEF_CHANGES, { depth: 'brief' as const, maxTurns: BRIEF_MAX_TURNS }],
+    ])(
+      'merges where the push requires %s on an uncapped review run of the same depth, past a newer capped one: %o',
+      (_required, pushChanges, uncapped) => {
+        const capped: ReviewRunRecord = {
+          ...standalone,
+          ...uncapped,
+          id: 'capped-run',
+          maxTurns: 1,
+        };
+        const merged = green({
+          publications: [{ ...handApproved, pushChanges }],
+          reviewRuns: [capped, { ...standalone, ...uncapped }],
+        });
+        expect(merged.inputs.get('read-range-review')).toMatchObject({ runId: STANDALONE });
+        expect(merged.decision).toBe('merge');
+        expect(merged.ran).toContain('merge');
+      },
+    );
 
     it('answers leave where the review run stood on another head than the one the ledger was asked for', () => {
       // A ledger that answers loosely is caught by the rule, which compares the head again.

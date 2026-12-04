@@ -43,7 +43,7 @@ import {
 import {
   DECIDE_REVIEW_DEPTH_TASK,
   PUSH_BINDING_STATE,
-  RANGE_REVIEW_DEPTHS_STATE,
+  RANGE_REVIEW_DEPTH_BUDGETS_STATE,
   REVIEW_DEPTH_AREAS,
   REVIEW_REUSE_TASKS,
   REVIEW_TASK_IDS,
@@ -319,7 +319,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 62,
+  version: 63,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -1250,10 +1250,10 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           immutable: false,
         },
         {
-          variableId: RANGE_REVIEW_DEPTHS_STATE,
-          name: 'Review depths that satisfy the push',
+          variableId: RANGE_REVIEW_DEPTH_BUDGETS_STATE,
+          name: 'Review depths and turn budgets that satisfy the push',
           description:
-            "The depths a Local Code Review run of the pushed range must have been started at to stand for it: the depth this run's own review would read at, and every deeper one. A null among them stands for a run started without a depth, which reads at standard. Null where the branch was not published as it stands under a posture that reviews.",
+            "The depth and turn budget pairs a Local Code Review run of the pushed range must have been started with to stand for it: the depth this run's own review would read at, and every deeper one, each with no turn budget, and `brief` also with its own brief budget. A null depth stands for a run started without one, which reads at standard. A null budget stands for a run started without a turn cap. Null where the branch was not published as it stands under a posture that reviews.",
           required: false,
           sensitive: false,
           immutable: false,

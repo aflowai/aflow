@@ -59,7 +59,7 @@ export const REVIEW_SKILL_TASK_ID =
  * The shepherd reads a review on record by the same query, so the publication
  * and the merge accept one review for one range. `startedWith` names further
  * run inputs the run must have been started with, such as the publication's
- * folder and the depths that satisfy it.
+ * folder and the depth and turn budget pairs that satisfy it.
  */
 export function reviewRunOfRange(
   base: unknown,
@@ -78,6 +78,16 @@ export function reviewRunOfRange(
     limit: 1,
   };
 }
+
+/**
+ * The review run inputs a reused review is pinned by together, in the order
+ * each pair of `depthBudgetsSatisfying` lists them: the depth a review was
+ * started at, and the turn budget it was capped at.
+ */
+export const DEPTH_BUDGET_INPUTS = ['depth', 'maxTurns'] as const;
+
+/** The same two, as the publication's review task records the inputs it started its review with. */
+const REVIEWED_DEPTH_BUDGET = DEPTH_BUDGET_INPUTS.map((input) => `reviewed.${input}`);
 
 /** The one posture under which the publication reviews its commit to decide whether to ask. */
 const REVIEW_GATED_POSTURE: HostPushApproval = 'unless-unreviewed';
@@ -348,13 +358,14 @@ const AS_IT_STANDS = 'tasks.commit.output.commit.asItStands == true';
  * review task of a publication that reused a review records nothing, so the
  * record found is always the one a review run wrote. Its review must have run
  * on this run's own connected folder, at a depth that satisfies this
- * publication, as a review run found for the range must. A record that fails
- * either is not found, and the range lookup runs.
+ * publication, with no turn budget smaller than that depth needs, as a review
+ * run found for the range must. A record that fails any of these is not
+ * found, and the range lookup runs.
  */
 export const FIND_REVIEWED_HEAD_TASK = {
   taskId: FIND_REVIEWED_HEAD_TASK_ID,
   name: 'Find an approving review on record for this head',
-  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's range — the same base, at the head's sha — and approved it, its review run on this publication's connected folder at a depth that satisfies this publication. Only the exact range counts, never a commit near the head, a review from another base or folder, or a shallower review.",
+  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's range — the same base, at the head's sha — and approved it, its review run on this publication's connected folder at a depth that satisfies this publication, with no turn budget smaller than that depth needs. Only the exact range counts, never a commit near the head, a review from another base or folder, a shallower review, or one cut short by its turn budget.",
   type: 'operation' as const,
   operation: 'workflow.run.list',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit', REQUIRED_DEPTH_TASK_ID],
@@ -368,7 +379,7 @@ export const FIND_REVIEWED_HEAD_TASK = {
     headSha: out('commit', 'commit.sha'),
     pushBaseSha: out('commit', 'commit.pushBaseSha'),
     bindingId: runInput('bindingId'),
-    depths: out(REQUIRED_DEPTH_TASK_ID, 'value.depths'),
+    depthBudgets: out(REQUIRED_DEPTH_TASK_ID, 'value.depthBudgets'),
   },
   context: ctx('workflow.run.list'),
   inputTemplate: {
@@ -383,7 +394,13 @@ export const FIND_REVIEWED_HEAD_TASK = {
       { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.at', equals: text('headSha') } },
       { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.from', equals: text('pushBaseSha') } },
       { taskId: REVIEW_TASK_ID, output: { path: 'verdict', equals: 'approve' } },
-      { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.depth', oneOf: bind('depths') } },
+      {
+        taskId: REVIEW_TASK_ID,
+        output: {
+          paths: [...REVIEWED_DEPTH_BUDGET],
+          oneOf: bind('depthBudgets'),
+        },
+      },
     ],
     status: [...TERMINAL_RUN_STATUSES],
     limit: 1,
@@ -468,35 +485,55 @@ export function depthsSatisfying(depth: string): Array<string | null> {
 }
 
 /**
+ * The `depth` and `maxTurns` pairs a review run may have been started with to
+ * satisfy a publication that requires `depth`. A depth counts only with a
+ * turn budget no smaller than its own needs. `brief` is sized by
+ * `BRIEF_MAX_TURNS`, and Local Code Review admits no larger cap. `standard`
+ * and `deep` read the range through, so any cap at all cuts them short. A
+ * `null` names an input the run was started without.
+ */
+export function depthBudgetsSatisfying(depth: string): Array<[string | null, number | null]> {
+  return depthsSatisfying(depth).flatMap((each): Array<[string | null, number | null]> =>
+    each === 'brief'
+      ? [
+          [each, null],
+          [each, BRIEF_MAX_TURNS],
+        ]
+      : [[each, null]],
+  );
+}
+
+/**
  * The depth this publication's own review would read at, by the rules it
- * would read it by, each handing on the depths that satisfy it.
+ * would read it by, each handing on the depth and turn budget pairs that
+ * satisfy it.
  */
 export const REQUIRED_DEPTH_RULES: readonly WorkflowRunDecideRule[] = REVIEW_DEPTH_RULES.map(
   ({ when, decision, reason }) => ({
     when,
     decision,
     reason,
-    value: { depths: depthsSatisfying(decision) },
+    value: { depthBudgets: depthBudgetsSatisfying(decision) },
   }),
 );
 
 /**
  * The run state the Local PR Shepherd pins its own find of a review run of
  * the pushed range by: the connected folder the publication pushed from, and
- * the depths `decide-required-depth` handed on.
+ * the depth and turn budget pairs `decide-required-depth` handed on.
  */
 export const PUSH_BINDING_STATE = 'pushBindingId';
-export const RANGE_REVIEW_DEPTHS_STATE = 'rangeReviewDepths';
+export const RANGE_REVIEW_DEPTH_BUDGETS_STATE = 'rangeReviewDepthBudgets';
 
 export const REQUIRED_DEPTH_OTHERWISE = {
   ...REVIEW_DEPTH_OTHERWISE,
-  value: { depths: depthsSatisfying(REVIEW_DEPTH_OTHERWISE.decision) },
+  value: { depthBudgets: depthBudgetsSatisfying(REVIEW_DEPTH_OTHERWISE.decision) },
 };
 
 export const DECIDE_REQUIRED_DEPTH_TASK = {
   taskId: REQUIRED_DEPTH_TASK_ID,
   name: 'Decide the review depth a reused review must have read at',
-  goal: "Where the branch is published as it stands, decide by the review-depth rules the depth this publication's own review would read at, and hand on that depth and every deeper one. A publication's record or a review run found for the range counts only where its review was started at one of them. No model is asked.",
+  goal: "Where the branch is published as it stands, decide by the review-depth rules the depth this publication's own review would read at, and hand on that depth and every deeper one, each with the turn budgets it reads through: none, or for `brief` its own brief budget. A publication's record or a review run found for the range counts only where its review was started with one of those pairs. No model is asked.",
   type: 'operation' as const,
   operation: 'workflow.run.decide',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
@@ -511,7 +548,11 @@ export const DECIDE_REQUIRED_DEPTH_TASK = {
     otherwise: REQUIRED_DEPTH_OTHERWISE,
   },
   promoteOutputs: [
-    { kind: 'output_path' as const, path: 'value.depths', toState: RANGE_REVIEW_DEPTHS_STATE },
+    {
+      kind: 'output_path' as const,
+      path: 'value.depthBudgets',
+      toState: RANGE_REVIEW_DEPTH_BUDGETS_STATE,
+    },
   ],
 };
 
@@ -520,15 +561,16 @@ export const DECIDE_REQUIRED_DEPTH_TASK = {
  * it: a review an operator or an agent ran on its own, or one a publication
  * started. The ledger selects it by what the run recorded — started `from`
  * this run's `pushBaseSha` on this run's own connected folder, at a depth
- * that satisfies this publication, its review standing on the head's sha as
- * the host resolved it, and its verdict `approve`. So neither a review of
- * another base or another folder, nor a shallower review, nor one of a head
- * that has since moved is found.
+ * that satisfies this publication with no turn budget smaller than that depth
+ * needs, its review standing on the head's sha as the host resolved it, and
+ * its verdict `approve`. So neither a review of another base or another
+ * folder, nor a shallower review, nor one cut short by its turn budget, nor
+ * one of a head that has since moved is found.
  */
 export const FIND_REVIEWED_RANGE_TASK = {
   taskId: FIND_REVIEWED_RANGE_TASK_ID,
   name: 'Find an approving Local Code Review run of this range',
-  goal: "Where the branch is published as it stands, find the newest completed Local Code Review run, whoever started it, that was started on this publication's connected folder from this head's base, at a depth that satisfies this publication, and approved the head's own sha. Only the exact range counts, never a commit near the head, a review from another base or folder, or a shallower review.",
+  goal: "Where the branch is published as it stands, find the newest completed Local Code Review run, whoever started it, that was started on this publication's connected folder from this head's base, at a depth that satisfies this publication with no turn budget smaller than that depth needs, and approved the head's own sha. Only the exact range counts, never a commit near the head, a review from another base or folder, a shallower review, or one cut short by its turn budget.",
   type: 'operation' as const,
   operation: 'workflow.run.list',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit', REQUIRED_DEPTH_TASK_ID],
@@ -541,12 +583,12 @@ export const FIND_REVIEWED_RANGE_TASK = {
     headSha: out('commit', 'commit.sha'),
     pushBaseSha: out('commit', 'commit.pushBaseSha'),
     bindingId: runInput('bindingId'),
-    depths: out(REQUIRED_DEPTH_TASK_ID, 'value.depths'),
+    depthBudgets: out(REQUIRED_DEPTH_TASK_ID, 'value.depthBudgets'),
   },
   context: ctx('workflow.run.list'),
   inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha'), [
     { field: 'bindingId', equals: text('bindingId') },
-    { field: 'depth', oneOf: bind('depths') },
+    { fields: [...DEPTH_BUDGET_INPUTS], oneOf: bind('depthBudgets') },
   ]),
 };
 

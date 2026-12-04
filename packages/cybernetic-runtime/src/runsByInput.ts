@@ -105,12 +105,28 @@ export async function listRunsByInput(params: RunsQueryParams): Promise<Workflow
  * an input the start left absent, which the recorded inputs hold no key for.
  */
 function startedWithSql(condition: WorkflowRunListInputCondition): SQL {
-  const recorded = sql`(r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${condition.field})`;
+  if ('fields' in condition) {
+    const combinations = condition.oneOf.map(
+      (values) =>
+        sql`(${sql.join(
+          condition.fields.map((field, index) => inputHoldsSql(field, values[index] ?? null)),
+          sql` AND `,
+        )})`,
+    );
+    return sql`(${sql.join(combinations, sql` OR `)})`;
+  }
   const values = condition.oneOf ?? [condition.equals ?? null];
-  const matches = values.map((value) =>
-    value === null ? sql`${recorded} IS NULL` : sql`${recorded} = ${JSON.stringify(value)}::jsonb`,
-  );
-  return sql`(${sql.join(matches, sql` OR `)})`;
+  return sql`(${sql.join(
+    values.map((value) => inputHoldsSql(condition.field, value)),
+    sql` OR `,
+  )})`;
+}
+
+function inputHoldsSql(field: string, value: string | number | boolean | null): SQL {
+  const recorded = sql`(r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${field})`;
+  return value === null
+    ? sql`${recorded} IS NULL`
+    : sql`${recorded} = ${JSON.stringify(value)}::jsonb`;
 }
 
 function succeededTaskRow(task: WorkflowRunListSucceededTask, column: SQL): SQL {
@@ -139,23 +155,33 @@ async function recordedOutputsHold(
     } catch {
       return false;
     }
-    if (!outputHolds(readOutputPath(recorded, task.output.path), task.output)) return false;
+    if (!outputHolds(recorded, task.output)) return false;
   }
   return true;
 }
 
 /**
  * A recorded output against the value or values a query names. A `null` in
- * `oneOf` matches an output that holds nothing at the path.
+ * `oneOf` matches an output that holds nothing at the path. Paths compared
+ * together hold where every path holds its value of one combination.
  */
 function outputHolds(
   recorded: unknown,
   output: NonNullable<WorkflowRunListSucceededTask['output']>,
 ): boolean {
-  if (output.oneOf === undefined) return recorded === output.equals;
-  return output.oneOf.some((value) =>
-    value === null ? recorded === undefined || recorded === null : recorded === value,
-  );
+  if ('paths' in output) {
+    const held = output.paths.map((path) => readOutputPath(recorded, path));
+    return output.oneOf.some((values) =>
+      held.every((value, index) => valueHolds(value, values[index] ?? null)),
+    );
+  }
+  const held = readOutputPath(recorded, output.path);
+  if (output.oneOf === undefined) return held === output.equals;
+  return output.oneOf.some((value) => valueHolds(held, value));
+}
+
+function valueHolds(recorded: unknown, value: string | number | boolean | null): boolean {
+  return value === null ? recorded === undefined || recorded === null : recorded === value;
 }
 
 function outputRefColumn(index: number): string {

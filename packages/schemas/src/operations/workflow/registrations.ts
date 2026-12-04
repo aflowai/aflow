@@ -713,6 +713,7 @@ export function createWorkflowOperationRegistrations(
           'One page at most: `hasMore` says more match, and there is no cursor — narrow the status instead.',
           'An output named in `succeeded` is compared as it was recorded, with no conversion: a number is not its text.',
           'An output may name `oneOf` in place of `equals`. A `null` among its values lists a run whose output holds nothing at that path as well.',
+          'Where what one input may hold depends on another, compare them together: `fields` (or `paths` for an output) with `oneOf` listing one value per field in each combination. Two separate conditions accept every pairing of their values.',
         ],
         minimalExampleInput: {
           slug: 'publish-local-changes',
