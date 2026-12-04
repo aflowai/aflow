@@ -471,7 +471,7 @@ describe('Review Local Changes — the first harness inside a skill', () => {
   // A workspace can read another workspace's build output through a path
   // import or a generated file that no dependency declaration names, so the
   // scoped closure can leave it unbuilt.
-  it('retries with the whole-project build where a scoped build leaves an artifact unbuilt', () => {
+  it('retries with the whole-project build where a missing artifact is an unbuilt workspace', () => {
     const deep = reviewBrief()
       .split('\n')
       .find((line) => line.startsWith('- At `deep`'));
@@ -482,20 +482,24 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       return index;
     };
     const missing = at(
-      'Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, the scoped build has left a dependency unbuilt.',
+      'Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, find where the missing artifact resolves before acting on it.',
     );
     expect(missing).toBeGreaterThan(
       at('Where the project defines a command that builds chosen workspaces'),
     );
+    const unbuilt = at(
+      "It is an unbuilt dependency only where it belongs to a workspace this project contains — its package name is that workspace's, or its path resolves inside that workspace — and that workspace's build output is absent.",
+    );
+    expect(unbuilt).toBeGreaterThan(missing);
     expect(
       at(
         "A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names.",
       ),
-    ).toBeGreaterThan(missing);
+    ).toBeGreaterThan(unbuilt);
     const retry = at(
-      'So run the whole-project build once, record it as its own check run, and run the check again on that build.',
+      'For an unbuilt dependency, run the whole-project build once, record it as its own check run, and run the check again on that build.',
     );
-    expect(retry).toBeGreaterThan(missing);
+    expect(retry).toBeGreaterThan(unbuilt);
     expect(at('Record the check as failed only where it fails again.')).toBeGreaterThan(retry);
     // The retry build is a build like the first, so the overwrite rule covers it.
     expect(at('After each build, run `git status --porcelain`.')).toBeLessThan(missing);
@@ -522,12 +526,70 @@ describe('Review Local Changes — the first harness inside a skill', () => {
           {
             command: 'yarn build',
             outcome: 'passed',
-            detail: 'Whole-project retry after the scoped build left a build artifact unbuilt.',
+            detail:
+              'Whole-project retry: @aflow/schemas is a workspace of this project, and its dist was absent.',
           },
           {
             command: 'yarn typecheck',
             outcome: 'passed',
             detail: 'Run again on the whole-project build.',
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  // A missing module the project does not contain anywhere is an import the
+  // range broke, so a retry build would report it as environmental.
+  it('records a check failing on a module that exists nowhere in the project as failed, with no retry', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const retry = at('For an unbuilt dependency, run the whole-project build once');
+    expect(retry).toBeGreaterThan(at('It is an unbuilt dependency only where'));
+    const nowhere = at(
+      "A missing artifact that resolves to no workspace and no path in this project is the range's own error, such as an import of a module that does not exist.",
+    );
+    expect(nowhere).toBeGreaterThan(retry);
+    expect(at('Record that check as failed, with no retry build.')).toBeGreaterThan(nowhere);
+    // No sentence sends every missing artifact to the retry unconditionally.
+    expect(deep).not.toContain('the scoped build has left a dependency unbuilt');
+    expect(deep).not.toContain('So run the whole-project build once');
+
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'request_changes',
+        summary:
+          "major packages/web-product/src/ui/page.tsx:3 imports '@aflow/not-a-package', which no workspace provides. Checks: the scoped build passed, yarn typecheck failed.",
+        findings: [
+          {
+            severity: 'major',
+            file: 'packages/web-product/src/ui/page.tsx',
+            line: 3,
+            claim:
+              "The import of '@aflow/not-a-package' names a module this project does not hold.",
+            evidence: 'No workspace has that package name, and no path in the checkout matches it.',
+          },
+        ],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+          },
+          {
+            command: 'yarn typecheck',
+            outcome: 'failed',
+            detail:
+              "TS2307: Cannot find module '@aflow/not-a-package'. It resolves to no workspace, so no retry build ran.",
           },
         ],
       }),
