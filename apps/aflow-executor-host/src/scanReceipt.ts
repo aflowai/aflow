@@ -154,12 +154,8 @@ export interface PushUnderScan {
 
 /** The folder's history, as the gate reads it in the push's own step. */
 export interface PushHistory {
-  /**
-   * Where a push of `head` starts, as a full sha: `origin/<pushBase>` as it is
-   * now, fetched for the purpose, or where `head` meets `origin`'s history for
-   * a `pushBase` only the folder has.
-   */
-  readonly measureBase: (pushBase: string, head: string) => Promise<string>;
+  /** Where `origin/<pushBase>` is now, fetched for the purpose, as a full sha. */
+  readonly measureBase: (pushBase: string) => Promise<string>;
   /** Whether `ancestor` is `commit` or under it; false for a commit the folder does not have. */
   readonly holds: (commit: string, ancestor: string) => Promise<boolean>;
   /** The paths a merge of `sha` into `base` would leave conflicted. */
@@ -304,7 +300,7 @@ async function rangeToPush(
   now: number,
 ): Promise<ScannedRange> {
   const { history, pushBase } = push;
-  const measured = (await history.measureBase(pushBase, claimed.sha)).toLowerCase();
+  const measured = (await history.measureBase(pushBase)).toLowerCase();
   const range = `${measured}..${claimed.sha}`;
   const current = signedHere && !receiptExpired(claimed.issuedAt, now);
   if (current && measured === claimed.base) {
