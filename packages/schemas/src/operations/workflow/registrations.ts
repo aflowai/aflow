@@ -712,6 +712,7 @@ export function createWorkflowOperationRegistrations(
           "A run marked `own: false` is another conversation's. It is in flight all the same; leave it to that conversation.",
           'One page at most: `hasMore` says more match, and there is no cursor — narrow the status instead.',
           'An output named in `succeeded` is compared as it was recorded, with no conversion: a number is not its text.',
+          'An output may name `oneOf` in place of `equals`. A `null` among its values lists a run whose output holds nothing at that path as well.',
         ],
         minimalExampleInput: {
           slug: 'publish-local-changes',

@@ -231,6 +231,57 @@ describe('workflow.run.list — the runs that succeeded in named tasks', () => {
     ).toBe(false);
   });
 
+  it('lists a run whose recorded output holds any one value of a `oneOf`, a `null` among them matching an output that holds nothing there', async () => {
+    const recorded: Record<string, unknown> = {
+      'inline:brief': { reviewed: { depth: 'brief' } },
+      'inline:deep': { reviewed: { depth: 'deep' } },
+      'inline:absent': { reviewed: {} },
+    };
+    const retrieve = vi.fn((ref: string) => Promise.resolve(recorded[ref]));
+    const byDepth = (oneOf: Array<string | null>) =>
+      WorkflowRunListInputSchema.parse({
+        ...PUSHED_HEAD,
+        succeeded: [{ taskId: 'review-commit', output: { path: 'reviewed.depth', oneOf } }],
+        limit: 3,
+      });
+    const rows = [
+      run('00000000-0000-4000-8000-000000000003', 'inline:brief'),
+      run('00000000-0000-4000-8000-000000000002', 'inline:deep'),
+      run('00000000-0000-4000-8000-000000000001', 'inline:absent'),
+    ];
+    const list = async (oneOf: Array<string | null>) =>
+      (
+        await listRunsByInput({
+          db: fakeDb(rows).db,
+          tenantId: TENANT_ID,
+          spaceId: SPACE_ID,
+          sessionId: SESSION_ID,
+          query: byDepth(oneOf),
+          payloadStore: { retrieve } as never,
+        })
+      ).runs.map((r) => r.id);
+
+    expect(await list(['standard', 'deep', null])).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+    expect(await list(['deep'])).toEqual(['00000000-0000-4000-8000-000000000002']);
+  });
+
+  it('refuses an output naming both `equals` and `oneOf`, or neither', () => {
+    for (const output of [
+      { path: 'reviewed.depth', equals: 'deep', oneOf: ['deep'] },
+      { path: 'reviewed.depth' },
+    ]) {
+      expect(
+        WorkflowRunListInputSchema.safeParse({
+          ...PUSHED_HEAD,
+          succeeded: [{ taskId: 'review-commit', output }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it('refuses to compare an output with no payload store to read it from', async () => {
     const { db } = fakeDb([run('00000000-0000-4000-8000-000000000002', 'inline:x')]);
     await expect(

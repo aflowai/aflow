@@ -33,6 +33,11 @@ const RunListOutputPathSchema = z
     message: 'An output path is dotted keys and indexes: `commit.sha`, `jobs[0].id`.',
   });
 
+/** The most values one run input's or recorded output's `oneOf` names. */
+export const WORKFLOW_RUN_LIST_ONE_OF_MAX = 8;
+
+const RunInputValueSchema = z.union([z.string().max(512), z.number(), z.boolean()]);
+
 export const WorkflowRunListSucceededTaskSchema = z
   .object({
     taskId: z
@@ -46,11 +51,20 @@ export const WorkflowRunListSucceededTaskSchema = z
         path: RunListOutputPathSchema.describe(
           'A path into the output the task recorded — `commit.sha`.',
         ),
-        equals: z
-          .union([z.string().max(512), z.number(), z.boolean()])
-          .describe('The value the output must hold there.'),
+        equals: RunInputValueSchema.optional().describe('The value the output must hold there.'),
+        oneOf: z
+          .array(z.union([RunInputValueSchema, z.null()]))
+          .min(1)
+          .max(WORKFLOW_RUN_LIST_ONE_OF_MAX)
+          .optional()
+          .describe(
+            'The values the output may hold there, any one of them. A `null` among them lists a run whose output holds nothing there as well.',
+          ),
       })
       .strict()
+      .refine((output) => (output.equals === undefined) !== (output.oneOf === undefined), {
+        message: 'Name what the output must hold: `equals` one value or `oneOf` a list.',
+      })
       .optional()
       .describe(
         'What the task must have recorded as well. Absent, its success alone is asked for.',
@@ -61,11 +75,6 @@ export type WorkflowRunListSucceededTask = z.infer<typeof WorkflowRunListSucceed
 
 /** The most run inputs one read names. */
 export const WORKFLOW_RUN_LIST_INPUTS_MAX = 4;
-
-/** The most values one run input's `oneOf` names. */
-export const WORKFLOW_RUN_LIST_ONE_OF_MAX = 8;
-
-const RunInputValueSchema = z.union([z.string().max(512), z.number(), z.boolean()]);
 
 export const WorkflowRunListInputConditionSchema = z
   .object({

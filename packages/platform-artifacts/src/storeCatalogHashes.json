@@ -28,7 +28,7 @@
     "contentHash": "814ea9d7d423194beaa22fd9e22a10053bd5426d3d352de9df4cfbbc044296df"
   },
   "coding-loop": {
-    "version": 125,
+    "version": 126,
     "contentHash": "04b59e1482a27264d7e04e630593bf81232bd41a1ee01c3bf81a7944b0dcc9d3"
   },
   "coding-pr-loop": {
@@ -112,7 +112,7 @@
     "contentHash": "087550116c8a38b7e2c401dd34a5e8002568a3db0ab8dd8d22ecb2a0e6d83d75"
   },
   "local-publish": {
-    "version": 65,
+    "version": 66,
     "contentHash": "9d4c2dee2269eb8bafc567ca1ac6f66755bec8ae5b2691f1b307f8a0ca817161"
   },
   "local-review-quick-start": {

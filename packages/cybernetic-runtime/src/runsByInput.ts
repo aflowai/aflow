@@ -139,9 +139,23 @@ async function recordedOutputsHold(
     } catch {
       return false;
     }
-    if (readOutputPath(recorded, task.output.path) !== task.output.equals) return false;
+    if (!outputHolds(readOutputPath(recorded, task.output.path), task.output)) return false;
   }
   return true;
+}
+
+/**
+ * A recorded output against the value or values a query names. A `null` in
+ * `oneOf` matches an output that holds nothing at the path.
+ */
+function outputHolds(
+  recorded: unknown,
+  output: NonNullable<WorkflowRunListSucceededTask['output']>,
+): boolean {
+  if (output.oneOf === undefined) return recorded === output.equals;
+  return output.oneOf.some((value) =>
+    value === null ? recorded === undefined || recorded === null : recorded === value,
+  );
 }
 
 function outputRefColumn(index: number): string {

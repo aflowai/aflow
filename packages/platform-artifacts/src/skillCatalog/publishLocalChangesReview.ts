@@ -346,15 +346,18 @@ const AS_IT_STANDS = 'tasks.commit.output.commit.asItStands == true';
  * exactly this head's range — from `pushBaseSha`, at the head's sha — and
  * approved it, as that review task recorded it. The
  * review task of a publication that reused a review records nothing, so the
- * record found is always the one a review run wrote.
+ * record found is always the one a review run wrote. Its review must have run
+ * on this run's own connected folder, at a depth that satisfies this
+ * publication, as a review run found for the range must. A record that fails
+ * either is not found, and the range lookup runs.
  */
 export const FIND_REVIEWED_HEAD_TASK = {
   taskId: FIND_REVIEWED_HEAD_TASK_ID,
   name: 'Find an approving review on record for this head',
-  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's range — the same base, at the head's sha — and approved it. Only the exact range counts, never a commit near the head or a review from another base.",
+  goal: "Where the branch is published as it stands, find the newest finished publication of this branch whose Local Code Review was of exactly this head's range — the same base, at the head's sha — and approved it, its review run on this publication's connected folder at a depth that satisfies this publication. Only the exact range counts, never a commit near the head, a review from another base or folder, or a shallower review.",
   type: 'operation' as const,
   operation: 'workflow.run.list',
-  dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
+  dependsOn: ['commit', 'read-push-approval', 'scan-commit', REQUIRED_DEPTH_TASK_ID],
   when: { allOf: [...REVIEW_RUNS, AS_IT_STANDS], onMissingRef: SKIP },
   // A read that fails finds nothing to reuse, and the review runs.
   optional: true,
@@ -364,16 +367,23 @@ export const FIND_REVIEWED_HEAD_TASK = {
     branch: out('commit', 'commit.branch'),
     headSha: out('commit', 'commit.sha'),
     pushBaseSha: out('commit', 'commit.pushBaseSha'),
+    bindingId: runInput('bindingId'),
+    depths: out(REQUIRED_DEPTH_TASK_ID, 'value.depths'),
   },
   context: ctx('workflow.run.list'),
   inputTemplate: {
     slug: PUBLICATION_SLUG,
     // As text: the list compares a bounded string, which a sha and a branch name are.
-    input: { field: 'branch', equals: text('branch') },
+    // A publication's review ran on the folder the publication was started on.
+    input: [
+      { field: 'branch', equals: text('branch') },
+      { field: 'bindingId', equals: text('bindingId') },
+    ],
     succeeded: [
       { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.at', equals: text('headSha') } },
       { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.from', equals: text('pushBaseSha') } },
       { taskId: REVIEW_TASK_ID, output: { path: 'verdict', equals: 'approve' } },
+      { taskId: REVIEW_TASK_ID, output: { path: 'reviewed.depth', oneOf: bind('depths') } },
     ],
     status: [...TERMINAL_RUN_STATUSES],
     limit: 1,
@@ -486,7 +496,7 @@ export const REQUIRED_DEPTH_OTHERWISE = {
 export const DECIDE_REQUIRED_DEPTH_TASK = {
   taskId: REQUIRED_DEPTH_TASK_ID,
   name: 'Decide the review depth a reused review must have read at',
-  goal: "Where the branch is published as it stands, decide by the review-depth rules the depth this publication's own review would read at, and hand on that depth and every deeper one. A review run found for the range counts only where it was started at one of them. No model is asked.",
+  goal: "Where the branch is published as it stands, decide by the review-depth rules the depth this publication's own review would read at, and hand on that depth and every deeper one. A publication's record or a review run found for the range counts only where its review was started at one of them. No model is asked.",
   type: 'operation' as const,
   operation: 'workflow.run.decide',
   dependsOn: ['commit', 'read-push-approval', 'scan-commit'],
@@ -701,11 +711,15 @@ export const DECIDE_REVIEW_REUSE_TASK = {
   },
 };
 
-/** The reuse, in the order its tasks run: before the depth, which only a review of its own needs. */
+/**
+ * The reuse, in the order its tasks run: the depth a reused review must
+ * satisfy first, which both lookups read, and before the depth a review of
+ * its own reads at.
+ */
 export const REVIEW_REUSE_TASKS = [
+  DECIDE_REQUIRED_DEPTH_TASK,
   FIND_REVIEWED_HEAD_TASK,
   REUSE_REVIEW_TASK,
-  DECIDE_REQUIRED_DEPTH_TASK,
   FIND_REVIEWED_RANGE_TASK,
   REUSE_RANGE_REVIEW_TASK,
   DECIDE_REVIEW_REUSE_TASK,

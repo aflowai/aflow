@@ -266,9 +266,9 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       'scan-commit',
       'read-repository',
       'read-push-approval',
+      'decide-required-depth',
       'find-reviewed-head',
       'reuse-review',
-      'decide-required-depth',
       'find-reviewed-range',
       'reuse-range-review',
       'decide-review-reuse',
@@ -328,9 +328,14 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       'scan-commit': ['commit', 'check-commit', 'recheck-commit'],
       'read-repository': ['commit', 'check-commit', 'recheck-commit'],
       'read-push-approval': ['commit', 'scan-commit'],
-      'find-reviewed-head': ['commit', 'read-push-approval', 'scan-commit'],
-      'reuse-review': ['find-reviewed-head'],
       'decide-required-depth': ['commit', 'read-push-approval', 'scan-commit'],
+      'find-reviewed-head': [
+        'commit',
+        'read-push-approval',
+        'scan-commit',
+        'decide-required-depth',
+      ],
+      'reuse-review': ['find-reviewed-head'],
       'find-reviewed-range': [
         'commit',
         'read-push-approval',
@@ -1316,6 +1321,10 @@ interface ReviewOnRecord {
   at: string;
   /** The base the review read from; absent, the one this run's review would read from. */
   from?: string;
+  /** The folder the publication and its review ran on; absent is `RUN_INPUTS.bindingId`. */
+  bindingId?: string;
+  /** The depth its review read at; absent is `standard`, and null a review started without one. */
+  depth?: string | null;
   verdict: string | null;
   findings?: readonly Finding[];
 }
@@ -1333,10 +1342,10 @@ function recordedReview(record: ReviewOnRecord): Record<string, unknown> {
     outcome: 'completed',
     reviewRunId: record.reviewRunId,
     reviewed: {
-      bindingId: 'folder-1',
+      bindingId: record.bindingId ?? RUN_INPUTS['bindingId'],
       from: record.from ?? ORIGIN_BASE,
       at: record.at,
-      depth: 'standard',
+      ...(record.depth === null ? {} : { depth: record.depth ?? 'standard' }),
     },
   };
 }
@@ -1374,6 +1383,22 @@ function isEqualsInput(
   const conditions = runListInputConditions(input);
   return (
     conditions.length === 1 && conditions[0]?.field === field && conditions[0].equals === value
+  );
+}
+
+/** The inputs that earlier publication was started with. */
+function publicationInputs(record: ReviewOnRecord): Record<string, unknown> {
+  return { branch: 'aflow/x', bindingId: record.bindingId ?? RUN_INPUTS['bindingId'] };
+}
+
+/** A recorded output as the ledger compares it: `equals`, or any one of `oneOf`, a null matching nothing there. */
+function recordedOutputHolds(
+  recorded: unknown,
+  output: { equals?: unknown; oneOf?: readonly unknown[] },
+): boolean {
+  if (output.oneOf === undefined) return recorded === output.equals;
+  return output.oneOf.some((value) =>
+    value === null ? recorded === undefined || recorded === null : recorded === value,
   );
 }
 
@@ -1696,12 +1721,20 @@ function rawOutput(
       const selected = (scenario.reviewsOnRecord ?? []).filter(
         (record) =>
           query.slug === PUBLISH_LOCAL_CHANGES.bundle.workflow.slug &&
-          isEqualsInput(query.input, 'branch', 'aflow/x') &&
+          runListInputConditions(query.input).length > 0 &&
+          runListInputConditions(query.input).every(
+            (condition) =>
+              condition.equals !== undefined &&
+              publicationInputs(record)[condition.field] === condition.equals,
+          ) &&
           (query.succeeded ?? []).every(
             (task) =>
               task.taskId === 'review-commit' &&
               task.output !== undefined &&
-              readOutputPath(recordedReview(record), task.output.path) === task.output.equals,
+              recordedOutputHolds(
+                readOutputPath(recordedReview(record), task.output.path),
+                task.output,
+              ),
           ),
       );
       return WorkflowRunListOutputSchema.parse({
@@ -2984,8 +3017,8 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       'scan-commit',
       'read-repository',
       'read-push-approval',
-      'find-reviewed-head',
       'decide-required-depth',
+      'find-reviewed-head',
       'find-reviewed-range',
       'decide-review-reuse',
       'decide-review-depth',
@@ -3145,16 +3178,26 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       });
     });
 
-    it('is looked for by the exact range, the head sha and an approving verdict, among this branch’s publications', () => {
+    it('is looked for by the exact range, the head sha, an approving verdict, this folder and a satisfying depth, among this branch’s publications', () => {
       const outcome = asItStands([APPROVED_HEAD]);
       expect(PUBLICATION_SLUG).toBe(PUBLISH_LOCAL_CHANGES.bundle.workflow.slug);
+      expect(taskOrThrow('find-reviewed-head').inputBindings).toMatchObject({
+        bindingId: { kind: 'run_input', path: 'bindingId' },
+      });
       expect(WorkflowRunListInputSchema.parse(outcome.inputs.get('find-reviewed-head'))).toEqual({
         slug: PUBLISH_LOCAL_CHANGES.bundle.workflow.slug,
-        input: { field: 'branch', equals: 'aflow/x' },
+        input: [
+          { field: 'branch', equals: 'aflow/x' },
+          { field: 'bindingId', equals: RUN_INPUTS['bindingId'] },
+        ],
         succeeded: [
           { taskId: 'review-commit', output: { path: 'reviewed.at', equals: STRANDED } },
           { taskId: 'review-commit', output: { path: 'reviewed.from', equals: ORIGIN_BASE } },
           { taskId: 'review-commit', output: { path: 'verdict', equals: 'approve' } },
+          {
+            taskId: 'review-commit',
+            output: { path: 'reviewed.depth', oneOf: ['standard', 'deep', null] },
+          },
         ],
         status: ['completed', 'failed', 'cancelled'],
         limit: 1,
@@ -3458,6 +3501,42 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
     });
 
     it.each([
+      ["of another connected folder's checkout", { bindingId: 'folder-2' }],
+      ['shallower than the `standard` this publication requires', { depth: 'brief' }],
+    ])(
+      'is reused past a publication’s own record of the head %s, which is not found',
+      (_why, differs) => {
+        const outcome = publish({
+          pushApproval: 'unless-unreviewed',
+          review: 'approve',
+          decision: 'declined',
+          asItStands: true,
+          reviewsOnRecord: [
+            {
+              publicationRunId: ON_RECORD_PUBLICATION,
+              reviewRunId: ON_RECORD_REVIEW_RUN,
+              at: STRANDED,
+              verdict: 'approve',
+              ...differs,
+            },
+          ],
+          reviewRunsOnRecord: [STANDALONE],
+        });
+        expect(outcome.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
+        expect(outcome.statuses.get('reuse-review')).toBe('skipped');
+        expect(outcome.statuses.get('reuse-range-review')).toBe('succeeded');
+        expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+          decision: 'reuse',
+          reason: RANGE_REUSE_REASON,
+        });
+        expect(outcome.statuses.get('review-commit')).toBe('skipped');
+        expect(outcome.state['reviewRunId']).toBe(STANDALONE_REVIEW_RUN);
+        expect(outcome.state['reviewReusedFrom']).toBeUndefined();
+        expect(outcome.pushed).toBe(true);
+      },
+    );
+
+    it.each([
       ['of a head that has since moved', { baseSha: HEAD }],
       ['from another base', { from: HEAD }],
       ['that did not approve', { verdict: 'request_changes' }],
@@ -3529,6 +3608,76 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
         expect(
           WorkflowRunStartInputSchema.parse(outcome.inputs.get('review-commit')).inputs?.['depth'],
         ).toBe('deep');
+      });
+
+      it.each([
+        ['`standard`', 'standard'],
+        ['started without a depth, which reads at `standard`', null],
+      ])(
+        'never takes a publication’s own record of a review %s, and takes a `deep` review run of the range behind it',
+        (_why, depth) => {
+          const outcome = publish({
+            pushApproval: 'unless-unreviewed',
+            review: 'approve',
+            decision: 'declined',
+            asItStands: true,
+            commit: {
+              ...AS_IT_STANDS,
+              pushChanges: changesOf({ files: 1, lines: 1 }, { files: 1, lines: 1 }),
+            },
+            reviewsOnRecord: [
+              {
+                publicationRunId: ON_RECORD_PUBLICATION,
+                reviewRunId: ON_RECORD_REVIEW_RUN,
+                at: STRANDED,
+                verdict: 'approve',
+                depth,
+              },
+            ],
+            reviewRunsOnRecord: [{ ...STANDALONE, depth: 'deep' }],
+          });
+          expect(
+            WorkflowRunListInputSchema.parse(outcome.inputs.get('find-reviewed-head')),
+          ).toMatchObject({
+            succeeded: expect.arrayContaining([
+              { taskId: 'review-commit', output: { path: 'reviewed.depth', oneOf: ['deep'] } },
+            ]),
+          });
+          expect(outcome.outputs.get('find-reviewed-head')).toMatchObject({ runs: [] });
+          expect(outcome.statuses.get('reuse-review')).toBe('skipped');
+          expect(outcome.outputs.get('decide-review-reuse')).toMatchObject({
+            decision: 'reuse',
+            reason: RANGE_REUSE_REASON,
+          });
+          expect(outcome.state['reviewRunId']).toBe(STANDALONE_REVIEW_RUN);
+        },
+      );
+
+      it('takes a publication’s own `deep` record of the head, read first', () => {
+        const outcome = publish({
+          pushApproval: 'unless-unreviewed',
+          review: 'approve',
+          decision: 'declined',
+          asItStands: true,
+          commit: {
+            ...AS_IT_STANDS,
+            pushChanges: changesOf({ files: 1, lines: 1 }, { files: 1, lines: 1 }),
+          },
+          reviewsOnRecord: [
+            {
+              publicationRunId: ON_RECORD_PUBLICATION,
+              reviewRunId: ON_RECORD_REVIEW_RUN,
+              at: STRANDED,
+              verdict: 'approve',
+              depth: 'deep',
+            },
+          ],
+          reviewRunsOnRecord: [{ ...STANDALONE, depth: 'deep' }],
+        });
+        expect(outcome.statuses.get('reuse-review')).toBe('succeeded');
+        expect(outcome.statuses.get('reuse-range-review')).toBe('skipped');
+        expect(outcome.outputs.get('decide-review-reuse')?.['reason']).toBe(REUSE_REASON);
+        expect(outcome.state['reviewRunId']).toBe(ON_RECORD_REVIEW_RUN);
       });
 
       it('takes a `deep` review of the range, past a newer shallower one', () => {
