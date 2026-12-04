@@ -250,9 +250,12 @@
 }
 
 /* Skipped = branch not taken. Queued/scheduled share the inert orb —
-   fade the whole row so executed/queued work keeps visual weight. */
-.workflow-run-surface__row--skipped {
-  --row-opacity: 0.22;
+   fade the whole row so executed/queued work keeps visual weight. The
+   focus falloff multiplies this fade, so a skipped row takes less of it
+   and stays legible away from the focus line. */
+.workflow-run-surface .workflow-run-surface__row--skipped {
+  --row-opacity: 0.5;
+  --focus-far-dim: 0.35;
   filter: grayscale(1);
 }
 
