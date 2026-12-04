@@ -119,6 +119,40 @@ function fit(text: string, max: number, note: string): string {
   return `${text.slice(0, lineEnd > 0 ? lineEnd : room)}${note}`;
 }
 
+/**
+ * The fence left open at the end of `text`, or none. A line of three or more
+ * backticks opens a fence, and only a line of as many or more closes it, as
+ * CommonMark reads them.
+ */
+function openFence(text: string): string | undefined {
+  let open: string | undefined;
+  for (const line of text.split('\n')) {
+    if (open === undefined) {
+      open = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1];
+    } else {
+      const close = /^ {0,3}(`{3,}) *$/.exec(line)?.[1];
+      if (close !== undefined && close.length >= open.length) open = undefined;
+    }
+  }
+  return open;
+}
+
+/**
+ * `fit` for text holding fenced output. Where the cut falls inside a fence,
+ * the closing fence goes before the note, so every section after it renders
+ * as Markdown and not as code.
+ */
+function fitFenced(text: string, max: number, note: string): string {
+  const kept = fit(text, max, note);
+  if (kept === text) return kept;
+  const fence = openFence(kept.slice(0, kept.length - note.length));
+  if (fence === undefined) return kept;
+  const shorter = fit(text, max - fence.length - 1, note);
+  const cut = shorter.slice(0, shorter.length - note.length);
+  const open = openFence(cut);
+  return open === undefined ? shorter : `${cut}\n${open}${note}`;
+}
+
 /** A fence no run of backticks inside `text` can close. */
 function fenced(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
@@ -383,7 +417,7 @@ function reviewLeast(parts: ReviewParts): number {
  * cut. Where the sections pass the room, the gaps give way first and the
  * review's detail next, each down to a note saying it stops. The verification
  * record is what a reader acts on, so it is cut last, to the room the rest
- * leaves it.
+ * leaves it. A cut inside its fenced output closes the fence before the note.
  */
 function recordSections(
   input: HostCommitDescribeInput,
@@ -396,7 +430,7 @@ function recordSections(
   const whole = [reviewText(review), verification, gaps].join(SECTION_BREAK);
   if (whole.length <= room) return whole;
   const breaks = 2 * SECTION_BREAK.length;
-  const keptVerification = fit(
+  const keptVerification = fitFenced(
     verification,
     room - breaks - reviewLeast(review) - sectionLeast(gaps),
     RECORD_CUT_NOTE,
@@ -474,7 +508,7 @@ export function composePullRequest(
   );
   return {
     title,
-    body: marked(fit(`${head}${changes}${SECTION_BREAK}${rest}`, BODY_ROOM, BODY_CUT_NOTE)),
+    body: marked(fitFenced(`${head}${changes}${SECTION_BREAK}${rest}`, BODY_ROOM, BODY_CUT_NOTE)),
     ...record,
   };
 }

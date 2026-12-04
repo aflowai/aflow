@@ -466,6 +466,62 @@ describe('composePullRequest', () => {
     }
   });
 
+  /**
+   * Each line of `markdown` with whether it renders as code: a line of three
+   * or more backticks opens a fence, and only a line of as many or more
+   * closes it, as CommonMark reads them.
+   */
+  function linesInCode(markdown: string): Array<{ line: string; code: boolean }> {
+    let open: string | undefined;
+    return markdown.split('\n').map((line) => {
+      if (open === undefined) {
+        open = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1];
+        return { line, code: open !== undefined };
+      }
+      const close = /^ {0,3}(`{3,}) *$/.exec(line)?.[1];
+      if (close !== undefined && close.length >= open.length) open = undefined;
+      return { line, code: true };
+    });
+  }
+
+  it('closes the fence of a verification record it cuts, so every section after it renders as Markdown, not code', () => {
+    for (const tail of [
+      'ok   a test that passed\n'.repeat(4000),
+      `${'ok   a test that printed ``` and passed\n'.repeat(3000)}`,
+    ]) {
+      const { body } = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          summary: 'Their own account of the change.',
+          review: {
+            verdict: 'request_changes',
+            outcome: 'completed',
+            reviewSummary: 'Read every file.',
+            findings: [MINOR_FINDING],
+          },
+          afterReview: 'publish_as_is',
+          check: { passed: true, summary: 'passed.', tail },
+          gaps: GAPS,
+        }),
+        commits,
+      );
+      expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+      expect(body.length).toBeGreaterThan(PULL_REQUEST_BODY_CAP_CHARS - 1000);
+      const lines = linesInCode(body);
+      const verification = lines.findIndex(({ line }) => line === '## Verification');
+      const cutNote = lines.findIndex(({ line }) => line.startsWith('This section stops here'));
+      expect(verification).toBeGreaterThan(-1);
+      expect(cutNote).toBeGreaterThan(verification);
+      expect(lines.slice(verification + 1, cutNote).some(({ code }) => code)).toBe(true);
+      const after = lines.slice(cutNote);
+      expect(after.filter(({ code }) => code)).toEqual([]);
+      for (const heading of ['## Known gaps', '## Findings', LOCAL_PUBLISH_PULL_REQUEST_MARKER]) {
+        expect(after.some(({ line }) => line === heading)).toBe(true);
+      }
+    }
+  });
+
   /** A finding as Local Code Review returns it, its evidence and suggestion beside what the record reads. */
   const REVIEW_FINDING = {
     severity: 'major',
