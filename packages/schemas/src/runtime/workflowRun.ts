@@ -64,24 +64,33 @@ export type WorkflowRunCancellationInput = z.input<typeof WorkflowRunCancellatio
  * - `cancel_ends_this_run_only` — an operator cancelled this run, and the
  *   cancel ends this run only. The workflow's next start, scheduled or by
  *   hand, runs normally with no acknowledgement and no question.
- * - `do_not_restart_without_explicit_user_instruction` — the value earlier
- *   operator cancels were stored with. It stays readable so those stored
- *   envelopes still parse, and it means the same as
- *   `cancel_ends_this_run_only`: the cancel ended that run only, and the
- *   next start runs normally. No new cancellation writes it.
  * - `may_restart` — agent/system cancellation. Restarting is a normal
  *   agent decision.
  */
 export const WorkflowRunCancelRetryPolicySchema = z.enum([
   'cancel_ends_this_run_only',
-  'do_not_restart_without_explicit_user_instruction',
   'may_restart',
 ]);
 export type WorkflowRunCancelRetryPolicy = z.infer<typeof WorkflowRunCancelRetryPolicySchema>;
 
-/** Cancellation block of the waiter wake-up envelope (`outcome: 'cancelled'`). */
+/**
+ * The value earlier operator cancels were stored with. Its name reads as an
+ * order, but that cancel ended its run only. Parsing reads it as
+ * `cancel_ends_this_run_only`, so no reader of a parsed envelope sees it.
+ */
+const STORED_OPERATOR_CANCEL_RETRY_POLICY = 'do_not_restart_without_explicit_user_instruction';
+
+/**
+ * Cancellation block of the waiter wake-up envelope (`outcome: 'cancelled'`).
+ * A preprocess rather than a transform, so the envelope's JSON Schema lists
+ * the current values only.
+ */
 export const WorkflowRunWakeupCancellationSchema = WorkflowRunCancellationSchema.extend({
-  retryPolicy: WorkflowRunCancelRetryPolicySchema,
+  retryPolicy: z.preprocess(
+    (value) =>
+      value === STORED_OPERATOR_CANCEL_RETRY_POLICY ? 'cancel_ends_this_run_only' : value,
+    WorkflowRunCancelRetryPolicySchema,
+  ),
 });
 export type WorkflowRunWakeupCancellation = z.infer<typeof WorkflowRunWakeupCancellationSchema>;
 

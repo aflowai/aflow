@@ -78,7 +78,7 @@ describe('describeRunWakeup', () => {
         retryPolicy: 'do_not_restart_without_explicit_user_instruction',
       },
     });
-    expect(envelope).toBeDefined();
+    expect(envelope?.cancellation?.retryPolicy).toBe('cancel_ends_this_run_only');
     expect(describeRunWakeup('cancelled', envelope)).toMatchObject({
       headline: 'Cancelled',
       line: 'Stopped by an operator.',

@@ -5,6 +5,8 @@ import {
   WorkflowRunWakeupCancellationSchema,
   buildWakeupCancellation,
 } from '../runtime/workflowRun.js';
+import { WorkflowRunWakeupEnvelopeSchema } from '../operations/workflow/runStart.js';
+import { toJsonSchemaSync } from '../utils/jsonSchema.js';
 
 describe('WorkflowRunCancellationSchema', () => {
   it('defaults cancelledBy to system (unattributed cancels unaffected)', () => {
@@ -41,12 +43,33 @@ describe('buildWakeupCancellation', () => {
 });
 
 describe('WorkflowRunWakeupCancellationSchema', () => {
-  it('parses a stored operator cancel that holds the earlier retry policy', () => {
-    const stored = {
-      cancelledBy: 'operator',
-      retryPolicy: 'do_not_restart_without_explicit_user_instruction',
-    };
-    expect(WorkflowRunWakeupCancellationSchema.parse(stored)).toEqual(stored);
+  it('reads a stored operator cancel that holds the earlier retry policy as run-only', () => {
+    expect(
+      WorkflowRunWakeupCancellationSchema.parse({
+        cancelledBy: 'operator',
+        retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+      }),
+    ).toEqual({ cancelledBy: 'operator', retryPolicy: 'cancel_ends_this_run_only' });
+  });
+
+  it('reads a stored wake-up envelope with the earlier retry policy as run-only', () => {
+    const envelope = WorkflowRunWakeupEnvelopeSchema.parse({
+      runId: 'run-1',
+      outcome: 'cancelled',
+      waiterId: 'w1',
+      cancellation: {
+        cancelledBy: 'operator',
+        retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+      },
+    });
+    expect(envelope.cancellation?.retryPolicy).toBe('cancel_ends_this_run_only');
+    expect(JSON.stringify(envelope)).not.toContain('do_not_restart');
+  });
+
+  it('lists only the current retry policies in the JSON Schema', () => {
+    const jsonSchema = JSON.stringify(toJsonSchemaSync(WorkflowRunWakeupCancellationSchema));
+    expect(jsonSchema).toContain('cancel_ends_this_run_only');
+    expect(jsonSchema).not.toContain('do_not_restart');
   });
 
   it('parses a new operator cancel and rejects an unknown retry policy', () => {
