@@ -261,7 +261,7 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       at('its type check, its linter'),
     );
     expect(deep).toContain('record it as the first check run');
-    expect(deep).toContain('Build only what the range touches where the project defines');
+    expect(deep).not.toContain('Build only what the range touches');
     expect(deep).toContain('Build the whole project otherwise.');
     // A check that could not run on a built checkout says so, rather than
     // reporting a failure the range did not cause.
@@ -305,6 +305,56 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       ],
     };
     expect(validate(failedBuild)).toBe(true);
+  });
+
+  // A scoped build of the touched workspaces alone leaves an untouched
+  // dependency without build output, so the touched workspace's type check
+  // fails on a cold checkout exactly as an unbuilt one does.
+  it('builds the dependency closure of the touched workspaces where the build is scoped', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const scoped = at(
+      'Where the project defines a command that builds chosen workspaces, build each workspace the range touches and every workspace it depends on, directly or transitively.',
+    );
+    expect(
+      at(
+        "A touched workspace's type check reads the build output of its dependencies, so an untouched dependency is built too.",
+      ),
+    ).toBeGreaterThan(scoped);
+    // The whole-project build stays the fallback where no scoped command exists.
+    expect(at('Build the whole project otherwise.')).toBeGreaterThan(scoped);
+    expect(at("run the project's build once, before the first of those checks")).toBeLessThan(
+      scoped,
+    );
+
+    // A touched @aflow/web-product whose untouched @aflow/schemas is built
+    // first is a scoped run the result schema admits.
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The range is clean. Checks: the scoped build of @aflow/web-product and its dependencies, then yarn typecheck, passed.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn workspaces foreach -Rt --from @aflow/web-product run build',
+            outcome: 'passed',
+            detail: 'Built @aflow/schemas, @aflow/design-system and @aflow/web-product.',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it('declares a result schema that admits a review and refuses one with no verdict', () => {
