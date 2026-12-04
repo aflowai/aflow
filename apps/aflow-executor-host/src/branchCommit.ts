@@ -19,6 +19,7 @@ import {
 } from './baseMerge.js';
 import { makeScratch } from './executorScratch.js';
 import { noPublicationGitMessage, publicationGitReadiness } from './gitReadiness.js';
+import type { PushBaseOf } from './pushBase.js';
 import { measurePushChanges, type PushChanges } from './pushChanges.js';
 import {
   APPLY_OUTPUT_CAP_BYTES,
@@ -118,7 +119,10 @@ export interface PatchCommit {
   readonly range: string;
   /** `<origin base sha>..<sha>`: every commit a push of this one would add, when a push base was named. */
   readonly pushRange?: string;
-  /** Where `origin/<pushBase>` stood: the first sha of `pushRange`, present exactly when it is. */
+  /**
+   * Where `pushRange` starts: `origin/<pushBase>`, or where the commit meets
+   * `origin`'s history for a base only the folder has. Present exactly when it is.
+   */
   readonly pushBaseSha?: string;
   /** Whether `pushBaseSha` holds commits the commit does not; present exactly when it is. */
   readonly baseMoved?: boolean;
@@ -366,12 +370,12 @@ export async function commitPatchOnBranch(
   message: string,
   options: {
     readonly baseSha?: string;
-    readonly pushBaseSha?: string;
+    readonly pushBaseOf?: PushBaseOf;
     readonly pushAreas?: PushAreas;
     readonly mergeFrom?: string;
   } = {},
 ): Promise<PatchCommitOutcome> {
-  const { pushBaseSha, pushAreas } = options;
+  const { pushBaseOf, pushAreas } = options;
   // `fetchFromClone` below is what needs the floor; asked first, so a git
   // without the flag is refused before a clone and a commit are made for nothing.
   const gitReadiness = await publicationGitReadiness();
@@ -443,7 +447,7 @@ export async function commitPatchOnBranch(
     await fetchFromClone(root, worktree, sha);
     // Measured before the branch is set: once the ref has moved, a git failure
     // here would fail a task whose branch already holds the commit.
-    const measure = await pushMeasure(root, pushBaseSha, sha, pushAreas);
+    const measure = await pushMeasure(root, pushBaseOf, sha, pushAreas);
     try {
       // Compare-and-swap on the old head: a branch that moved between the check
       // above and this line is refused here rather than overwritten.
@@ -483,17 +487,18 @@ export async function commitPatchOnBranch(
 }
 
 /**
- * What a push of `sha` adds over `origin/<pushBase>`, and whether that base
+ * What a push of `sha` adds over where its range starts, and whether that base
  * moved past it — read in the folder, which holds both once the commit is in
  * its object store.
  */
 async function pushMeasure(
   root: string,
-  pushBaseSha: string | undefined,
+  pushBaseOf: PushBaseOf | undefined,
   sha: string,
   pushAreas: PushAreas = {},
 ): Promise<Pick<PatchCommit, 'pushRange' | 'pushBaseSha' | 'baseMoved' | 'pushChanges'>> {
-  if (pushBaseSha === undefined) return {};
+  if (pushBaseOf === undefined) return {};
+  const pushBaseSha = await pushBaseOf(sha);
   const pushChanges = await measurePushChanges(root, pushBaseSha, sha, pushAreas);
   return {
     pushRange: `${pushBaseSha}..${sha}`,
@@ -548,7 +553,7 @@ export async function branchAsItStands(
   root: string,
   branch: string,
   baseSha: string | undefined,
-  pushBaseSha: string | undefined,
+  pushBaseOf: PushBaseOf | undefined,
   pushAreas?: PushAreas,
 ): Promise<PatchCommit> {
   if (baseSha === undefined) {
@@ -591,7 +596,7 @@ export async function branchAsItStands(
     appended: false,
     asItStands: true,
     range: `${parent}..${head}`,
-    ...(await pushMeasure(root, pushBaseSha, head, pushAreas)),
+    ...(await pushMeasure(root, pushBaseOf, head, pushAreas)),
     pushRefspec: `${head}:refs/heads/${branch}`,
   };
 }

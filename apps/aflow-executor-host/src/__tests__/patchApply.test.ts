@@ -22,7 +22,7 @@ import { createHostCommitHandler } from '../handlers/commitHandlers.js';
 import { createHostPatchHandler } from '../handlers/patchHandlers.js';
 import { createHostProcessHandler } from '../handlers/processHandlers.js';
 import { noPushApprovals, pushApprovalsHolding } from './fixtures/pushApprovals.js';
-import { fetchedBranch, fetchHeadSource } from '../pushBase.js';
+import { fetchedBranch, fetchHeadSource, measurePushBase } from '../pushBase.js';
 import { issueScanReceipt, type PushApprovalReader } from '../scanReceipt.js';
 import {
   commitIdentityArgs,
@@ -1011,21 +1011,60 @@ describe('measuring what a push of the commit would add', () => {
     await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
   }, 30_000);
 
-  it("measures against the folder's own branch where `origin` has no branch of that name", async () => {
+  it("measures from where the commit meets `origin`'s default branch where `origin` lacks the base", async () => {
     await git(root, 'branch', 'aflow/stacked');
-    const stacked = (await git(root, 'rev-parse', 'aflow/stacked')).trim();
+    const pushed = (await git(origin, 'rev-parse', 'main')).trim();
     await expect(
       git(origin, 'rev-parse', '--verify', 'refs/heads/aflow/stacked'),
     ).rejects.toThrow();
 
     const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
     expect(result.status).toBe('SUCCEEDED');
-    expect(commit?.['pushBaseSha']).toBe(stacked);
-    expect(commit?.['pushRange']).toBe(`${stacked}..${String(commit?.['sha'])}`);
+    expect(commit?.['pushBaseSha']).toBe(pushed);
+    expect(commit?.['pushRange']).toBe(`${pushed}..${String(commit?.['sha'])}`);
     // Nothing was pushed by hand to get here.
     await expect(
       git(origin, 'rev-parse', '--verify', 'refs/heads/aflow/stacked'),
     ).rejects.toThrow();
+  }, 30_000);
+
+  it("holds a local-only base branch's own unpushed commits in the push range", async () => {
+    const pushed = (await git(origin, 'rev-parse', 'main')).trim();
+    await git(root, 'checkout', '-q', '-b', 'aflow/stacked');
+    const first = await commitLocally('stacked-one.txt');
+    const second = await commitLocally('stacked-two.txt');
+
+    const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
+    expect(result.status).toBe('SUCCEEDED');
+    const sha = String(commit?.['sha']);
+    expect(commit?.['pushBaseSha']).toBe(pushed);
+    expect(commit?.['pushRange']).toBe(`${pushed}..${sha}`);
+    expect(commit?.['baseMoved']).toBe(false);
+    const carried = (await git(root, 'rev-list', String(commit?.['pushRange'])))
+      .split('\n')
+      .filter((line) => line !== '');
+    expect(carried).toEqual([sha, second, first]);
+    // The push step measures the same base for the commit it sends.
+    expect(await measurePushBase(root, 'origin', 'aflow/stacked', sha)).toBe(pushed);
+  }, 30_000);
+
+  it('measures a local-only base from its upstream on `origin` where it has one', async () => {
+    await git(root, 'checkout', '-q', '-b', 'aflow/stacked');
+    const released = await commitLocally('released.txt');
+    await git(root, 'push', '-q', 'origin', `${released}:refs/heads/release`);
+    await git(root, 'fetch', '-q', 'origin');
+    await git(root, 'branch', '-q', '--set-upstream-to=origin/release', 'aflow/stacked');
+    const own = await commitLocally('stacked.txt');
+
+    const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
+    expect(result.status).toBe('SUCCEEDED');
+    const sha = String(commit?.['sha']);
+    // `origin`'s `main` is under `released`: the upstream, not the default branch, set the base.
+    expect(commit?.['pushBaseSha']).toBe(released);
+    const carried = (await git(root, 'rev-list', String(commit?.['pushRange'])))
+      .split('\n')
+      .filter((line) => line !== '');
+    expect(carried).toEqual([sha, own]);
   }, 30_000);
 
   it('keeps `origin` the authority where it has the branch the folder also has', async () => {

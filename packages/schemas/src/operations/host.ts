@@ -527,7 +527,8 @@ export const HostProcessExecInputSchema = z.object({
       'push is measured against — the `pushBase` the commit was made with, by its name ' +
       'alone. In the same step, just before git is spawned, `origin/<pushBase>` is fetched ' +
       'and read, and the push is refused unless it goes to the URL `origin` fetches from. ' +
-      'Where `origin` has no such branch, the folder’s own `<pushBase>` branch is read instead.',
+      'Where `origin` has no such branch and the folder has one, the push is measured from where ' +
+      'its commit meets the base branch’s upstream on `origin`, or `origin`’s default branch.',
   ),
   scan: z
     .object({
@@ -790,8 +791,10 @@ export const HostFilePatchInputSchema = z
             'name alone — for a commit that is going to be pushed. `origin/<pushBase>` is ' +
             'fetched before anything is made, and the result reports `pushRange`: every commit ' +
             'the push would add, including any of the folder’s own that `origin` does not ' +
-            'have yet. Where `origin` answers and has no such branch, the folder’s own ' +
-            '`<pushBase>` branch is read instead, and `pushRange` starts there. Any other ' +
+            'have yet. Where `origin` answers and has no such branch and the folder has one, ' +
+            '`pushRange` starts where the commit meets the base branch’s upstream on `origin`, ' +
+            'or `origin`’s default branch where it has none. The range then holds the base branch’s own ' +
+            'commits that `origin` lacks, which the push also sends. Any other ' +
             'base `origin` cannot give is refused with nothing made.',
         ),
         pushAreas: HostPushAreasSchema.optional(),

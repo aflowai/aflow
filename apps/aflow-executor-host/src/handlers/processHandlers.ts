@@ -217,7 +217,8 @@ async function execProcess(
           posture: sandboxPostureOf(binding),
         },
         history: {
-          measureBase: (pushBase) => measurePushBase(binding.root, push.remote, pushBase),
+          measureBase: (pushBase, head) =>
+            measurePushBase(binding.root, push.remote, pushBase, head),
           holds: (commit, ancestor) =>
             isAncestor(binding.root, ancestor, commit).catch(() => false),
           conflicts: (base, sha) => mergeConflictPaths(binding.root, base, sha),

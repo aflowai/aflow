@@ -10,12 +10,14 @@ import { readFile } from 'node:fs/promises';
 
 import {
   fetchFromRemote,
+  git,
   gitPath,
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
   remoteLacksBranch,
   remotePushUrls,
+  readRemoteDefaultBranch,
   resolveCommit,
   WorktreeError,
 } from './worktree.js';
@@ -52,15 +54,23 @@ export function fetchHeadSource(url: string): string {
   return trimmed.length > 5 && trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
 }
 
+/** Where a push's range starts, given the commit the push sends. */
+export type PushBaseOf = (head: string) => Promise<string>;
+
 /**
- * Where `origin/<pushBase>` is now, read from the fetch's own `FETCH_HEAD`.
- * The remote-tracking ref moves only where the remote's fetch refspec maps
- * the branch to it, so under a narrowed refspec it stays where it was and
- * would leave out of the push range commits the remote has since lost.
- * Where `origin` has no `pushBase` branch at all, the folder's own branch of
- * that name is the base instead.
+ * Where a push's range starts, measured from `origin/<pushBase>` as it is now,
+ * read from the fetch's own `FETCH_HEAD`. The remote-tracking ref moves only
+ * where the remote's fetch refspec maps the branch to it, so under a narrowed
+ * refspec it stays where it was and would leave out of the push range commits
+ * the remote has since lost.
+ *
+ * Where `origin` has no `pushBase` branch at all and the folder has one, the
+ * range starts where the pushed head meets what `origin` holds: its merge-base
+ * with the base branch's upstream on `origin`, or with `origin`'s default
+ * branch where it has none. The push sends the base branch's own commits that
+ * `origin` lacks, so they fall inside the range.
  */
-export async function resolvePushBase(root: string, pushBase: string): Promise<string> {
+export async function resolvePushBase(root: string, pushBase: string): Promise<PushBaseOf> {
   const named = `${PUSH_REMOTE}/${pushBase}`;
   if (!(await remoteNames(root)).includes(PUSH_REMOTE) || !(await isPlainRefName(root, pushBase))) {
     throw new WorktreeError(
@@ -73,25 +83,92 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<s
   try {
     await fetchFromRemote(root, PUSH_REMOTE, pushBase);
   } catch (error) {
-    const local = await localBranchWhereRemoteLacksIt(root, pushBase);
-    if (local !== undefined) return local;
-    throw error;
+    if (!(await localBranchWhereRemoteLacksIt(root, pushBase))) throw error;
+    const held = await publishedBranchOf(root, pushBase);
+    return async (head) => await mergeBase(root, head, held);
   }
-  return await fetchedBranch(root, PUSH_REMOTE, pushBase);
+  const sha = await fetchedBranch(root, PUSH_REMOTE, pushBase);
+  return () => Promise.resolve(sha);
 }
 
 /**
- * The folder's own `pushBase` branch, read only where `origin` answered and has
- * no such branch. A stacked branch stays local until its first publication,
- * and that publication cannot wait for a push only it would make.
+ * Whether the folder has its own `pushBase` branch, asked only where `origin`
+ * answered and has no such branch. A stacked branch stays local until its
+ * first publication, and that publication cannot wait for a push only it
+ * would make.
  */
-async function localBranchWhereRemoteLacksIt(
-  root: string,
-  pushBase: string,
-): Promise<string | undefined> {
-  if (!(await remoteLacksBranch(root, PUSH_REMOTE, pushBase))) return undefined;
-  const ref = pushBase.startsWith('refs/heads/') ? pushBase : `refs/heads/${pushBase}`;
-  return await resolveCommit(root, ref).catch(() => undefined);
+async function localBranchWhereRemoteLacksIt(root: string, pushBase: string): Promise<boolean> {
+  if (!(await remoteLacksBranch(root, PUSH_REMOTE, pushBase))) return false;
+  return await resolveCommit(root, localRef(pushBase)).then(
+    () => true,
+    () => false,
+  );
+}
+
+function localRef(branch: string): string {
+  return branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
+}
+
+/**
+ * Where `origin` holds the history a local-only `pushBase` branch grew from,
+ * fetched for the purpose: the branch's upstream on `origin`, or `origin`'s
+ * default branch where it has none or `origin` has lost it.
+ */
+async function publishedBranchOf(root: string, pushBase: string): Promise<string> {
+  const upstream = await upstreamOnRemote(root, pushBase);
+  if (upstream !== undefined) {
+    try {
+      await fetchFromRemote(root, PUSH_REMOTE, upstream);
+      return await fetchedBranch(root, PUSH_REMOTE, upstream);
+    } catch (error) {
+      if (!(await remoteLacksBranch(root, PUSH_REMOTE, upstream))) throw error;
+    }
+  }
+  const head = await readRemoteDefaultBranch(root, PUSH_REMOTE);
+  if (!('branch' in head)) {
+    throw new WorktreeError(
+      `\`${PUSH_REMOTE}\` has no \`${pushBase}\`, and ` +
+        ('unreachable' in head
+          ? `it could not be asked for its default branch: ${head.unreachable}.`
+          : 'it names no default branch.') +
+        ' What a push would add is measured from where the pushed commit meets ' +
+        `\`${PUSH_REMOTE}\`'s history, so it cannot be measured. Nothing was made.`,
+      'unknown_ref',
+    );
+  }
+  await fetchFromRemote(root, PUSH_REMOTE, head.branch);
+  return await fetchedBranch(root, PUSH_REMOTE, head.branch);
+}
+
+/** The branch on `origin` that `branch` tracks, where it tracks one other than itself. */
+async function upstreamOnRemote(root: string, branch: string): Promise<string | undefined> {
+  const listed = await git(root, [
+    'for-each-ref',
+    '--format=%(upstream:remotename)%00%(upstream:remoteref)',
+    localRef(branch),
+  ]).catch(() => '');
+  const [remote, ref] = (listed.split('\n')[0] ?? '').split('\0');
+  if (remote !== PUSH_REMOTE || ref?.startsWith('refs/heads/') !== true) {
+    return undefined;
+  }
+  const name = ref.slice('refs/heads/'.length);
+  if (name === branch.replace(/^refs\/heads\//, '') || !(await isPlainRefName(root, name))) {
+    return undefined;
+  }
+  return name;
+}
+
+/** Where `head` meets `held`, refused where they share no history. */
+async function mergeBase(root: string, head: string, held: string): Promise<string> {
+  const found = (await git(root, ['merge-base', head, held]).catch(() => '')).trim();
+  if (found === '') {
+    throw new WorktreeError(
+      `\`${head}\` shares no history with \`${held}\` on \`${PUSH_REMOTE}\`, so what a push ` +
+        'of it would add cannot be measured. Nothing was pushed.',
+      'unknown_ref',
+    );
+  }
+  return await resolveCommit(root, found);
 }
 
 /**
@@ -147,16 +224,17 @@ async function confirmPushUrl(root: string): Promise<void> {
 }
 
 /**
- * Where a publication's push starts, read just before it is spawned: refused
- * unless it goes to `origin` and `origin` pushes where it fetches, and then
- * where `origin/<pushBase>` is now. Everything the push would add lies between
- * that commit and the one it sends, and that is the range its receipt has to
- * be for.
+ * Where a publication's push of `head` starts, read just before it is spawned:
+ * refused unless it goes to `origin` and `origin` pushes where it fetches, and
+ * then measured as `resolvePushBase` measured it for the commit. Everything
+ * the push would add lies between that commit and `head`, and that is the
+ * range its receipt has to be for.
  */
 export async function measurePushBase(
   root: string,
   remote: string,
   pushBase: string,
+  head: string,
 ): Promise<string> {
   if (remote !== PUSH_REMOTE) {
     throw new WorktreeError(
@@ -166,5 +244,7 @@ export async function measurePushBase(
     );
   }
   await confirmPushUrl(root);
-  return await resolvePushBase(root, pushBase);
+  return await (
+    await resolvePushBase(root, pushBase)
+  )(head);
 }

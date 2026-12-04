@@ -170,7 +170,7 @@ async function applyHostPatch(ctx: ExecutorContext, policyPath: string): Promise
     if (input.commit?.message !== undefined) {
       // Measured before anything is made, so a base that cannot be read
       // leaves no commit and no branch behind.
-      const pushBaseSha =
+      const pushBaseOf =
         input.commit.pushBase === undefined
           ? undefined
           : await resolvePushBase(binding.root, input.commit.pushBase);
@@ -182,7 +182,7 @@ async function applyHostPatch(ctx: ExecutorContext, policyPath: string): Promise
         input.commit.message,
         {
           ...(input.commit.baseSha !== undefined ? { baseSha: input.commit.baseSha } : {}),
-          ...(pushBaseSha !== undefined ? { pushBaseSha } : {}),
+          ...(pushBaseOf !== undefined ? { pushBaseOf } : {}),
           ...(input.commit.pushAreas !== undefined ? { pushAreas: input.commit.pushAreas } : {}),
           ...(input.commit.mergeFrom !== undefined ? { mergeFrom: input.commit.mergeFrom } : {}),
         },
