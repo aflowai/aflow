@@ -171,6 +171,11 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   // on record for its exact range records that review as its own, with the
   // original review run's id, and `publicationReview` reads it: the push gate
   // that let the head go and this rule read the same record.
+  // Where the publication holds neither, an approving Local Code Review run of
+  // the range its approved push sent, whoever started it, is read instead. The
+  // ledger finds it only by that base and this head as the run recorded them,
+  // and this rule compares its head again, so a review of a head that has
+  // since moved never stands.
   {
     when: {
       allOf: [
@@ -181,7 +186,7 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
     },
     decision: 'leave',
     reason:
-      "No publication's Local Code Review is on record for this head — no publication of the branch pushed it, as its commit or as the merge of a moved base, or the one that pushed it neither ran nor reused a review of it: the merge is the operator's.",
+      "No publication's Local Code Review is on record for this head — no publication of the branch pushed it, as its commit or as a base merge, or the one that pushed it neither ran nor reused a review of it, and no review run approved its range: the merge is the operator's.",
   },
   {
     when: {
