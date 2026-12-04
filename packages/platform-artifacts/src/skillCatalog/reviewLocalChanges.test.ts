@@ -357,6 +357,54 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     ).toBe(true);
   });
 
+  // A range that touches only root-level files maps to no workspace, so a
+  // scoped build selects nothing and the root type check stays cold.
+  it('builds the whole project where the range touches root-level files or no workspace', () => {
+    const deep = reviewBrief()
+      .split('\n')
+      .find((line) => line.startsWith('- At `deep`'));
+    expect(deep).toBeDefined();
+    const at = (phrase: string) => {
+      const index = deep?.indexOf(phrase) ?? -1;
+      expect(index, phrase).toBeGreaterThan(-1);
+      return index;
+    };
+    const scoped = at(
+      'Where the project defines a command that builds chosen workspaces, build each workspace the range touches',
+    );
+    const rootOnly = at(
+      'Where the range touches a file outside every workspace, or touches no workspace at all, build the whole project instead.',
+    );
+    // The root-level fallback qualifies the scoped build, so it follows it and
+    // precedes the fallback for a project with no scoped command.
+    expect(rootOnly).toBeGreaterThan(scoped);
+    expect(rootOnly).toBeLessThan(at('Build the whole project otherwise.'));
+    expect(deep).toContain(
+      'A scoped build of no workspace builds nothing, and the root type check still reads the missing output.',
+    );
+
+    // A root-only range records the whole-project build, not an empty scoped one.
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary:
+          'The range touches only root-level files. Checks: yarn build and yarn typecheck passed.',
+        findings: [],
+        checksRun: [
+          {
+            command: 'yarn build',
+            outcome: 'passed',
+            detail: 'The range touches no workspace, so the whole project was built.',
+          },
+          { command: 'yarn typecheck', outcome: 'passed' },
+        ],
+      }),
+    ).toBe(true);
+  });
+
   it('declares a result schema that admits a review and refuses one with no verdict', () => {
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
       template?.outputSchema ?? {},
