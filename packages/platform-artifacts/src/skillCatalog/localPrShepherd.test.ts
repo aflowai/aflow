@@ -91,7 +91,11 @@ import {
 import { REMEDY_QUESTION, REMEDY_ROUTES, type Remedy } from './localPrShepherdDecisions.js';
 import { BASE_MOVED_BRIEF, BUMP_BRIEF, FIX_BRIEF, MERGE_BRIEF } from './localPrShepherdRemedies.js';
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
-import { REVIEW_SKILL_TASK_ID } from './publishLocalChangesReview.js';
+import {
+  REQUIRED_DEPTH_OTHERWISE,
+  REQUIRED_DEPTH_RULES,
+  REVIEW_SKILL_TASK_ID,
+} from './publishLocalChangesReview.js';
 import { REVIEW_LOCAL_CHANGES } from './reviewLocalChanges.js';
 import { skillGuidance } from '../__tests__/skillGuidance.js';
 
@@ -429,11 +433,37 @@ interface PublicationRecord {
   pushBaseSha?: string;
   /** It ran no review of its own and reused none, so neither review task recorded anything. */
   noReview?: true;
+  /** The connected folder its push approval was read from; `hb_aflow` where unnamed. */
+  folder?: string;
+  /** What its commit counted of the push's changes. Unmeasured where unnamed. */
+  pushChanges?: Record<string, unknown>;
+  /** It recorded no depths a review run of its range must satisfy, as one from before it promoted them. */
+  noRequiredDepths?: true;
 }
 
 /**
- * One Local Code Review run on record, whoever started it: the `from` it was
- * started with, the commit its review task stood on, its verdict and status.
+ * The depths a publication that recorded its range promotes for a review run
+ * of it: decided by its own `decide-required-depth` over what its commit
+ * counted.
+ */
+function requiredDepthsOf(publication: PublicationRecord): unknown {
+  if (publication.pushBaseSha === undefined || publication.noRequiredDepths === true) {
+    return undefined;
+  }
+  const decided = decideByRules(
+    WorkflowRunDecideInputSchema.parse({
+      state: { changes: publication.pushChanges ?? null },
+      rules: REQUIRED_DEPTH_RULES,
+      otherwise: REQUIRED_DEPTH_OTHERWISE,
+    }),
+  );
+  return (decided.value as { depths: unknown }).depths;
+}
+
+/**
+ * One Local Code Review run on record, whoever started it: the `from`, folder
+ * and depth it was started with, the commit its review task stood on, its
+ * verdict and status.
  */
 interface ReviewRunRecord {
   id: string;
@@ -441,6 +471,15 @@ interface ReviewRunRecord {
   at: string;
   verdict: string;
   status?: 'completed' | 'failed';
+  /** The folder it was started on; `hb_aflow` where unnamed. */
+  bindingId?: string;
+  /** The depth it was started with. Started without one where unnamed. */
+  depth?: 'brief' | 'standard' | 'deep';
+}
+
+/** The inputs a review run was started with, as the ledger matches them: an input it was started without is absent. */
+function reviewRunInputs(run: ReviewRunRecord): Record<string, string | undefined> {
+  return { from: run.from, bindingId: run.bindingId ?? 'hb_aflow', depth: run.depth };
 }
 
 /** What a review run's review task recorded: the harness output, its result whole. */
@@ -705,6 +744,8 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
               ['verify-override', 'decision', publication.overrideCheck],
               ['decide-push', 'decision', publication.pushDecision],
               ['commit', 'commit.pushBaseSha', publication.pushBaseSha],
+              ['read-push-approval', 'id', publication.folder ?? 'hb_aflow'],
+              ['decide-required-depth', 'value.depths', requiredDepthsOf(publication)],
             ]
               .filter(([, , value]) => value !== undefined)
               .map(([taskId, path, value]) => {
@@ -755,12 +796,18 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
     // each value it names, in a status it lists.
     case 'find-range-review': {
       const query = WorkflowRunListInputSchema.parse(input);
+      const conditions =
+        query.input === undefined ? [] : Array.isArray(query.input) ? query.input : [query.input];
       const selected = (s.reviewRuns ?? []).filter(
         (run) =>
           query.slug === REVIEW_LOCAL_CHANGES.bundle.workflow.slug &&
-          !Array.isArray(query.input) &&
-          query.input?.field === 'from' &&
-          query.input.equals === run.from &&
+          conditions.some((condition) => condition.field === 'from') &&
+          conditions.every((condition) => {
+            const started = reviewRunInputs(run)[condition.field];
+            return condition.oneOf !== undefined
+              ? condition.oneOf.includes(started ?? null)
+              : started !== undefined && condition.equals === started;
+          }) &&
           query.status.includes(run.status ?? 'completed') &&
           (s.looseLedger === true ||
             (query.succeeded ?? []).every(
@@ -2793,7 +2840,11 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
       const merged = green({ publications: [handApproved], reviewRuns: [standalone] });
       expect(WorkflowRunListInputSchema.parse(merged.inputs.get('find-range-review'))).toEqual({
         slug: REVIEW_LOCAL_CHANGES.bundle.workflow.slug,
-        input: { field: 'from', equals: PUSH_BASE },
+        input: [
+          { field: 'from', equals: PUSH_BASE },
+          { field: 'bindingId', equals: 'hb_aflow' },
+          { field: 'depth', oneOf: ['standard', 'deep', null] },
+        ],
         succeeded: [
           { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'baseSha', equals: HEAD } },
           { taskId: REVIEW_SKILL_TASK_ID, output: { path: 'result.verdict', equals: 'approve' } },
@@ -2837,6 +2888,122 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
         /No publication's Local Code Review is on record for this head/,
       );
       expect(left.ran).not.toContain('merge');
+    });
+
+    it('answers leave, rule 43, where the review run was started on another connected folder', () => {
+      const left = green({
+        publications: [handApproved],
+        reviewRuns: [{ ...standalone, bindingId: 'hb_other' }],
+      });
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.statuses.get('read-range-review')).toBe('skipped');
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('answers leave where the publication pushed from another folder than the review run read', () => {
+      const left = green({
+        publications: [{ ...handApproved, folder: 'hb_other' }],
+        reviewRuns: [standalone],
+      });
+      const query = WorkflowRunListInputSchema.parse(left.inputs.get('find-range-review'));
+      expect(query.input).toContainEqual({ field: 'bindingId', equals: 'hb_other' });
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('passes over a newer review run of another folder and merges on the one of this folder', () => {
+      const other: ReviewRunRecord = { ...standalone, id: 'other-folder', bindingId: 'hb_other' };
+      const merged = green({ publications: [handApproved], reviewRuns: [other, standalone] });
+      expect(merged.inputs.get('read-range-review')).toMatchObject({ runId: STANDALONE });
+      expect(merged.decision).toBe('merge');
+    });
+
+    /** A push that touches a deep area, so the publication's own review would read at `deep`. */
+    const DEEP_CHANGES = {
+      files: 2,
+      lines: 12,
+      areas: { deep: { files: 1, lines: 4 }, light: { files: 0, lines: 0 } },
+    };
+    /** A push of a single line of source, so the publication's own review would read at `brief`. */
+    const BRIEF_CHANGES = {
+      files: 1,
+      lines: 1,
+      areas: { deep: { files: 0, lines: 0 }, light: { files: 0, lines: 0 } },
+    };
+    /** A push of a few hundred lines of source, so the publication's own review would read at `standard`. */
+    const STANDARD_CHANGES = {
+      files: 4,
+      lines: 400,
+      areas: { deep: { files: 0, lines: 0 }, light: { files: 0, lines: 0 } },
+    };
+
+    it.each([
+      ['started without a depth', {}],
+      ['started at standard', { depth: 'standard' as const }],
+      ['started at brief', { depth: 'brief' as const }],
+    ])(
+      'answers leave, rule 43, where the push requires deep and the review run was %s',
+      (_why, at) => {
+        const left = green({
+          publications: [{ ...handApproved, pushChanges: DEEP_CHANGES }],
+          reviewRuns: [{ ...standalone, ...at }],
+        });
+        const query = WorkflowRunListInputSchema.parse(left.inputs.get('find-range-review'));
+        expect(query.input).toContainEqual({ field: 'depth', oneOf: ['deep'] });
+        expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+        expect(left.decision).toBe('leave');
+        expect(left.ran).not.toContain('merge');
+      },
+    );
+
+    it('answers leave, rule 43, where the push requires standard and the review run read brief', () => {
+      const left = green({
+        publications: [{ ...handApproved, pushChanges: STANDARD_CHANGES }],
+        reviewRuns: [{ ...standalone, depth: 'brief' }],
+      });
+      const query = WorkflowRunListInputSchema.parse(left.inputs.get('find-range-review'));
+      expect(query.input).toContainEqual({ field: 'depth', oneOf: ['standard', 'deep', null] });
+      expect(left.outputs.get('find-range-review')).toMatchObject({ runs: [] });
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+
+    it('is not read where the publication recorded no depths a review run of its range must satisfy', () => {
+      const left = green({
+        publications: [{ ...handApproved, noRequiredDepths: true }],
+        reviewRuns: [{ ...standalone, depth: 'deep' }],
+      });
+      expect(left.statuses.get('find-range-review')).toBe('skipped');
+      expect(left.decision).toBe('leave');
+    });
+
+    it('merges where the push requires deep and the review run read deep, past a newer standard one', () => {
+      const shallower: ReviewRunRecord = { ...standalone, id: 'standard-run', depth: 'standard' };
+      const merged = green({
+        publications: [{ ...handApproved, pushChanges: DEEP_CHANGES }],
+        reviewRuns: [shallower, { ...standalone, depth: 'deep' }],
+      });
+      expect(merged.inputs.get('read-range-review')).toMatchObject({ runId: STANDALONE });
+      expect(merged.decision).toBe('merge');
+    });
+
+    it.each([
+      ['brief', { depth: 'brief' as const }],
+      ['standard', { depth: 'standard' as const }],
+      ['no depth', {}],
+    ])('merges where the push requires brief and the review run read at %s', (_why, at) => {
+      const merged = green({
+        publications: [{ ...handApproved, pushChanges: BRIEF_CHANGES }],
+        reviewRuns: [{ ...standalone, ...at }],
+      });
+      const query = WorkflowRunListInputSchema.parse(merged.inputs.get('find-range-review'));
+      expect(query.input).toContainEqual({
+        field: 'depth',
+        oneOf: ['brief', 'standard', 'deep', null],
+      });
+      expect(merged.decision).toBe('merge');
     });
 
     it('answers leave where the review run stood on another head than the one the ledger was asked for', () => {

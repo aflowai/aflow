@@ -42,6 +42,8 @@ import {
 } from './publishLocalChangesProse.js';
 import {
   DECIDE_REVIEW_DEPTH_TASK,
+  PUSH_BINDING_STATE,
+  RANGE_REVIEW_DEPTHS_STATE,
   REVIEW_DEPTH_AREAS,
   REVIEW_REUSE_TASKS,
   REVIEW_TASK_IDS,
@@ -317,7 +319,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 60,
+  version: 61,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -757,6 +759,10 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           inputTemplate: {
             bindingId: { $bind: 'bindingId' },
           },
+          // The Local PR Shepherd finds a review on record for the pushed range on this folder only.
+          promoteOutputs: [
+            { kind: 'output_path' as const, path: 'id', toState: PUSH_BINDING_STATE },
+          ],
         },
 
         ...REVIEW_REUSE_TASKS,
@@ -1230,6 +1236,24 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           name: 'Push range base',
           description:
             "Where the range this run checked, scanned and pushed starts: `origin`'s base branch as the commit task measured it. A Local Code Review run started from this sha that approved the head stands for that range, whoever started it. Null where no commit was reported.",
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: PUSH_BINDING_STATE,
+          name: 'Push folder',
+          description:
+            'The connected folder this run read its push approval from. A Local Code Review run of the pushed range stands for it only where that run was started on this folder. Null where the push approval was not read.',
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: RANGE_REVIEW_DEPTHS_STATE,
+          name: 'Review depths that satisfy the push',
+          description:
+            "The depths a Local Code Review run of the pushed range must have been started at to stand for it: the depth this run's own review would read at, and every deeper one. A null among them stands for a run started without a depth, which reads at standard. Null where the branch was not published as it stands under a posture that reviews.",
           required: false,
           sensitive: false,
           immutable: false,

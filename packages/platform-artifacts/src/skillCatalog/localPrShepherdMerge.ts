@@ -31,6 +31,8 @@ import {
 } from './localPrShepherdWiring.js';
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
 import {
+  PUSH_BINDING_STATE,
+  RANGE_REVIEW_DEPTHS_STATE,
   REUSE_REVIEW_TASK_ID,
   REVIEW_SKILL_TASK_ID,
   REVIEW_TASK_ID,
@@ -72,6 +74,13 @@ const PUBLICATION_REUSED_REVIEW_READ = 'read-publication-reused-review';
  */
 const RANGE_REVIEW_FIND = 'find-range-review';
 const RANGE_REVIEW_READ = 'read-range-review';
+
+/**
+ * Where the publication's run state names what pins that find to it, as its
+ * own `find-reviewed-range` is pinned: the connected folder it pushed from,
+ * and the depths that satisfy the depth its own review would read at.
+ */
+const PUBLICATION_STATE = `tasks.${PUBLICATION_REVIEW_READ}.output.result.output`;
 
 const reusedName = (name: string) => `${name}Reused`;
 const rangeName = (name: string) => `${name}Range`;
@@ -318,17 +327,21 @@ export const MERGE_READ_TASKS = [
   {
     taskId: RANGE_REVIEW_FIND,
     name: 'Find an approving Local Code Review run of the pushed range',
-    goal: "Where the publication pushed the head as its commit and its push was approved, find the newest completed Local Code Review run, whoever started it, that started from the base of the range that publication pushed and approved the head's own sha. A review of another base, or of a head that has since moved, is not found.",
+    goal: "Where the publication pushed the head as its commit and its push was approved, find the newest completed Local Code Review run, whoever started it, that approved the head's own sha. It must have started on the publication's connected folder, from the base of the range that publication pushed, at a depth that satisfies the publication. A review of another base or folder, a shallower review, or a review of a head that has since moved is not found.",
     type: 'operation' as const,
     operation: 'workflow.run.list',
     // `pushDecision` is present only on a publication whose push gate
     // decided, and the publication found pushed the head, so any decision but
-    // `keep_local` is a push the gate or the operator approved.
+    // `keep_local` is a push the gate or the operator approved. A publication
+    // that recorded no folder or no depths is pinned to none, so it reads no
+    // review run.
     when: {
       allOf: [
         'tasks.read-publication.output.runs[0].id != null',
-        `tasks.${PUBLICATION_REVIEW_READ}.output.result.output.pushDecision != 'keep_local'`,
-        `tasks.${PUBLICATION_REVIEW_READ}.output.result.output.pushBaseSha != null`,
+        `${PUBLICATION_STATE}.pushDecision != 'keep_local'`,
+        `${PUBLICATION_STATE}.pushBaseSha != null`,
+        `${PUBLICATION_STATE}.${PUSH_BINDING_STATE} != null`,
+        `${PUBLICATION_STATE}.${RANGE_REVIEW_DEPTHS_STATE} != null`,
       ],
       onMissingRef: SKIP,
     },
@@ -337,9 +350,14 @@ export const MERGE_READ_TASKS = [
     inputBindings: {
       headSha: out('read-pr', 'data.headSha'),
       pushBaseSha: out(PUBLICATION_REVIEW_READ, 'result.output.pushBaseSha'),
+      bindingId: out(PUBLICATION_REVIEW_READ, `result.output.${PUSH_BINDING_STATE}`),
+      depths: out(PUBLICATION_REVIEW_READ, `result.output.${RANGE_REVIEW_DEPTHS_STATE}`),
     },
     context: ctx('workflow.run.list'),
-    inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha')),
+    inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha'), [
+      { field: 'bindingId', equals: text('bindingId') },
+      { field: 'depth', oneOf: bind('depths') },
+    ]),
   },
 
   {

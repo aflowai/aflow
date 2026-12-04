@@ -470,6 +470,14 @@ export const REQUIRED_DEPTH_RULES: readonly WorkflowRunDecideRule[] = REVIEW_DEP
   }),
 );
 
+/**
+ * The run state the Local PR Shepherd pins its own find of a review run of
+ * the pushed range by: the connected folder the publication pushed from, and
+ * the depths `decide-required-depth` handed on.
+ */
+export const PUSH_BINDING_STATE = 'pushBindingId';
+export const RANGE_REVIEW_DEPTHS_STATE = 'rangeReviewDepths';
+
 export const REQUIRED_DEPTH_OTHERWISE = {
   ...REVIEW_DEPTH_OTHERWISE,
   value: { depths: depthsSatisfying(REVIEW_DEPTH_OTHERWISE.decision) },
@@ -492,6 +500,9 @@ export const DECIDE_REQUIRED_DEPTH_TASK = {
     rules: REQUIRED_DEPTH_RULES,
     otherwise: REQUIRED_DEPTH_OTHERWISE,
   },
+  promoteOutputs: [
+    { kind: 'output_path' as const, path: 'value.depths', toState: RANGE_REVIEW_DEPTHS_STATE },
+  ],
 };
 
 /**

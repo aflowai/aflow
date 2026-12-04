@@ -3422,6 +3422,9 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       expect(outcome.state['verdict']).toBe('approve');
       expect(outcome.state['afterReview']).toBe('publish_as_is');
       expect(outcome.state['pushBaseSha']).toBe(ORIGIN_BASE);
+      // The shepherd pins its own find of a review run of this range by these two.
+      expect(outcome.state['pushBindingId']).toBe('hb_app');
+      expect(outcome.state['rangeReviewDepths']).toEqual(['standard', 'deep', null]);
       expect(outcome.outputs.get('decide-push')?.['decision']).toBe('push');
       expect(outcome.asked).toBe(false);
       expect(outcome.pushed).toBe(true);
@@ -3519,6 +3522,7 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
           decision: 'deep',
           value: { depths: ['deep'] },
         });
+        expect(outcome.state['rangeReviewDepths']).toEqual(['deep']);
         expect(outcome.outputs.get('find-reviewed-range')).toMatchObject({ runs: [] });
         expect(outcome.statuses.get('reuse-range-review')).toBe('skipped');
         expect(outcome.outputs.get('decide-review-reuse')?.['decision']).toBe('review');
@@ -4255,6 +4259,7 @@ describe('Publish Local Changes — the pull request describes the branch as a w
       overrideCheck: 'none',
       overrideCheckReason: "No override was passed: the decision on the review's findings stands.",
       pushBaseSha: ORIGIN_BASE,
+      pushBindingId: 'hb_app',
       pushDecision: 'push',
       pushReason: "The folder's push approval is `never`, over a range the scan cleared.",
     });
