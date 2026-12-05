@@ -34,6 +34,22 @@ import { armStrandedHalfPausedSessions, settleHalfPausedSession } from './halfPa
 const orphanRecoveryRuntime = () =>
   backgroundTaskControlPlane().resolve('orchestrator.orphan_recovery');
 
+/** The delay before the first retry of a failed acquisition scan. */
+export const HALF_PAUSED_SCAN_RETRY_BASE_MS = 5_000;
+/** The longest delay between two retries of a failed acquisition scan. */
+export const HALF_PAUSED_SCAN_RETRY_MAX_MS = 5 * 60_000;
+
+export interface HalfPausedAcquisitionScanOptions {
+  /** Whether this instance still owns the shard. A retry scans only shards it owns. */
+  ownsShard: (shardId: number) => boolean;
+  /** Runs `run` once `delayMs` has passed. Defaults to an unref'd timer. */
+  schedule?: (run: () => void, delayMs: number) => void;
+}
+
+function scheduleUnref(run: () => void, delayMs: number): void {
+  setTimeout(run, delayMs).unref();
+}
+
 /**
  * Arm a look at each half-paused session on shards this instance has just
  * acquired, at boot or at any later acquisition.
@@ -41,30 +57,76 @@ const orphanRecoveryRuntime = () =>
  * The shard-acquisition hook calls it once shard recovery has rewritten the
  * shards' hot state. Boot acquires before orphan recovery peeks the index, so a
  * session armed at boot is due in that pass. A shard acquired later is repaired
- * by the stall watchdog's next pass. A failed scan is logged and answers 0, so
- * it never fails the acquisition.
+ * by the stall watchdog's next pass.
+ *
+ * A failed scan answers 0 and never fails the acquisition. Ownership may never
+ * change again, so no later acquisition would scan those shards. They are
+ * scanned again with backoff while this instance owns them, until a scan
+ * succeeds. A scan arms only what the index lacks, so a repeated one is
+ * idempotent.
  */
-export async function armHalfPausedSessionsOnAcquiredShards(
+export function createHalfPausedAcquisitionScan(
   redis: Redis,
-  shardIds: readonly number[],
-): Promise<number> {
-  if (shardIds.length === 0) return 0;
-  if (orphanRecoveryRuntime().mode !== 'enabled') return 0;
-  try {
-    const armed = await armStrandedHalfPausedSessions(redis, shardIds);
-    if (armed > 0) {
-      getOrchestratorLogger().info(
-        `[orphan-recovery] Armed ${String(armed)} half-paused sessions no stall candidate pointed at, on ${String(shardIds.length)} acquired shards`,
-      );
+  options: HalfPausedAcquisitionScanOptions,
+): (shardIds: readonly number[]) => Promise<number> {
+  const { ownsShard, schedule = scheduleUnref } = options;
+  const owed = new Set<number>();
+  let failedRetries = 0;
+  let retryArmed = false;
+
+  async function scan(shardIds: readonly number[]): Promise<number | null> {
+    try {
+      const armed = await armStrandedHalfPausedSessions(redis, shardIds);
+      if (armed > 0) {
+        getOrchestratorLogger().info(
+          `[orphan-recovery] Armed ${String(armed)} half-paused sessions no stall candidate pointed at, on ${String(shardIds.length)} acquired shards`,
+        );
+      }
+      for (const shardId of shardIds) owed.delete(shardId);
+      return armed;
+    } catch (err) {
+      for (const shardId of shardIds) owed.add(shardId);
+      logOrchestratorError('[orphan-recovery] Half-paused session scan failed', err, {
+        component: 'orphan-recovery',
+        shards: shardIds.join(','),
+      });
+      return null;
     }
-    return armed;
-  } catch (err) {
-    logOrchestratorError('[orphan-recovery] Half-paused session scan failed', err, {
-      component: 'orphan-recovery',
-      shards: shardIds.join(','),
-    });
-    return 0;
   }
+
+  function armRetry(): void {
+    if (retryArmed) return;
+    retryArmed = true;
+    const delayMs = Math.min(
+      HALF_PAUSED_SCAN_RETRY_BASE_MS * 2 ** failedRetries,
+      HALF_PAUSED_SCAN_RETRY_MAX_MS,
+    );
+    schedule(() => {
+      retryArmed = false;
+      void retry();
+    }, delayMs);
+  }
+
+  async function retry(): Promise<void> {
+    for (const shardId of owed) if (!ownsShard(shardId)) owed.delete(shardId);
+    if (owed.size === 0 || orphanRecoveryRuntime().mode !== 'enabled') {
+      owed.clear();
+      failedRetries = 0;
+      return;
+    }
+    if ((await scan([...owed])) === null) failedRetries++;
+    if (owed.size === 0) failedRetries = 0;
+    else armRetry();
+  }
+
+  return async function scanAcquiredShards(shardIds) {
+    if (shardIds.length === 0) return 0;
+    if (orphanRecoveryRuntime().mode !== 'enabled') return 0;
+    const armed = await scan(shardIds);
+    if (armed !== null) return armed;
+    armRetry();
+    return 0;
+  };
 }
 
 export function createRecoverOrphanedSessions(bindings: SessionOrchestratorBindings) {

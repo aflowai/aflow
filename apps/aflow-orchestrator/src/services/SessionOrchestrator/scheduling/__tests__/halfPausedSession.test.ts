@@ -44,8 +44,9 @@ import { createResumeRun } from '../../lifecycle/resumeRun.js';
 import { ControlConflictError } from '../../../../lib/controlConflict.js';
 import { settleHalfPausedSession } from '../halfPausedSession.js';
 import {
-  armHalfPausedSessionsOnAcquiredShards,
+  createHalfPausedAcquisitionScan,
   createRecoverOrphanedSessions,
+  HALF_PAUSED_SCAN_RETRY_BASE_MS,
 } from '../recovery.js';
 import { createProcessDueTimers } from '../timers.js';
 import { createShardAcquisitionHook } from '../../../RecoveryService.js';
@@ -611,7 +612,59 @@ describe('the half-paused scan on shard acquisition', () => {
       redis,
       manifestRepo: { getByShards: vi.fn(async () => []) } as never,
       snapshotService: {} as never,
+      ownsShard: (shardId) => shardIds.includes(shardId),
     })(shardIds);
+  }
+
+  /** A Redis whose active-run read fails `failures` times, then answers. */
+  function failingActiveRunRead(failures: number): RedisType {
+    let left = failures;
+    return new Proxy(redis, {
+      get(target, prop, receiver) {
+        if (prop === 'pipeline' && left > 0) {
+          return () => {
+            left--;
+            throw new Error('active runs unreadable');
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+  }
+
+  /** A schedule that holds each retry until the test runs it. */
+  function heldRetries() {
+    const held: { run: () => void; delayMs: number }[] = [];
+    return {
+      held,
+      schedule: (run: () => void, delayMs: number) => held.push({ run, delayMs }),
+      /** Runs the next held retry and waits for its scan to settle. */
+      async runNext(): Promise<void> {
+        const next = held.shift();
+        if (!next) throw new Error('no retry is held');
+        next.run();
+        await vi.waitFor(async () => {
+          if (held.length === 0 && (await stallScore()) === null) {
+            throw new Error('retry still running');
+          }
+        });
+      },
+    };
+  }
+
+  function stallWatchdogPass(ownedShards: number[]) {
+    return createProcessDueTimers({
+      deps: {
+        redis,
+        payloadStore,
+        consumerName: 'test-consumer',
+        shardManager: shardManagerOwning(ownedShards),
+      },
+      stallWatchdog: { lastStepStallScanMs: 0 },
+      applyResult: vi.fn(),
+      forceCompleteInFlightStep: vi.fn(),
+    } as never)();
   }
 
   /** Boot as the orchestrator runs it: the shards acquired, then orphan recovery. */
@@ -706,28 +759,90 @@ describe('the half-paused scan on shard acquisition', () => {
 
   it('logs a failed scan and still completes the acquisition', async () => {
     await strandedBeforeThisBoot();
-    const failing = new Proxy(redis, {
-      get(target, prop, receiver) {
-        if (prop === 'pipeline') {
-          return () => {
-            throw new Error('active runs unreadable');
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
-      },
-    });
+    const retries = heldRetries();
 
-    await expect(armHalfPausedSessionsOnAcquiredShards(failing, [shardFor(SESSION)])).resolves.toBe(
-      0,
-    );
     await expect(
       createShardAcquisitionHook({
-        redis: failing,
+        redis: failingActiveRunRead(Infinity),
         manifestRepo: { getByShards: vi.fn(async () => []) } as never,
         snapshotService: {} as never,
+        ownsShard: () => true,
+        schedule: retries.schedule,
       })([shardFor(SESSION)]),
     ).resolves.toBeUndefined();
+    expect(await stallScore()).toBeNull();
+    expect(retries.held).toHaveLength(1);
+  });
+
+  it('retries a scan that failed once, and the retry arms the stranded session for repair', async () => {
+    await strandedBeforeThisBoot();
+    const shard = shardFor(SESSION);
+    const retries = heldRetries();
+    const scan = createHalfPausedAcquisitionScan(failingActiveRunRead(1), {
+      ownsShard: (shardId) => shardId === shard,
+      schedule: retries.schedule,
+    });
+
+    await expect(scan([shard])).resolves.toBe(0);
+    expect(await stallScore()).toBeNull();
+    expect(retries.held.map(({ delayMs }) => delayMs)).toEqual([HALF_PAUSED_SCAN_RETRY_BASE_MS]);
+
+    await retries.runNext();
+    expect(await stallScore()).not.toBeNull();
+    expect(retries.held).toHaveLength(0);
+
+    await stallWatchdogPass([shard]);
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
+    expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
+      repairedHalfPausedSession: true,
+    });
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('backs off between retries of a scan that keeps failing, until one succeeds', async () => {
+    await strandedBeforeThisBoot();
+    const shard = shardFor(SESSION);
+    const retries = heldRetries();
+    const scan = createHalfPausedAcquisitionScan(failingActiveRunRead(3), {
+      ownsShard: (shardId) => shardId === shard,
+      schedule: retries.schedule,
+    });
+
+    await scan([shard]);
+    await retries.runNext();
+    await retries.runNext();
+    expect(await stallScore()).toBeNull();
+    expect(retries.held.map(({ delayMs }) => delayMs)).toEqual([
+      HALF_PAUSED_SCAN_RETRY_BASE_MS * 4,
+    ]);
+
+    await retries.runNext();
+    expect(await stallScore()).not.toBeNull();
+    expect(retries.held).toHaveLength(0);
+  });
+
+  it('stops retrying a failed scan once the shard is no longer owned', async () => {
+    await strandedBeforeThisBoot();
+    const shard = shardFor(SESSION);
+    let owned = true;
+    const retries = heldRetries();
+    const scan = createHalfPausedAcquisitionScan(failingActiveRunRead(1), {
+      ownsShard: (shardId) => owned && shardId === shard,
+      schedule: retries.schedule,
+    });
+
+    await scan([shard]);
+    expect(retries.held).toHaveLength(1);
+    owned = false;
+    retries.held.shift()?.run();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(retries.held).toHaveLength(0);
     expect(await stallScore()).toBeNull();
   });
 });

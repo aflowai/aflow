@@ -200,7 +200,13 @@ async function main(): Promise<void> {
   const manifestRepo = manifestService.getRepository();
   const shardManager = createShardManager(redis, {
     instanceId: CONSUMER_NAME,
-    onShardsAcquired: createShardAcquisitionHook({ redis, manifestRepo, snapshotService }),
+    onShardsAcquired: createShardAcquisitionHook({
+      redis,
+      manifestRepo,
+      snapshotService,
+      // Read when a failed scan retries, long after the manager exists.
+      ownsShard: (shardId) => shardManager.ownsShard(shardId),
+    }),
   });
   // Published before any shard is acquired. Liveness is now the only thing that
   // defends ownership, so a process that is owner-of-record while absent from
