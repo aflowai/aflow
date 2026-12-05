@@ -327,6 +327,9 @@ export async function waitForInput(
         },
       );
 
+  // The step's terminal status and the session's PAUSED status and pause type
+  // are one transaction. Written apart, a restart between them leaves a session
+  // RUNNING over a turn that has already finished, which no resume accepts.
   await atomicCompleteStep(
     deps.redis,
     ctx.tenantId,

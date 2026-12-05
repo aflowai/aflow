@@ -52,6 +52,18 @@ export const STEP_SCHEDULED_DEAD_EXECUTOR_GRACE_MS = 10_000;
  */
 export const STEP_DEADLINE_BACKSTOP_MS = 60_000;
 
+/**
+ * How long a session may stay RUNNING over a finished turn with nothing put in
+ * flight before the watchdog looks at it.
+ *
+ * A resume moves the session to RUNNING in one transaction and schedules the
+ * next turn in a later one, with Postgres reads between them. Until that second
+ * write lands, a healthy session has exactly the half-paused shape. The grace
+ * is sized well past that gap, so the watchdog only ever sees a resume that
+ * died between the two writes.
+ */
+export const HALF_PAUSED_SESSION_GRACE_MS = 5 * 60_000;
+
 export interface StepStallCandidate {
   tenantId: string;
   sessionId: string;
@@ -182,6 +194,35 @@ export function syncStepStallCandidateForSession(
 ): void {
   if (status === undefined || status === 'RUNNING') return;
   pipeline.zrem(StreamKeys.stepStallCandidatesKey, sessionCandidateMember(tenantId, sessionId));
+}
+
+/**
+ * Arm one look at a session a transition moves to RUNNING without putting a
+ * step in flight, inside the pipeline that transition already issues.
+ *
+ * A resume is that transition: it writes RUNNING over the finished turn it
+ * answers, and the next turn is scheduled by a separate write. If the process
+ * dies between the two, nothing else arms the session — its current step is
+ * terminal, so no step write ever will — and the half-paused session is
+ * invisible to the watchdog. `NX` leaves an earlier look for a step still in
+ * flight where it is, and the scheduling write overwrites this one with that
+ * step's own score once it lands.
+ */
+export function armHalfPausedSessionLook(
+  pipeline: ChainableCommander,
+  tenantId: string,
+  sessionId: string,
+  status: SessionHotState['status'] | undefined,
+  step: Partial<StepHotState> | undefined,
+  nowMs: number,
+): void {
+  if (status !== 'RUNNING' || step === undefined || step.status !== undefined) return;
+  pipeline.zadd(
+    StreamKeys.stepStallCandidatesKey,
+    'NX',
+    nowMs + HALF_PAUSED_SESSION_GRACE_MS,
+    sessionCandidateMember(tenantId, sessionId),
+  );
 }
 
 /**

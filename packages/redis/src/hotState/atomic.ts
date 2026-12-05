@@ -13,6 +13,7 @@ import { markProjectionCandidate } from './projectionCandidates.js';
 import { sessionCandidateMember } from './candidateMember.js';
 import { syncQueuedSessionCandidate } from './queuedSessionCandidates.js';
 import {
+  armHalfPausedSessionLook,
   syncStepStallCandidateForSession,
   syncStepStallCandidateForStep,
 } from './stepStallCandidates.js';
@@ -53,6 +54,7 @@ function armSessionIndexesInPipeline(
   );
   if (step) syncStepStallCandidateForStep(pipeline, tenantId, runId, step, nowMs);
   syncStepStallCandidateForSession(pipeline, tenantId, runId, runUpdates.status);
+  armHalfPausedSessionLook(pipeline, tenantId, runId, runUpdates.status, step, nowMs);
   syncDelegationSupervisionCandidate(pipeline, tenantId, runId, runUpdates.status, nowMs);
   syncSessionMetadataCandidate(pipeline, tenantId, runId, runUpdates.lastActivityAt, nowMs);
 }
@@ -250,4 +252,69 @@ export async function atomicScheduleStep(
   );
 
   await pipeline.exec();
+}
+
+const PAUSE_HALF_PAUSED_SESSION_LUA = `
+if redis.call('HGET', KEYS[1], 'status') ~= 'RUNNING' then return 0 end
+if redis.call('HGET', KEYS[1], 'currentStepExecutionId') ~= ARGV[1] then return 0 end
+local pauseType = redis.call('HGET', KEYS[1], 'pauseType')
+if not pauseType or pauseType == '' then return 0 end
+if redis.call('HGET', KEYS[1], 'lastUpdatedAt') ~= ARGV[2] then return 0 end
+if redis.call('HGET', KEYS[2], 'status') ~= 'SUCCEEDED' then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV, 4))
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+return 1
+`;
+
+/**
+ * Put a half-paused session back to PAUSED: one left RUNNING, with a pause
+ * type, over a current step that has already SUCCEEDED.
+ *
+ * The flip is one script that compares and writes, so it lands only on that
+ * exact shape and only while the session is unchanged since it was read
+ * (`lastUpdatedAt`): a turn scheduled, a step put in flight or any other write
+ * in between makes it write nothing and return false. The step is not written.
+ *
+ * The event, the indexes and the wake follow in a transaction of their own once
+ * the flip has landed. A process that dies between the two leaves a session
+ * that is PAUSED and resumable, which is what the repair is for.
+ */
+export async function pauseHalfPausedSession(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  expected: { stepExecutionId: string; lastUpdatedAt: number },
+  runUpdates: Partial<SessionHotState> & { status: 'PAUSED' },
+  event: SessionEvent,
+  recoveryEvents?: RecoveryEventEnvelope[],
+  ttlSeconds: number = HOT_STATE_TTL_SECONDS,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const toSet = serializeForHash({ ...runUpdates, lastUpdatedAt: nowMs });
+  const flipped = await redis.eval(
+    PAUSE_HALF_PAUSED_SESSION_LUA,
+    2,
+    StreamKeys.sessionStateKey(tenantId, sessionId),
+    StreamKeys.stepStateKey(tenantId, expected.stepExecutionId),
+    expected.stepExecutionId,
+    String(expected.lastUpdatedAt),
+    String(ttlSeconds),
+    ...Object.entries(toSet).flat(),
+  );
+  if (Number(flipped) !== 1) return false;
+
+  const eventsKey = StreamKeys.sessionEventsStream(tenantId, sessionId);
+  const pipeline = redis.multi();
+  pipeline.xadd(eventsKey, 'MAXLEN', '~', '1000', '*', ...serializeForStream(event));
+  pipeline.expire(eventsKey, ttlSeconds);
+  armSessionIndexesInPipeline(pipeline, tenantId, sessionId, undefined, runUpdates, nowMs);
+  if (recoveryEvents && recoveryEvents.length > 0) {
+    appendRecoveryEventsToPipeline(pipeline, tenantId, sessionId, recoveryEvents, ttlSeconds);
+  }
+  pipeline.publish(
+    StreamKeys.pubsubChannel(tenantId, sessionId),
+    sessionWakePayload(sessionId, event.eventType),
+  );
+  await pipeline.exec();
+  return true;
 }

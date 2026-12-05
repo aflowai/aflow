@@ -55,6 +55,8 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/applyStepSucceeded.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/agentDecisionRecovery.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/forceCompleteInFlightStep.ts',
+  // The watchdog's repair of a half-paused session routes once it commits.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
   // Agent-decision pauses (budget, guardrail, pause_for_input, decision-side
   // interrupt) return handled=true; applyResult's post-`handled` sweep routes
   // whatever state they left PAUSED.
@@ -139,6 +141,8 @@ describe('session pause consolidation', () => {
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/scheduleStep.ts',
       // Watchdog / orphan-recovery / interrupt force-pause — no sweep.
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/forceCompleteInFlightStep.ts',
+      // Watchdog / orphan-recovery repair of a half-paused session — no sweep.
+      'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
     ];
     const missing: string[] = [];
     for (const rel of mustRoute) {

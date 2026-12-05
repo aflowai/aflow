@@ -1,0 +1,432 @@
+/**
+ * A half-paused session is RUNNING, with a pause type set, over an agent turn
+ * that has already SUCCEEDED having decided pause_for_input. No resume accepts
+ * it (`run_not_paused`), no interrupt finds a step in flight, and no step write
+ * arms it for the watchdog again.
+ *
+ * Pinned here against a real (mock) Redis rather than call shapes, because the
+ * failure is about which writes land together:
+ *  - the pause writes the step's terminal status and the session's PAUSED status
+ *    and pause type in one transaction, so a restart cannot land between them;
+ *  - a resume that died before scheduling the next turn leaves the shape, and
+ *    the watchdog puts it back to PAUSED with the pause's own contract;
+ *  - a session with a step in flight, or one a turn was scheduled on after the
+ *    watchdog read it, is never touched;
+ *  - the repaired session resumes through the ordinary resume path.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Redis from 'ioredis-mock';
+import type { Redis as RedisType } from 'ioredis';
+import {
+  atomicCompleteStep,
+  atomicScheduleStep,
+  getSessionState,
+  getStepState,
+  HALF_PAUSED_SESSION_GRACE_MS,
+  readSessionEventEntriesBefore,
+  setSessionState,
+  setStepState,
+  type SessionEvent,
+  type SessionHotState,
+  type StepHotState,
+} from '@aflow/redis';
+import { StreamKeys, type SystemRole } from '@aflow/schemas';
+
+const mockFetchAgentDef = vi.fn();
+vi.mock('../../helpers/fetchAgentDef.js', () => ({
+  fetchAgentDef: (...args: unknown[]) => mockFetchAgentDef(...args),
+}));
+
+import { waitForInput } from '../../../StepService/StepService.js';
+import { createResumeRun } from '../../lifecycle/resumeRun.js';
+import { ControlConflictError } from '../../../../lib/controlConflict.js';
+import { settleHalfPausedSession } from '../halfPausedSession.js';
+
+const TENANT = '11111111-1111-4111-9111-111111111111';
+const SESSION = '33333333-3333-4333-9333-333333333333';
+const TURN = '44444444-4444-4444-9444-000000000001';
+const NEXT_TURN = '44444444-4444-4444-9444-000000000002';
+const AGENT_STEP = 'agent';
+const CHAT_INPUT = `ai.agent.chatInput.${AGENT_STEP}`;
+
+const agentStepDef = {
+  stepId: AGENT_STEP,
+  stepType: 'agent',
+  operation: 'ai.agent.turn',
+  name: 'Agent',
+  config: {},
+  tags: [],
+  optional: false,
+};
+
+let redis: RedisType;
+
+function sweepDeps() {
+  return { redis, payloadStore: payloadStore as never };
+}
+
+function inline(value: unknown): string {
+  return `inline:${Buffer.from(JSON.stringify(value)).toString('base64')}`;
+}
+
+const payloadStore = {
+  retrieve: vi.fn(async (ref: string) =>
+    ref.startsWith('inline:')
+      ? (JSON.parse(Buffer.from(ref.slice('inline:'.length), 'base64').toString('utf8')) as unknown)
+      : null,
+  ),
+};
+
+function session(overrides: Partial<SessionHotState> = {}): SessionHotState {
+  return {
+    sessionId: SESSION,
+    tenantId: TENANT,
+    target: { kind: 'platform-role', systemRole: 'helmsman' as SystemRole },
+    agentVersion: '1',
+    status: 'RUNNING',
+    createdAt: 1_000,
+    lastUpdatedAt: 1_000,
+    currentStepId: AGENT_STEP,
+    currentStepExecutionId: TURN,
+    runtimeState: { schemaVersion: 1, variables: {}, version: 0, updatedAtMs: 1_000 },
+    ...overrides,
+  };
+}
+
+function turn(overrides: Partial<StepHotState> = {}): StepHotState {
+  return {
+    stepExecutionId: TURN,
+    tenantId: TENANT,
+    sessionId: SESSION,
+    stepId: AGENT_STEP,
+    stepType: 'agent',
+    operationId: 'ai.agent.turn',
+    attempt: 1,
+    status: 'STARTED',
+    scheduledAt: 1_000,
+    startedAt: 1_000,
+    inputRef: 'inline:e30=',
+    idempotencyKey: `${SESSION}:${TURN}:1`,
+    ...overrides,
+  };
+}
+
+/** The StepSucceeded event an agent turn's pause_for_input writes beside its pause. */
+function pauseDecisionEvent(): SessionEvent {
+  return {
+    eventId: crypto.randomUUID(),
+    eventType: 'StepSucceeded',
+    timestamp: Date.now(),
+    sessionId: SESSION,
+    stepId: AGENT_STEP,
+    stepExecutionId: TURN,
+    stepType: 'agent',
+    attempt: 1,
+    metadata: { stepName: 'Agent', operationId: 'ai.agent.turn', agentAction: 'pause_for_input' },
+  };
+}
+
+/** The agent turn's pause, as `applyAgentDecision` asks for it. */
+function pauseForInput(deps: { redis: RedisType }) {
+  return waitForInput(
+    { redis: deps.redis, payloadStore: payloadStore as never },
+    {
+      tenantId: TENANT as never,
+      runId: SESSION as never,
+      agentDef: { steps: [agentStepDef] } as never,
+      traceId: 'trace-1' as never,
+      stepDef: agentStepDef as never,
+      stepExecutionId: TURN as never,
+      attempt: 1,
+      runState: {} as SessionHotState,
+    },
+    [
+      {
+        variableId: CHAT_INPUT,
+        name: 'Message',
+        description: 'Your reply to the agent',
+        typeSchema: { type: 'string' },
+        semanticType: 'text',
+        required: true,
+      },
+    ],
+    {
+      prompt: 'Which branch should I ship?',
+      eventMeta: { agentResponse: 'Which branch should I ship?' },
+      additionalEvents: [pauseDecisionEvent()],
+      stepStateUpdates: { status: 'SUCCEEDED', endedAt: Date.now() },
+      pauseType: 'user_input',
+    },
+  );
+}
+
+/**
+ * What a resume writes before it schedules the next turn — the PAUSED → RUNNING
+ * flip that clears the pause's contract and keeps its type — with the process
+ * dying before the scheduling write that would follow.
+ */
+async function resumeThatDiedBeforeScheduling(): Promise<void> {
+  await atomicCompleteStep(
+    redis,
+    TENANT,
+    { stepExecutionId: TURN },
+    {
+      sessionId: SESSION,
+      status: 'RUNNING',
+      pauseReason: undefined,
+      requestedInputRef: undefined,
+      interruptRequested: false,
+    },
+    {
+      eventId: crypto.randomUUID(),
+      eventType: 'SessionResumed',
+      timestamp: Date.now(),
+      sessionId: SESSION,
+      stepId: AGENT_STEP,
+      stepExecutionId: TURN,
+      stepType: 'agent',
+      attempt: 1,
+    },
+  );
+}
+
+function isHalfPaused(state: SessionHotState | null, step: StepHotState | null): boolean {
+  return (
+    state?.status === 'RUNNING' &&
+    Boolean(state.pauseType) &&
+    state.currentStepExecutionId === step?.stepExecutionId &&
+    step.status === 'SUCCEEDED'
+  );
+}
+
+async function stallScore(): Promise<number | null> {
+  const score = await redis.zscore(StreamKeys.stepStallCandidatesKey, `${TENANT}:${SESSION}`);
+  return score === null ? null : Number(score);
+}
+
+/** The session as it stood after the resume above: half-paused, past the grace. */
+async function halfPausedPastGrace(): Promise<{ state: SessionHotState; nowMs: number }> {
+  await setSessionState(redis, session({ pauseType: 'user_input' }));
+  await setStepState(redis, turn());
+  await pauseForInput({ redis });
+  await resumeThatDiedBeforeScheduling();
+  const state = await getSessionState(redis, TENANT, SESSION);
+  if (!state) throw new Error('session state missing');
+  return { state, nowMs: state.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS + 1 };
+}
+
+beforeEach(async () => {
+  redis = new Redis() as unknown as RedisType;
+  await redis.flushall();
+  mockFetchAgentDef.mockReset().mockResolvedValue({ steps: [agentStepDef], stateVariables: [] });
+});
+
+describe('the pause_for_input transition', () => {
+  it('writes the step terminal and the session PAUSED with its pause type together, or neither, across a restart', async () => {
+    // A session that has been resumed before keeps its last pause type while
+    // RUNNING, so the only thing standing between it and the half-paused shape
+    // is the step and session landing together.
+    await setSessionState(redis, session({ pauseType: 'user_input' }));
+    await setStepState(redis, turn());
+
+    const direct = { hset: 0, hdel: 0 };
+    const restartBeforeExec = new Proxy(redis, {
+      get(target, prop, receiver) {
+        if (prop === 'hset' || prop === 'hdel') direct[prop] += 1;
+        if (prop === 'multi') {
+          return () => {
+            const transaction = target.multi();
+            // The process dies before EXEC: Redis discards everything queued.
+            transaction.exec = () => Promise.reject(new Error('orchestrator restarted'));
+            return transaction;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+
+    await expect(pauseForInput({ redis: restartBeforeExec })).rejects.toThrow(
+      'orchestrator restarted',
+    );
+
+    expect(direct).toEqual({ hset: 0, hdel: 0 });
+    const afterRestart = await getSessionState(redis, TENANT, SESSION);
+    const stepAfterRestart = await getStepState(redis, TENANT, TURN);
+    expect(stepAfterRestart?.status).toBe('STARTED');
+    expect(isHalfPaused(afterRestart, stepAfterRestart)).toBe(false);
+
+    await pauseForInput({ redis });
+
+    const paused = await getSessionState(redis, TENANT, SESSION);
+    const pausedStep = await getStepState(redis, TENANT, TURN);
+    expect(paused).toMatchObject({ status: 'PAUSED', pauseType: 'user_input' });
+    expect(pausedStep?.status).toBe('SUCCEEDED');
+    expect(isHalfPaused(paused, pausedStep)).toBe(false);
+  });
+});
+
+describe('the half-paused watchdog', () => {
+  it('arms a look when a resume moves the session to RUNNING without putting a step in flight', async () => {
+    await setSessionState(redis, session({ pauseType: 'user_input' }));
+    await setStepState(redis, turn());
+    await pauseForInput({ redis });
+    expect(await stallScore()).toBeNull();
+
+    await resumeThatDiedBeforeScheduling();
+
+    const resumedAt = (await getSessionState(redis, TENANT, SESSION))?.lastUpdatedAt ?? 0;
+    const score = await stallScore();
+    expect(score).toBeGreaterThanOrEqual(resumedAt + HALF_PAUSED_SESSION_GRACE_MS - 1_000);
+    expect(score).toBeLessThanOrEqual(resumedAt + HALF_PAUSED_SESSION_GRACE_MS + 1_000);
+  });
+
+  it('moves a half-paused session back to PAUSED with the pause contract it had, so a resume is accepted', async () => {
+    const { state, nowMs } = await halfPausedPastGrace();
+    const step = await getStepState(redis, TENANT, TURN);
+    expect(isHalfPaused(state, step)).toBe(true);
+    expect(state.requestedInputRef).toBeUndefined();
+
+    const outcome = await settleHalfPausedSession(sweepDeps(), state, step!, nowMs);
+
+    expect(outcome).toBe('repaired');
+    const repaired = await getSessionState(redis, TENANT, SESSION);
+    expect(repaired).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
+    const contract = (await payloadStore.retrieve(repaired?.requestedInputRef ?? '')) as {
+      resumeContract: { mode: string; targetVariableId: string };
+    };
+    expect(contract.resumeContract).toMatchObject({
+      mode: 'primary',
+      targetVariableId: CHAT_INPUT,
+    });
+    expect((await getStepState(redis, TENANT, TURN))?.status).toBe('SUCCEEDED');
+    expect(await stallScore()).toBeNull();
+
+    const { entries } = await readSessionEventEntriesBefore(redis, TENANT, SESSION, null, 5);
+    const last = entries.at(-1)?.event;
+    expect(last).toMatchObject({
+      eventType: 'SessionPaused',
+      stepExecutionId: TURN,
+      requestedInputRef: repaired?.requestedInputRef,
+      metadata: { pauseType: 'user_input', prompt: 'Which branch should I ship?' },
+    });
+    expect(last?.metadata?.['agentResponse']).toBeUndefined();
+  });
+
+  it('waits out the grace a resume still scheduling its next turn is owed, writing nothing', async () => {
+    const { state } = await halfPausedPastGrace();
+    const step = await getStepState(redis, TENANT, TURN);
+
+    const outcome = await settleHalfPausedSession(
+      sweepDeps(),
+      state,
+      step!,
+      state.lastUpdatedAt + 1_000,
+    );
+
+    expect(outcome).toBe('not_yet');
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+  });
+
+  it('leaves a live session alone: one whose current step is in flight', async () => {
+    // Resumed and its next turn scheduled and started — the session still
+    // carries its last pause type, as every resumed session does.
+    const { state, nowMs } = await halfPausedPastGrace();
+    await atomicScheduleStep(
+      redis,
+      TENANT,
+      SESSION,
+      turn({ stepExecutionId: NEXT_TURN, status: 'STARTED', idempotencyKey: 'next' }),
+      { currentStepId: AGENT_STEP, currentStepExecutionId: NEXT_TURN, status: 'RUNNING' },
+      {
+        eventId: crypto.randomUUID(),
+        eventType: 'StepScheduled',
+        timestamp: Date.now(),
+        sessionId: SESSION,
+        stepId: AGENT_STEP,
+        stepExecutionId: NEXT_TURN,
+        stepType: 'agent',
+        attempt: 1,
+      },
+    );
+    const live = await getSessionState(redis, TENANT, SESSION);
+    const inFlight = await getStepState(redis, TENANT, NEXT_TURN);
+    expect(live).toMatchObject({ status: 'RUNNING', pauseType: 'user_input' });
+
+    expect(await settleHalfPausedSession(sweepDeps(), live!, inFlight!, nowMs)).toBe(
+      'not_half_paused',
+    );
+    // Even handed the stale read from before the next turn was scheduled, the
+    // write compares the session again and lands nothing.
+    const finishedTurn = await getStepState(redis, TENANT, TURN);
+    expect(await settleHalfPausedSession(sweepDeps(), state, finishedTurn!, nowMs)).toBe(
+      'not_half_paused',
+    );
+
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'RUNNING',
+      currentStepExecutionId: NEXT_TURN,
+    });
+    expect((await getStepState(redis, TENANT, NEXT_TURN))?.status).toBe('STARTED');
+  });
+
+  it('leaves a finished turn alone that did not decide pause_for_input', async () => {
+    await setSessionState(redis, session({ pauseType: 'user_input' }));
+    await setStepState(redis, turn({ status: 'SUCCEEDED' }));
+    const state = await getSessionState(redis, TENANT, SESSION);
+    const step = await getStepState(redis, TENANT, TURN);
+
+    const outcome = await settleHalfPausedSession(
+      sweepDeps(),
+      state!,
+      step!,
+      state!.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS + 1,
+    );
+
+    expect(outcome).toBe('not_half_paused');
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+  });
+
+  it('hands a repaired session to the ordinary resume path, which schedules the next turn on the message', async () => {
+    const scheduleStep = vi.fn().mockResolvedValue(NEXT_TURN);
+    const resumeRun = createResumeRun({
+      deps: { db: {}, redis, payloadStore },
+      scheduleStep,
+    } as never);
+    const resume = () =>
+      resumeRun({
+        tenantId: TENANT as never,
+        runId: SESSION as never,
+        stepExecutionId: TURN as never,
+        inputRef: inline({ input: 'Ship main.' }) as never,
+        traceId: 'trace-2' as never,
+        idempotencyKey: 'resume-2' as never,
+      });
+
+    const { state, nowMs } = await halfPausedPastGrace();
+    const refused = await resume().catch((err: unknown) => err);
+    expect((refused as ControlConflictError).conflictCode).toBe('run_not_paused');
+
+    const step = await getStepState(redis, TENANT, TURN);
+    expect(await settleHalfPausedSession(sweepDeps(), state, step!, nowMs)).toBe('repaired');
+
+    await expect(resume()).resolves.toEqual({ status: 'RUNNING' });
+
+    expect(scheduleStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stepId: AGENT_STEP,
+        context: expect.objectContaining({ runId: SESSION }) as unknown,
+      }),
+    );
+    const resumed = await getSessionState(redis, TENANT, SESSION);
+    expect(resumed?.status).toBe('RUNNING');
+    expect(resumed?.runtimeState?.variables[CHAT_INPUT]).toMatchObject({
+      ref: { kind: 'inline', value: 'Ship main.' },
+    });
+  });
+});

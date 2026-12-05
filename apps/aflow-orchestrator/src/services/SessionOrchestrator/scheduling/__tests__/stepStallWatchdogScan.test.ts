@@ -62,6 +62,11 @@ vi.mock('../stepCompletionPath.js', () => ({
   classifyStepCompletionPath: (...args: unknown[]) => mockClassify(...args),
 }));
 
+const mockSettleHalfPaused = vi.fn();
+vi.mock('../halfPausedSession.js', () => ({
+  settleHalfPausedSession: (...args: unknown[]) => mockSettleHalfPaused(...args),
+}));
+
 import { createProcessDueTimers } from '../timers.js';
 import type { SessionOrchestratorBindings } from '../../lifecycle/context.js';
 
@@ -130,6 +135,7 @@ beforeEach(() => {
   });
   mockApplyResult.mockReset().mockResolvedValue(undefined);
   mockForceComplete.mockReset().mockResolvedValue(true);
+  mockSettleHalfPaused.mockReset().mockResolvedValue('not_half_paused');
 });
 
 describe('step-stall watchdog sweep', () => {
@@ -180,6 +186,37 @@ describe('step-stall watchdog sweep', () => {
     );
     expect(mockRefreshStepStallCandidate).not.toHaveBeenCalled();
     expect(mockApplyResult).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['repaired', 'it was half-paused and is PAUSED again'],
+    ['not_yet', 'it is half-paused but still inside its grace'],
+  ])(
+    'keeps the candidate of a session over a finished turn when the half-paused check answers %s (%s)',
+    async (outcome) => {
+      mockGetStepState.mockResolvedValue(
+        activeStep({ status: 'SUCCEEDED', stepType: 'agent', operationId: 'ai.agent.turn' }),
+      );
+      mockSettleHalfPaused.mockResolvedValue(outcome);
+
+      await createProcessDueTimers(makeBindings())();
+
+      expect(mockSettleHalfPaused).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ sessionId: RUN, status: 'RUNNING' }),
+        expect.objectContaining({ stepExecutionId: STEP, status: 'SUCCEEDED' }),
+        expect.any(Number),
+      );
+      expect(mockDropStepStallCandidate).not.toHaveBeenCalled();
+      expect(mockApplyResult).not.toHaveBeenCalled();
+      expect(mockForceComplete).not.toHaveBeenCalled();
+    },
+  );
+
+  it('never asks the half-paused check about a step still in flight', async () => {
+    await createProcessDueTimers(makeBindings())();
+
+    expect(mockSettleHalfPaused).not.toHaveBeenCalled();
   });
 
   it('skips a session this instance does not own without touching the index', async () => {

@@ -26,6 +26,7 @@ import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orches
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
 import { classifyStepCompletionPath } from './stepCompletionPath.js';
 import { rearmExecutorWait } from './executorWait.js';
+import { settleHalfPausedSession } from './halfPausedSession.js';
 
 // Resolved per run rather than at module load, so the process's installed
 // control plane — operator overrides included — is the one consulted.
@@ -71,7 +72,9 @@ export function createRecoverOrphanedSessions(bindings: SessionOrchestratorBindi
           continue;
         }
         if (stepState.status !== 'SCHEDULED' && stepState.status !== 'STARTED') {
-          await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+          if ((await settleHalfPausedSession(deps, state, stepState, now)) === 'not_half_paused') {
+            await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+          }
           continue;
         }
 
