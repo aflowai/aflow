@@ -44,6 +44,59 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function firstText(candidate: unknown): string | undefined {
+  if (!isRecord(candidate)) return undefined;
+  for (const key of ['message', 'error', 'summary']) {
+    const text = candidate[key];
+    if (typeof text === 'string' && text.length > 0) return text;
+  }
+  return undefined;
+}
+
+/**
+ * The peer's itemised reasons, where its body lists them. GitHub answers a
+ * 422 with the bare `Validation Failed` as its message and the cause in
+ * `errors` — `body is too long (maximum is 65536 characters)` — so the list
+ * is the part of the answer that says what to change.
+ */
+function errorItems(body: unknown): string[] {
+  if (!isRecord(body) || !Array.isArray(body['errors'])) return [];
+  const items: string[] = [];
+  for (const item of body['errors'] as unknown[]) {
+    if (typeof item === 'string' && item.length > 0) {
+      items.push(item);
+      continue;
+    }
+    if (!isRecord(item)) continue;
+    const message = item['message'];
+    if (typeof message === 'string' && message.length > 0) {
+      items.push(message);
+      continue;
+    }
+    const named = ['resource', 'field', 'code']
+      .map((key) => item[key])
+      .filter((part): part is string => typeof part === 'string' && part.length > 0);
+    if (named.length > 0) items.push(named.join(' '));
+  }
+  return items;
+}
+
+/**
+ * An HTTP call the peer refused — a non-2xx `statusCode` — told in the peer's
+ * own words: its status, its message, and the reasons its body lists.
+ */
+function describeRefusedCall(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  const status = value['statusCode'];
+  if (typeof status !== 'number' || (status >= 200 && status <= 299)) return undefined;
+  const detail = firstText(value) ?? firstText(value['data']) ?? firstText(value['body']);
+  const items = [...errorItems(value['data']), ...errorItems(value['body'])];
+  return (
+    `The call failed with HTTP ${String(status)}${detail ? `: ${detail}` : ''}` +
+    (items.length > 0 ? ` — ${items.join('; ')}` : '')
+  );
+}
+
 /**
  * The op's own account of what went wrong, when it has one.
  *
@@ -64,20 +117,8 @@ function describeOpFailure(value: unknown): string | undefined {
     return `The run it started, ${wakeup.data.runId}, ended ${wakeup.data.outcome}`;
   }
 
-  const firstText = (candidate: unknown): string | undefined => {
-    if (!isRecord(candidate)) return undefined;
-    for (const key of ['message', 'error', 'summary']) {
-      const text = candidate[key];
-      if (typeof text === 'string' && text.length > 0) return text;
-    }
-    return undefined;
-  };
-
-  const status = value['statusCode'];
-  if (typeof status === 'number' && (status < 200 || status > 299)) {
-    const detail = firstText(value) ?? firstText(value['data']) ?? firstText(value['body']);
-    return `The call failed with HTTP ${String(status)}${detail ? `: ${detail}` : ''}`;
-  }
+  const refusal = describeRefusedCall(value);
+  if (refusal !== undefined) return refusal;
 
   const summary = value['summary'];
   if (typeof summary === 'string' && summary.length > 0) return summary;
@@ -242,8 +283,14 @@ export async function applyOpTaskOutputContract(
       // §4.3 failure semantics — onMissing: 'error' is LOUD: a structured
       // PROJECTION_FAILED naming each field and path, surfaced through the
       const lines = projected.failures.map((f) => `field "${f.field}" (${f.source}): ${f.reason}`);
-      const failureMessage = `PROJECTION_FAILED: ${lines.join('; ')}`;
-      const opFailure = describeOpFailure(rawOutput);
+      // A refused call answers with the peer's error, never the output the
+      // projection reads, so every field it names is missing for that reason
+      // alone. The refusal is the whole account, and the fields stay in the
+      // error payload.
+      const refusal = describeRefusedCall(rawOutput);
+      const opFailure = refusal ?? describeOpFailure(rawOutput);
+      const failureMessage =
+        refusal === undefined ? `PROJECTION_FAILED: ${lines.join('; ')}` : undefined;
       log.info(
         `[opTaskOutputContract] task=${taskId} projection FAILED: ${lines.join('; ')}${opFailure ? ` (${opFailure})` : ''}`,
       );
@@ -254,15 +301,18 @@ export async function applyOpTaskOutputContract(
         taskDef,
         taskOutputRef: outcome.outputRef,
         errorCode: 'PROJECTION_FAILED',
-        failureMessage,
+        ...(failureMessage !== undefined ? { failureMessage } : {}),
         ...(opFailure ? { opFailure } : {}),
         resumePrompt:
-          `${opFailure ? `${asSentence(opFailure)} ` : ''}Task "${taskId}" outputProjection could not resolve: ${lines.join('; ')}. ` +
-          'Supply the projected output via replace_output, or retry via re_execute if the op result was transiently incomplete.',
+          refusal !== undefined
+            ? `${asSentence(refusal)} Task "${taskId}" has no output from the refused call. ` +
+              'Supply its output via replace_output, or retry via re_execute once the cause of the refusal is gone.'
+            : `${opFailure ? `${asSentence(opFailure)} ` : ''}Task "${taskId}" outputProjection could not resolve: ${lines.join('; ')}. ` +
+              'Supply the projected output via replace_output, or retry via re_execute if the op result was transiently incomplete.',
         ...(schema ? { expectedTaskOutputSchema: schema, replaceOutputSchema: schema } : {}),
         errorPayloadData: {
           code: 'PROJECTION_FAILED',
-          message: failureMessage,
+          message: failureMessage ?? asSentence(refusal ?? ''),
           classification: 'validation',
           producerTaskId: taskId,
           attemptedOutputRef: outcome.outputRef,
@@ -390,7 +440,8 @@ interface PauseForViolationArgs {
   taskDef: WorkflowTask;
   taskOutputRef: string;
   errorCode: 'PROJECTION_FAILED' | 'OUTPUT_CONTRACT_VIOLATION';
-  failureMessage: string;
+  /** Absent where the op's own failure is the whole account: a call the peer refused. */
+  failureMessage?: string;
   resumePrompt: string;
   expectedTaskOutputSchema?: Record<string, unknown>;
   replaceOutputSchema?: Record<string, unknown>;
@@ -465,7 +516,7 @@ async function pauseForViolation(
       failureReason: [
         ...(args.opFailure ? [asSentence(args.opFailure)] : []),
         ...(instruction ? [instruction] : []),
-        args.failureMessage,
+        ...(args.failureMessage !== undefined ? [args.failureMessage] : []),
       ].join(' '),
       errorCode: args.errorCode,
       errorClassification: 'validation',
@@ -506,7 +557,7 @@ async function pauseForViolation(
     return {
       kind: 'failed',
       ...(errorRef !== undefined ? { errorRef } : {}),
-      failureReason: args.failureMessage,
+      failureReason: args.failureMessage ?? asSentence(args.opFailure ?? args.errorCode),
       errorCode: args.errorCode,
       errorClassification: 'validation',
       errorRetryable: true,

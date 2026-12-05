@@ -69,7 +69,7 @@
     "@aflow/schemas": "workspace:*",
     "@aflow/surface-engine": "workspace:*",
     "@xyflow/react": "^12.12.1",
-    "dompurify": "^3.4.18",
+    "dompurify": "^3.5.0",
     "elkjs": "^0.12.1",
     "esbuild": "^0.28.2",
     "livekit-client": "^2.24.1",

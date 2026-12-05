@@ -54,6 +54,8 @@ export {
 export {
   peekDueStepStallCandidates,
   refreshStepStallCandidate,
+  refreshHalfPausedSessionLook,
+  armStrandedHalfPausedSessionLook,
   dropStepStallCandidate,
   stepStallEarliestReapAtMs,
   stepStallNextCheckAtMs,
@@ -62,6 +64,7 @@ export {
   STEP_STARTED_DEAD_EXECUTOR_GRACE_MS,
   STEP_SCHEDULED_DEAD_EXECUTOR_GRACE_MS,
   STEP_DEADLINE_BACKSTOP_MS,
+  HALF_PAUSED_SESSION_GRACE_MS,
   type StepStallCandidate,
 } from './hotState/stepStallCandidates.js';
 
@@ -138,7 +141,12 @@ export {
   type EventDrivenTurnClaim,
 } from './hotState/eventWake.js';
 
-export { atomicCreateSession, atomicCompleteStep, atomicScheduleStep } from './hotState/atomic.js';
+export {
+  atomicCreateSession,
+  atomicCompleteStep,
+  atomicScheduleStep,
+  pauseHalfPausedSession,
+} from './hotState/atomic.js';
 
 export { addWaitingChild, removeWaitingChild } from './hotState/waitingChild.js';
 

@@ -299,6 +299,7 @@ export async function handleAgentTurn(
       useNativeFC,
       provider: provider ?? 'unknown',
       model,
+      acceptsAssistantPrefill: modelDef?.capabilities.assistantPrefill === true,
       ...(continuityContext ? { continuity: continuityContext } : {}),
     });
 

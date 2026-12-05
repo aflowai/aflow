@@ -526,7 +526,8 @@ export const HostProcessExecInputSchema = z.object({
     'Required with every push and belongs to no other command: the branch on `origin` the ' +
       'push is measured against — the `pushBase` the commit was made with, by its name ' +
       'alone. In the same step, just before git is spawned, `origin/<pushBase>` is fetched ' +
-      'and read, and the push is refused unless it goes to the URL `origin` fetches from.',
+      'and read, and the push is refused unless it goes to the URL `origin` fetches from. ' +
+      'A base only the folder has is refused as local-only, with nothing pushed.',
   ),
   scan: z
     .object({
@@ -789,7 +790,9 @@ export const HostFilePatchInputSchema = z
             'name alone — for a commit that is going to be pushed. `origin/<pushBase>` is ' +
             'fetched before anything is made, and the result reports `pushRange`: every commit ' +
             'the push would add, including any of the folder’s own that `origin` does not ' +
-            'have yet. A base `origin` cannot give is refused with nothing made.',
+            'have yet. A base `origin` cannot give is refused with nothing made. A base only ' +
+            'the folder has is refused by name as local-only, because no pull request can be ' +
+            'opened against a base `origin` lacks.',
         ),
         pushAreas: HostPushAreasSchema.optional(),
         mergeFrom: HostCommitShaSchema.optional().describe(
