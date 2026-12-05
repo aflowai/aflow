@@ -51,6 +51,7 @@ import { wakeForRunWakeupsAtSettle } from './settleRunWakeups.js';
 import { pauseForGuardrailEscalation } from './guardrailEscalationPause.js';
 import type { ResolveCallOperation } from './callSignature.js';
 import { applyLoopTurn } from './loopTurnState.js';
+import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
@@ -1123,35 +1124,18 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       return true;
     }
 
-    const MAX_CONSECUTIVE_TOOL_FAILURES = 5;
-    const MAX_TOTAL_TOOL_FAILURES = 12;
-    const failuresVarKey = `ai.agent.toolFailures.${result.stepId}`;
-    const totalFailuresVarKey = `ai.agent.toolTotalFailures.${result.stepId}`;
-    const toolFailures = readInlineVar<Record<string, number>>(
+    const failingTools = toolsOverFailureCap(
       currentRuntimeState,
-      failuresVarKey,
-      {},
-    );
-    const toolTotalFailures = readInlineVar<Record<string, number>>(
-      currentRuntimeState,
-      totalFailuresVarKey,
-      {},
-    );
-    const requestedToolIds = sigCalls.map((c) => c.toolId);
-    // A tool is "failing" if it hit the consecutive-identical-error limit OR the
-    // total-failure limit (guards against cycling between a set of distinct errors).
-    const failingTools = requestedToolIds.filter(
-      (toolId) =>
-        (toolFailures[toolId] ?? 0) >= MAX_CONSECUTIVE_TOOL_FAILURES ||
-        (toolTotalFailures[toolId] ?? 0) >= MAX_TOTAL_TOOL_FAILURES,
+      result.stepId,
+      sigCalls.map((c) => c.toolId),
     );
     if (failingTools.length > 0) {
       const toolList = failingTools
-        .map((t) => {
-          const consec = toolFailures[t] ?? 0;
-          const total = toolTotalFailures[t] ?? 0;
-          return `"${t}" (${String(consec)} consecutive, ${String(total)} total)`;
-        })
+        .map(
+          (t) =>
+            `"${t.toolId}" (${String(t.consecutive)} consecutive, ` +
+            `${String(t.live)} since its last success)`,
+        )
         .join(', ');
       console.warn(
         `[applyAgentDecision] Tool failure limit reached for run ${result.sessionId}: ${toolList}. ` +

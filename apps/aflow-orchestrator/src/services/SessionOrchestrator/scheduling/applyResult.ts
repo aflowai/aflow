@@ -11,7 +11,6 @@ import {
   extractMcpCredentialBlock,
   type McpCredentialBlock,
 } from '@aflow/schemas';
-import { isDraftRepair } from '@aflow/schemas';
 import { consumeAttentionReadByTurn } from '@aflow/cybernetic-runtime';
 import {
   scheduleShardTimer,
@@ -33,7 +32,8 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { getVariableVersion, readInlineVar, writeInlineVar } from '../helpers/runtimeState.js';
+import { getVariableVersion } from '../helpers/runtimeState.js';
+import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
 import { applyAgentDecision } from '../handlers/applyAgentDecision.js';
@@ -683,61 +683,17 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
             const runtimeState = runState.runtimeState;
             if (runtimeState) {
-              const failuresVarKey = `ai.agent.toolFailures.${failureNextStepId}`;
-              const failureMsgsVarKey = `ai.agent.toolFailureMessages.${failureNextStepId}`;
-              const totalFailuresVarKey = `ai.agent.toolTotalFailures.${failureNextStepId}`;
-              const toolFailures = readInlineVar<Record<string, number>>(
+              const newVars = recordToolFailure(
                 runtimeState,
-                failuresVarKey,
-                {},
+                failureNextStepId,
+                attributionStepId,
+                agentError.message,
+                {
+                  nowMs: now,
+                  stepExecutionId: result.stepExecutionId,
+                  stepId: result.stepId,
+                },
               );
-              const toolFailureMessages = readInlineVar<Record<string, string>>(
-                runtimeState,
-                failureMsgsVarKey,
-                {},
-              );
-              const toolTotalFailures = readInlineVar<Record<string, number>>(
-                runtimeState,
-                totalFailuresVarKey,
-                {},
-              );
-              const prevCount = toolFailures[attributionStepId] ?? 0;
-              const prevMessage = toolFailureMessages[attributionStepId];
-              // Consecutive counter: resets when the error message changes so a
-              // sequence of distinct validation errors (agent making progress) does
-              // not trigger the identical-failure hard pause.
-              const currentMessage =
-                typeof agentError?.message === 'string' ? agentError.message.slice(0, 500) : '';
-              const isNewError = prevMessage !== undefined && prevMessage !== currentMessage;
-              toolFailures[attributionStepId] = isNewError ? 1 : prevCount + 1;
-              toolFailureMessages[attributionStepId] = currentMessage;
-              // Total counter: never resets — guards against cycling between a set
-              // of errors (A→B→A→B…) which would otherwise bypass the consecutive check.
-              // A submission built on a later draft that fails on strictly fewer
-              // counts is not cycling, it is converging, and charging it here
-              // ends a run that is getting closer with every turn. Repetition
-              // still pays: same revision, or no fewer problems, is not repair.
-              const repairing = isDraftRepair(prevMessage, currentMessage);
-              if (!repairing) {
-                toolTotalFailures[attributionStepId] =
-                  (toolTotalFailures[attributionStepId] ?? 0) + 1;
-              }
-              const newVars = { ...runtimeState.variables };
-              writeInlineVar(newVars, failuresVarKey, toolFailures, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
-              writeInlineVar(newVars, failureMsgsVarKey, toolFailureMessages, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
-              writeInlineVar(newVars, totalFailuresVarKey, toolTotalFailures, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
               const updatedRuntimeState = {
                 ...runtimeState,
                 variables: newVars,
