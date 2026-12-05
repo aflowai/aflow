@@ -191,6 +191,7 @@ describe('step-stall watchdog sweep', () => {
   it.each([
     ['repaired', 'it was half-paused and is PAUSED again'],
     ['not_yet', 'it is half-paused but still inside its grace'],
+    ['not_repaired', 'it changed between the read and the repair'],
   ])(
     'keeps the candidate of a session over a finished turn when the half-paused check answers %s (%s)',
     async (outcome) => {
@@ -205,7 +206,7 @@ describe('step-stall watchdog sweep', () => {
         expect.anything(),
         expect.objectContaining({ sessionId: RUN, status: 'RUNNING' }),
         expect.objectContaining({ stepExecutionId: STEP, status: 'SUCCEEDED' }),
-        expect.any(Number),
+        { dueAtMs: 1, nowMs: expect.any(Number) as unknown },
       );
       expect(mockDropStepStallCandidate).not.toHaveBeenCalled();
       expect(mockApplyResult).not.toHaveBeenCalled();

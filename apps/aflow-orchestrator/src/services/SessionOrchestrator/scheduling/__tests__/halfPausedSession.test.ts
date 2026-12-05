@@ -204,6 +204,58 @@ async function stallScore(): Promise<number | null> {
   return score === null ? null : Number(score);
 }
 
+/** The watchdog's look at the session: the candidate score it peeks now, at `nowMs`. */
+async function lookAt(nowMs: number): Promise<{ dueAtMs: number; nowMs: number }> {
+  const dueAtMs = await stallScore();
+  if (dueAtMs === null) throw new Error('no stall candidate armed');
+  return { dueAtMs, nowMs };
+}
+
+async function sessionPausedEvents(): Promise<SessionEvent[]> {
+  const { entries } = await readSessionEventEntriesBefore(redis, TENANT, SESSION, null, 50);
+  return entries.map(({ event }) => event).filter((event) => event.eventType === 'SessionPaused');
+}
+
+/** The resume's second write: the next turn scheduled and put in flight. */
+async function scheduleNextTurn(): Promise<void> {
+  await atomicScheduleStep(
+    redis,
+    TENANT,
+    SESSION,
+    turn({ stepExecutionId: NEXT_TURN, status: 'STARTED', idempotencyKey: 'next' }),
+    { currentStepId: AGENT_STEP, currentStepExecutionId: NEXT_TURN, status: 'RUNNING' },
+    {
+      eventId: crypto.randomUUID(),
+      eventType: 'StepScheduled',
+      timestamp: Date.now(),
+      sessionId: SESSION,
+      stepId: AGENT_STEP,
+      stepExecutionId: NEXT_TURN,
+      stepType: 'agent',
+      attempt: 1,
+    },
+  );
+}
+
+/**
+ * Redis as the repair sees it when `land` runs between its reads and its
+ * write: the write is the repair's one script, so `land` runs just before it.
+ */
+function landingBeforeTheRepairWrite(land: () => Promise<void>): RedisType {
+  return new Proxy(redis, {
+    get(target, prop, receiver) {
+      if (prop === 'eval') {
+        return async (...args: Parameters<RedisType['eval']>) => {
+          if (String(args[0]).includes("'pauseType'")) await land();
+          return target.eval(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  });
+}
+
 /** The session as it stood after the resume above: half-paused, past the grace. */
 async function halfPausedPastGrace(): Promise<{ state: SessionHotState; nowMs: number }> {
   await setSessionState(redis, session({ pauseType: 'user_input' }));
@@ -287,7 +339,7 @@ describe('the half-paused watchdog', () => {
     expect(isHalfPaused(state, step)).toBe(true);
     expect(state.requestedInputRef).toBeUndefined();
 
-    const outcome = await settleHalfPausedSession(sweepDeps(), state, step!, nowMs);
+    const outcome = await settleHalfPausedSession(sweepDeps(), state, step!, await lookAt(nowMs));
 
     expect(outcome).toBe('repaired');
     const repaired = await getSessionState(redis, TENANT, SESSION);
@@ -326,7 +378,7 @@ describe('the half-paused watchdog', () => {
       sweepDeps(),
       state,
       step!,
-      state.lastUpdatedAt + 1_000,
+      await lookAt(state.lastUpdatedAt + 1_000),
     );
 
     expect(outcome).toBe('not_yet');
@@ -337,35 +389,20 @@ describe('the half-paused watchdog', () => {
     // Resumed and its next turn scheduled and started — the session still
     // carries its last pause type, as every resumed session does.
     const { state, nowMs } = await halfPausedPastGrace();
-    await atomicScheduleStep(
-      redis,
-      TENANT,
-      SESSION,
-      turn({ stepExecutionId: NEXT_TURN, status: 'STARTED', idempotencyKey: 'next' }),
-      { currentStepId: AGENT_STEP, currentStepExecutionId: NEXT_TURN, status: 'RUNNING' },
-      {
-        eventId: crypto.randomUUID(),
-        eventType: 'StepScheduled',
-        timestamp: Date.now(),
-        sessionId: SESSION,
-        stepId: AGENT_STEP,
-        stepExecutionId: NEXT_TURN,
-        stepType: 'agent',
-        attempt: 1,
-      },
-    );
+    const staleLook = await lookAt(nowMs);
+    await scheduleNextTurn();
     const live = await getSessionState(redis, TENANT, SESSION);
     const inFlight = await getStepState(redis, TENANT, NEXT_TURN);
     expect(live).toMatchObject({ status: 'RUNNING', pauseType: 'user_input' });
 
-    expect(await settleHalfPausedSession(sweepDeps(), live!, inFlight!, nowMs)).toBe(
+    expect(await settleHalfPausedSession(sweepDeps(), live!, inFlight!, await lookAt(nowMs))).toBe(
       'not_half_paused',
     );
     // Even handed the stale read from before the next turn was scheduled, the
     // write compares the session again and lands nothing.
     const finishedTurn = await getStepState(redis, TENANT, TURN);
-    expect(await settleHalfPausedSession(sweepDeps(), state, finishedTurn!, nowMs)).toBe(
-      'not_half_paused',
+    expect(await settleHalfPausedSession(sweepDeps(), state, finishedTurn!, staleLook)).toBe(
+      'not_repaired',
     );
 
     expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
@@ -375,18 +412,73 @@ describe('the half-paused watchdog', () => {
     expect((await getStepState(redis, TENANT, NEXT_TURN))?.status).toBe('STARTED');
   });
 
+  it('leaves a session alone that a resume put a turn in flight on between the read and the write', async () => {
+    const { state, nowMs } = await halfPausedPastGrace();
+    const step = await getStepState(redis, TENANT, TURN);
+    const look = await lookAt(nowMs);
+    const pausedBefore = await sessionPausedEvents();
+    let armedByTheResume: number | null = null;
+    const resumeLands = landingBeforeTheRepairWrite(async () => {
+      await scheduleNextTurn();
+      armedByTheResume = await stallScore();
+    });
+
+    const outcome = await settleHalfPausedSession(
+      { redis: resumeLands, payloadStore: payloadStore as never },
+      state,
+      step!,
+      look,
+    );
+
+    expect(outcome).toBe('not_repaired');
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'RUNNING',
+      currentStepExecutionId: NEXT_TURN,
+    });
+    expect((await getStepState(redis, TENANT, NEXT_TURN))?.status).toBe('STARTED');
+    expect(await sessionPausedEvents()).toEqual(pausedBefore);
+    const { entries } = await readSessionEventEntriesBefore(redis, TENANT, SESSION, null, 1);
+    expect(entries.at(-1)?.event).toMatchObject({
+      eventType: 'StepScheduled',
+      stepExecutionId: NEXT_TURN,
+    });
+    expect(armedByTheResume).not.toBeNull();
+    expect(await stallScore()).toBe(armedByTheResume);
+  });
+
+  it('leaves a session alone whose in-flight marker moved since the read, with nothing else changed', async () => {
+    const { state, nowMs } = await halfPausedPastGrace();
+    const step = await getStepState(redis, TENANT, TURN);
+    const look = await lookAt(nowMs);
+    const pausedBefore = await sessionPausedEvents();
+    const rescored = look.dueAtMs + 30_000;
+    const markerMoves = landingBeforeTheRepairWrite(async () => {
+      await redis.zadd(StreamKeys.stepStallCandidatesKey, rescored, `${TENANT}:${SESSION}`);
+    });
+
+    const outcome = await settleHalfPausedSession(
+      { redis: markerMoves, payloadStore: payloadStore as never },
+      state,
+      step!,
+      look,
+    );
+
+    expect(outcome).toBe('not_repaired');
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+    expect(await sessionPausedEvents()).toEqual(pausedBefore);
+    expect(await stallScore()).toBe(rescored);
+  });
+
   it('leaves a finished turn alone that did not decide pause_for_input', async () => {
     await setSessionState(redis, session({ pauseType: 'user_input' }));
     await setStepState(redis, turn({ status: 'SUCCEEDED' }));
     const state = await getSessionState(redis, TENANT, SESSION);
     const step = await getStepState(redis, TENANT, TURN);
 
-    const outcome = await settleHalfPausedSession(
-      sweepDeps(),
-      state!,
-      step!,
-      state!.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS + 1,
-    );
+    const outcome = await settleHalfPausedSession(sweepDeps(), state!, step!, {
+      dueAtMs: 0,
+      nowMs: state!.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS + 1,
+    });
 
     expect(outcome).toBe('not_half_paused');
     expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
@@ -413,7 +505,9 @@ describe('the half-paused watchdog', () => {
     expect((refused as ControlConflictError).conflictCode).toBe('run_not_paused');
 
     const step = await getStepState(redis, TENANT, TURN);
-    expect(await settleHalfPausedSession(sweepDeps(), state, step!, nowMs)).toBe('repaired');
+    expect(await settleHalfPausedSession(sweepDeps(), state, step!, await lookAt(nowMs))).toBe(
+      'repaired',
+    );
 
     await expect(resume()).resolves.toEqual({ status: 'RUNNING' });
 

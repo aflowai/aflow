@@ -34,7 +34,18 @@ const PAUSE_METADATA_KEPT = [
   'responseOptions',
 ] as const;
 
-export type HalfPausedOutcome = 'repaired' | 'not_yet' | 'not_half_paused';
+/**
+ * `not_repaired` is a read that saw the shape and a write whose compare
+ * failed: the session moved on in between, so its candidate belongs to that
+ * move and the caller leaves it where it is.
+ */
+export type HalfPausedOutcome = 'repaired' | 'not_yet' | 'not_half_paused' | 'not_repaired';
+
+/** The watchdog's look at the session: the candidate score it peeked, and when. */
+export interface HalfPausedLook {
+  dueAtMs: number;
+  nowMs: number;
+}
 
 interface PauseForInputRecord {
   /** The SessionPaused event the turn's own pause wrote, where the stream still holds it. */
@@ -82,17 +93,22 @@ async function readPauseForInput(
  * Only that shape is touched. Anything else answers `not_half_paused` and the
  * caller drops the candidate as before. A session written within the grace
  * answers `not_yet` and is looked at again once the grace has passed, because
- * a resume that is still scheduling the next turn looks the same. The write
- * itself compares the shape and `lastUpdatedAt` again, so a turn scheduled
- * between this read and the write is never overwritten.
+ * a resume that is still scheduling the next turn looks the same.
+ *
+ * The write compares the shape again inside the script that writes, together
+ * with the current step, `lastUpdatedAt` and the candidate score this look
+ * peeked. A resume that lands between this read and the write fails that
+ * compare, and the answer is `not_repaired`: no event is appended and the
+ * candidate is not removed.
  */
 export async function settleHalfPausedSession(
   deps: PauseRoutingDeps,
   state: SessionHotState,
   step: StepHotState,
-  nowMs: number,
+  look: HalfPausedLook,
 ): Promise<HalfPausedOutcome> {
   const { redis } = deps;
+  const { nowMs } = look;
   if (state.status !== 'RUNNING' || !state.pauseType) return 'not_half_paused';
   if (state.currentStepExecutionId !== step.stepExecutionId) return 'not_half_paused';
   if (step.status !== 'SUCCEEDED' || step.operationId !== 'ai.agent.turn') {
@@ -152,12 +168,23 @@ export async function settleHalfPausedSession(
     redis,
     tenantId,
     sessionId,
-    { stepExecutionId: step.stepExecutionId, lastUpdatedAt: state.lastUpdatedAt },
+    {
+      stepExecutionId: step.stepExecutionId,
+      currentStepId: state.currentStepId,
+      lastUpdatedAt: state.lastUpdatedAt,
+      candidateDueAtMs: look.dueAtMs,
+    },
     runUpdates,
     event,
     recoveryEvents,
   );
-  if (!repaired) return 'not_half_paused';
+  if (!repaired) {
+    getOrchestratorLogger().info(
+      `[watchdog] Did not repair half-paused session ${sessionId}: it changed after it was read`,
+      { tenantId, sessionId, stepExecutionId: step.stepExecutionId },
+    );
+    return 'not_repaired';
+  }
 
   deps.manifestService?.updateStatus(sessionId, tenantId, 'PAUSED');
   // A delegated child or a workflow-task runner has someone waiting on this

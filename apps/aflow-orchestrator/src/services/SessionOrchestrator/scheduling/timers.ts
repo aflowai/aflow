@@ -987,9 +987,11 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             continue;
           }
           if (stepState.status !== 'SCHEDULED' && stepState.status !== 'STARTED') {
-            if (
-              (await settleHalfPausedSession(deps, state, stepState, now)) === 'not_half_paused'
-            ) {
+            const outcome = await settleHalfPausedSession(deps, state, stepState, {
+              dueAtMs,
+              nowMs: now,
+            });
+            if (outcome === 'not_half_paused') {
               await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
             }
             continue;

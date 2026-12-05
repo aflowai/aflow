@@ -32,7 +32,7 @@ import {
   SECRET_VALUE_MIN_LENGTH,
   shannonEntropy,
 } from '../secretRules.js';
-import { LineCutter } from '../worktree.js';
+import { LineCutter } from '../lineCutter.js';
 
 const run = promisify(execFile);
 

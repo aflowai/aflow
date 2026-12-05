@@ -156,6 +156,20 @@ export function stepStallCandidateForScript(
 }
 
 /**
+ * The index and the member of a session's candidate, for a Lua script that
+ * compares the candidate's score before it writes.
+ */
+export function stepStallCandidateRef(
+  tenantId: string,
+  sessionId: string,
+): { key: string; member: string } {
+  return {
+    key: StreamKeys.stepStallCandidatesKey,
+    member: sessionCandidateMember(tenantId, sessionId),
+  };
+}
+
+/**
  * Derive the candidate from a step write, inside the pipeline that write
  * already issues.
  */
