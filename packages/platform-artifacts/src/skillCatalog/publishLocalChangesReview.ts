@@ -334,7 +334,7 @@ function reviewTask(retry: boolean) {
         // Unset, each key is dropped: no turn budget, and the review's own default harness.
         maxTurns: bind('maxTurns'),
         harness: bind('reviewHarness'),
-        // The earlier rounds' closed marks, so this round raises none of them again.
+        // The earlier rounds' closed marks, which this round re-checks against its range.
         priorFindings: bind('findings'),
       },
       wait: 'until_complete',

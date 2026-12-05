@@ -1481,16 +1481,83 @@ describe('Review Local Changes — the closed findings of earlier rounds', () =>
     expect(first.inputs ?? {}).not.toHaveProperty('priorFindings');
   });
 
-  it('tells the reviewer to raise no closed finding again, wherever its line now falls', () => {
+  it('tells the reviewer to re-check each closed finding against the range, wherever its line now falls', () => {
     const brief = reviewBrief();
     expect(brief).toContain(
-      'Raise no finding again that a closed one already names: the same defect in the same file, wherever its line now falls.',
+      'its `reason` says why: a commit fixed it, or the round ruled it out of scope.',
     );
     expect(brief).toContain(
-      'its `reason` says how: a commit fixed it, or the round ruled it out of scope.',
+      "A reason records that round's judgment. It never outweighs the code in front of you.",
+    );
+    expect(brief).toContain(
+      'Re-check each closed finding against the range, wherever its line now falls.',
     );
     expect(brief).toContain('An `open` one may be raised again where the range still leaves it.');
     expect(skillGuidance(REVIEW_LOCAL_CHANGES)).toContain('`priorFindings`');
+  });
+
+  it('raises a closed finding again at its original severity where the range still holds its defect, and not where it is gone', () => {
+    const brief = reviewBrief();
+    expect(brief).toContain('Where its defect is gone, do not raise it again.');
+    expect(brief).toContain(
+      'Where the range still holds its defect, raise it again at its original severity, whatever its reason says.',
+    );
+    // No close reason silences a defect the range still holds.
+    expect(brief).not.toMatch(/Raise no finding again that a closed one/);
+    const input = (wf.runInputs ?? []).find((i) => i.id === 'priorFindings');
+    expect(input?.description).toContain(
+      'raises it again, at its original severity, where the range still holds its defect.',
+    );
+    expect(input?.description).not.toMatch(/raises no closed one again/);
+  });
+
+  describe("a publication's record of a closed finding its review re-checked", () => {
+    const [stillHeld, gone] = CLOSED;
+    if (stillHeld === undefined || gone === undefined) throw new Error('no closed findings');
+
+    function recordOf(reviewFindings: Array<Record<string, unknown>>) {
+      return pullRequestReviewRecord(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_repo',
+          range: `${'a'.repeat(40)}..${'c'.repeat(40)}`,
+          findings: CLOSED,
+          review: {
+            verdict: reviewFindings.length === 0 ? 'approve' : 'request_changes',
+            outcome: 'completed',
+            findings: reviewFindings,
+          },
+        }),
+      );
+    }
+
+    it('hands on a re-raised closed major as open at major, and holds the push to it', () => {
+      const record = recordOf([
+        {
+          severity: stillHeld.severity,
+          file: stillHeld.file,
+          line: 61,
+          claim: stillHeld.claim,
+          evidence: 'The range still leaves P2 with no exit a reader can check.',
+        },
+      ]);
+      expect(record.findings[0]).toEqual({
+        severity: 'major',
+        file: stillHeld.file,
+        line: 61,
+        claim: stillHeld.claim,
+        state: 'open',
+      });
+      expect(record.severest).toBe('major');
+      // The defect that is gone is not raised again: it goes on closed only.
+      expect(record.findings.filter((finding) => finding.claim === gone.claim)).toEqual([gone]);
+    });
+
+    it('raises nothing and holds no push where every closed defect is gone', () => {
+      const record = recordOf([]);
+      expect(record.findings).toEqual(CLOSED);
+      expect(record.findings.every((finding) => finding.state === 'closed')).toBe(true);
+      expect(record).not.toHaveProperty('severest');
+    });
   });
 
   it("starts a publication's review, and its retry, with the earlier rounds' findings", () => {
@@ -1513,7 +1580,7 @@ describe('Review Local Changes — the closed findings of earlier rounds', () =>
       // Each round's review is handed the closed marks the round before passed on.
       const priorFindings = publicationReviewInputs(reviewCommit, carried)['priorFindings'];
       expect(priorFindings).toEqual(expect.arrayContaining(CLOSED));
-      // Its own review raises none of them, and its publication hands on the record.
+      // Its own review finds every closed defect gone, and its publication hands on the record.
       const record = pullRequestReviewRecord(
         HostCommitDescribeInputSchema.parse({
           bindingId: 'hb_repo',

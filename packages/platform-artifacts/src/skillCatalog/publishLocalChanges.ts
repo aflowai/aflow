@@ -429,7 +429,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           id: 'findings',
           required: false,
           description:
-            "The findings of the review rounds before this publication, as each review named them: `closed` with a `reason` where a commit fixed it or a round ruled it out of scope, `open` where it was left. The pull request records them, and this run's review raises no closed one again. Where that review finishes, its findings replace the open ones in what the run hands on, and the closed ones go on. Omit it where no review ran before.",
+            "The findings of the review rounds before this publication, as each review named them: `closed` with a `reason` where a commit fixed it or a round ruled it out of scope, `open` where it was left. The pull request records them. This run's review raises a closed one again, at its original severity, only where the range still holds its defect. Where that review finishes, its findings replace the open ones in what the run hands on, and the closed ones go on. Omit it where no review ran before.",
           schema: FINDINGS_SCHEMA,
         },
         {

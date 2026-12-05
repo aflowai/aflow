@@ -566,7 +566,7 @@ describe('composePullRequest', () => {
       FINDINGS[0],
     ]);
     // Round after round, what goes on is one review's open findings, never every
-    // round's, with the closed ones carried so no later review raises them again.
+    // round's, with the closed ones carried for a later review to re-check.
     const next = composePullRequest(
       HostCommitDescribeInputSchema.parse({
         bindingId: 'hb_app',

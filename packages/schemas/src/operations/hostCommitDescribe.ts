@@ -39,7 +39,7 @@ export const PullRequestFindingSchema = z
     state: z
       .enum(['closed', 'open'])
       .describe(
-        '`closed` where a commit of the branch fixed it or a round ruled it out of scope; ' +
+        '`closed` where a commit of the branch fixed it or a round ruled it out of scope. ' +
           '`open` where the branch leaves it as the review found it.',
       ),
     reason: z
@@ -49,8 +49,9 @@ export const PullRequestFindingSchema = z
       .optional()
       .describe(
         'Why it was closed: the commit that fixed it, or why the round ruled it out of scope. ' +
-          'Give it on every `closed` finding. A later review of the branch reads it and does ' +
-          'not raise the finding again.',
+          'Give it on every `closed` finding. A later review of the branch reads it and ' +
+          're-checks the finding against its range. Where the range still holds the defect, ' +
+          'that review raises it again at its original severity.',
       ),
   })
   .strict();
@@ -61,8 +62,9 @@ export const PullRequestFindingsSchema = z
   .describe(
     'The findings of the review rounds before this publication — each Local Code Review ' +
       'whose findings a later commission on the branch was briefed to fix — as the reviews ' +
-      "named them, each marked `closed` or `open`. The publication's own review reads them, " +
-      'so it raises no closed one again. Where that review finishes, its findings replace the ' +
+      "named them, each marked `closed` or `open`. The publication's own review reads them. " +
+      'It raises a closed one again only where its range still holds the defect. ' +
+      'Where that review finishes, its findings replace the ' +
       'open ones in what the publication hands on. The closed ones go on with them.',
   );
 
@@ -383,8 +385,8 @@ function severestOf(
  * rounds' open ones — it read the whole range, so it is the latest word on
  * them, and nothing has fixed its findings yet. Where no review finished,
  * the open findings it was passed go on as they are. The closed ones go on
- * either way, each with its reason, so the next round's review reads them
- * and raises none of them again. The list is held within its share of a
+ * either way, each with its reason, so the next round's review re-checks
+ * them and raises one again only where its range still holds the defect. The list is held within its share of a
  * later publication's inputs (`handedOn`), so the publication taking it back
  * as `findings` is never refused for its size.
  *
@@ -454,7 +456,7 @@ export const HostCommitDescribeOutputSchema = z.object({
     .describe('Every commit of the range, oldest first.'),
   findings: PullRequestFindingsSchema.describe(
     "The open findings of the latest review: this publication's own review's where it " +
-      "finished, replacing the earlier rounds' open ones; otherwise the open ones it was " +
+      "finished, replacing the earlier rounds' open ones. Otherwise the open ones it was " +
       "passed. The earlier rounds' closed ones follow, each with its reason. A later " +
       'publication of the branch takes them as `findings`, with those its fix closed marked ' +
       '`closed` and a reason given, for its pull request to record and its review to read. ' +
@@ -471,7 +473,7 @@ export const HostCommitDescribeOutputSchema = z.object({
     .optional()
     .describe(
       'How many findings `findings` left out to stay within its share — closed ones before ' +
-        'any open one, the least severe of each state first; absent where it left none out. ' +
+        'any open one, the least severe of each state first. Absent where it left none out. ' +
         'The review run and the pull request keep every one.',
     ),
   afterReview: AfterReviewSchema.optional().describe(
