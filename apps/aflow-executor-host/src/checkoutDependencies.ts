@@ -113,6 +113,30 @@ interface CopyContext {
   /** The clone's top level, where a path inside the repository lands. */
   readonly worktreePath: string;
   readonly limit: <T>(task: () => Promise<T>) => Promise<T>;
+  /** Each entry that was not copied, with why, so a partial copy cannot pass. */
+  readonly failures: CopyFailure[];
+}
+
+interface CopyFailure {
+  readonly path: string;
+  readonly cause: unknown;
+}
+
+/** How many failed entries the error names; the rest it counts. */
+const NAMED_FAILURES = 10;
+
+function copyFailureMessage(failures: readonly CopyFailure[]): string {
+  const named = failures.slice(0, NAMED_FAILURES).map(({ path, cause }) => {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return `  ${path}: ${reason}`;
+  });
+  const rest = failures.length - named.length;
+  const entries = failures.length === 1 ? 'entry' : 'entries';
+  return [
+    `Could not copy the folder's installed dependencies into the checkout: ${failures.length} ${entries} failed, so the copy is partial.`,
+    ...named,
+    ...(rest > 0 ? [`  and ${rest} more`] : []),
+  ].join('\n');
 }
 
 function limiter(slots: number): <T>(task: () => Promise<T>) => Promise<T> {
@@ -182,7 +206,8 @@ async function copiedLinkTarget(
  * filesystem can clone it (`COPYFILE_FICLONE` copies the bytes where it
  * cannot), and each link made again rather than followed.
  *
- * Best effort per entry. A checkout missing one is still a checkout.
+ * An entry that fails is recorded in `context.failures` and the rest go on, so
+ * one error names every path a partial copy lacks.
  */
 async function copyDirectory(
   source: string,
@@ -193,7 +218,8 @@ async function copyDirectory(
   try {
     entries = await context.limit(() => readdir(source, { withFileTypes: true }));
     await mkdir(destination, { recursive: true });
-  } catch {
+  } catch (cause) {
+    context.failures.push({ path: source, cause });
     return;
   }
   await Promise.all(
@@ -203,14 +229,16 @@ async function copyDirectory(
       if (entry.isDirectory()) {
         await copyDirectory(from, to, context);
       } else if (entry.isFile()) {
-        await context.limit(() => copyFile(from, to, constants.COPYFILE_FICLONE)).catch(() => {});
+        await context
+          .limit(() => copyFile(from, to, constants.COPYFILE_FICLONE))
+          .catch((cause: unknown) => context.failures.push({ path: from, cause }));
       } else if (entry.isSymbolicLink()) {
         await context
           .limit(async () => {
             const target = await readlink(from);
             await symlink(await copiedLinkTarget(from, to, target, context), to);
           })
-          .catch(() => {});
+          .catch((cause: unknown) => context.failures.push({ path: from, cause }));
       }
     }),
   );
@@ -235,11 +263,16 @@ async function copyDirectory(
  * installation, where a workspace hoists most of what a package needs; and
  * every other the scan from the top level reaches, since a workspace link leads
  * into a sibling package, whose own installation holds what was not hoisted.
+ *
+ * Throws when any entry failed to copy, naming the paths and the cause: a
+ * partial installation would otherwise surface later as module-resolution
+ * failures that read as the run's own fault.
  */
 export async function copyDependencies(top: string, checkout: Checkout): Promise<void> {
   const rootReal = await realpath(top).catch(() => top);
   const roots = rootReal === top ? [top] : [rootReal, top];
   const limit = limiter(COPY_CONCURRENCY);
+  const failures: CopyFailure[] = [];
   const prefix = relativePath(checkout.path, checkout.workDir);
   for (const relative of await repositoryInstallations(top, prefix)) {
     const destination = join(checkout.path, relative);
@@ -269,8 +302,10 @@ export async function copyDependencies(top: string, checkout: Checkout): Promise
       roots,
       worktreePath: checkout.path,
       limit,
+      failures,
     });
   }
+  if (failures.length > 0) throw new Error(copyFailureMessage(failures));
 }
 
 /** Whether `path` is itself a directory, never one a link leads to. */

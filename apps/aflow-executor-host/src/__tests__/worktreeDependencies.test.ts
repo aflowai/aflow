@@ -8,6 +8,7 @@
  */
 import { execFile } from 'node:child_process';
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -286,6 +287,22 @@ describe('dependencies in the isolated checkout', () => {
     });
     await removeWorktree(wt.path);
   });
+
+  // Root reads a file whatever its mode, so the copy cannot be made to fail.
+  it.skipIf(process.getuid?.() === 0)(
+    'refuses a partial copy, naming the file it could not copy and why',
+    async () => {
+      const unreadable = join(repo, 'node_modules', 'left-pad', 'index.js');
+      await chmod(unreadable, 0o000);
+      try {
+        const prepared = prepareWorktree(repo, scratch, 'work');
+        await expect(prepared).rejects.toThrow(/copy is partial/);
+        await expect(prepared).rejects.toThrow(/left-pad[/\\]index\.js: .*EACCES/);
+      } finally {
+        await chmod(unreadable, 0o644);
+      }
+    },
+  );
 
   it('leaves the folder’s installation whole when npm ci runs in the checkout', async () => {
     // npm ci empties `node_modules` before it installs. Against a checkout
