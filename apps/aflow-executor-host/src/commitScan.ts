@@ -21,13 +21,13 @@ import {
 import type { z } from 'zod';
 
 import { cleanMergeTree, commitParents } from './baseMerge.js';
+import { LineCutter } from './lineCutter.js';
 import { scanLine } from './secretRules.js';
 import {
   countCommits,
   forEachGitChunk,
   forEachGitLine,
   git,
-  LineCutter,
   resolveCommit,
   WorktreeError,
 } from './worktree.js';
