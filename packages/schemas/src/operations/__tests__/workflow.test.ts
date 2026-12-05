@@ -784,7 +784,6 @@ describe('WorkflowRunStartInputSchema — strict keys', () => {
       inputs: { competitionSlug: 'titanic' },
       wait: 'until_complete',
       concurrency: 'allow_concurrent',
-      acknowledgeOperatorCancel: true,
     });
     expect(parsed.inputs).toEqual({ competitionSlug: 'titanic' });
   });

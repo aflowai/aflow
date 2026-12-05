@@ -27,7 +27,6 @@ import {
   recordRunStart,
   listActiveRunsForWorkflowWithLiveness,
   deriveRunLivenessFromCounts,
-  listRecentRuns,
   getRunStatistics,
   selectFirstTaskForParentInputs,
   validateParentTaskInputs,
@@ -231,43 +230,13 @@ export async function handleWorkflowRunStart(
     }
   }
 
-  // Resolve the skill once (reused for campaign resolution below) — its
-  // manifest carries the campaign contract that scopes the operator-cancel gate.
+  // Resolve the skill once (reused for campaign resolution below). A start never
+  // reads how earlier runs ended: a cancel is terminal for its own run only, so
+  // it cannot hold back the next scheduled or manual start.
   const skill = await resolveSkillForWorkflow(
     { db, tenantId: args.context.tenantId, spaceId },
     slug,
   );
-
-  // The operator-cancel restart gate applies ONLY to campaign-contracted skills:
-  // a deliberate stop of an iterating campaign must not auto-restart it. Transient
-  // meta-workflows (compose-skill, bind-capability) and any non-campaign skill have
-  // no continuing identity — each run is an independent invocation, so a prior
-  // operator cancel must not block the next one.
-  if (!input.acknowledgeOperatorCancel && skill?.manifest.campaign !== undefined) {
-    const [mostRecentRun] = await listRecentRuns(db, args.context.tenantId, spaceId, slug, {
-      limit: 1,
-    });
-    if (mostRecentRun?.status === 'cancelled' && mostRecentRun.cancelledBy === 'operator') {
-      await emitStepError(
-        args,
-        'OPERATOR_CANCEL_RESTART_BLOCKED',
-        `Run ${mostRecentRun.runId} of "${slug}" was cancelled by the operator` +
-          (mostRecentRun.cancelReason ? ` (reason: ${mostRecentRun.cancelReason})` : '') +
-          `. An operator cancel is a deliberate stop, not a transient failure — do NOT auto-restart. ` +
-          `Check with the user: ask why they stopped it and what they want to change. ` +
-          `Only once the user has EXPLICITLY asked to run it again, retry with acknowledgeOperatorCancel: true.`,
-        startTime,
-        'validation',
-        false,
-        {
-          lastRunId: mostRecentRun.runId,
-          cancelledBy: mostRecentRun.cancelledBy,
-          ...(mostRecentRun.cancelReason ? { cancelReason: mostRecentRun.cancelReason } : {}),
-        },
-      );
-      return;
-    }
-  }
 
   const { materializedTasks, validity } = materializeAndValidateSkillConfig({
     tasks: workflow.tasks,

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   WorkflowRunCancellationSchema,
   WorkflowRunCancelActorSchema,
+  WorkflowRunWakeupCancellationSchema,
   buildWakeupCancellation,
 } from '../runtime/workflowRun.js';
+import { toJsonSchemaSync } from '../utils/jsonSchema.js';
 
 describe('WorkflowRunCancellationSchema', () => {
   it('defaults cancelledBy to system (unattributed cancels unaffected)', () => {
@@ -23,11 +25,11 @@ describe('WorkflowRunCancellationSchema', () => {
 });
 
 describe('buildWakeupCancellation', () => {
-  it('operator cancels carry the deliberate-stop retry policy', () => {
+  it('operator cancels end their own run only', () => {
     expect(buildWakeupCancellation({ cancelledBy: 'operator', reason: 'done' })).toEqual({
       cancelledBy: 'operator',
       reason: 'done',
-      retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+      retryPolicy: 'cancel_ends_this_run_only',
     });
   });
 
@@ -36,5 +38,28 @@ describe('buildWakeupCancellation', () => {
       cancelledBy: actor,
       retryPolicy: 'may_restart',
     });
+  });
+});
+
+describe('WorkflowRunWakeupCancellationSchema', () => {
+  it('lists only the current retry policies in the JSON Schema', () => {
+    const jsonSchema = JSON.stringify(toJsonSchemaSync(WorkflowRunWakeupCancellationSchema));
+    expect(jsonSchema).toContain('cancel_ends_this_run_only');
+    expect(jsonSchema).not.toContain('do_not_restart');
+  });
+
+  it('parses a new operator cancel and rejects an unknown retry policy', () => {
+    expect(
+      WorkflowRunWakeupCancellationSchema.safeParse({
+        cancelledBy: 'operator',
+        retryPolicy: 'cancel_ends_this_run_only',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkflowRunWakeupCancellationSchema.safeParse({
+        cancelledBy: 'operator',
+        retryPolicy: 'never_again',
+      }).success,
+    ).toBe(false);
   });
 });
