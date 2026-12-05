@@ -33,10 +33,10 @@ export const OVERRIDE_CLAIM_RULES: readonly WorkflowRunDecideRule[] = [
     reason: "No override was passed: the decision on the review's findings stands.",
   },
   {
-    when: { expression: 'state.findings == null' },
+    when: { expression: 'state.decided == null' },
     decision: 'none',
     reason:
-      'The review did not finish, so nothing was decided: an override sets nothing aside, and is neither checked nor recorded.',
+      'The review could not finish, so nothing was decided on its findings: an override sets nothing aside, and is neither checked nor recorded.',
   },
   {
     when: { expression: "state.decided == 'publish_as_is'" },

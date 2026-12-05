@@ -41,6 +41,22 @@ function greenWait(expression: string, reason: string): WorkflowRunDecideRule {
 }
 
 /**
+ * The publication that pushed the head found that its review could not
+ * finish, and decided the push itself from its evidence. That decision
+ * stands in for the verdict, as the operator's word at the push does, and the
+ * head still merges only on green. Read from the publication's run, never the
+ * pull request's body.
+ */
+const PUBLICATION_DECIDED_PUSH = [
+  GREEN,
+  "state.publication.incompleteReview == 'push'",
+  "state.publication.pushDecision == 'push'",
+];
+
+const MERGEABLE_UNKNOWN_REASON =
+  'Every condition to merge holds, but GitHub has not yet said whether the head merges into its base as the base stands now: no merge is asked for on a guess. The pull request is read again next pass.';
+
+/**
  * The rules that end a pass on a case they cannot act on — GitHub refused,
  * or could not be read on every pass for as long as
  * `SHEPHERD_UNLISTED_PERSISTS_AFTER_MS`, or the head is in a state no remedy
@@ -176,6 +192,21 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   // starts at the base that push sent from or at the pull request's base, and
   // ends at this head, as the run recorded them. This rule compares its head
   // again, so a review of a head that has since moved never stands.
+  // A publication that decided its own push over a review that could not
+  // finish stands in for the review, as `PUBLICATION_DECIDED_PUSH` says: its
+  // head skips the rules below that read a review, and every condition above
+  // them still holds it.
+  {
+    when: { allOf: [...PUBLICATION_DECIDED_PUSH, 'state.pr.data.mergeable != true'] },
+    decision: 'wait',
+    reason: MERGEABLE_UNKNOWN_REASON,
+  },
+  {
+    when: { allOf: PUBLICATION_DECIDED_PUSH },
+    decision: 'merge',
+    reason:
+      "Every check the base branch requires passed on the head, no person's review requests changes, and GitHub says it merges. The publication's review could not finish, and the publication decided the push itself, so CI is the build of record.",
+  },
   {
     when: {
       allOf: [
@@ -246,8 +277,7 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   {
     when: { allOf: [GREEN, 'state.pr.data.mergeable != true'] },
     decision: 'wait',
-    reason:
-      'Every condition to merge holds, but GitHub has not yet said whether the head merges into its base as the base stands now: no merge is asked for on a guess. The pull request is read again next pass.',
+    reason: MERGEABLE_UNKNOWN_REASON,
   },
   {
     when: {

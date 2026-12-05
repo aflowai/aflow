@@ -192,6 +192,24 @@ function overrideLine(override: AfterReviewOverrideRecord): string {
   return `The decision was \`${override.overrode}\`, set aside by ${OVERRIDE_BY[override.by]}: ${override.reason}`;
 }
 
+/**
+ * The caveat a push decided over a review that could not finish carries: no
+ * review cleared the range, so the pull request's CI is the build that does.
+ */
+export const INCOMPLETE_REVIEW_CAVEAT =
+  "No review cleared this range. The merge waits for the pull request's required CI checks to pass, and they are the build of record.";
+
+/**
+ * The publication's own decision where its review could not finish, with the
+ * reason its rule gave. It decided without asking the operator.
+ */
+export function incompleteReviewLines(
+  decided: NonNullable<HostCommitDescribeInput['incompleteReview']>,
+): string[] {
+  const lead = `Decided where the review could not finish: \`${decided.decision}\`, without asking the operator. ${decided.reason}`;
+  return decided.decision === 'push' ? [lead, INCOMPLETE_REVIEW_CAVEAT] : [lead];
+}
+
 const AS_IS_LIST = 'Left open by `publish_as_is`';
 
 /**
@@ -276,6 +294,9 @@ function reviewParts(input: HostCommitDescribeInput, record: PullRequestReviewRe
   }
   if (record.afterReviewOverride !== undefined) {
     decision.push(overrideLine(record.afterReviewOverride));
+  }
+  if (input.incompleteReview !== undefined) {
+    decision.push(...incompleteReviewLines(input.incompleteReview));
   }
   return {
     lead: ['## Review', verdictLine].join(SECTION_BREAK),

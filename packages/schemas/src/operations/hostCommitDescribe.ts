@@ -169,6 +169,38 @@ export const AfterReviewOverrideRecordSchema = AfterReviewOverrideSchema.extend(
 }).strict();
 export type AfterReviewOverrideRecord = z.infer<typeof AfterReviewOverrideRecordSchema>;
 
+/**
+ * What a publication decides where its review could not finish — it ended
+ * without a result after its one retry, or finished without approving and
+ * named no defect of the change. No operator is asked: the publication rules from
+ * which checks ran, what passed, and whether the failure lies in the change or
+ * in the environment.
+ */
+export const INCOMPLETE_REVIEW_DECISIONS = ['push', 'fix', 'hold'] as const;
+
+export const IncompleteReviewDecisionSchema = z
+  .object({
+    decision: z
+      .enum(INCOMPLETE_REVIEW_DECISIONS)
+      .describe(
+        '`push`: the failure lies in the environment and the folder’s checks passed, so the ' +
+          'branch is pushed and the merge waits for CI. `fix`: the failure lies in the change, ' +
+          'so the branch stays local for a fix round. `hold`: the evidence does not decide, so ' +
+          'the branch stays local and nothing is pushed.',
+      ),
+    reason: z
+      .string()
+      .min(1)
+      .max(4000)
+      .describe('Why, as the rule that decided says it, naming the evidence it read.'),
+  })
+  .strict()
+  .describe(
+    "The publication's own decision where its review could not finish, which the pull " +
+      'request records with its reason. Absent where the review finished.',
+  );
+export type IncompleteReviewDecision = z.infer<typeof IncompleteReviewDecisionSchema>;
+
 export const PullRequestGapsSchema = z
   .array(z.string().min(1).max(8000))
   .describe(
@@ -231,6 +263,7 @@ export const HostCommitDescribeInputSchema = z.object({
       'covers them. Absent where the review did not finish.',
   ),
   override: AfterReviewOverrideSchema.optional(),
+  incompleteReview: IncompleteReviewDecisionSchema.optional(),
   check: CheckRunSchema.optional().describe("The folder's checks on the commit, as they ran."),
   recheck: CheckRunSchema.optional().describe(
     'Their second run, where the first lost only to tests running out of time.',
