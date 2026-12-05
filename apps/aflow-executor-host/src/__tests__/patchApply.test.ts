@@ -1078,6 +1078,33 @@ describe('measuring what a push of the commit would add', () => {
     await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
   }, 30_000);
 
+  it('refuses a local-only base at the commit by name, with nothing made or pushed', async () => {
+    await git(root, 'checkout', '-q', '-b', 'aflow/stacked');
+    await commitLocally('stacked.txt');
+    await git(root, 'checkout', '-q', 'main');
+
+    const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
+    expect(result.status).toBe('FAILED');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('The base branch `aflow/stacked` is local-only');
+    expect(message).toContain('No pull request can be opened against a base `origin` lacks.');
+    expect(message).not.toContain("couldn't find remote ref");
+    expect(commit).toBeUndefined();
+    await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
+    expect((await git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/')).trim()).toBe(
+      'refs/heads/main',
+    );
+  }, 30_000);
+
+  it('refuses a base `origin` cannot be reached for as unreachable, not local-only', async () => {
+    await git(root, 'remote', 'set-url', 'origin', join(base, 'gone.git'));
+    const { result } = await publish({ pushBase: 'main' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.message ?? '').toContain('could not be fetched');
+    expect(result.error?.message ?? '').not.toContain('local-only');
+    await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
+  }, 30_000);
+
   it('refuses a folder with no `origin`, naming what it measured against', async () => {
     await git(root, 'remote', 'remove', 'origin');
     const { result } = await publish({ pushBase: 'main' });
@@ -1241,6 +1268,15 @@ describe('measuring what a push of the commit would add', () => {
       const { result } = await push(range);
       expect(result.status).toBe('SUCCEEDED');
       expect(await pushedBranch()).toBe(sha);
+    }, 30_000);
+
+    it('refuses the push by name where origin has lost the base the folder still has', async () => {
+      const { range } = await measured();
+      await git(origin, 'update-ref', '-d', 'refs/heads/main');
+      const { result, message } = await push(range);
+      expect(result.status).toBe('FAILED');
+      expect(message).toContain('The base branch `main` is local-only');
+      expect(await pushedBranch()).toBeUndefined();
     }, 30_000);
 
     it('refuses a receipt that starts above where origin is, which leaves unread what the push carries', async () => {

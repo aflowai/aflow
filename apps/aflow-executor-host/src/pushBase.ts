@@ -11,7 +11,9 @@ import {
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
+  remoteLacksBranch,
   remotePushUrls,
+  resolveCommit,
   WorktreeError,
 } from './worktree.js';
 
@@ -43,6 +45,10 @@ function withoutCredentials(url: string): string {
  * The remote-tracking ref moves only where the remote's fetch refspec maps
  * the branch to it, so under a narrowed refspec it stays where it was and
  * would leave out of the push range commits the remote has since lost.
+ *
+ * A `pushBase` only the folder has is refused by name. The pull request a
+ * publication opens needs its base on `origin`, so a commit and a push made
+ * against a local-only base would leave a pushed branch and no pull request.
  */
 export async function resolvePushBase(root: string, pushBase: string): Promise<string> {
   const named = `${PUSH_REMOTE}/${pushBase}`;
@@ -54,7 +60,35 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<s
       'unknown_ref',
     );
   }
-  return await fetchBranchCommit(root, PUSH_REMOTE, pushBase);
+  try {
+    return await fetchBranchCommit(root, PUSH_REMOTE, pushBase);
+  } catch (error) {
+    if (!(await localBranchWhereRemoteLacksIt(root, pushBase))) throw error;
+    throw new WorktreeError(
+      `The base branch \`${pushBase}\` is local-only: this folder has it and ` +
+        `\`${PUSH_REMOTE}\` does not. No pull request can be opened against a base ` +
+        `\`${PUSH_REMOTE}\` lacks. Push \`${pushBase}\` to \`${PUSH_REMOTE}\` first, or name ` +
+        `a base \`${PUSH_REMOTE}\` holds. Nothing was made and nothing was pushed.`,
+      'unknown_ref',
+    );
+  }
+}
+
+/**
+ * Whether the folder has its own `pushBase` branch, asked only where `origin`
+ * answered and has no such branch. An unreachable `origin` answers false, so
+ * its own failure is reported rather than taken for a local-only base.
+ */
+async function localBranchWhereRemoteLacksIt(root: string, pushBase: string): Promise<boolean> {
+  if (!(await remoteLacksBranch(root, PUSH_REMOTE, pushBase))) return false;
+  return await resolveCommit(root, localRef(pushBase)).then(
+    () => true,
+    () => false,
+  );
+}
+
+function localRef(branch: string): string {
+  return branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
 }
 
 /**

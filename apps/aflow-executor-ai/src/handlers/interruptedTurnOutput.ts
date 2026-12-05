@@ -13,16 +13,20 @@ import type { PayloadStore } from '@aflow/payload-store';
 import type { AiConversationStateV1, AiMessageAtomV1 } from '@aflow/schemas';
 
 /**
- * One dropped assistant atom. Its batch payload stays in the store at `ref`,
- * so an audit of the restart can read the whole message there.
+ * One dropped assistant atom, described without its content: the log carries
+ * this record, and the message text and tool arguments can hold user data and
+ * secrets. Its batch payload stays in the store at `ref`, so an audit of the
+ * restart can read the whole message there.
  */
 export interface InterruptedTurnOutput {
   atomId: string;
   sourceId: string;
+  sourceKind: AiMessageAtomV1['sourceKind'];
   ref: string;
   /** The turn that wrote it, which is the turn now running again. */
   interruptedTurnNumber: number;
-  text: string;
+  /** UTF-8 bytes of the message content, each non-text part counted as its JSON. */
+  textBytes: number;
   toolCallNames: string[];
 }
 
@@ -60,11 +64,15 @@ export async function dropInterruptedTurnOutput(
     return {
       atomId: atomRef.atomId,
       sourceId: atom?.sourceId ?? `turn:${String(turnNumber)}`,
+      sourceKind: atom?.sourceKind ?? 'assistant_turn',
       ref: atomRef.ref,
       interruptedTurnNumber: turnNumber,
-      text: (atom?.message.parts ?? [])
-        .map((part) => (part.kind === 'text' ? part.text : JSON.stringify(part)))
-        .join('\n'),
+      textBytes: Buffer.byteLength(
+        (atom?.message.parts ?? [])
+          .map((part) => (part.kind === 'text' ? part.text : JSON.stringify(part)))
+          .join('\n'),
+        'utf8',
+      ),
       toolCallNames: (atom?.message.toolCalls ?? []).map((call) => call.name),
     };
   });

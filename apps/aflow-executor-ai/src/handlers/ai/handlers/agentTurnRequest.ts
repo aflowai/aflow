@@ -97,7 +97,13 @@ export async function prepareAgentRequest(
       runId: ctx.runId,
       stepExecutionId: ctx.job.stepExecutionId,
       turnNumber: params.turnNumber,
-      ...dropped,
+      interruptedTurnNumber: dropped.interruptedTurnNumber,
+      atomId: dropped.atomId,
+      sourceId: dropped.sourceId,
+      sourceKind: dropped.sourceKind,
+      ref: dropped.ref,
+      textBytes: dropped.textBytes,
+      toolCallNames: dropped.toolCallNames,
     });
   }
 

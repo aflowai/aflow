@@ -3,6 +3,7 @@ import type { ExecutorContext } from '@aflow/executor-runtime';
 import { createDefaultModelCatalog } from '@aflow/ai-client';
 import { createMemoryPayloadStore, type PayloadStore } from '@aflow/payload-store';
 import {
+  assistantToolCallMessage,
   textMessage,
   type AiConversationStateV1,
   type AiMessageAtomV1,
@@ -206,17 +207,59 @@ describe('a resume after a restart interrupted the running turn', () => {
     expect(state.history.atoms.map((a) => a.atomId)).toEqual(['u-3', 'a-3', 'u-4']);
     expect(state.seenSourceIds[interruptedReply.sourceId]).toBeUndefined();
 
+    expect(ctx.log.warn).toHaveBeenCalledWith('agent_turn_interrupted_output_dropped', {
+      tenantId,
+      runId,
+      stepExecutionId,
+      turnNumber: runningTurn,
+      interruptedTurnNumber: runningTurn,
+      atomId: 'a-4',
+      sourceId: `turn:${String(runningTurn)}`,
+      sourceKind: 'assistant_turn',
+      ref: expect.any(String),
+      textBytes: Buffer.byteLength('Publishing now — the scan found', 'utf8'),
+      toolCallNames: [],
+    });
+    expect(JSON.stringify(vi.mocked(ctx.log.warn).mock.calls)).not.toContain('Publishing now');
+  });
+
+  it('logs the names of the dropped tool calls and none of their arguments', async () => {
+    const interruptedCall = atom(
+      'a-4',
+      'assistant_turn',
+      `turn:${String(runningTurn)}`,
+      runningTurn,
+      assistantToolCallMessage(
+        [
+          {
+            toolCallId: 'call-1',
+            name: 'api.http.request',
+            argumentsJson: { headers: { authorization: 'Bearer sk-secret-token' } },
+          },
+        ],
+        'Calling the API',
+      ),
+    );
+    const { prepared, ctx } = await prepare(
+      [askedEarlier, finishedReply, askedNow, interruptedCall],
+      false,
+    );
+    expect(prepared.store.getState().history.atoms.map((a) => a.atomId)).toEqual([
+      'u-3',
+      'a-3',
+      'u-4',
+    ]);
+
     expect(ctx.log.warn).toHaveBeenCalledWith(
       'agent_turn_interrupted_output_dropped',
       expect.objectContaining({
-        stepExecutionId,
-        turnNumber: runningTurn,
-        interruptedTurnNumber: runningTurn,
-        atomId: 'a-4',
-        sourceId: `turn:${String(runningTurn)}`,
-        text: 'Publishing now — the scan found',
+        toolCallNames: ['api.http.request'],
+        textBytes: Buffer.byteLength('Calling the API', 'utf8'),
       }),
     );
+    const logged = JSON.stringify(vi.mocked(ctx.log.warn).mock.calls);
+    expect(logged).not.toContain('sk-secret-token');
+    expect(logged).not.toContain('Calling the API');
   });
 
   it('keeps the complete assistant message of a finished turn', async () => {
