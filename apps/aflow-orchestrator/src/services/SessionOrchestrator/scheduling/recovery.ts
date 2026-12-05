@@ -26,7 +26,7 @@ import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orches
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
 import { classifyStepCompletionPath } from './stepCompletionPath.js';
 import { rearmExecutorWait } from './executorWait.js';
-import { settleHalfPausedSession } from './halfPausedSession.js';
+import { armStrandedHalfPausedSessions, settleHalfPausedSession } from './halfPausedSession.js';
 
 // Resolved per run rather than at module load, so the process's installed
 // control plane — operator overrides included — is the one consulted.
@@ -54,6 +54,18 @@ export function createRecoverOrphanedSessions(bindings: SessionOrchestratorBindi
       // by that write and appears here the moment its lower bound passes.
       const runtime = orphanRecoveryRuntime();
       if (runtime.mode !== 'enabled') return { paused, failed, rearmed };
+      // Before the peek, so a stranded session armed here is due in this pass.
+      // Its failure must not cost the steps in flight their recovery.
+      try {
+        const stranded = await armStrandedHalfPausedSessions(redis, shardManager?.ownedShards());
+        if (stranded > 0) {
+          log.info(`Armed ${String(stranded)} half-paused sessions no stall candidate pointed at`);
+        }
+      } catch (err) {
+        logOrchestratorError('[orphan-recovery] Half-paused session scan failed', err, {
+          component: 'orphan-recovery',
+        });
+      }
       const candidates = await peekDueStepStallCandidates(redis, runtime.maxBatch, now);
       log.debug(`Scanning ${String(candidates.length)} due step candidates for orphans`);
 

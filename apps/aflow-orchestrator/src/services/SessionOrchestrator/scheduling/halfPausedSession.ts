@@ -3,7 +3,11 @@ import {
   HALF_PAUSED_SESSION_GRACE_MS,
   pauseHalfPausedSession,
   readSessionEventEntriesBefore,
-  refreshStepStallCandidate,
+  armStrandedHalfPausedSessionLook,
+  getSessionState,
+  getStepState,
+  readActiveRuns,
+  refreshHalfPausedSessionLook,
   type SessionEvent,
   type SessionHotState,
   type StepHotState,
@@ -84,6 +88,56 @@ async function readPauseForInput(
 }
 
 /**
+ * RUNNING with a pause type set, over a current step that is an agent turn
+ * which has already SUCCEEDED. The turn's own decision is read separately.
+ */
+function hasHalfPausedShape(state: SessionHotState, step: StepHotState): boolean {
+  if (state.status !== 'RUNNING' || !state.pauseType) return false;
+  if (state.currentStepExecutionId !== step.stepExecutionId) return false;
+  return step.status === 'SUCCEEDED' && step.operationId === 'ai.agent.turn';
+}
+
+/** How many active runs the boot pass reads at once. */
+const STRANDED_SCAN_CONCURRENCY = 50;
+
+/**
+ * Find half-paused sessions by their shape and arm a look at each one the stall
+ * index does not already hold.
+ *
+ * A session can be half-paused with no candidate at all: one stranded before
+ * the resume armed a look, or one whose candidate a sweep dropped. Nothing
+ * writes such a session again, so the index never finds it. A paused session
+ * keeps its active-run membership, and a resume does not touch it, so the
+ * active runs of the shards this instance owns hold every one of them. Each
+ * one found is only armed. The repair runs through the ordinary candidate
+ * pass, with its own shape check and compare-and-set.
+ */
+export async function armStrandedHalfPausedSessions(
+  redis: Redis,
+  shardIds: readonly number[] | undefined,
+): Promise<number> {
+  const runs = await readActiveRuns(redis, shardIds);
+  let armed = 0;
+  for (let i = 0; i < runs.length; i += STRANDED_SCAN_CONCURRENCY) {
+    const looks = await Promise.all(
+      runs.slice(i, i + STRANDED_SCAN_CONCURRENCY).map(async ({ tenantId, runId }) => {
+        const state = await getSessionState(redis, tenantId, runId);
+        if (state?.status !== 'RUNNING' || !state.pauseType || !state.currentStepExecutionId) {
+          return false;
+        }
+        const step = await getStepState(redis, tenantId, state.currentStepExecutionId);
+        if (!step || !hasHalfPausedShape(state, step)) return false;
+        const record = await readPauseForInput(redis, tenantId, runId, step.stepExecutionId);
+        if (!record) return false;
+        return armStrandedHalfPausedSessionLook(redis, tenantId, runId, state.lastUpdatedAt);
+      }),
+    );
+    armed += looks.filter(Boolean).length;
+  }
+  return armed;
+}
+
+/**
  * Settle a stall candidate whose current step is no longer in flight, where the
  * session is half-paused: RUNNING with a pause type set, over an agent turn
  * that SUCCEEDED having decided pause_for_input. No resume accepts that shape,
@@ -109,11 +163,7 @@ export async function settleHalfPausedSession(
 ): Promise<HalfPausedOutcome> {
   const { redis } = deps;
   const { nowMs } = look;
-  if (state.status !== 'RUNNING' || !state.pauseType) return 'not_half_paused';
-  if (state.currentStepExecutionId !== step.stepExecutionId) return 'not_half_paused';
-  if (step.status !== 'SUCCEEDED' || step.operationId !== 'ai.agent.turn') {
-    return 'not_half_paused';
-  }
+  if (!hasHalfPausedShape(state, step)) return 'not_half_paused';
 
   const { tenantId, sessionId } = state;
   const record = await readPauseForInput(redis, tenantId, sessionId, step.stepExecutionId);
@@ -121,7 +171,17 @@ export async function settleHalfPausedSession(
 
   const graceEndsAtMs = state.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS;
   if (nowMs < graceEndsAtMs) {
-    await refreshStepStallCandidate(redis, tenantId, sessionId, graceEndsAtMs);
+    await refreshHalfPausedSessionLook(
+      redis,
+      tenantId,
+      sessionId,
+      {
+        stepExecutionId: step.stepExecutionId,
+        lastUpdatedAt: state.lastUpdatedAt,
+        candidateDueAtMs: look.dueAtMs,
+      },
+      graceEndsAtMs,
+    );
     return 'not_yet';
   }
 

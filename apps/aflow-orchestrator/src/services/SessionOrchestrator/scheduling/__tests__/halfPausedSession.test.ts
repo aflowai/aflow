@@ -23,9 +23,11 @@ import {
   getSessionState,
   getStepState,
   HALF_PAUSED_SESSION_GRACE_MS,
+  markRunActive,
   readSessionEventEntriesBefore,
   setSessionState,
   setStepState,
+  shardFor,
   type SessionEvent,
   type SessionHotState,
   type StepHotState,
@@ -41,6 +43,7 @@ import { waitForInput } from '../../../StepService/StepService.js';
 import { createResumeRun } from '../../lifecycle/resumeRun.js';
 import { ControlConflictError } from '../../../../lib/controlConflict.js';
 import { settleHalfPausedSession } from '../halfPausedSession.js';
+import { createRecoverOrphanedSessions } from '../recovery.js';
 
 const TENANT = '11111111-1111-4111-9111-111111111111';
 const SESSION = '33333333-3333-4333-9333-333333333333';
@@ -242,11 +245,23 @@ async function scheduleNextTurn(): Promise<void> {
  * write: the write is the repair's one script, so `land` runs just before it.
  */
 function landingBeforeTheRepairWrite(land: () => Promise<void>): RedisType {
+  return landingBeforeScript("'pauseType'", land);
+}
+
+/**
+ * Redis as the grace refresh sees it when `land` runs between its reads and
+ * its write: the write is the refresh's one script.
+ */
+function landingBeforeTheRefreshWrite(land: () => Promise<void>): RedisType {
+  return landingBeforeScript("'XX'", land);
+}
+
+function landingBeforeScript(marker: string, land: () => Promise<void>): RedisType {
   return new Proxy(redis, {
     get(target, prop, receiver) {
       if (prop === 'eval') {
         return async (...args: Parameters<RedisType['eval']>) => {
-          if (String(args[0]).includes("'pauseType'")) await land();
+          if (String(args[0]).includes(marker)) await land();
           return target.eval(...args);
         };
       }
@@ -373,6 +388,12 @@ describe('the half-paused watchdog', () => {
   it('waits out the grace a resume still scheduling its next turn is owed, writing nothing', async () => {
     const { state } = await halfPausedPastGrace();
     const step = await getStepState(redis, TENANT, TURN);
+    const graceEndsAtMs = state.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS;
+    await redis.zadd(
+      StreamKeys.stepStallCandidatesKey,
+      graceEndsAtMs - 60_000,
+      `${TENANT}:${SESSION}`,
+    );
 
     const outcome = await settleHalfPausedSession(
       sweepDeps(),
@@ -383,6 +404,34 @@ describe('the half-paused watchdog', () => {
 
     expect(outcome).toBe('not_yet');
     expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+    expect(await stallScore()).toBe(graceEndsAtMs);
+  });
+
+  it('keeps the stall look of a turn scheduled between the grace refresh read and its write', async () => {
+    const { state } = await halfPausedPastGrace();
+    const step = await getStepState(redis, TENANT, TURN);
+    const look = await lookAt(state.lastUpdatedAt + 1_000);
+    let armedByTheResume: number | null = null;
+    const resumeLands = landingBeforeTheRefreshWrite(async () => {
+      await scheduleNextTurn();
+      armedByTheResume = await stallScore();
+    });
+
+    const outcome = await settleHalfPausedSession(
+      { redis: resumeLands, payloadStore: payloadStore as never },
+      state,
+      step!,
+      look,
+    );
+
+    expect(outcome).toBe('not_yet');
+    expect(armedByTheResume).not.toBeNull();
+    expect(armedByTheResume).not.toBe(state.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS);
+    expect(await stallScore()).toBe(armedByTheResume);
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'RUNNING',
+      currentStepExecutionId: NEXT_TURN,
+    });
   });
 
   it('leaves a live session alone: one whose current step is in flight', async () => {
@@ -522,5 +571,82 @@ describe('the half-paused watchdog', () => {
     expect(resumed?.runtimeState?.variables[CHAT_INPUT]).toMatchObject({
       ref: { kind: 'inline', value: 'Ship main.' },
     });
+  });
+});
+
+describe('boot orphan recovery', () => {
+  /**
+   * A session stranded before this code first booted: active, half-paused and
+   * long quiet, with no stall candidate armed and no write still to come.
+   */
+  async function strandedBeforeThisBoot(): Promise<void> {
+    await setSessionState(redis, session({ pauseType: 'user_input' }));
+    await setStepState(redis, turn());
+    await markRunActive(redis, TENANT, SESSION);
+    await pauseForInput({ redis });
+    await resumeThatDiedBeforeScheduling();
+    await redis.zrem(StreamKeys.stepStallCandidatesKey, `${TENANT}:${SESSION}`);
+    await redis.hset(
+      StreamKeys.sessionStateKey(TENANT, SESSION),
+      'lastUpdatedAt',
+      String(Date.now() - HALF_PAUSED_SESSION_GRACE_MS - 60_000),
+    );
+  }
+
+  function recoverOrphanedSessions(ownedShards: number[]) {
+    const shardManager = {
+      ownsRun: (runId: string) => ownedShards.includes(shardFor(runId)),
+      ownedShards: () => ownedShards,
+    };
+    return createRecoverOrphanedSessions({
+      deps: { redis, payloadStore, shardManager },
+      applyResult: vi.fn(),
+      forceCompleteInFlightStep: vi.fn(),
+    } as never)();
+  }
+
+  it('finds and repairs a session stranded before it booted, with no stall candidate and no new write', async () => {
+    await strandedBeforeThisBoot();
+    const stranded = await getSessionState(redis, TENANT, SESSION);
+    expect(isHalfPaused(stranded, await getStepState(redis, TENANT, TURN))).toBe(true);
+    expect(await stallScore()).toBeNull();
+
+    await recoverOrphanedSessions([shardFor(SESSION)]);
+
+    const repaired = await getSessionState(redis, TENANT, SESSION);
+    expect(repaired).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
+    expect(repaired?.requestedInputRef).toBeDefined();
+    expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
+      repairedHalfPausedSession: true,
+    });
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('leaves a stranded session on a shard it does not own to that shard’s owner', async () => {
+    await strandedBeforeThisBoot();
+
+    await recoverOrphanedSessions([(shardFor(SESSION) + 1) % 128]);
+
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('arms nothing for a resumed session whose next turn is in flight', async () => {
+    await strandedBeforeThisBoot();
+    await scheduleNextTurn();
+    const armedByTheTurn = await stallScore();
+
+    await recoverOrphanedSessions([shardFor(SESSION)]);
+
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'RUNNING',
+      currentStepExecutionId: NEXT_TURN,
+    });
+    expect(armedByTheTurn).not.toBeNull();
   });
 });

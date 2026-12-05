@@ -182,6 +182,7 @@ vi.mock('@aflow/redis', async (importOriginal) => {
       Promise.resolve(fake.heartbeats.has(stepType)),
     ),
     peekDueStepStallCandidates: vi.fn(() => Promise.resolve(fake.stallCandidates)),
+    readActiveRuns: vi.fn(() => Promise.resolve([])),
     refreshStepStallCandidate: vi.fn(() => Promise.resolve()),
     dropStepStallCandidate: vi.fn(() => Promise.resolve()),
     getSessionState: vi.fn(() =>

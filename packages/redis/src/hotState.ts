@@ -54,6 +54,8 @@ export {
 export {
   peekDueStepStallCandidates,
   refreshStepStallCandidate,
+  refreshHalfPausedSessionLook,
+  armStrandedHalfPausedSessionLook,
   dropStepStallCandidate,
   stepStallEarliestReapAtMs,
   stepStallNextCheckAtMs,

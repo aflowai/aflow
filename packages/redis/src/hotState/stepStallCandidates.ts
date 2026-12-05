@@ -289,6 +289,66 @@ export async function refreshStepStallCandidate(
   );
 }
 
+const REFRESH_HALF_PAUSED_LOOK_LUA = `
+if redis.call('HGET', KEYS[1], 'currentStepExecutionId') ~= ARGV[1] then return 0 end
+if redis.call('HGET', KEYS[1], 'lastUpdatedAt') ~= ARGV[2] then return 0 end
+if redis.call('ZSCORE', KEYS[2], ARGV[3]) ~= ARGV[4] then return 0 end
+redis.call('ZADD', KEYS[2], 'XX', ARGV[5], ARGV[3])
+return 1
+`;
+
+/**
+ * Move a half-paused session's look to the end of its grace, only while the
+ * session is as the look read it.
+ *
+ * Compares the session's current step and `lastUpdatedAt`, and the candidate
+ * score the look peeked. A step scheduled after the read rescores the
+ * candidate with its own stall bound, and an unconditional write would push
+ * that bound back to the grace's end, so a failed compare writes nothing.
+ */
+export async function refreshHalfPausedSessionLook(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  expected: { stepExecutionId: string; lastUpdatedAt: number; candidateDueAtMs: number },
+  dueAtMs: number,
+): Promise<boolean> {
+  const refreshed = await redis.eval(
+    REFRESH_HALF_PAUSED_LOOK_LUA,
+    2,
+    StreamKeys.sessionStateKey(tenantId, sessionId),
+    StreamKeys.stepStallCandidatesKey,
+    expected.stepExecutionId,
+    String(expected.lastUpdatedAt),
+    sessionCandidateMember(tenantId, sessionId),
+    String(expected.candidateDueAtMs),
+    String(dueAtMs),
+  );
+  return Number(refreshed) === 1;
+}
+
+/**
+ * Arm a look at a half-paused session that no index points at, for the boot
+ * pass that finds it by its shape.
+ *
+ * `NX`, so a candidate already armed keeps its score: the pass only adds what
+ * the index missed, and the repair compares the score it peeks.
+ */
+export async function armStrandedHalfPausedSessionLook(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  lastUpdatedAt: number,
+): Promise<boolean> {
+  const added = await redis.zadd(
+    StreamKeys.stepStallCandidatesKey,
+    'NX',
+    lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS,
+    sessionCandidateMember(tenantId, sessionId),
+  );
+  return added === 1;
+}
+
 /**
  * Remove a candidate outright, for a session whose keys are being purged.
  *
