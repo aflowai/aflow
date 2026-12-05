@@ -57,8 +57,17 @@ interface PauseForInputRecord {
 }
 
 /**
- * The turn's own record that it decided pause_for_input, read from the session
- * event stream: the StepSucceeded event the pause wrote for this step names the
+ * The decisions whose turn pauses the session for input. An assistant turn that
+ * decides `complete` pauses through the same `waitForInput` write as one that
+ * decides `pause_for_input`, so a resume that dies over either leaves the same
+ * shape. A subagent's `complete` ends its session or schedules a successor, so
+ * it never leaves a RUNNING session over its finished turn.
+ */
+const INPUT_PAUSING_DECISIONS: ReadonlySet<unknown> = new Set(['pause_for_input', 'complete']);
+
+/**
+ * The turn's own record that it paused for input, read from the session event
+ * stream: the StepSucceeded event the pause wrote for this step names the
  * decision, and the SessionPaused event beside it carries the resume contract.
  */
 async function readPauseForInput(
@@ -79,7 +88,7 @@ async function readPauseForInput(
   for (const { event } of entries) {
     if (event.stepExecutionId !== stepExecutionId) continue;
     if (event.eventType === 'StepSucceeded') {
-      decided = event.metadata?.['agentAction'] === 'pause_for_input';
+      decided = INPUT_PAUSING_DECISIONS.has(event.metadata?.['agentAction']);
     } else if (event.eventType === 'SessionPaused') {
       paused = event;
     }
@@ -144,7 +153,8 @@ export async function armStrandedHalfPausedSessions(
 /**
  * Settle a stall candidate whose current step is no longer in flight, where the
  * session is half-paused: RUNNING with a pause type set, over an agent turn
- * that SUCCEEDED having decided pause_for_input. No resume accepts that shape,
+ * that SUCCEEDED having paused for input, by deciding pause_for_input or
+ * complete. No resume accepts that shape,
  * no interrupt finds a step to complete, and no step write will arm it again,
  * so it is moved back to PAUSED with the pause's own contract.
  *
@@ -265,7 +275,7 @@ export async function settleHalfPausedSession(
 
   getOrchestratorLogger().warn(
     `[watchdog] Paused half-paused session ${sessionId}: it was RUNNING with pauseType ` +
-      `${state.pauseType} over agent turn ${step.stepId}, which had already decided pause_for_input`,
+      `${state.pauseType} over agent turn ${step.stepId}, which had already paused for input`,
     { tenantId, sessionId, stepExecutionId: step.stepExecutionId },
   );
   return 'repaired';
