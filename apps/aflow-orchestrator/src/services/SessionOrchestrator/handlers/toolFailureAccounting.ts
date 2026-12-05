@@ -33,7 +33,9 @@ export function toolFailureVarKeys(agentStepId: string): {
  * so distinct validation errors (an agent making progress) never reach its cap.
  * The live counter catches cycling between distinct errors (A→B→A→B…), which
  * the consecutive counter cannot see. A submission on a later draft that fails
- * on strictly fewer counts is converging, so it is not charged.
+ * on strictly fewer counts is converging, so it is not charged. That exemption
+ * holds only inside a failure streak. The first failure after a success always
+ * counts, because the stored message it would compare against predates the reset.
  */
 export function recordToolFailure(
   runtimeState: RuntimeState,
@@ -54,7 +56,8 @@ export function recordToolFailure(
   const isNewError = prevMessage !== undefined && prevMessage !== currentMessage;
   consecutive[toolId] = isNewError ? 1 : (consecutive[toolId] ?? 0) + 1;
   messages[toolId] = currentMessage;
-  if (!isDraftRepair(prevMessage, currentMessage)) {
+  const inFailureStreak = (live[toolId] ?? 0) > 0;
+  if (!inFailureStreak || !isDraftRepair(prevMessage, currentMessage)) {
     live[toolId] = (live[toolId] ?? 0) + 1;
   }
 

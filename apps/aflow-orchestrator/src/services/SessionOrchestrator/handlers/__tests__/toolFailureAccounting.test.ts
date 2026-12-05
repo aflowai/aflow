@@ -105,6 +105,20 @@ describe('MAX_TOTAL_TOOL_FAILURES counts failures since the tool last succeeded'
     ]);
     expect(readInlineVar<Record<string, number>>(state, KEYS.live, {})[TOOL]).toBe(1);
   });
+
+  it('charges the first failure after a success even when its draft marker improves', () => {
+    const live = (events: readonly Event[]): number | undefined =>
+      readInlineVar<Record<string, number>>(drive(events), KEYS.live, {})[TOOL];
+    const afterReset: Event[] = [
+      { fail: '[draft rev 1 · 5 unmet] fix the cases' },
+      'succeed',
+      { fail: '[draft rev 2 · 3 unmet] fix the cases' },
+    ];
+    expect(live(afterReset)).toBe(1);
+
+    const sameStreak: Event[] = [...afterReset, { fail: '[draft rev 3 · 1 unmet] fix the cases' }];
+    expect(live(sameStreak)).toBe(1);
+  });
 });
 
 describe('MAX_CONSECUTIVE_TOOL_FAILURES is unaffected by the success reset', () => {
