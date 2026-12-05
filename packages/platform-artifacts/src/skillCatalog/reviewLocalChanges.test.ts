@@ -12,12 +12,18 @@ import {
   HOST_SANDBOX_POSTURE_DEFAULT,
   HostBindingInspectInputSchema,
   HostBindingInspectOutputSchema,
+  HostCommitDescribeInputSchema,
   type HostFolderUiAnswer,
   HostHarnessRunInputSchema,
   isEvalPlaneOperation,
   NEEDS_SETUP_FINDING_KIND,
+  type PullRequestFinding,
+  PullRequestFindingsSchema,
+  pullRequestReviewRecord,
   substituteTemplateBinds,
+  toJsonSchemaSync,
 } from '@aflow/schemas';
+import { REVIEW_TASKS } from './publishLocalChangesReview.js';
 import {
   BROWSER_UNAVAILABLE_ON_HARNESS,
   RULE_PREVIEW,
@@ -27,7 +33,9 @@ import {
 } from './localBrowserRule.js';
 import {
   PLAN_DOCUMENT_FORM,
+  PLAN_INDEX_FORM,
   REVIEW_CRITERIA,
+  reviewCriteriaFor,
   REVIEW_FINDING_SCHEMA,
   REVIEW_LOCAL_CHANGES,
   REVIEW_PREVIEW_PARAGRAPH,
@@ -116,7 +124,13 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     const required = (wf.runInputs ?? []).filter((i) => i.required).map((i) => i.id);
     expect(required).toEqual(['bindingId', 'at']);
     expect(task?.inputBindings?.['bindingId']).toMatchObject({ kind: 'run_input' });
-    expect(Object.keys(template?.inputs ?? {})).toEqual(['range', 'focus', 'depth', 'criteria']);
+    expect(Object.keys(template?.inputs ?? {})).toEqual([
+      'range',
+      'focus',
+      'depth',
+      'criteria',
+      'priorFindings',
+    ]);
     expect(template?.outputSchema).not.toHaveProperty('x-reviewRequest');
     expect(reviewBrief()).toContain('inputs of this task');
   });
@@ -1314,10 +1328,63 @@ describe('Review Local Changes — the plan form, as data the review reads', () 
     expect(call.inputs?.['criteria']).toEqual(REVIEW_CRITERIA);
     expect(REVIEW_CRITERIA).toEqual([
       expect.objectContaining({
-        appliesTo: expect.stringContaining('under docs/plans/, by its path'),
+        appliesTo: expect.stringContaining('Each changed plan document'),
+        form: PLAN_DOCUMENT_FORM.form,
+      }),
+      expect.objectContaining({
+        appliesTo: expect.stringContaining('The plan document form does not apply to it.'),
+        form: PLAN_INDEX_FORM.form,
       }),
     ]);
     expect(REVIEW_CRITERIA[0]?.requires).toEqual(PLAN_DOCUMENT_FORM.requires);
+    expect(REVIEW_CRITERIA[1]?.requires).toEqual(PLAN_INDEX_FORM.requires);
+  });
+
+  const formsOf = (path: string) => reviewCriteriaFor(path).map((criterion) => criterion.form);
+
+  it('grades a numbered plan document by the plan form alone', () => {
+    for (const path of [
+      'docs/plans/320-agents-use-a-browser.md',
+      'docs/plans/aflow/completed/190-skill-validity-standing-property.md',
+      'docs/plans/7-a-short-number.md',
+    ]) {
+      expect(formsOf(path)).toEqual([PLAN_DOCUMENT_FORM.form]);
+    }
+  });
+
+  it('never grades an index, a README or the guide by the plan form', () => {
+    for (const path of [
+      'docs/plans/README.md',
+      'docs/plans/00-master-plan.md',
+      'docs/plans/aflow/README.md',
+      'docs/plans/aflow/00-master-plan.md',
+    ]) {
+      expect(formsOf(path)).toEqual([PLAN_INDEX_FORM.form]);
+      expect(formsOf(path)).not.toContain(PLAN_DOCUMENT_FORM.form);
+    }
+  });
+
+  it('grades no file outside docs/plans/, and no plan data that is not Markdown', () => {
+    for (const path of [
+      'README.md',
+      'docs/dev/README.md',
+      'docs/plans/323-p0/apple-m3-24gb.json',
+      'x/docs/plans/320-agents-use-a-browser.md',
+    ]) {
+      expect(formsOf(path)).toEqual([]);
+    }
+  });
+
+  it('holds an index, a README and the guide to the truth of what they say', () => {
+    const severity = (fragment: string) =>
+      PLAN_INDEX_FORM.requires.find((c) => c.requires.includes(fragment))?.severityWhenUnmet;
+    expect(severity('link resolves')).toBe('minor');
+    expect(severity('status it states is true')).toBe('major');
+    expect(severity('no log output')).toBe('minor');
+    expect(severity('no secret')).toBe('blocker');
+    expect(JSON.stringify(PLAN_INDEX_FORM)).not.toMatch(
+      /problem section|alternative|exit|proof section|open question|leaves alone/i,
+    );
   });
 
   it('grades each part of the form at the severity the plan form sets', () => {
@@ -1337,12 +1404,137 @@ describe('Review Local Changes — the plan form, as data the review reads', () 
     expect(JSON.stringify(PLAN_DOCUMENT_FORM)).not.toMatch(/code|repositor|test|docs\/|file/i);
   });
 
-  it('names the criteria input in the brief once: apply it under docs/plans/, grade at severityWhenUnmet', () => {
+  it('names the criteria input in the brief once: apply each form where its pathPattern matches, grade at severityWhenUnmet', () => {
     const sentence =
-      'Apply the forms in `criteria` to each changed file under `docs/plans/`, and grade each unmet form point at its `severityWhenUnmet`.';
+      'Apply each form in `criteria` only to the changed files whose path its `pathPattern` matches, and grade each unmet form point at its `severityWhenUnmet`.';
     expect(call.task.split(sentence)).toHaveLength(2);
     expect(call.task.replace(` ${sentence}`, '')).not.toMatch(
       /docs\/plans|plan document|criteria/i,
     );
+  });
+});
+
+describe('Review Local Changes — the closed findings of earlier rounds', () => {
+  /** The plan-320 marks one branch's first round closed as out of scope. */
+  const CLOSED: PullRequestFinding[] = [
+    {
+      severity: 'major',
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 58,
+      claim: 'The plan names no exit a reader can check for P2.',
+      state: 'closed',
+      reason: 'Out of scope: this branch changes the checkout copy, not plan 320.',
+    },
+    {
+      severity: 'minor',
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 262,
+      claim: 'An open question carries no recommendation.',
+      state: 'closed',
+      reason: 'Out of scope: this branch changes the checkout copy, not plan 320.',
+    },
+  ];
+
+  function reviewCall(runInputs: Record<string, unknown>) {
+    return HostHarnessRunInputSchema.parse(
+      substituteTemplateBinds(
+        task?.inputTemplate ?? {},
+        runInputs,
+        new Set(Object.keys(task?.inputBindings ?? {})),
+      ),
+    );
+  }
+
+  /** The inputs a publication starts its review with, from its own run inputs. */
+  function publicationReviewInputs(reviewTask: (typeof REVIEW_TASKS)[number], findings: unknown) {
+    const started = substituteTemplateBinds(
+      reviewTask.inputTemplate,
+      { bindingId: 'hb_repo', from: 'a'.repeat(40), at: 'c'.repeat(40), findings },
+      new Set(Object.keys(reviewTask.inputBindings)),
+    ) as { inputs: Record<string, unknown> };
+    return started.inputs;
+  }
+
+  it("takes the earlier rounds' findings as an optional run input, in the form a publication hands on", () => {
+    const input = (wf.runInputs ?? []).find((i) => i.id === 'priorFindings');
+    expect(input?.required).toBe(false);
+    expect(input?.schema).toEqual({ ...toJsonSchemaSync(PullRequestFindingsSchema) });
+    expect(task?.inputBindings?.['priorFindings']).toEqual({
+      kind: 'run_input',
+      path: 'priorFindings',
+    });
+    const validate = new AjvCtor({ strict: false }).compile(input?.schema ?? {});
+    expect(validate(CLOSED)).toBe(true);
+    expect(validate([{ ...CLOSED[0], closedBy: 'someone' }])).toBe(false);
+  });
+
+  it('hands each closed finding to the reviewer whole: finding, file, line and close reason', () => {
+    const call = reviewCall({
+      bindingId: 'hb_repo',
+      from: 'main',
+      at: 'HEAD',
+      priorFindings: CLOSED,
+    });
+    expect(call.inputs?.['priorFindings']).toEqual(CLOSED);
+    // A first review has no earlier rounds, and its inputs carry no key for them.
+    const first = reviewCall({ bindingId: 'hb_repo', from: 'main', at: 'HEAD' });
+    expect(first.inputs ?? {}).not.toHaveProperty('priorFindings');
+  });
+
+  it('tells the reviewer to raise no closed finding again, wherever its line now falls', () => {
+    const brief = reviewBrief();
+    expect(brief).toContain(
+      'Raise no finding again that a closed one already names: the same defect in the same file, wherever its line now falls.',
+    );
+    expect(brief).toContain(
+      'its `reason` says how: a commit fixed it, or the round ruled it out of scope.',
+    );
+    expect(brief).toContain('An `open` one may be raised again where the range still leaves it.');
+    expect(skillGuidance(REVIEW_LOCAL_CHANGES)).toContain('`priorFindings`');
+  });
+
+  it("starts a publication's review, and its retry, with the earlier rounds' findings", () => {
+    expect(REVIEW_TASKS).toHaveLength(2);
+    for (const reviewTask of REVIEW_TASKS) {
+      expect(reviewTask.inputBindings['findings']).toEqual({
+        kind: 'run_input',
+        path: 'findings',
+      });
+      expect(publicationReviewInputs(reviewTask, CLOSED)['priorFindings']).toEqual(CLOSED);
+      expect(publicationReviewInputs(reviewTask, undefined)).not.toHaveProperty('priorFindings');
+    }
+  });
+
+  it('keeps a closed mark from round 1 in the review context of rounds 2, 3 and 4', () => {
+    const [reviewCommit] = REVIEW_TASKS;
+    if (reviewCommit === undefined) throw new Error('no review task');
+    let carried: PullRequestFinding[] = CLOSED;
+    for (let round = 2; round <= 4; round += 1) {
+      // Each round's review is handed the closed marks the round before passed on.
+      const priorFindings = publicationReviewInputs(reviewCommit, carried)['priorFindings'];
+      expect(priorFindings).toEqual(expect.arrayContaining(CLOSED));
+      // Its own review raises none of them, and its publication hands on the record.
+      const record = pullRequestReviewRecord(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_repo',
+          range: `${'a'.repeat(40)}..${'c'.repeat(40)}`,
+          findings: priorFindings,
+          review: {
+            verdict: 'approve',
+            outcome: 'completed',
+            findings: [
+              {
+                severity: 'nit',
+                file: `src/round${String(round)}.ts`,
+                claim: 'A name could be clearer.',
+                evidence: 'Read.',
+              },
+            ],
+          },
+        }),
+      );
+      expect(record.findings).toEqual(expect.arrayContaining(CLOSED));
+      carried = record.findings;
+    }
   });
 });

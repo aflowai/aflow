@@ -2434,6 +2434,7 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
       reviewHarness: { kind: 'run_input', path: 'reviewHarness' },
       depth: { kind: 'task_output', taskId: 'decide-review-depth', path: 'decision' },
       maxTurns: { kind: 'task_output', taskId: 'decide-review-depth', path: 'value' },
+      findings: { kind: 'run_input', path: 'findings' },
     });
     // The retry is handed exactly what the first review was.
     expect(taskOrThrow('retry-review').inputBindings).toEqual(review.inputBindings);
@@ -5046,8 +5047,10 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
           expectSettled(outcome, 'fix_before_merge', ROUNDS_RULE_FIRST_MINOR_REASON, label);
           expectKeptLocal(outcome, label);
           expect(askedModel(outcome), label).toBe(false);
-          // Every finding is handed on, for the fix round's publication to mark.
-          expect(outcome.state['findings'], label).toHaveLength(MINORS.length);
+          // Every finding is handed on, for the fix round's publication to mark,
+          // and the earlier round's closed one goes on beside them.
+          expect(outcome.state['findings'], label).toHaveLength(MINORS.length + 1);
+          expect(outcome.state['findings'], label).toContainEqual(EARLIER);
         }
       }
     });
@@ -5070,15 +5073,19 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
             described.review?.findings?.map((f) => f.claim),
             label,
           ).toEqual([SLIP, STALE, NAME].map((f) => f.claim));
-          expect(PullRequestFindingsSchema.parse(outcome.state['findings']), label).toEqual(
-            [SLIP, STALE, NAME].map(({ severity, file, line, claim }) => ({
-              severity,
-              file,
-              ...(line === undefined ? {} : { line }),
-              claim,
-              state: 'open',
-            })),
-          );
+          const open = [SLIP, STALE, NAME].map(({ severity, file, line, claim }) => ({
+            severity,
+            file,
+            ...(line === undefined ? {} : { line }),
+            claim,
+            state: 'open',
+          }));
+          // The earlier round's closed minor goes on after the open minors.
+          expect(PullRequestFindingsSchema.parse(outcome.state['findings']), label).toEqual([
+            ...open.slice(0, 2),
+            EARLIER,
+            ...open.slice(2),
+          ]);
           const opened = outcome.inputs.get('open-pr') as { params: { body: { body: unknown } } };
           expect(opened.params.body.body, label).toBe(outcome.outputs.get('describe-pr')?.['body']);
         }
@@ -5149,6 +5156,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       expect(alone).toMatchObject({ asked: false, pushed: true });
       expect(alone.state['pushDecision']).toBe('push');
       expect(PullRequestFindingsSchema.parse(alone.state['findings']).map((f) => f.claim)).toEqual([
+        EARLIER.claim,
         NAME.claim,
       ]);
       // The composition is handed it, and lists it as not seen in a browser.
@@ -5163,7 +5171,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
         'a minor beside it',
       );
       expect(PullRequestFindingsSchema.parse(beside.state['findings']).map((f) => f.claim)).toEqual(
-        [SLIP.claim],
+        [SLIP.claim, EARLIER.claim],
       );
       // `fixRound.findings` is the composition's, so the round is handed the
       // change's own findings alone; whoever briefs it from the review run is
@@ -5172,7 +5180,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
         PullRequestFindingsSchema.parse(beside.outputs.get('describe-pr')?.['findings']).map(
           (f) => f.claim,
         ),
-      ).toEqual([SLIP.claim]);
+      ).toEqual([SLIP.claim, EARLIER.claim]);
       const declared = (id: string) =>
         wf.stateVariables.find((v) => v.variableId === id)?.description ?? '';
       for (const told of [
@@ -5635,20 +5643,24 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     expect(PUSH_GATE_OTHERWISE.decision).toBe('ask');
   });
 
-  it("hands on this review's findings as the open ones, replacing the earlier rounds' — a round's list never grows", () => {
+  it("hands on this review's findings as the open ones, replacing the earlier rounds' open ones and carrying their closed ones", () => {
     const outcome = reviewedWith({});
     const described = HostCommitDescribeInputSchema.parse(outcome.inputs.get('describe-pr'));
     expect(described.review?.findings?.map((f) => f.claim)).toEqual(FINDINGS.map((f) => f.claim));
     const record = outcome.outputs.get('describe-pr')?.['findings'];
-    // The most severe first, so a bounded list keeps what matters most.
+    const open = [RACE, LEAK, NAME].map(({ severity, file, line, claim }) => ({
+      severity,
+      file,
+      ...(line === undefined ? {} : { line }),
+      claim,
+      state: 'open',
+    }));
+    // The most severe first, so a bounded list keeps what matters most. The
+    // earlier round's open nit is replaced, and its closed minor goes on.
     expect(PullRequestFindingsSchema.parse(record)).toEqual([
-      ...[RACE, LEAK, NAME].map(({ severity, file, line, claim }) => ({
-        severity,
-        file,
-        ...(line === undefined ? {} : { line }),
-        claim,
-        state: 'open',
-      })),
+      ...open.slice(0, 2),
+      EARLIER,
+      open[2],
     ]);
     expect(outcome.state['findings']).toEqual(record);
   });
@@ -5677,16 +5689,18 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     }));
     const bounded = reviewedWith({ findings: many });
     expect(bounded.state['findings']).toHaveLength(HANDED_ON_FINDINGS_MAX_COUNT);
-    expect(bounded.state['findingsLeftOut']).toBe(3);
+    // The earlier round's closed minor is left out before any open minor.
+    expect(bounded.state['findingsLeftOut']).toBe(4);
+    expect(bounded.state['findings']).not.toContainEqual(EARLIER);
     // The review run itself still holds every one of them.
     expect(bounded.outputs.get('review-commit')?.['findings']).toHaveLength(many.length);
     expect(reviewedWith({}).state['findingsLeftOut']).toBeNull();
   });
 
-  it('hands on none where its review finished finding nothing, and the open ones it was given where none finished', () => {
-    expect(reviewedWith({ review: 'approve', findings: [] }).state['findings']).toEqual([]);
+  it('hands on only the closed ones where its review finished finding nothing, and every one it was given where none finished', () => {
+    expect(reviewedWith({ review: 'approve', findings: [] }).state['findings']).toEqual([EARLIER]);
     for (const review of ['failed', 'not-started'] as const) {
-      expect(reviewedWith({ review }).state['findings'], review).toEqual([EARLIER_OPEN]);
+      expect(reviewedWith({ review }).state['findings'], review).toEqual([EARLIER, EARLIER_OPEN]);
     }
   });
 

@@ -319,7 +319,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 63,
+  version: 64,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -429,7 +429,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           id: 'findings',
           required: false,
           description:
-            "The findings of the review rounds before this publication — each Local Code Review whose findings a commission on this branch was briefed to fix — as the review named them, each marked `closed` where a commit fixed it or `open` where it was left: what this run's pull request records of the rounds before it. Where this run's own review finishes, its findings replace these in what the run hands on. Omit it where no review ran before.",
+            "The findings of the review rounds before this publication, as each review named them: `closed` with a `reason` where a commit fixed it or a round ruled it out of scope, `open` where it was left. The pull request records them, and this run's review raises no closed one again. Where that review finishes, its findings replace the open ones in what the run hands on, and the closed ones go on. Omit it where no review ran before.",
           schema: FINDINGS_SCHEMA,
         },
         {
@@ -1262,7 +1262,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'findings',
           name: 'Findings',
           description:
-            "The open findings of the latest review — this run's own review's where it finished, replacing the earlier rounds'; otherwise the open ones it was given — bounded to fit a later publication's inputs. That publication takes them as its `findings`, with each its fix closed marked closed, for its pull request to record. A fix round is briefed from the review run's own findings, never from these.",
+            "The latest review's open findings, then the earlier rounds' closed ones with their reasons, bounded to fit a later publication's inputs. That publication takes them as its `findings`, each one its fix closed marked closed with a reason, for its pull request to record and its review to read. A fix round is briefed from the review run's own findings, never from these.",
           required: false,
           sensitive: false,
           immutable: false,

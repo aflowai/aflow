@@ -117,7 +117,7 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    the commission's run id as `commission`, the branch — the repository and the base
    branch are the folder's own `origin` and default branch, so `owner`, `repo` and `base`
    are passed only to publish elsewhere — the findings of the review rounds before it as `findings` — each as the
-   review named it, marked `closed` or `open` — and what the commissions reported they left
+   review named it, marked `closed` with its `reason` or `open` — and what the commissions reported they left
    undone or could not verify as `gaps`, started with `wait: 'none'` and the same
    `planNodeId`, and the run id reported back. The pull request's title and body are
    composed from the branch as a whole: the slice's title, the subject of its first commit,
@@ -184,9 +184,12 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    position. Then
    publish the branch again — `patchRef` and `baseSha` the fix commission's, so the patch
    lands on the branch's head as one more commit and nothing is reset — passing the run's
-   `findings`, with those the fix closed marked `closed`. That list is for the pull request's record
-   only: the latest review's open findings, bounded to fit the next publication's inputs,
-   with `findingsLeftOut` counting what the bound left out. A publication never starts a
+   `findings`, with those the fix closed marked `closed`, each with its `reason` — the commit
+   that fixed it, or why the round ruled it out of scope. That list is for the pull request's
+   record and the next review's context: the latest review's open findings and the earlier
+   rounds' closed ones, bounded to fit the next publication's inputs, with `findingsLeftOut`
+   counting what the bound left out. The publication's review reads the closed ones and
+   raises none of them again. A publication never starts a
    commission or another publication.
 
 3. **The publication runs the folder's checks.** `hb_aflow` declares

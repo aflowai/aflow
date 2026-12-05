@@ -78,6 +78,7 @@ const FINDINGS = [
     line: 412,
     claim: 'The old cache directory is left on disk.',
     state: 'closed',
+    reason: 'Fixed by "Fix the review\'s findings".',
   },
   {
     severity: 'nit',
@@ -204,7 +205,9 @@ describe('host.commit.describe', () => {
     const findings = at('## Findings');
     expect(findings).toBeLessThan(at('### Closed'));
     expect(at('### Closed')).toBeLessThan(
-      at('- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk.'),
+      at(
+        '- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk. Closed: Fixed by "Fix the review\'s findings".',
+      ),
     );
     expect(at('### Left open')).toBeLessThan(
       at('- **nit** `scripts/check-tests.mjs` — The constant is named for the old default.'),
@@ -550,7 +553,7 @@ describe('composePullRequest', () => {
       ...(afterReview !== undefined ? { afterReview } : {}),
     });
 
-  it("hands on the latest review's findings as the open ones, replacing the earlier rounds', with only what the record reads", () => {
+  it("hands on the latest review's findings as the open ones, replacing the earlier rounds' open ones and carrying their closed ones", () => {
     const composed = composePullRequest(reviewed('fix_before_merge'), commits);
     expect(composed.findings).toEqual([
       {
@@ -560,8 +563,10 @@ describe('composePullRequest', () => {
         claim: 'The cache is never invalidated after a write.',
         state: 'open',
       },
+      FINDINGS[0],
     ]);
-    // Round after round, what goes on is one review's findings, never every round's.
+    // Round after round, what goes on is one review's open findings, never every
+    // round's, with the closed ones carried so no later review raises them again.
     const next = composePullRequest(
       HostCommitDescribeInputSchema.parse({
         bindingId: 'hb_app',
@@ -576,7 +581,8 @@ describe('composePullRequest', () => {
       }),
       commits,
     );
-    expect(next.findings).toHaveLength(1);
+    expect(next.findings).toHaveLength(2);
+    expect(next.findings).toContainEqual(FINDINGS[0]);
   });
 
   it("says each finding once where nothing merges past it: the earlier rounds' listed, this review's in its own summary", () => {
@@ -601,7 +607,7 @@ describe('composePullRequest', () => {
     expect(body).not.toContain(REVIEW_FINDING.evidence);
   });
 
-  it('passes on the open findings it was given where no review of its own finished', () => {
+  it('passes on every finding it was given, closed and open, where no review of its own finished', () => {
     for (const review of [
       undefined,
       { verdict: null, outcome: 'failed', reviewSummary: null, findings: null },
@@ -615,7 +621,7 @@ describe('composePullRequest', () => {
         }),
         commits,
       );
-      expect(composed.findings).toEqual(FINDINGS.filter((f) => f.state === 'open'));
+      expect(composed.findings).toEqual(FINDINGS);
     }
   });
 

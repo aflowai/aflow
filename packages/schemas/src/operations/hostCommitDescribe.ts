@@ -39,8 +39,18 @@ export const PullRequestFindingSchema = z
     state: z
       .enum(['closed', 'open'])
       .describe(
-        '`closed` where a commit of the branch fixed it; `open` where the branch leaves it as ' +
-          'the review found it.',
+        '`closed` where a commit of the branch fixed it or a round ruled it out of scope; ' +
+          '`open` where the branch leaves it as the review found it.',
+      ),
+    reason: z
+      .string()
+      .min(1)
+      .max(1000)
+      .optional()
+      .describe(
+        'Why it was closed: the commit that fixed it, or why the round ruled it out of scope. ' +
+          'Give it on every `closed` finding. A later review of the branch reads it and does ' +
+          'not raise the finding again.',
       ),
   })
   .strict();
@@ -51,9 +61,9 @@ export const PullRequestFindingsSchema = z
   .describe(
     'The findings of the review rounds before this publication — each Local Code Review ' +
       'whose findings a later commission on the branch was briefed to fix — as the reviews ' +
-      "named them, each marked `closed` or `open`. The publication's own review, where one " +
-      'finishes, is recorded by its summary, and its findings replace these in what the ' +
-      'publication hands on.',
+      "named them, each marked `closed` or `open`. The publication's own review reads them, " +
+      'so it raises no closed one again. Where that review finishes, its findings replace the ' +
+      'open ones in what the publication hands on. The closed ones go on with them.',
   );
 
 /**
@@ -70,7 +80,7 @@ export const NEEDS_SETUP_FINDING_KIND = 'needs_setup';
  * request records is read: the evidence and the suggestion stay on the
  * review's run.
  */
-const ReviewFindingSchema = PullRequestFindingSchema.omit({ state: true })
+const ReviewFindingSchema = PullRequestFindingSchema.omit({ state: true, reason: true })
   .extend({ kind: z.literal(NEEDS_SETUP_FINDING_KIND).optional() })
   .strip();
 type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
@@ -285,31 +295,41 @@ function cut(text: string, length: number): string {
  * the finding to fit its bytes. Measured, not counted in characters: one
  * character can serialise to six bytes, as an escaped control character does.
  */
-function shortened(finding: PullRequestFinding, field: 'claim' | 'file'): PullRequestFinding {
+function shortened(
+  finding: PullRequestFinding,
+  field: 'claim' | 'reason' | 'file',
+): PullRequestFinding {
+  const whole = finding[field];
+  if (whole === undefined) return finding;
   let fits = 0;
-  let over = finding[field].length;
+  let over = whole.length;
   while (fits < over) {
     const length = Math.ceil((fits + over) / 2);
-    const candidate = { ...finding, [field]: `${cut(finding[field], length)}${TRUNCATED}` };
+    const candidate = { ...finding, [field]: `${cut(whole, length)}${TRUNCATED}` };
     if (serialisedBytes(candidate) <= HANDED_ON_FINDING_MAX_BYTES) fits = length;
     else over = length - 1;
   }
-  return { ...finding, [field]: `${cut(finding[field], fits)}${TRUNCATED}` };
+  return { ...finding, [field]: `${cut(whole, fits)}${TRUNCATED}` };
 }
 
-/** `finding` as it is where it fits its bytes; its claim cut first, then its file, where not. */
+/** The fields a finding is cut by to fit its bytes, in the order they are cut. */
+const CUT_ORDER = ['claim', 'reason', 'file'] as const;
+
+/** `finding` as it is where it fits its bytes. Where not, its claim is cut first, then its reason, then its file. */
 function fitted(finding: PullRequestFinding): PullRequestFinding {
-  if (serialisedBytes(finding) <= HANDED_ON_FINDING_MAX_BYTES) return finding;
-  const claimCut = shortened(finding, 'claim');
-  return serialisedBytes(claimCut) <= HANDED_ON_FINDING_MAX_BYTES
-    ? claimCut
-    : shortened(claimCut, 'file');
+  let kept = finding;
+  for (const field of CUT_ORDER) {
+    if (serialisedBytes(kept) <= HANDED_ON_FINDING_MAX_BYTES) return kept;
+    kept = shortened(kept, field);
+  }
+  return kept;
 }
 
 /**
  * The findings a publication hands on, held within their share of a later
- * publication's inputs: the most severe first, as many as the count allows,
- * each cut to its bytes, and how many the count left out, where it left any.
+ * publication's inputs: the most severe first, an open one before a closed
+ * one of its severity, as many as the count allows, each cut to its bytes,
+ * and how many the count left out, where it left any.
  * The pull request's own text lists them whole as far as its limit leaves room, and the review run
  * keeps every finding as it returned them, which is what a fix round reads.
  */
@@ -317,17 +337,21 @@ function handedOn(
   findings: readonly PullRequestFinding[],
 ): Pick<PullRequestReviewRecord, 'findings' | 'findingsLeftOut'> {
   const kept = [...findings]
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
+    .sort(
+      (a, b) =>
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+        Number(a.state === 'closed') - Number(b.state === 'closed'),
+    )
     .slice(0, HANDED_ON_FINDINGS_MAX_COUNT)
     .map(fitted);
   const leftOut = findings.length - kept.length;
   return leftOut > 0 ? { findings: kept, findingsLeftOut: leftOut } : { findings: kept };
 }
 
-/** What a publication hands on of its review: the findings still open, and the decision on this round's. */
+/** What a publication hands on of its review: the findings still open, the earlier rounds' closed ones, and the decision on this round's. */
 export interface PullRequestReviewRecord {
   findings: PullRequestFinding[];
-  /** How many open findings the hand-on left out to stay within its share; absent where none. */
+  /** How many findings the hand-on left out to stay within its share; absent where none. */
   findingsLeftOut?: number;
   afterReview?: AfterReview;
   /** Present only where an override set a decision other than `publish_as_is` aside. */
@@ -349,13 +373,15 @@ function severestOf(
 
 /**
  * The review record a publication hands on: the open findings of the latest
- * review of the branch. Where this publication's own review finished, its
- * findings replace the earlier rounds' — it read the whole range, so it is
- * the latest word on every one of them, and nothing has fixed its findings
- * yet. Where no review finished, the open findings it was passed go on as
- * they are. Either way the list never outgrows one review's, and it is held
- * within its share of a later publication's inputs (`handedOn`), so the
- * publication taking it back as `findings` is never refused for its size.
+ * review of the branch, and the closed ones of every round before it. Where
+ * this publication's own review finished, its findings replace the earlier
+ * rounds' open ones — it read the whole range, so it is the latest word on
+ * them, and nothing has fixed its findings yet. Where no review finished,
+ * the open findings it was passed go on as they are. The closed ones go on
+ * either way, each with its reason, so the next round's review reads them
+ * and raises none of them again. The list is held within its share of a
+ * later publication's inputs (`handedOn`), so the publication taking it back
+ * as `findings` is never refused for its size.
  *
  * The decision on them is recorded exactly where this review finished, as
  * the rounds rule settled it. An override turns a `fix_before_merge` into
@@ -368,15 +394,17 @@ function severestOf(
 export function pullRequestReviewRecord(input: HostCommitDescribeInput): PullRequestReviewRecord {
   const reviewFindings = input.review?.findings;
   if (reviewFindings === null || reviewFindings === undefined) {
-    return handedOn((input.findings ?? []).filter((finding) => finding.state === 'open'));
+    return handedOn(input.findings ?? []);
   }
   // A setup finding is no defect of the change: nothing is handed on to fix,
   // and the push is held to the severest of the change's own.
   const { defects } = splitReviewFindings(reviewFindings);
-  const handed = handedOn(
-    defects.map(({ kind: _kind, ...finding }) => ({ ...finding, state: 'open' as const })),
-  );
-  const severest = handed.findings.length === 0 ? {} : { severest: severestOf(defects) };
+  const closed = (input.findings ?? []).filter((finding) => finding.state === 'closed');
+  const handed = handedOn([
+    ...defects.map(({ kind: _kind, ...finding }) => ({ ...finding, state: 'open' as const })),
+    ...closed,
+  ]);
+  const severest = defects.length === 0 ? {} : { severest: severestOf(defects) };
   const decided = input.afterReview;
   if (decided === undefined) return { ...handed, ...severest };
   if (input.override === undefined || decided === 'publish_as_is') {
@@ -421,9 +449,11 @@ export const HostCommitDescribeOutputSchema = z.object({
     .describe('Every commit of the range, oldest first.'),
   findings: PullRequestFindingsSchema.describe(
     "The open findings of the latest review: this publication's own review's where it " +
-      "finished, replacing the earlier rounds'; otherwise the open ones it was passed. A later " +
+      "finished, replacing the earlier rounds' open ones; otherwise the open ones it was " +
+      "passed. The earlier rounds' closed ones follow, each with its reason. A later " +
       'publication of the branch takes them as `findings`, with those its fix closed marked ' +
-      '`closed`, for its pull request to record. Never the brief of a fix round, which reads ' +
+      '`closed` and a reason given, for its pull request to record and its review to read. ' +
+      'Never the brief of a fix round, which reads ' +
       `every finding from the review run itself: at most ${String(HANDED_ON_FINDINGS_MAX_COUNT)}, ` +
       `the most severe first, each cut to fit, so the list stays within ` +
       `${String(HANDED_ON_FINDINGS_MAX_BYTES)} bytes of that publication's inputs.`,
@@ -434,9 +464,9 @@ export const HostCommitDescribeOutputSchema = z.object({
     .positive()
     .optional()
     .describe(
-      'How many open findings `findings` left out to stay within its share — the least severe ' +
-        'of them; absent where it left none out. The review run and the pull request keep ' +
-        'every one.',
+      'How many findings `findings` left out to stay within its share — the least severe of ' +
+        'them, closed ones before open ones of one severity; absent where it left none out. ' +
+        'The review run and the pull request keep every one.',
     ),
   afterReview: AfterReviewSchema.optional().describe(
     "The decision on this publication's review findings, as the body records it; absent " +

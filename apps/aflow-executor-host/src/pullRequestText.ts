@@ -172,7 +172,10 @@ function changesSection(commits: readonly HostCommitDescribeCommit[]): string {
 function findingLine(finding: PullRequestFinding): string {
   const where =
     finding.line === undefined ? finding.file : `${finding.file}:${String(finding.line)}`;
-  return `- **${finding.severity}** \`${where}\` — ${finding.claim}`;
+  const line = `- **${finding.severity}** \`${where}\` — ${finding.claim}`;
+  return finding.state === 'closed' && finding.reason !== undefined
+    ? `${line} Closed: ${finding.reason}`
+    : line;
 }
 
 const AFTER_REVIEW_LINES: Record<AfterReview, string> = {
