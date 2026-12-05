@@ -42,7 +42,7 @@ vi.mock('../../helpers/fetchAgentDef.js', () => ({
 import { waitForInput } from '../../../StepService/StepService.js';
 import { createResumeRun } from '../../lifecycle/resumeRun.js';
 import { ControlConflictError } from '../../../../lib/controlConflict.js';
-import { settleHalfPausedSession } from '../halfPausedSession.js';
+import { armStrandedHalfPausedSessions, settleHalfPausedSession } from '../halfPausedSession.js';
 import {
   createHalfPausedAcquisitionScan,
   createRecoverOrphanedSessions,
@@ -633,6 +633,36 @@ describe('the half-paused scan on shard acquisition', () => {
     });
   }
 
+  /**
+   * A Redis whose active-run pipeline runs `failures` times with every command
+   * answering an error, as a pipeline does when Redis refuses the reads, then answers.
+   */
+  function activeRunReadAnsweringErrors(failures: number): RedisType {
+    let left = failures;
+    return new Proxy(redis, {
+      get(target, prop, receiver) {
+        if (prop === 'pipeline') {
+          return () => {
+            const pipeline = target.pipeline();
+            if (left <= 0) return pipeline;
+            left--;
+            const exec = pipeline.exec.bind(pipeline);
+            pipeline.exec = async () => {
+              const results = (await exec()) ?? [];
+              return results.map((): [Error, null] => [
+                new Error('LOADING Redis is loading'),
+                null,
+              ]);
+            };
+            return pipeline;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+  }
+
   /** A schedule that holds each retry until the test runs it. */
   function heldRetries() {
     const held: { run: () => void; delayMs: number }[] = [];
@@ -800,6 +830,38 @@ describe('the half-paused scan on shard acquisition', () => {
     });
     expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
       repairedHalfPausedSession: true,
+    });
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('fails a scan whose active-run read answers an error, and retries it until the read completes', async () => {
+    await strandedBeforeThisBoot();
+    const shard = shardFor(SESSION);
+
+    await expect(
+      armStrandedHalfPausedSessions(activeRunReadAnsweringErrors(1), [shard]),
+    ).rejects.toThrow('LOADING');
+    expect(await stallScore()).toBeNull();
+
+    const retries = heldRetries();
+    const scan = createHalfPausedAcquisitionScan(activeRunReadAnsweringErrors(1), {
+      ownsShard: (shardId) => shardId === shard,
+      schedule: retries.schedule,
+    });
+    await expect(scan([shard])).resolves.toBe(0);
+    expect(await stallScore()).toBeNull();
+    expect(retries.held.map(({ delayMs }) => delayMs)).toEqual([HALF_PAUSED_SCAN_RETRY_BASE_MS]);
+
+    await retries.runNext();
+    expect(await stallScore()).not.toBeNull();
+    expect(retries.held).toHaveLength(0);
+
+    await stallWatchdogPass([shard]);
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
     });
     expect(await stallScore()).toBeNull();
   });

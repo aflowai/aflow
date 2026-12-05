@@ -112,6 +112,9 @@ const STRANDED_SCAN_CONCURRENCY = 50;
  * instance acquires, at boot or later. Each one found is only armed. The
  * repair runs through the ordinary candidate pass, with its own shape check
  * and compare-and-set.
+ *
+ * Throws when the active runs cannot be read, so the caller retries the scan
+ * rather than taking an unread shard for one with nothing stranded.
  */
 export async function armStrandedHalfPausedSessions(
   redis: Redis,

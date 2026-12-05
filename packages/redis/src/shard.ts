@@ -505,6 +505,9 @@ export async function reconcileActiveRuns(
  * A paused run keeps its membership, so this is the bounded set a pass on
  * shard acquisition reads to find a run no index points at. Bounded by the
  * active runs, never the keyspace, and intended for shard acquisition only.
+ *
+ * Throws when any set cannot be read. A partial answer would read as a shard
+ * with no stranded runs, and the caller retries only a read that failed.
  */
 export async function readActiveRuns(
   redis: Redis,
@@ -517,11 +520,19 @@ export async function readActiveRuns(
   if (keys.length === 0) return [];
   const pipeline = redis.pipeline();
   for (const key of keys) pipeline.smembers(key);
-  const results = (await pipeline.exec()) ?? [];
+  const results = await pipeline.exec();
+  if (results?.length !== keys.length) {
+    throw new Error(
+      `Active runs read answered ${String(results?.length ?? 0)} of ${String(keys.length)} sets`,
+    );
+  }
 
   const runs = new Map<string, { tenantId: string; runId: string }>();
-  for (const [err, members] of results) {
-    if (err || !Array.isArray(members)) continue;
+  for (const [i, [err, members]] of results.entries()) {
+    if (err) throw err;
+    if (!Array.isArray(members)) {
+      throw new Error(`Active runs read of ${keys[i] ?? 'a set'} answered no member list`);
+    }
     for (const member of members) {
       const parts = parseActiveRunMember(String(member));
       if (parts) runs.set(String(member), parts);
