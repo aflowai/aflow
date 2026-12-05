@@ -1,11 +1,7 @@
 import type { WorkflowRunDecideRule } from '@aflow/schemas';
 import { out, type SKIP } from './localPrShepherdWiring.js';
-import {
-  RETRY_REVIEW_TASK_ID,
-  REVIEW_TASK_IDS,
-  reviewBindings,
-  reviewValue,
-} from './publishLocalChangesReview.js';
+import { DECIDE_INCOMPLETE_REVIEW_TASK_ID } from './publishLocalChangesIncompleteReview.js';
+import { REVIEW_TASK_IDS, reviewBindings, reviewValue } from './publishLocalChangesReview.js';
 
 /**
  * Publish Local Changes' push gate, as ordered rules over what the run read
@@ -25,12 +21,14 @@ import {
  * covers: over a blocker or a major the operator is asked whatever was
  * decided, an override's `publish_as_is` included. `fix_before_merge` never
  * asks: it keeps the branch local and the run completes with the decision and
- * findings recorded, over no findings as over any. A `publish_as_is` over no
- * findings from a review that did not approve — only an override makes one —
- * asks: that review could not judge the range, so nothing cleared the push.
- * A review that ended without a result is retried once before anything
- * asks (`publishLocalChangesReview.ts`); where the retry ended without one
- * too, the gate asks and says so.
+ * findings recorded.
+ * A review that could not finish asks no operator. It ended without a result
+ * after its one retry, could not start, or finished without approving and
+ * named no defect. The publication's own decision on it is followed
+ * (`publishLocalChangesIncompleteReview.ts`): `push` pushes, `fix` keeps the
+ * branch for a fix round, and `hold` keeps it local. The pull request records
+ * that decision, and the merge still waits for CI. Only a review a person
+ * cancelled asks.
  * An override pushes only on
  * an authority the run verified (`publishLocalChangesOverride.ts`), and the
  * operator's word only through the operator's own approval. A path through a
@@ -41,11 +39,14 @@ import {
  * secret, the folder's own `always` or the operator's own word become a
  * decision: the branch stays local, and the Helmsman decides what comes next.
  */
-export const REVIEW_RETRIED_REASON =
-  'The review ended without a result — its run failed, or its harness exited without writing one — and was retried once in place, and the retry ended without a result as well: nothing was decided on its findings, so the operator decides whether the push goes.';
+export const INCOMPLETE_PUSH_REASON =
+  "The review could not finish, and the publication's own decision on it is `push`, asking no operator. Its reason is the run's `incompleteReviewReason`, and the pull request records it. The merge waits for the pull request's CI.";
 
-export const REVIEW_RETRIED_REASON_FULL =
-  "The review ended without a result — its run failed, or its harness exited without writing one — and was retried once in place, and the retry ended without a result as well. The space's autonomy is `full`, so nothing is pushed: the Helmsman reads each review's run and publishes the branch again.";
+export const INCOMPLETE_FIX_GATE_REASON =
+  "The review could not finish, and the publication's own decision on it is `fix`: what stopped it lies in the change. Nothing is pushed, and the branch stays on the machine for the fix round, briefed from the review run's summary.";
+
+export const INCOMPLETE_HOLD_REASON =
+  "The review could not finish, and the publication's own decision on it is `hold`: the evidence does not clear the push. Nothing is pushed, and the run's `incompleteReviewReason` says why. Publish the branch as it stands to review it again.";
 
 const FULL_AUTONOMY = "state.autonomy.autonomy == 'full'";
 
@@ -106,6 +107,24 @@ export const PUSH_GATE_RULES: readonly WorkflowRunDecideRule[] = [
     reason:
       "The decision was set aside on the operator's word, which the run takes only from the operator: their approval of this push is that word on record, and a decline pushes nothing.",
   },
+  // A review that could not finish is the publication's to decide, under any
+  // autonomy: none of these asks.
+  {
+    when: { expression: "state.incompleteReview == 'fix'" },
+    decision: 'keep_local',
+    reason: `${INCOMPLETE_FIX_GATE_REASON} ${FIX_ROUND_RECORD}`,
+    value: FIX_ROUND_WANTED,
+  },
+  {
+    when: { expression: "state.incompleteReview == 'push'" },
+    decision: 'push',
+    reason: INCOMPLETE_PUSH_REASON,
+  },
+  {
+    when: { expression: "state.incompleteReview == 'hold'" },
+    decision: 'keep_local',
+    reason: INCOMPLETE_HOLD_REASON,
+  },
   // Under the space's autonomy `full` (Plan 345 C) no ask below waits on the
   // operator: each keeps the branch local for the Helmsman to decide on.
   // Written `== 'full'`, so an autonomy that was not read asks as before.
@@ -116,45 +135,10 @@ export const PUSH_GATE_RULES: readonly WorkflowRunDecideRule[] = [
     value: FIX_ROUND_WANTED,
   })),
   {
-    when: {
-      allOf: [
-        FULL_AUTONOMY,
-        "state.afterReview == 'publish_as_is'",
-        'state.severest == null',
-        "state.verdict != 'approve'",
-      ],
-    },
-    decision: 'keep_local',
-    reason:
-      "The review found nothing and did not approve, and the space's autonomy is `full`: nothing is pushed. The Helmsman reads the review run, then publishes the branch again or commissions a fix.",
-  },
-  {
-    when: { allOf: [FULL_AUTONOMY, 'state.verdict == null', 'state.retryOutcome != null'] },
-    decision: 'keep_local',
-    reason: REVIEW_RETRIED_REASON_FULL,
-  },
-  {
     when: { anyOf: ["state.severest == 'blocker'", "state.severest == 'major'"] },
     decision: 'ask',
     reason:
       'The review found a blocker or a major: a decision on its findings stands in for an approving verdict only over minor findings and nits, so the operator decides whether the push goes.',
-  },
-  {
-    when: {
-      allOf: [
-        "state.afterReview == 'publish_as_is'",
-        'state.severest == null',
-        "state.verdict != 'approve'",
-      ],
-    },
-    decision: 'ask',
-    reason:
-      'The review found nothing and did not approve: it could not judge the range, so the operator decides whether the push goes.',
-  },
-  {
-    when: { allOf: ['state.verdict == null', 'state.retryOutcome != null'] },
-    decision: 'ask',
-    reason: REVIEW_RETRIED_REASON,
   },
   {
     when: { expression: "state.afterReview == 'publish_as_is'" },
@@ -166,14 +150,14 @@ export const PUSH_GATE_RULES: readonly WorkflowRunDecideRule[] = [
     when: { expression: FULL_AUTONOMY },
     decision: 'keep_local',
     reason:
-      "The review did not finish, or could not start, and the space's autonomy is `full`: nothing is pushed. The Helmsman reads the review run and publishes the branch again.",
+      "A person cancelled the review, and the space's autonomy is `full`: nothing is pushed. The Helmsman reads the review run and publishes the branch again.",
   },
 ];
 
 export const PUSH_GATE_OTHERWISE = {
   decision: 'ask',
   reason:
-    'The review did not finish, or could not start, so nothing was decided on its findings and nothing stands in for the operator.',
+    'A person cancelled the review, which is their answer and no result. Nothing was decided on its findings, so the operator decides whether the push goes.',
 };
 
 /**
@@ -186,7 +170,7 @@ export function decidePushTask(checksCleared: { anyOf: string[]; onMissingRef: t
   return {
     taskId: 'decide-push',
     name: 'Decide whether the push asks',
-    goal: "Decide, by rules over what the run read, whether the push goes without asking, waits for the operator, or stays on the machine: an uncleared scan or an `always` folder asks; a `never` folder pushes; under `unless-unreviewed` an override the run could not verify keeps the branch local, and otherwise the decision on the review's findings — `fix_before_merge` keeps the branch local, `publish_as_is` pushes over findings no more severe than minor and asks over a blocker or a major, or where the operator's word set the decision aside; where the review found nothing, `publish_as_is` pushes only on an approving verdict; and a review that did not finish asks — saying so where it was retried once and the retry ended without a result too. Under the space's autonomy `full`, every ask but the scan's, the `always` folder's and the operator's own word keeps the branch local for the Helmsman instead.",
+    goal: "Decide, by rules over what the run read, whether the push goes without asking, waits for the operator, or stays on the machine: an uncleared scan or an `always` folder asks; a `never` folder pushes; under `unless-unreviewed` an override the run could not verify keeps the branch local, and otherwise the decision on the review's findings — `fix_before_merge` keeps the branch local, `publish_as_is` pushes over findings no more severe than minor and asks over a blocker or a major, or where the operator's word set the decision aside. A review that could not finish follows the publication's own decision on it, `push`, `fix` or `hold`, and asks no operator. Only a review a person cancelled asks. Under the space's autonomy `full`, every ask but the scan's, the `always` folder's and the operator's own word keeps the branch local for the Helmsman instead.",
     type: 'operation' as const,
     operation: 'workflow.run.decide',
     dependsOn: [
@@ -194,6 +178,7 @@ export function decidePushTask(checksCleared: { anyOf: string[]; onMissingRef: t
       'scan-commit',
       'read-push-approval',
       ...REVIEW_TASK_IDS,
+      DECIDE_INCOMPLETE_REVIEW_TASK_ID,
       'verify-override',
       'describe-pr',
     ],
@@ -208,7 +193,7 @@ export function decidePushTask(checksCleared: { anyOf: string[]; onMissingRef: t
         path: 'branchPolicy.pushApproval',
       },
       ...reviewBindings('verdict', 'verdict'),
-      retryOutcome: out(RETRY_REVIEW_TASK_ID, 'outcome'),
+      incompleteReview: out(DECIDE_INCOMPLETE_REVIEW_TASK_ID, 'decision'),
       afterReview: {
         kind: 'task_output' as const,
         taskId: 'describe-pr',
@@ -241,7 +226,7 @@ export function decidePushTask(checksCleared: { anyOf: string[]; onMissingRef: t
         scanClean: { $bind: 'scanClean' },
         posture: { $bind: 'posture' },
         verdict: reviewValue('verdict'),
-        retryOutcome: { $bind: 'retryOutcome' },
+        incompleteReview: { $bind: 'incompleteReview' },
         afterReview: { $bind: 'afterReview' },
         overrideBy: { $bind: 'overrideBy' },
         severest: { $bind: 'severest' },

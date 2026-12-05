@@ -112,8 +112,9 @@ Kinds seen in this tenant: `trigger_armed`, `ratification`, `human_approval`.
 | Merge write approval, medium tier                             | API executor gate              | Not gated unless the write policy gates medium (D).                     |
 | Budget spent, "take over the pull request" item               | Local PR Shepherd abandon      | Handed to the Helmsman as `budget_spent`, and no item is raised.        |
 | Push over a blocker or a major                                | Publish Local Changes gate     | Branch stays local, and the run records `fixRound` for the Helmsman.    |
-| Push where the review found nothing and did not approve       | Publish Local Changes gate     | Branch stays local, and the Helmsman decides.                           |
-| Push where the review gave no result twice, or did not finish | Publish Local Changes gate     | Branch stays local, and the Helmsman publishes again.                   |
+| Push where the review found nothing and did not approve       | Publish Local Changes gate     | No ask under any autonomy since 2026-12-05: the publication decides.    |
+| Push where the review gave no result twice, or did not finish | Publish Local Changes gate     | No ask under any autonomy since 2026-12-05: the publication decides.    |
+| Push where a person cancelled the review                      | Publish Local Changes gate     | Branch stays local, and the Helmsman publishes again.                   |
 | Push over an uncleared scan                                   | Publish Local Changes gate     | Kept: a secret.                                                         |
 | Push from a folder whose push approval is `always`            | Publish Local Changes gate     | Kept: the folder asks for it.                                           |
 | Push on the operator's own word                               | Publish Local Changes gate     | Kept: the operator is speaking.                                         |
@@ -129,7 +130,9 @@ _Rejected:_ removing the asks over an uncleared scan, an `always` folder and the
 
 _Rejected:_ turning the shepherd's spent budget into a silent stop. A pull request nobody tends stays red, so the case goes to the Helmsman, which acts with the skills it has.
 
-_Exit:_ eleven rows of the table above are decided by test under `full`. The `comment` merge row is decided by the decision table in `localPrShepherd.test.ts`. The medium-tier write row is decided by `spaceLoader.test.ts` (D). The spent budget row is decided by the abandon tests in `localPrShepherd.test.ts`. The six push rows are decided by the push gate tests in `publishLocalChanges.test.ts`. The two Store rows are decided by the Store tests of B. Under `ratify`, each of those tests decides as before this plan, and a spent budget raises the Action Center item and hands nothing to the Helmsman. Three rows hold no ask, so no test can decide them, and the audit's record decides them. Those rows are Commission Change and Local Code Review, the Daily Trading Cycle approved set, and the `trigger_armed` notices. Each records where the audit looked and what it found there.
+Product rule changed, 2026-12-05: a review that could not finish no longer asks under any autonomy. Its build or checks failed outside the change, its harness died, or it found nothing and did not approve. The publication rules push, fix or hold from the evidence, and records the decision and its reason on the pull request and the run (Plan 315). The merge still waits for CI.
+
+_Exit:_ twelve rows of the table above are decided by test under `full`. The `comment` merge row is decided by the decision table in `localPrShepherd.test.ts`. The medium-tier write row is decided by `spaceLoader.test.ts` (D). The spent budget row is decided by the abandon tests in `localPrShepherd.test.ts`. The seven push rows are decided by the push gate tests in `publishLocalChanges.test.ts`. The two Store rows are decided by the Store tests of B. Under `ratify`, each of those tests decides as before this plan, but the two rows of a review that could not finish, which decide alike under every autonomy, and a spent budget raises the Action Center item and hands nothing to the Helmsman. Three rows hold no ask, so no test can decide them, and the audit's record decides them. Those rows are Commission Change and Local Code Review, the Daily Trading Cycle approved set, and the `trigger_armed` notices. Each records where the audit looked and what it found there.
 
 ## D — the rule as data
 

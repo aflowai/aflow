@@ -78,10 +78,24 @@ import { COMMISSION_CHANGE, COMMISSION_RESULT_SCHEMA } from './commissionChange.
 import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
 import {
   FIX_ROUND_WANTED,
+  INCOMPLETE_FIX_GATE_REASON,
+  INCOMPLETE_HOLD_REASON,
+  INCOMPLETE_PUSH_REASON,
   PUSH_GATE_OTHERWISE,
   PUSH_GATE_RULES,
-  REVIEW_RETRIED_REASON,
 } from './publishLocalChangesGate.js';
+import {
+  DECIDE_INCOMPLETE_REVIEW_TASK_ID,
+  INCOMPLETE_ENVIRONMENT_PUSH_REASON,
+  INCOMPLETE_FIX_REASON,
+  INCOMPLETE_NO_CHECKS_REASON,
+  INCOMPLETE_UNFINISHED_PUSH_REASON,
+  INCOMPLETE_UNPLACED_REASON,
+  LOCATE_REVIEW_FAILURE_TASK_ID,
+  REVIEW_CANCELLED,
+  REVIEW_UNFINISHED,
+  REVIEW_UNJUDGED,
+} from './publishLocalChangesIncompleteReview.js';
 import {
   DEEP_REASON,
   depthBudgetsSatisfying,
@@ -95,6 +109,8 @@ import {
   REVIEW_DEPTH_AREAS,
   REVIEW_DEPTH_OTHERWISE,
   REVIEW_DEPTH_RULES,
+  REVIEW_FINISHED,
+  REVIEW_FINISHED_TASK_ID,
   REVIEW_REUSE_OTHERWISE,
   REVIEW_REUSE_RULES,
   REQUIRED_DEPTH_RULES,
@@ -116,6 +132,9 @@ import {
   AFTER_REVIEW_QUESTION_NAME,
   AFTER_REVIEW_ROUTES,
   type AfterReviewRoute,
+  REVIEW_FAILURE_QUESTION,
+  REVIEW_FAILURE_QUESTION_NAME,
+  type ReviewFailureRoute,
 } from './publishLocalChangesDecisions.js';
 import { SKILL_CATALOG } from './index.js';
 import { LOCAL_PR_SHEPHERD } from './localPrShepherd.js';
@@ -250,7 +269,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     expect(validity.status).toBe('valid');
   });
 
-  it("is forty-six tasks — where the commit message comes from, the commission found, a named one checked against it and the stop on one that differs, its summary read, the folder read, the repository settled and the stop where none is, commit, the stops on a patch that does not apply and on one that touches no file, check, the stop on a failed check, scan, what decides the approval, the approving review on record for a head as it stands found and read, as a publication recorded it and as a review run of its range at a depth that satisfies it, and decided on, the review's depth, the review and its one retry, its findings graded, looked up in the rounds rule, asked of the decision model only where no row covers them and recorded, the check of an override and the stop on its refusal, the pull request composed, the push gate, the fix round handed its branch, approve, push, the pull request found, rewritten or opened, and the review read back", () => {
+  it("is forty-nine tasks — where the commit message comes from, the commission found, a named one checked against it and the stop on one that differs, its summary read, the folder read, the repository settled and the stop where none is, commit, the stops on a patch that does not apply and on one that touches no file, check, the stop on a failed check, scan, what decides the approval, the approving review on record for a head as it stands found and read, as a publication recorded it and as a review run of its range at a depth that satisfies it, and decided on, the review's depth, the review and its one retry, its findings graded, looked up in the rounds rule, asked of the decision model only where no row covers them and recorded, whether the review finished and, where it could not, where it was stopped and the publication's own decision on it, the check of an override and the stop on its refusal, the pull request composed, the push gate, the fix round handed its branch, approve, push, the pull request found, rewritten or opened, and the review read back", () => {
     expect(wf.tasks.map((t) => t.taskId)).toEqual([
       'message-from',
       'find-commission',
@@ -282,6 +301,9 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       'rule-after-review',
       'decide-after-review',
       'settle-after-review',
+      'decide-review-finished',
+      'locate-review-failure',
+      'decide-incomplete-review',
       'claim-override',
       'read-override-pr',
       'read-override-pin',
@@ -368,6 +390,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
         'reuse-review',
         'reuse-range-review',
         'grade-findings',
+        'decide-review-finished',
       ],
       'decide-after-review': [
         'review-commit',
@@ -384,6 +407,30 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
         'grade-findings',
         'rule-after-review',
         'decide-after-review',
+      ],
+      'decide-review-finished': [
+        'read-push-approval',
+        'scan-commit',
+        'review-commit',
+        'retry-review',
+        'reuse-review',
+        'reuse-range-review',
+        'grade-findings',
+      ],
+      'locate-review-failure': [
+        'decide-review-finished',
+        'review-commit',
+        'retry-review',
+        'reuse-review',
+        'reuse-range-review',
+        'check-commit',
+        'recheck-commit',
+      ],
+      'decide-incomplete-review': [
+        'decide-review-finished',
+        'locate-review-failure',
+        'check-commit',
+        'recheck-commit',
       ],
       'claim-override': [
         'review-commit',
@@ -412,6 +459,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
         'reuse-review',
         'reuse-range-review',
         'settle-after-review',
+        'decide-incomplete-review',
         'verify-override',
       ],
       'decide-push': [
@@ -422,6 +470,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
         'retry-review',
         'reuse-review',
         'reuse-range-review',
+        'decide-incomplete-review',
         'verify-override',
         'describe-pr',
       ],
@@ -504,6 +553,9 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       'rule-after-review': 'workflow.run.decide',
       'decide-after-review': 'ai.decision.decide',
       'settle-after-review': 'workflow.run.decide',
+      'decide-review-finished': 'workflow.run.decide',
+      'locate-review-failure': 'ai.decision.decide',
+      'decide-incomplete-review': 'workflow.run.decide',
       'claim-override': 'workflow.run.decide',
       'read-override-pr': 'api.http.call',
       'read-override-pin': 'memory.store.get',
@@ -1538,28 +1590,35 @@ interface Scenario {
    * an answer below the bar.
    */
   afterReviewAnswer?: { value: AfterReviewRoute; confidence: number } | 'fails';
+  /**
+   * What the decision model answers about where a review that could not
+   * judge its range was stopped, and how sure it is; `fails`, a decision
+   * step that fails. Absent is an answer below the bar.
+   */
+  reviewFailureAnswer?: { value: ReviewFailureRoute; confidence: number } | 'fails';
   /** The space's autonomy, as the `space_autonomy` binding resolves it; absent is none read. */
   autonomy?: 'full' | 'ratify';
 }
 
 /** The decision model's answer, as `ai.decision.decide` returns it for the question it was asked. */
 function modelAnswer(
-  answer: Scenario['afterReviewAnswer'],
+  answer: Scenario['afterReviewAnswer'] | Scenario['reviewFailureAnswer'],
   input: Record<string, unknown>,
+  questionName: string = AFTER_REVIEW_QUESTION_NAME,
 ): Record<string, unknown> {
   const asked = AiDecideInputSchema.parse(input);
-  const question = asked.questions?.[AFTER_REVIEW_QUESTION_NAME];
+  const question = asked.questions?.[questionName];
   if (question?.type !== 'choice' || question.minConfidence === undefined) {
-    throw new Error('the after-review question is a choice with a bar');
+    throw new Error(`the ${questionName} question is a choice with a bar`);
   }
   const { value, confidence } =
     answer === undefined || answer === 'fails'
-      ? { value: 'fix_before_merge', confidence: 0.5 }
+      ? { value: Object.keys(question.options)[0]!, confidence: 0.5 }
       : answer;
   const decided = confidence >= question.minConfidence;
   return AiDecideOutputSchema.parse({
     answers: {
-      [AFTER_REVIEW_QUESTION_NAME]: {
+      [questionName]: {
         type: 'choice',
         value,
         decidedValue: decided ? value : null,
@@ -1878,9 +1937,13 @@ function rawOutput(
     case 'decide-push':
     case 'hand-fix-round':
     case 'hand-fix-round-merging':
+    case REVIEW_FINISHED_TASK_ID:
+    case DECIDE_INCOMPLETE_REVIEW_TASK_ID:
       return { ...decideByRules(WorkflowRunDecideInputSchema.parse(input)) };
     case 'decide-after-review':
       return modelAnswer(scenario.afterReviewAnswer, input);
+    case LOCATE_REVIEW_FAILURE_TASK_ID:
+      return modelAnswer(scenario.reviewFailureAnswer, input, REVIEW_FAILURE_QUESTION_NAME);
     case 'find-commission': {
       const query = WorkflowRunListInputSchema.parse(input);
       const recorded = query.succeeded?.[0]?.output?.equals;
@@ -2102,7 +2165,10 @@ function publish(scenario: Scenario): Outcome {
         if (task.optional === true) failedOptional.add(task.taskId);
         continue;
       }
-      if (task.taskId === 'decide-after-review' && scenario.afterReviewAnswer === 'fails') {
+      if (
+        (task.taskId === 'decide-after-review' && scenario.afterReviewAnswer === 'fails') ||
+        (task.taskId === LOCATE_REVIEW_FAILURE_TASK_ID && scenario.reviewFailureAnswer === 'fails')
+      ) {
         statuses.set(task.taskId, 'failed');
         if (task.optional === true) failedOptional.add(task.taskId);
         continue;
@@ -2201,11 +2267,12 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
     for (const review of reviews) {
       for (const decision of decisions) {
         const reviewed = pushApproval === 'unless-unreviewed';
-        // A review that finished is decided by the rounds rule, and one short
-        // of approve is fix_before_merge; only one that did not finish asks.
-        const finished = ['approve', 'request_changes', 'comment'].includes(review);
-        const keptLocal = reviewed && finished && review !== 'approve';
-        const asks = pushApproval === 'always' || (reviewed && !finished);
+        // A review that could not finish is the publication's to decide. One
+        // short of approve that named nothing is held where the model cannot
+        // place what stopped it, and one with no result pushes on the
+        // folder's passed checks. Only a review a person cancelled asks.
+        const keptLocal = reviewed && (review === 'request_changes' || review === 'comment');
+        const asks = pushApproval === 'always' || (reviewed && review === 'cancelled');
         const pushes = asks ? decision === 'approved' : !keptLocal;
         it(`${pushApproval}, review ${review}, operator ${decision}: ${asks ? 'asks' : 'does not ask'}, ${pushes ? 'pushes' : 'does not push'}`, () => {
           const outcome = publish({ pushApproval, review, decision });
@@ -2219,13 +2286,18 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
   }
 
   it('pushes without asking on `approve` alone, and keeps the branch local on `comment` as on `request_changes`, asking nothing', () => {
+    // Over no findings, neither judged the range: the publication decides it,
+    // and holds it where the model cannot place what stopped the review.
     for (const review of ['comment', 'request_changes'] as const) {
       const outcome = publish({ pushApproval: 'unless-unreviewed', review, decision: 'approved' });
       expect(outcome).toMatchObject({ asked: false, pushed: false });
       expect(outcome.state).toMatchObject({
-        afterReview: 'fix_before_merge',
+        incompleteReview: 'hold',
         pushDecision: 'keep_local',
       });
+      // Nothing was decided on findings: the describe task records none.
+      expect(outcome.state['afterReview']).toBeNull();
+      expect(outcome.ran).not.toContain('settle-after-review');
     }
     const approved = publish({
       pushApproval: 'unless-unreviewed',
@@ -2359,22 +2431,24 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
     expect(refspec.startsWith(`${review.reviewed.at}:`)).toBe(true);
   });
 
-  it('asks when the review task itself fails, and not otherwise from that failure', () => {
-    // Optional, so its failure satisfies the approval's dependency instead of
-    // blocking it; the approval's own predicate then reads the failure.
+  it('decides on its own, asking no one, when the review task itself fails', () => {
+    // Optional, so its failure satisfies the decision's dependency instead of
+    // blocking it; the publication's own rules then read the failure.
     expect(taskOrThrow('review-commit').optional).toBe(true);
-    const asked = publish({
-      pushApproval: 'unless-unreviewed',
-      review: 'not-started',
-      decision: 'approved',
-    });
-    expect(asked).toMatchObject({ asked: true, pushed: true });
-    const declined = publish({
-      pushApproval: 'unless-unreviewed',
-      review: 'not-started',
-      decision: 'declined',
-    });
-    expect(declined).toMatchObject({ asked: true, pushed: false });
+    for (const decision of ['approved', 'declined'] as const) {
+      const outcome = publish({
+        pushApproval: 'unless-unreviewed',
+        review: 'not-started',
+        decision,
+      });
+      expect(outcome).toMatchObject({ asked: false, pushed: true });
+      expect(outcome.ran).not.toContain('approve-push');
+      expect(outcome.state).toMatchObject({
+        incompleteReview: 'push',
+        incompleteReviewReason: INCOMPLETE_UNFINISHED_PUSH_REASON,
+        pushDecision: 'push',
+      });
+    }
   });
 
   it('asks nothing and pushes nothing when the patch did not commit', () => {
@@ -2553,12 +2627,15 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
     expect(lines).toContain(
       "- `always`: the folder's push approval asks before every push, and no review ran.",
     );
-    const reviewed = lines.find((line) => line.startsWith('- `unless-unreviewed`, no findings:'));
-    expect(reviewed).toContain(
-      "this run's Local Code Review of `pushRange` did not return `approve`",
+    // A review that could not finish never asks: no line names one.
+    expect(lines.some((line) => line.startsWith('- `unless-unreviewed`, no findings:'))).toBe(
+      false,
     );
-    expect(reviewed).toContain('its verdict is on the "Review the commit" task');
-    expect(taskOrThrow('review-commit').name).toBe('Review the commit');
+    expect(lines.some((line) => line.startsWith('- `unless-unreviewed`, no result'))).toBe(false);
+    const cancelled = lines.find((line) =>
+      line.startsWith('- `unless-unreviewed`, the review cancelled:'),
+    );
+    expect(cancelled).toContain("a person cancelled this run's Local Code Review of `pushRange`");
     // No decision asks: the rounds rule makes one every time, and the line
     // over a blocker or a major names the task that made it.
     expect(lines.some((line) => /undecided/.test(line))).toBe(false);
@@ -2712,10 +2789,10 @@ describe('Publish Local Changes — the commit is scanned for secrets before any
   }
 
   it('scans after the commit and before the review, the approval and the push', () => {
-    // A review that did not finish asks, so the approval runs too.
+    // A review a person cancelled asks, so the approval runs too.
     const { ran } = publish({
       pushApproval: 'unless-unreviewed',
-      review: 'failed',
+      review: 'cancelled',
       decision: 'approved',
     });
     expect(ran.indexOf('commit')).toBeLessThan(ran.indexOf('scan-commit'));
@@ -3058,6 +3135,7 @@ describe('Publish Local Changes — a branch is published as it stands', () => {
       'decide-review-depth',
       'review-commit',
       'grade-findings',
+      'decide-review-finished',
       'rule-after-review',
       'settle-after-review',
       'claim-override',
@@ -4776,10 +4854,10 @@ describe('Publish Local Changes — a failed check stops the run, and no decisio
     });
   }
 
-  it('asks a decision model nothing over the checks, and only a review the rounds rule leaves open', () => {
+  it('asks a decision model nothing over the checks, only a review the rounds rule leaves open and where a review that could not judge was stopped', () => {
     expect(
       wf.tasks.filter((t) => t.operation === 'ai.decision.decide').map((t) => t.taskId),
-    ).toEqual(['decide-after-review']);
+    ).toEqual(['decide-after-review', LOCATE_REVIEW_FAILURE_TASK_ID]);
     for (const task of wf.tasks) {
       expect(JSON.stringify(task), task.taskId).not.toMatch(/decide-after-check|next_step/);
     }
@@ -5211,11 +5289,11 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
   });
 
   describe('a case no row covers reaches the decision model, and only such a case', () => {
+    // A review short of approve over nothing could not judge the range: it
+    // is the publication's own decision, never the rounds rule's model.
     const UNCOVERED_CASES = [
       ['round 1, comment over nits', { review: 'comment', findings: [NAME], round: 1 }],
-      ['round 1, comment over nothing', { review: 'comment', findings: [], round: 'absent' }],
-      ['round 1, request_changes over nothing', { review: 'request_changes', findings: [] }],
-      ['round 3, comment over nothing', { review: 'comment', findings: [], round: 3 }],
+      ['round 1, request_changes over nits', { review: 'request_changes', findings: [NAME] }],
     ] as const;
 
     it('asks the space’s decision model, named by no step, the review’s question at its bar', () => {
@@ -5269,15 +5347,25 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       });
     }
 
-    it('a publish_as_is the model gives over a review that found nothing and did not approve still asks the operator', () => {
-      const outcome = reviewedWith({
-        review: 'comment',
-        findings: [],
-        afterReviewAnswer: { value: 'publish_as_is', confidence: 0.95 },
-      });
-      expectSettled(outcome, 'publish_as_is', MODEL_PUBLISH_REASON, 'comment over nothing');
-      expect(outcome).toMatchObject({ asked: true, pushed: true });
-      expect(outcome.state['pushDecision']).toBe('ask');
+    it('never asks the rounds rule’s model over a review short of approve that named nothing, at any round', () => {
+      for (const review of ['comment', 'request_changes'] as const) {
+        for (const round of ['absent', 1, 3] as const) {
+          const label = `${review} over nothing, round ${String(round)}`;
+          const outcome = reviewedWith({
+            review,
+            findings: [],
+            round,
+            afterReviewAnswer: { value: 'publish_as_is', confidence: 0.95 },
+          });
+          expect(askedModel(outcome), label).toBe(false);
+          expect(outcome.ran, label).not.toContain(RULE_AFTER_REVIEW_TASK_ID);
+          expect(outcome.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision'], label).toBe(
+            REVIEW_UNJUDGED,
+          );
+          expect(outcome.ran, label).toContain(DECIDE_INCOMPLETE_REVIEW_TASK_ID);
+          expect(outcome.asked, label).toBe(false);
+        }
+      }
     });
 
     it('never asks the model of a case a row covers, at any round', () => {
@@ -5291,7 +5379,10 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
             });
             const outcome = reviewedWith({ review, findings, round });
             const label = `${review}, ${String(findings.length)} findings, round ${String(round)}`;
-            expect(askedModel(outcome), label).toBe(covered === null);
+            // Short of approve over nothing, the review could not judge the
+            // range, and the publication decides it without this model.
+            const unjudged = review !== 'approve' && findings.length === 0;
+            expect(askedModel(outcome), label).toBe(covered === null && !unjudged);
             if (covered !== null) {
               expectSettled(outcome, covered.decision, covered.reason, label);
             }
@@ -5538,18 +5629,22 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       });
     });
 
-    it('over a review that found nothing and did not approve, still asks: that review could not judge the range', () => {
+    it('over a review that found nothing and did not approve, sets nothing aside: that review could not judge the range, and the publication decides it', () => {
       const outcome = overridden(LABEL, {
         review: 'comment',
         findings: [],
         onGitHub: { handsOff: true },
+        reviewFailureAnswer: { value: 'environment', confidence: 0.95 },
       });
+      expect(outcome.state['overrideCheck']).toBe('none');
+      for (const taskId of GITHUB_READS) expect(outcome.ran).not.toContain(taskId);
       expect(outcome.state).toMatchObject({
-        afterReview: 'publish_as_is',
-        afterReviewOverride: { ...LABEL, overrode: 'fix_before_merge' },
-        pushDecision: 'ask',
+        afterReview: null,
+        afterReviewOverride: null,
+        incompleteReview: 'push',
+        pushDecision: 'push',
       });
-      expect(outcome.state['pushReason']).toContain('could not judge the range');
+      expect(outcome.asked).toBe(false);
     });
 
     it('is neither checked nor recorded where it sets nothing aside — the decision already publish_as_is, or no findings', () => {
@@ -5653,12 +5748,14 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     expect(outcome.state['findings']).toEqual(record);
   });
 
-  it('records no decision where the review did not finish, since there were no findings to decide on — and asks', () => {
+  it('records no decision on findings where the review did not finish, and decides the push itself without asking', () => {
     for (const review of ['failed', 'not-started'] as const) {
       const outcome = reviewedWith({ review, findings: FINDINGS, round: 2 });
       expect(outcome.ran, review).not.toContain('settle-after-review');
       expect(outcome.state['afterReview'], review).toBeNull();
-      expect(outcome.state['pushDecision'], review).toBe('ask');
+      expect(outcome.state['incompleteReview'], review).toBe('push');
+      expect(outcome.state['pushDecision'], review).toBe('push');
+      expect(outcome.asked, review).toBe(false);
     }
   });
 
@@ -6179,7 +6276,7 @@ describe("Publish Local Changes — the review reads as deep as the commit's sha
 
 // ── A review that ended without a result is retried once ────────────────────
 
-describe('Publish Local Changes — a review that ended without a result is retried once before asking', () => {
+describe('Publish Local Changes — a review that ended without a result is retried once before the publication decides', () => {
   it('runs the retry where the first review returned no verdict, as a task of its own with the same inputs', () => {
     const outcome = publish({
       pushApproval: 'unless-unreviewed',
@@ -6226,29 +6323,21 @@ describe('Publish Local Changes — a review that ended without a result is retr
     expect(outcome.pushed).toBe(false);
   });
 
-  it('asks only where the retry ended without a result as well, saying the review was retried and failed again', () => {
+  it('decides on its own where the retry ended without a result as well, and asks no one', () => {
     const outcome = publish({
       pushApproval: 'unless-unreviewed',
       review: 'failed',
       retryReview: 'failed',
-      decision: 'approved',
+      decision: 'declined',
     });
     expect(outcome.ran).toContain('retry-review');
+    expect(outcome.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision']).toBe(REVIEW_UNFINISHED);
     expect(outcome.outputs.get('decide-push')).toMatchObject({
-      decision: 'ask',
-      reason: REVIEW_RETRIED_REASON,
+      decision: 'push',
+      reason: INCOMPLETE_PUSH_REASON,
     });
-    expect(outcome.state['pushReason']).toBe(REVIEW_RETRIED_REASON);
-    expect(REVIEW_RETRIED_REASON).toContain('retried once in place');
-    expect(outcome.asked).toBe(true);
-    // What the operator reads on the approval names the retry and its failing again.
-    const prompt = taskOrThrow('approve-push').pauseInstruction ?? '';
-    expect(prompt).toContain(
-      '- `unless-unreviewed`, no result twice: the review ended without a result',
-    );
-    expect(prompt).toContain(
-      'so it was retried once in place, as the "Review the commit again, once" task, and the retry ended without a result as well',
-    );
+    expect(outcome).toMatchObject({ asked: false, pushed: true });
+    expect(outcome.ran).not.toContain('approve-push');
     expect(taskOrThrow('retry-review').name).toBe('Review the commit again, once');
   });
 
@@ -6263,14 +6352,19 @@ describe('Publish Local Changes — a review that ended without a result is retr
     expect(
       publish({ pushApproval: 'unless-unreviewed', review: 'cancelled', decision: 'approved' }).ran,
     ).not.toContain('retry-review');
-    // A review that could not start at all is no ending to retry; the gate asks as before.
+    // A review that could not start at all is no ending to retry; the
+    // publication decides it as one with no result.
     const notStarted = publish({
       pushApproval: 'unless-unreviewed',
       review: 'not-started',
       decision: 'approved',
     });
     expect(notStarted.ran).not.toContain('retry-review');
-    expect(notStarted.outputs.get('decide-push')).toMatchObject(PUSH_GATE_OTHERWISE);
+    expect(notStarted.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision']).toBe(REVIEW_UNFINISHED);
+    expect(notStarted.outputs.get('decide-push')).toMatchObject({
+      decision: 'push',
+      reason: INCOMPLETE_PUSH_REASON,
+    });
     for (const pushApproval of ['always', 'never'] as const) {
       expect(publish({ pushApproval, review: 'failed', decision: 'approved' }).ran).not.toContain(
         'retry-review',
@@ -6288,10 +6382,11 @@ describe('Publish Local Changes — a review retried in place records its final 
       decision: 'approved',
     });
     // The publication heard the first ending — no verdict — and its one
-    // retry's, no verdict either, and asked.
+    // retry's, no verdict either, and decided the push itself.
     expect(outcome.outputs.get('review-commit')?.['verdict']).toBeNull();
     expect(outcome.outputs.get('retry-review')?.['verdict']).toBeNull();
-    expect(outcome.asked).toBe(true);
+    expect(outcome.asked).toBe(false);
+    expect(outcome.state['incompleteReview']).toBe('push');
     // Its output carries the verdict of the review that counts — the retry's
     // run — as that run stands: its final attempt.
     expect(outcome.state['verdict']).toBe('approve');
@@ -6462,16 +6557,24 @@ describe('Publish Local Changes — the push gate under the space autonomy full 
   it.each<[string, Record<string, unknown>]>([
     ['a blocker', { afterReview: 'publish_as_is', severest: 'blocker', verdict: 'approve' }],
     ['a major', { afterReview: 'publish_as_is', severest: 'major', verdict: 'approve' }],
-    [
-      'no findings and no approve',
-      { afterReview: 'publish_as_is', severest: null, verdict: 'comment' },
-    ],
-    ['no result twice', { verdict: null, retryOutcome: 'failed' }],
-    ['a review that did not finish', {}],
+    ['a review a person cancelled', { verdict: null }],
   ])('keeps the branch local for the Helmsman over %s, where it asked before', (_why, review) => {
     expect(decide({ ...reviewed, ...review })).toBe('ask');
     expect(decide({ ...reviewed, ...review, ...full })).toBe('keep_local');
   });
+
+  it.each([
+    ['push', 'push'],
+    ['fix', 'keep_local'],
+    ['hold', 'keep_local'],
+  ] as const)(
+    'follows the decision %s on a review that could not finish alike under every autonomy, asking no one',
+    (incompleteReview, decision) => {
+      const state = { ...reviewed, verdict: null, incompleteReview };
+      expect(decide(state)).toBe(decision);
+      expect(decide({ ...state, ...full })).toBe(decision);
+    },
+  );
 
   it.each<[string, Record<string, unknown>]>([
     ['a scan that did not clear the range', { ...reviewed, scanClean: false }],
@@ -6505,5 +6608,215 @@ describe('Publish Local Changes — the push gate under the space autonomy full 
     expect(taskOrThrow('decide-push').inputBindings?.['autonomy']).toEqual({
       kind: 'space_autonomy',
     });
+  });
+});
+
+// The operator's decision of 2026-12-05: where a review cannot finish, the
+// publication decides, and the operator is not asked.
+describe('Publish Local Changes — a review that could not finish is decided by the publication, never the operator', () => {
+  const ENVIRONMENT = { value: 'environment', confidence: 0.95 } as const;
+  const CHANGE = { value: 'change', confidence: 0.95 } as const;
+
+  function published(extra: Partial<Scenario>): Outcome {
+    return publish({
+      pushApproval: 'unless-unreviewed',
+      review: 'failed',
+      decision: 'declined',
+      inputs: { owner: 'aflowai', repo: 'aflow' },
+      ...extra,
+    });
+  }
+
+  /** No pause: the approval never ran, and its answer was never read. */
+  function expectNoPause(outcome: Outcome, label: string): void {
+    expect(outcome.asked, label).toBe(false);
+    expect(outcome.ran, label).not.toContain('approve-push');
+    expect(outcome.statuses.get('approve-push'), label).toBe('skipped');
+  }
+
+  /** The decision and its reason, as the pull request is handed them and the run records them. */
+  function expectRecorded(
+    outcome: Outcome,
+    decision: string,
+    reason: string,
+    pushReason: string,
+    label: string,
+  ): void {
+    expect(outcome.outputs.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID), label).toEqual({
+      decision,
+      reason,
+    });
+    expect(outcome.inputs.get('describe-pr')?.['incompleteReview'], label).toEqual({
+      decision,
+      reason,
+    });
+    expect(
+      HostCommitDescribeInputSchema.parse(outcome.inputs.get('describe-pr')).incompleteReview,
+      label,
+    ).toEqual({ decision, reason });
+    expect(outcome.state, label).toMatchObject({
+      incompleteReview: decision,
+      incompleteReviewReason: reason,
+      pushReason,
+    });
+  }
+
+  it.each([
+    ['the harness died on the review and on its retry', { review: 'failed' as const }],
+    ['the review paused for setup, and so did its retry', { review: 'paused' as const }],
+    ['the review could not start', { review: 'not-started' as const }],
+    [
+      "the review's build failed outside the change: it commented over nothing",
+      { review: 'comment' as const, findings: [], reviewFailureAnswer: ENVIRONMENT },
+    ],
+    [
+      "the review's checks failed outside the change: it requested changes over nothing",
+      { review: 'request_changes' as const, findings: [], reviewFailureAnswer: ENVIRONMENT },
+    ],
+  ])(
+    'pushes on its own decision where %s, with no approve-push pause',
+    (label, scenario: Partial<Scenario>) => {
+      for (const decision of ['approved', 'declined'] as const) {
+        const outcome = published({ ...scenario, decision });
+        expectNoPause(outcome, label);
+        expect(outcome.pushed, label).toBe(true);
+        expect(outcome.ran, label).toContain('open-pr');
+        const reason =
+          scenario.reviewFailureAnswer === undefined
+            ? INCOMPLETE_UNFINISHED_PUSH_REASON
+            : INCOMPLETE_ENVIRONMENT_PUSH_REASON;
+        expectRecorded(outcome, 'push', reason, INCOMPLETE_PUSH_REASON, label);
+        // The rounds rule weighed nothing: there were no findings of the change to weigh.
+        expect(outcome.ran, label).not.toContain('settle-after-review');
+        expect(outcome.state['afterReview'], label).toBeNull();
+      }
+    },
+  );
+
+  it('keeps the branch for a fix round, asking no one, where the model places the failure in the change', () => {
+    const outcome = published({
+      review: 'comment',
+      findings: [],
+      reviewFailureAnswer: CHANGE,
+      commit: { ...COMMIT, baseMoved: false },
+    });
+    expectNoPause(outcome, 'change');
+    expect(outcome.pushed).toBe(false);
+    expect(outcome.ran).not.toContain('open-pr');
+    expectRecorded(
+      outcome,
+      'fix',
+      INCOMPLETE_FIX_REASON,
+      expect.stringContaining(INCOMPLETE_FIX_GATE_REASON) as unknown as string,
+      'change',
+    );
+    expect(outcome.outputs.get('decide-push')?.['fixRound']).toBe(FIX_ROUND_WANTED);
+    expect(outcome.state['fixRound']).toMatchObject({
+      reviewRunId: REVIEW_RUN_ID,
+      commissionInputs: { base: 'aflow/x' },
+    });
+  });
+
+  it.each<[string, Partial<Scenario>, string | null]>([
+    ['the model answers below its bar', {}, null],
+    ['the model step fails', { reviewFailureAnswer: 'fails' }, LOCATE_REVIEW_FAILURE_TASK_ID],
+  ])('holds the branch, asking no one, where %s', (label, extra, failed) => {
+    const outcome = published({ review: 'comment', findings: [], ...extra });
+    expectNoPause(outcome, label);
+    expect(outcome.pushed, label).toBe(false);
+    expectRecorded(outcome, 'hold', INCOMPLETE_UNPLACED_REASON, INCOMPLETE_HOLD_REASON, label);
+    if (failed !== null) {
+      expect([...outcome.statuses].filter(([, s]) => s === 'failed')).toEqual([[failed, 'failed']]);
+    }
+  });
+
+  it('holds the branch, asking no one, where the folder declares no checks: nothing on the machine built the change', () => {
+    for (const review of ['failed', 'not-started'] as const) {
+      const outcome = published({ review, check: 'skipped' });
+      expectNoPause(outcome, review);
+      expect(outcome.pushed, review).toBe(false);
+      expectRecorded(outcome, 'hold', INCOMPLETE_NO_CHECKS_REASON, INCOMPLETE_HOLD_REASON, review);
+    }
+  });
+
+  it('decides from the evidence: which checks ran, what passed, and where the failure lies', () => {
+    const outcome = published({
+      review: 'comment',
+      findings: [],
+      reviewFailureAnswer: ENVIRONMENT,
+    });
+    const asked = AiDecideInputSchema.parse(outcome.inputs.get(LOCATE_REVIEW_FAILURE_TASK_ID));
+    expect(asked.questions).toEqual({ [REVIEW_FAILURE_QUESTION_NAME]: REVIEW_FAILURE_QUESTION });
+    expect(asked).not.toHaveProperty('model');
+    expect(asked.state).toEqual({
+      review: { verdict: 'comment', summary: 'Read.', findings: [] },
+      folderChecks: {
+        summary: checkResult('passed')['summary'],
+        tail: checkResult('passed')['tail'],
+      },
+    });
+    expect(outcome.inputs.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID)).toMatchObject({
+      // `skipped` is true only where the folder declares no checks; a run that passed leaves it null.
+      state: { review: REVIEW_UNJUDGED, failureLies: 'environment', checksSkipped: null },
+    });
+    // A review with no result asks no model: its harness or run is the failure.
+    const died = published({ review: 'failed' });
+    expect(died.ran).not.toContain(LOCATE_REVIEW_FAILURE_TASK_ID);
+    expect(died.inputs.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID)).toMatchObject({
+      state: { review: REVIEW_UNFINISHED, checksSkipped: null },
+    });
+  });
+
+  it('never runs where the review finished: an approval or a defect stays the rounds rule’s', () => {
+    for (const [review, findings] of [
+      ['approve', []],
+      [
+        'request_changes',
+        [{ severity: 'major', file: 'a.ts', line: 3, claim: 'Wrong.', evidence: 'Here.' }],
+      ],
+    ] as const) {
+      const outcome = published({ review, findings });
+      expect(outcome.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision'], review).toBe(
+        REVIEW_FINISHED,
+      );
+      expect(outcome.statuses.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID), review).toBe('skipped');
+      expect(outcome.ran, review).toContain('settle-after-review');
+      expect(outcome.state['incompleteReview'], review).toBeUndefined();
+      expect(outcome.inputs.get('describe-pr'), review).not.toHaveProperty('incompleteReview');
+    }
+  });
+
+  it('still asks over a review a person cancelled: that is their answer, not a failure', () => {
+    const outcome = published({ review: 'cancelled', decision: 'approved' });
+    expect(outcome.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision']).toBe(REVIEW_CANCELLED);
+    expect(outcome.statuses.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID)).toBe('skipped');
+    expect(outcome).toMatchObject({ asked: true, pushed: true });
+  });
+
+  it.each(['unscanned', 'allowed'] as const)(
+    'still stops at the approval where the scan left %s lines unread, whatever became of the review',
+    (scan) => {
+      for (const review of ['failed', 'not-started', 'comment'] as const) {
+        const declined = published({ review, scan, findings: [], decision: 'declined' });
+        expect(declined.asked, `${scan}, ${review}`).toBe(true);
+        expect(declined.pushed, `${scan}, ${review}`).toBe(false);
+        // No review runs over a range the scan did not clear, so nothing decides in its place.
+        expect(declined.ran, `${scan}, ${review}`).not.toContain('review-commit');
+        expect(declined.ran, `${scan}, ${review}`).not.toContain(DECIDE_INCOMPLETE_REVIEW_TASK_ID);
+        expect(declined.state['pushDecision'], `${scan}, ${review}`).toBe('ask');
+      }
+    },
+  );
+
+  it('pushes only on the receipt of checks that passed on this commit: the merge waits for CI', () => {
+    const outcome = published({ review: 'failed' });
+    expect(outcome.pushed).toBe(true);
+    const pushInput = outcome.inputs.get('push') as { check: { receipt: unknown } };
+    expect(pushInput.check.receipt).toBe(CHECK_RECEIPT.passed);
+    // A failed check stops the run before any review, so nothing decides over it.
+    const red = published({ review: 'failed', check: 'failed' });
+    expect(red.pushed).toBe(false);
+    expect(red.ran).not.toContain('review-commit');
+    expect(red.ran).not.toContain(DECIDE_INCOMPLETE_REVIEW_TASK_ID);
   });
 });

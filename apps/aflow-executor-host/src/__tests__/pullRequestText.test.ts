@@ -31,6 +31,7 @@ import { createHostHandler } from '../handlers/hostHandler.js';
 import {
   CHANGES_KEPT_BESIDE_FINDINGS,
   composePullRequest,
+  INCOMPLETE_REVIEW_CAVEAT,
   NOT_SEEN_IN_BROWSER_LEAD,
   SUMMARY_KEPT_BESIDE_FINDINGS,
 } from '../pullRequestText.js';
@@ -891,6 +892,43 @@ describe('composePullRequest', () => {
       expect(composed.afterReview).toBeUndefined();
       expect(composed.body).not.toContain('Decided after the review');
     }
+  });
+
+  it("records the publication's own decision on a review that could not finish, its reason, and on a push the CI caveat", () => {
+    const reason =
+      "The review ended without a result after its one retry, or could not start. That lies in the environment, not the change. The folder's checks ran and passed on this commit, so the branch is pushed.";
+    const pushed = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        review: { verdict: null, outcome: 'failed', reviewSummary: null, findings: null },
+        incompleteReview: { decision: 'push', reason },
+        check: { passed: true, summary: '`node scripts/verify-commit.mjs` passed.' },
+      }),
+      commits,
+    );
+    expect(pushed.body).toContain(
+      `Decided where the review could not finish: \`push\`, without asking the operator. ${reason}`,
+    );
+    expect(pushed.body).toContain(INCOMPLETE_REVIEW_CAVEAT);
+    expect(INCOMPLETE_REVIEW_CAVEAT).toContain("the pull request's required CI checks");
+    // Within the review's record, so no length of the rest pushes it out.
+    const review = pushed.body.slice(pushed.body.indexOf('## Review'));
+    expect(review.indexOf(INCOMPLETE_REVIEW_CAVEAT)).toBeLessThan(
+      review.indexOf('## Verification'),
+    );
+    // Nothing was decided on findings, so no rounds decision is recorded beside it.
+    expect(pushed.afterReview).toBeUndefined();
+    expect(pushed.body).not.toContain('Decided after the review');
+
+    for (const decision of ['fix', 'hold'] as const) {
+      const kept = bodyOf({ incompleteReview: { decision, reason: 'Why it stays.' } });
+      expect(kept).toContain(
+        `Decided where the review could not finish: \`${decision}\`, without asking the operator. Why it stays.`,
+      );
+      expect(kept).not.toContain(INCOMPLETE_REVIEW_CAVEAT);
+    }
+    expect(bodyOf({})).not.toContain('Decided where the review could not finish');
   });
 
   it('records the fix_before_merge the rounds rule makes of a finished review that found nothing and did not approve', () => {

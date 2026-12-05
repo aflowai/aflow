@@ -419,6 +419,8 @@ interface Scenario {
 interface PublicationRecord {
   pushDecision?: string;
   overrideCheck?: string;
+  /** Its own decision where its review could not finish, as its run promotes it. */
+  incompleteReview?: string;
   id: string;
   verdict: string | null;
   reviewed: string;
@@ -771,6 +773,7 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
             [
               ['verify-override', 'decision', publication.overrideCheck],
               ['decide-push', 'decision', publication.pushDecision],
+              ['decide-incomplete-review', 'decision', publication.incompleteReview],
               ['commit', 'commit.pushBaseSha', publication.pushBaseSha],
               ['read-push-approval', 'id', publication.folder ?? 'hb_aflow'],
               ['decide-required-depth', 'value.depthBudgets', requiredDepthBudgetsOf(publication)],
@@ -2252,9 +2255,10 @@ describe('Local PR Shepherd — it approves nothing', () => {
     }
 
     const merges = SHEPHERD_RULES.filter((rule) => rule.decision === 'merge');
-    // Two set aside by the operator at the push, one on `comment` (Plan 345 A), and two on
-    // `approve`, whose reasons name the autonomy that applies.
-    expect(merges).toHaveLength(5);
+    // One where the publication decided its own push over a review that could
+    // not finish, two set aside by the operator at the push, one on `comment`
+    // (Plan 345 A), and two on `approve`, whose reasons name the autonomy that applies.
+    expect(merges).toHaveLength(6);
     const first = SHEPHERD_RULES.findIndex((rule) =>
       JSON.stringify(rule.when).includes('mergePosture'),
     );
@@ -2265,14 +2269,22 @@ describe('Local PR Shepherd — it approves nothing', () => {
     // The waits after them hold only where CI is not passing — but a read a
     // merge needs that GitHub did not answer, read again next pass, and a
     // head GitHub has not yet said merges, the last rule before the merge.
-    const mergeIndex = SHEPHERD_RULES.indexOf(merges[0]!);
-    expect(SHEPHERD_RULES[mergeIndex - 1]).toMatchObject({
-      decision: 'wait',
-      when: { allOf: expect.arrayContaining(['state.pr.data.mergeable != true']) },
-    });
+    // Each path to a merge has that last wait of its own.
+    const mergeableWaits = SHEPHERD_RULES.flatMap((rule, index) =>
+      rule.decision === 'wait' &&
+      'allOf' in rule.when &&
+      rule.when.allOf.includes('state.pr.data.mergeable != true')
+        ? [index]
+        : [],
+    );
+    expect(mergeableWaits).toHaveLength(2);
+    for (const index of mergeableWaits) {
+      expect(SHEPHERD_RULES[index + 1]).toMatchObject({ decision: 'merge' });
+    }
+    expect(mergeableWaits).toContain(SHEPHERD_RULES.indexOf(merges[0]!) - 1);
     const failedRead = /state\.(requiredRulesStatus|requiredProtectionStatus|reviewsStatus) != 200/;
     for (const [index, rule] of SHEPHERD_RULES.entries()) {
-      if (rule.decision !== 'wait' || index < first || index === mergeIndex - 1) continue;
+      if (rule.decision !== 'wait' || index < first || mergeableWaits.includes(index)) continue;
       if (failedRead.test(JSON.stringify(rule.when))) continue;
       expect(JSON.stringify(rule.when)).toMatch(
         /state\.checks\.data\.(state != 'failing'|firstFailing)/,
@@ -2622,6 +2634,73 @@ describe('Local PR Shepherd — it merges what the posture allows', () => {
       expect(result.ran).not.toContain('merge');
     },
   );
+
+  describe("where the publication's review could not finish and it decided the push itself", () => {
+    /** A publication whose review ended without a result, and which pushed on its own decision. */
+    const decidedPush: PublicationRecord = {
+      id: PUBLICATION_RUN,
+      verdict: null,
+      reviewed: HEAD,
+      pushed: HEAD,
+      pushDecision: 'push',
+      incompleteReview: 'push',
+    };
+
+    it.each([
+      ['its review ended without a result', decidedPush],
+      ['its review could not start', { ...decidedPush, noReview: true as const }],
+      ['its review commented over nothing', { ...decidedPush, verdict: 'comment' }],
+      ['its review requested changes over nothing', { ...decidedPush, verdict: 'request_changes' }],
+    ])('merges a green head where %s, as it merged one the operator pushed', (_why, record) => {
+      for (const autonomy of ['full', 'ratify'] as const) {
+        const merged = green({ autonomy, publications: [record] });
+        expect(merged.decision, autonomy).toBe('merge');
+        expect(merged.ran, autonomy).toContain('merge');
+        expect(merged.inputs.get('decide')?.['state'], autonomy).toMatchObject({
+          publication: { incompleteReview: 'push', pushDecision: 'push' },
+        });
+        expect(merged.outputs.get('decide')?.['reason'], autonomy).toContain(
+          'CI is the build of record',
+        );
+      }
+    });
+
+    it('still requires CI green: a red head is fixed, never merged, and raises no merge approval', () => {
+      const red = green({
+        publications: [decidedPush],
+        checks: FAILING,
+        checkConclusions: { Test: 'failure', Lint: 'success' },
+      });
+      expect(red.decision).toBe('fix');
+      expect(red.ran).not.toContain('merge');
+    });
+
+    it.each([
+      { checkConclusions: { Test: 'failure', Lint: 'success' } },
+      { checkConclusions: { Test: 'skipped', Lint: 'success' } },
+      { mergePosture: 'never' as const },
+      { reviews: { changesRequestedBy: ['octo'], approvedBy: [], count: 1, complete: true } },
+      { pullRequest: { mergeable: false } },
+    ])('keeps every other merge condition: %j', (scenario) => {
+      const result = green({ ...scenario, publications: [decidedPush] });
+      expect(result.ran).not.toContain('merge');
+    });
+
+    const { incompleteReview: _none, ...undecided } = decidedPush;
+    it.each<[string, PublicationRecord]>([
+      ['held the branch', { ...decidedPush, incompleteReview: 'hold', pushDecision: 'keep_local' }],
+      [
+        'decided a fix round',
+        { ...decidedPush, incompleteReview: 'fix', pushDecision: 'keep_local' },
+      ],
+      ['pushed on a gate that asked', { ...decidedPush, pushDecision: 'ask' }],
+      ['recorded no decision of its own', undecided],
+    ])('leaves a head with no verdict where the publication %s', (_why, record) => {
+      const left = green({ publications: [record] });
+      expect(left.decision).toBe('leave');
+      expect(left.ran).not.toContain('merge');
+    });
+  });
 
   it.each([
     { mergePosture: 'never' as const },
@@ -4205,7 +4284,10 @@ describe('Local PR Shepherd — the decision reads a bounded state', () => {
     });
     for (const run of [heaviest, green()]) {
       const bytes = Buffer.byteLength(JSON.stringify(run.inputs.get('decide')));
-      expect(bytes).toBeLessThan(24 * 1024);
+      // Most of it is the rules themselves, which grow with each case they
+      // decide. The ceiling is the 64 KiB inline cap, and this keeps a wide
+      // margin below it.
+      expect(bytes).toBeLessThan(28 * 1024);
       const state = Buffer.byteLength(
         JSON.stringify((run.inputs.get('decide') as { state: unknown }).state),
       );
