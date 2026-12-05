@@ -43,7 +43,12 @@ import { waitForInput } from '../../../StepService/StepService.js';
 import { createResumeRun } from '../../lifecycle/resumeRun.js';
 import { ControlConflictError } from '../../../../lib/controlConflict.js';
 import { settleHalfPausedSession } from '../halfPausedSession.js';
-import { createRecoverOrphanedSessions } from '../recovery.js';
+import {
+  armHalfPausedSessionsOnAcquiredShards,
+  createRecoverOrphanedSessions,
+} from '../recovery.js';
+import { createProcessDueTimers } from '../timers.js';
+import { createShardAcquisitionHook } from '../../../RecoveryService.js';
 
 const TENANT = '11111111-1111-4111-9111-111111111111';
 const SESSION = '33333333-3333-4333-9333-333333333333';
@@ -574,7 +579,7 @@ describe('the half-paused watchdog', () => {
   });
 });
 
-describe('boot orphan recovery', () => {
+describe('the half-paused scan on shard acquisition', () => {
   /**
    * A session stranded before this code first booted: active, half-paused and
    * long quiet, with no stall candidate armed and no write still to come.
@@ -593,13 +598,27 @@ describe('boot orphan recovery', () => {
     );
   }
 
-  function recoverOrphanedSessions(ownedShards: number[]) {
-    const shardManager = {
+  function shardManagerOwning(ownedShards: number[]) {
+    return {
       ownsRun: (runId: string) => ownedShards.includes(shardFor(runId)),
       ownedShards: () => ownedShards,
     };
+  }
+
+  /** The hook the shard manager calls on every acquisition, over an empty manifest. */
+  function acquireShards(shardIds: number[]): Promise<void> {
+    return createShardAcquisitionHook({
+      redis,
+      manifestRepo: { getByShards: vi.fn(async () => []) } as never,
+      snapshotService: {} as never,
+    })(shardIds);
+  }
+
+  /** Boot as the orchestrator runs it: the shards acquired, then orphan recovery. */
+  async function recoverOrphanedSessions(ownedShards: number[]) {
+    await acquireShards(ownedShards);
     return createRecoverOrphanedSessions({
-      deps: { redis, payloadStore, shardManager },
+      deps: { redis, payloadStore, shardManager: shardManagerOwning(ownedShards) },
       applyResult: vi.fn(),
       forceCompleteInFlightStep: vi.fn(),
     } as never)();
@@ -648,5 +667,67 @@ describe('boot orphan recovery', () => {
       currentStepExecutionId: NEXT_TURN,
     });
     expect(armedByTheTurn).not.toBeNull();
+  });
+
+  it('arms and repairs a stranded session on a shard acquired after startup, with no stall candidate', async () => {
+    await strandedBeforeThisBoot();
+    const bootShard = (shardFor(SESSION) + 1) % 128;
+    await recoverOrphanedSessions([bootShard]);
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+    expect(await stallScore()).toBeNull();
+
+    await acquireShards([shardFor(SESSION)]);
+    expect(await stallScore()).not.toBeNull();
+
+    const processDueTimers = createProcessDueTimers({
+      deps: {
+        redis,
+        payloadStore,
+        consumerName: 'test-consumer',
+        shardManager: shardManagerOwning([bootShard, shardFor(SESSION)]),
+      },
+      stallWatchdog: { lastStepStallScanMs: 0 },
+      applyResult: vi.fn(),
+      forceCompleteInFlightStep: vi.fn(),
+    } as never);
+    await processDueTimers();
+
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
+    expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
+      repairedHalfPausedSession: true,
+    });
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('logs a failed scan and still completes the acquisition', async () => {
+    await strandedBeforeThisBoot();
+    const failing = new Proxy(redis, {
+      get(target, prop, receiver) {
+        if (prop === 'pipeline') {
+          return () => {
+            throw new Error('active runs unreadable');
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+
+    await expect(armHalfPausedSessionsOnAcquiredShards(failing, [shardFor(SESSION)])).resolves.toBe(
+      0,
+    );
+    await expect(
+      createShardAcquisitionHook({
+        redis: failing,
+        manifestRepo: { getByShards: vi.fn(async () => []) } as never,
+        snapshotService: {} as never,
+      })([shardFor(SESSION)]),
+    ).resolves.toBeUndefined();
+    expect(await stallScore()).toBeNull();
   });
 });

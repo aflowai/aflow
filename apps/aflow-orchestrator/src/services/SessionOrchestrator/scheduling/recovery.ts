@@ -21,6 +21,7 @@ import {
   hasAvailableExecutor,
   updateSessionState,
 } from '@aflow/redis';
+import type { Redis } from 'ioredis';
 import { backgroundTaskControlPlane } from '@aflow/schemas';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
@@ -32,6 +33,39 @@ import { armStrandedHalfPausedSessions, settleHalfPausedSession } from './halfPa
 // control plane — operator overrides included — is the one consulted.
 const orphanRecoveryRuntime = () =>
   backgroundTaskControlPlane().resolve('orchestrator.orphan_recovery');
+
+/**
+ * Arm a look at each half-paused session on shards this instance has just
+ * acquired, at boot or at any later acquisition.
+ *
+ * The shard-acquisition hook calls it once shard recovery has rewritten the
+ * shards' hot state. Boot acquires before orphan recovery peeks the index, so a
+ * session armed at boot is due in that pass. A shard acquired later is repaired
+ * by the stall watchdog's next pass. A failed scan is logged and answers 0, so
+ * it never fails the acquisition.
+ */
+export async function armHalfPausedSessionsOnAcquiredShards(
+  redis: Redis,
+  shardIds: readonly number[],
+): Promise<number> {
+  if (shardIds.length === 0) return 0;
+  if (orphanRecoveryRuntime().mode !== 'enabled') return 0;
+  try {
+    const armed = await armStrandedHalfPausedSessions(redis, shardIds);
+    if (armed > 0) {
+      getOrchestratorLogger().info(
+        `[orphan-recovery] Armed ${String(armed)} half-paused sessions no stall candidate pointed at, on ${String(shardIds.length)} acquired shards`,
+      );
+    }
+    return armed;
+  } catch (err) {
+    logOrchestratorError('[orphan-recovery] Half-paused session scan failed', err, {
+      component: 'orphan-recovery',
+      shards: shardIds.join(','),
+    });
+    return 0;
+  }
+}
 
 export function createRecoverOrphanedSessions(bindings: SessionOrchestratorBindings) {
   const { deps, applyResult, forceCompleteInFlightStep } = bindings;
@@ -54,18 +88,6 @@ export function createRecoverOrphanedSessions(bindings: SessionOrchestratorBindi
       // by that write and appears here the moment its lower bound passes.
       const runtime = orphanRecoveryRuntime();
       if (runtime.mode !== 'enabled') return { paused, failed, rearmed };
-      // Before the peek, so a stranded session armed here is due in this pass.
-      // Its failure must not cost the steps in flight their recovery.
-      try {
-        const stranded = await armStrandedHalfPausedSessions(redis, shardManager?.ownedShards());
-        if (stranded > 0) {
-          log.info(`Armed ${String(stranded)} half-paused sessions no stall candidate pointed at`);
-        }
-      } catch (err) {
-        logOrchestratorError('[orphan-recovery] Half-paused session scan failed', err, {
-          component: 'orphan-recovery',
-        });
-      }
       const candidates = await peekDueStepStallCandidates(redis, runtime.maxBatch, now);
       log.debug(`Scanning ${String(candidates.length)} due step candidates for orphans`);
 

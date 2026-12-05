@@ -14,6 +14,7 @@ import { errorContext } from '@aflow/schemas';
 import type { RecoverableRunsRepository } from '@aflow/database';
 import type { SnapshotService } from './SnapshotService.js';
 import { getOrchestratorLogger } from '../lib/orchestratorLogger.js';
+import { armHalfPausedSessionsOnAcquiredShards } from './SessionOrchestrator/scheduling/recovery.js';
 
 // ============================================================================
 // Recovery Event Replay (Pure Function)
@@ -503,4 +504,25 @@ export async function recoverShardRuns(
   }
 
   return { recovered, quarantined, elapsedMs };
+}
+
+/**
+ * The work a shard owes the instance that acquires it, at boot or at any later
+ * acquisition: its runs recovered into hot state, then a scan for half-paused
+ * sessions no stall candidate points at.
+ *
+ * The scan runs after recovery has rewritten hot state, and runs even when
+ * recovery throws. It logs its own failure and never throws, so it never fails
+ * the acquisition.
+ */
+export function createShardAcquisitionHook(
+  deps: RecoverShardRunsDeps,
+): (shardIds: number[]) => Promise<void> {
+  return async (shardIds) => {
+    try {
+      await recoverShardRuns(deps, shardIds);
+    } finally {
+      await armHalfPausedSessionsOnAcquiredShards(deps.redis, shardIds);
+    }
+  };
 }

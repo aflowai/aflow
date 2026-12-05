@@ -54,7 +54,7 @@ import { createManifestService } from './services/ManifestService.js';
 import { createSnapshotService } from './services/SnapshotService.js';
 import { randomUUID } from 'node:crypto';
 import { createShardManager } from './services/ShardManager.js';
-import { recoverShardRuns } from './services/RecoveryService.js';
+import { createShardAcquisitionHook } from './services/RecoveryService.js';
 import { ScheduleEvaluator } from './services/ScheduleEvaluator.js';
 import { startDelegationDrainLoop } from './services/SessionOrchestrator/handlers/delegationPendingDrain.js';
 import { sweepDelegationSupervision } from './services/SessionOrchestrator/handlers/delegationSupervisionSweep.js';
@@ -200,17 +200,7 @@ async function main(): Promise<void> {
   const manifestRepo = manifestService.getRepository();
   const shardManager = createShardManager(redis, {
     instanceId: CONSUMER_NAME,
-    onShardsAcquired: async (shardIds) => {
-      const result = await recoverShardRuns({ redis, manifestRepo, snapshotService }, shardIds);
-      if (result.recovered > 0 || result.quarantined > 0) {
-        logger.info('Shard recovery complete', {
-          recovered: String(result.recovered),
-          quarantined: String(result.quarantined),
-          elapsedMs: String(result.elapsedMs),
-          shards: String(shardIds.length),
-        });
-      }
-    },
+    onShardsAcquired: createShardAcquisitionHook({ redis, manifestRepo, snapshotService }),
   });
   // Published before any shard is acquired. Liveness is now the only thing that
   // defends ownership, so a process that is owner-of-record while absent from

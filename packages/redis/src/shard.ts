@@ -502,9 +502,9 @@ export async function reconcileActiveRuns(
 /**
  * The active runs on the given shards, or on every shard when none are named.
  *
- * A paused run keeps its membership, so this is the bounded set a boot pass
- * reads to find a run no index points at. Bounded by the active runs, never
- * the keyspace, and intended for boot only.
+ * A paused run keeps its membership, so this is the bounded set a pass on
+ * shard acquisition reads to find a run no index points at. Bounded by the
+ * active runs, never the keyspace, and intended for shard acquisition only.
  */
 export async function readActiveRuns(
   redis: Redis,

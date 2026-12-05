@@ -97,7 +97,7 @@ function hasHalfPausedShape(state: SessionHotState, step: StepHotState): boolean
   return step.status === 'SUCCEEDED' && step.operationId === 'ai.agent.turn';
 }
 
-/** How many active runs the boot pass reads at once. */
+/** How many active runs the acquisition scan reads at once. */
 const STRANDED_SCAN_CONCURRENCY = 50;
 
 /**
@@ -108,9 +108,10 @@ const STRANDED_SCAN_CONCURRENCY = 50;
  * the resume armed a look, or one whose candidate a sweep dropped. Nothing
  * writes such a session again, so the index never finds it. A paused session
  * keeps its active-run membership, and a resume does not touch it, so the
- * active runs of the shards this instance owns hold every one of them. Each
- * one found is only armed. The repair runs through the ordinary candidate
- * pass, with its own shape check and compare-and-set.
+ * active runs of a shard hold every one of them. It runs on each shard this
+ * instance acquires, at boot or later. Each one found is only armed. The
+ * repair runs through the ordinary candidate pass, with its own shape check
+ * and compare-and-set.
  */
 export async function armStrandedHalfPausedSessions(
   redis: Redis,
