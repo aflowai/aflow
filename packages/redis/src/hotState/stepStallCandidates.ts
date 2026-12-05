@@ -52,6 +52,18 @@ export const STEP_SCHEDULED_DEAD_EXECUTOR_GRACE_MS = 10_000;
  */
 export const STEP_DEADLINE_BACKSTOP_MS = 60_000;
 
+/**
+ * How long a session may stay RUNNING over a finished turn with nothing put in
+ * flight before the watchdog looks at it.
+ *
+ * A resume moves the session to RUNNING in one transaction and schedules the
+ * next turn in a later one, with Postgres reads between them. Until that second
+ * write lands, a healthy session has exactly the half-paused shape. The grace
+ * is sized well past that gap, so the watchdog only ever sees a resume that
+ * died between the two writes.
+ */
+export const HALF_PAUSED_SESSION_GRACE_MS = 5 * 60_000;
+
 export interface StepStallCandidate {
   tenantId: string;
   sessionId: string;
@@ -144,6 +156,20 @@ export function stepStallCandidateForScript(
 }
 
 /**
+ * The index and the member of a session's candidate, for a Lua script that
+ * compares the candidate's score before it writes.
+ */
+export function stepStallCandidateRef(
+  tenantId: string,
+  sessionId: string,
+): { key: string; member: string } {
+  return {
+    key: StreamKeys.stepStallCandidatesKey,
+    member: sessionCandidateMember(tenantId, sessionId),
+  };
+}
+
+/**
  * Derive the candidate from a step write, inside the pipeline that write
  * already issues.
  */
@@ -182,6 +208,35 @@ export function syncStepStallCandidateForSession(
 ): void {
   if (status === undefined || status === 'RUNNING') return;
   pipeline.zrem(StreamKeys.stepStallCandidatesKey, sessionCandidateMember(tenantId, sessionId));
+}
+
+/**
+ * Arm one look at a session a transition moves to RUNNING without putting a
+ * step in flight, inside the pipeline that transition already issues.
+ *
+ * A resume is that transition: it writes RUNNING over the finished turn it
+ * answers, and the next turn is scheduled by a separate write. If the process
+ * dies between the two, nothing else arms the session — its current step is
+ * terminal, so no step write ever will — and the half-paused session is
+ * invisible to the watchdog. `NX` leaves an earlier look for a step still in
+ * flight where it is, and the scheduling write overwrites this one with that
+ * step's own score once it lands.
+ */
+export function armHalfPausedSessionLook(
+  pipeline: ChainableCommander,
+  tenantId: string,
+  sessionId: string,
+  status: SessionHotState['status'] | undefined,
+  step: Partial<StepHotState> | undefined,
+  nowMs: number,
+): void {
+  if (status !== 'RUNNING' || step === undefined || step.status !== undefined) return;
+  pipeline.zadd(
+    StreamKeys.stepStallCandidatesKey,
+    'NX',
+    nowMs + HALF_PAUSED_SESSION_GRACE_MS,
+    sessionCandidateMember(tenantId, sessionId),
+  );
 }
 
 /**
@@ -232,6 +287,66 @@ export async function refreshStepStallCandidate(
     dueAtMs,
     sessionCandidateMember(tenantId, sessionId),
   );
+}
+
+const REFRESH_HALF_PAUSED_LOOK_LUA = `
+if redis.call('HGET', KEYS[1], 'currentStepExecutionId') ~= ARGV[1] then return 0 end
+if redis.call('HGET', KEYS[1], 'lastUpdatedAt') ~= ARGV[2] then return 0 end
+if redis.call('ZSCORE', KEYS[2], ARGV[3]) ~= ARGV[4] then return 0 end
+redis.call('ZADD', KEYS[2], 'XX', ARGV[5], ARGV[3])
+return 1
+`;
+
+/**
+ * Move a half-paused session's look to the end of its grace, only while the
+ * session is as the look read it.
+ *
+ * Compares the session's current step and `lastUpdatedAt`, and the candidate
+ * score the look peeked. A step scheduled after the read rescores the
+ * candidate with its own stall bound, and an unconditional write would push
+ * that bound back to the grace's end, so a failed compare writes nothing.
+ */
+export async function refreshHalfPausedSessionLook(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  expected: { stepExecutionId: string; lastUpdatedAt: number; candidateDueAtMs: number },
+  dueAtMs: number,
+): Promise<boolean> {
+  const refreshed = await redis.eval(
+    REFRESH_HALF_PAUSED_LOOK_LUA,
+    2,
+    StreamKeys.sessionStateKey(tenantId, sessionId),
+    StreamKeys.stepStallCandidatesKey,
+    expected.stepExecutionId,
+    String(expected.lastUpdatedAt),
+    sessionCandidateMember(tenantId, sessionId),
+    String(expected.candidateDueAtMs),
+    String(dueAtMs),
+  );
+  return Number(refreshed) === 1;
+}
+
+/**
+ * Arm a look at a half-paused session that no index points at, for the boot
+ * pass that finds it by its shape.
+ *
+ * `NX`, so a candidate already armed keeps its score: the pass only adds what
+ * the index missed, and the repair compares the score it peeks.
+ */
+export async function armStrandedHalfPausedSessionLook(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  lastUpdatedAt: number,
+): Promise<boolean> {
+  const added = await redis.zadd(
+    StreamKeys.stepStallCandidatesKey,
+    'NX',
+    lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS,
+    sessionCandidateMember(tenantId, sessionId),
+  );
+  return added === 1;
 }
 
 /**

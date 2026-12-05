@@ -499,6 +499,48 @@ export async function reconcileActiveRuns(
   return { checked: members.length, removed };
 }
 
+/**
+ * The active runs on the given shards, or on every shard when none are named.
+ *
+ * A paused run keeps its membership, so this is the bounded set a pass on
+ * shard acquisition reads to find a run no index points at. Bounded by the
+ * active runs, never the keyspace, and intended for shard acquisition only.
+ *
+ * Throws when any set cannot be read. A partial answer would read as a shard
+ * with no stranded runs, and the caller retries only a read that failed.
+ */
+export async function readActiveRuns(
+  redis: Redis,
+  shardIds?: readonly number[],
+): Promise<Array<{ tenantId: string; runId: string }>> {
+  const keys =
+    shardIds === undefined
+      ? [StreamKeys.activeRunsKey]
+      : shardIds.map((shardId) => StreamKeys.shardActiveRunsKey(shardId));
+  if (keys.length === 0) return [];
+  const pipeline = redis.pipeline();
+  for (const key of keys) pipeline.smembers(key);
+  const results = await pipeline.exec();
+  if (results?.length !== keys.length) {
+    throw new Error(
+      `Active runs read answered ${String(results?.length ?? 0)} of ${String(keys.length)} sets`,
+    );
+  }
+
+  const runs = new Map<string, { tenantId: string; runId: string }>();
+  for (const [i, [err, members]] of results.entries()) {
+    if (err) throw err;
+    if (!Array.isArray(members)) {
+      throw new Error(`Active runs read of ${keys[i] ?? 'a set'} answered no member list`);
+    }
+    for (const member of members) {
+      const parts = parseActiveRunMember(String(member));
+      if (parts) runs.set(String(member), parts);
+    }
+  }
+  return [...runs.values()];
+}
+
 /** Shards holding at least one active run. Empty at idle. */
 export async function getActiveShardIds(redis: Redis): Promise<number[]> {
   const members = await redis.smembers(StreamKeys.activeShardsKey);

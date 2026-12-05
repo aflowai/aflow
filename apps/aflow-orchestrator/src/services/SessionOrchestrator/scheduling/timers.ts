@@ -76,6 +76,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const stepStallRuntime = () =>
   backgroundTaskControlPlane().resolve('orchestrator.step_stall_watchdog');
 import { classifyStepCompletionPath } from './stepCompletionPath.js';
+import { settleHalfPausedSession } from './halfPausedSession.js';
 
 export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
   const { deps, stallWatchdog, forceCompleteInFlightStep } = bindings;
@@ -986,7 +987,13 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             continue;
           }
           if (stepState.status !== 'SCHEDULED' && stepState.status !== 'STARTED') {
-            await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+            const outcome = await settleHalfPausedSession(deps, state, stepState, {
+              dueAtMs,
+              nowMs: now,
+            });
+            if (outcome === 'not_half_paused') {
+              await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+            }
             continue;
           }
 
