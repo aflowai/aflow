@@ -136,7 +136,6 @@ import {
   resolveBase,
   resolveCommit,
   RUN_SCRATCH_DIR,
-  snapshotCheckout,
   utf8Prefix,
   WorktreeError,
   type Checkout,
@@ -150,6 +149,7 @@ import { removeInputsFile, taskWithInputs, writeInputsFile } from '../harnessInp
 import {
   claimPreviewPort,
   PreviewError,
+  previewSnapshot,
   startPreview,
   type PreviewPortClaim,
   type StartedPreview,
@@ -906,9 +906,9 @@ async function runHarness(
     // Unconfined, so never in the checkout the agent edits: in a copy of its
     // commit taken now, which nothing the agent writes reaches (F49).
     if (declaredPreview !== undefined && previewClaim !== undefined) {
-      const snapshot = await snapshotCheckout(binding.root, worktree, scratchDir, 'preview-tree');
-      previewSnapshotPath = snapshot.path;
       try {
+        const snapshot = await previewSnapshot(binding.root, worktree, scratchDir);
+        previewSnapshotPath = snapshot.path;
         preview = await startPreview({
           preview: declaredPreview,
           port: previewClaim.port,

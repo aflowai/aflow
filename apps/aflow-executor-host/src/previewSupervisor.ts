@@ -36,6 +36,12 @@ import { checkTail, createHeadTailBuffer } from './commitCheck.js';
 import { createSecretsScrubber } from './credentialFetch.js';
 import { previewStackPortRefusal } from './folderPreview.js';
 import { type RunningService, type ServiceExit, startUnconfinedService } from './sandboxedRun.js';
+import {
+  snapshotCheckout,
+  WorktreeError,
+  type Checkout,
+  type PreparedWorktree,
+} from './worktree.js';
 
 /** What a preview keeps of its output: its start and its end, as a check's is kept. */
 const PREVIEW_LOG_TAIL_BYTES = 192 * 1024;
@@ -52,7 +58,8 @@ const STOP_WAIT_MS = 10_000;
 /** Free ports tried before giving up, each refused if a run or this stack holds it. */
 const FREE_PORT_ATTEMPTS = 20;
 
-export type PreviewErrorKind = 'held' | 'in_use' | 'stack_port' | 'no_port' | 'not_ready';
+export type PreviewErrorKind =
+  'held' | 'in_use' | 'stack_port' | 'no_port' | 'not_ready' | 'no_snapshot';
 
 /** A preview refused or failed, in words the run's error carries as they are. */
 export class PreviewError extends Error {
@@ -64,6 +71,27 @@ export class PreviewError extends Error {
   ) {
     super(message);
     this.name = 'PreviewError';
+  }
+}
+
+/**
+ * The snapshot of `checkout` a preview runs in (`snapshotCheckout`). A partial
+ * copy of its dependencies is the preview's failure rather than the run's
+ * checkout's, so it is a `PreviewError`: a run that asked for its preview
+ * `'if_available'` goes on without it, and one that asked outright is refused.
+ */
+export async function previewSnapshot(
+  root: string,
+  checkout: Checkout,
+  scratchDir: string,
+): Promise<PreparedWorktree> {
+  try {
+    return await snapshotCheckout(root, checkout, scratchDir, 'preview-tree');
+  } catch (error) {
+    if (error instanceof WorktreeError && error.kind === 'dependencies_incomplete') {
+      throw new PreviewError(error.message, 'no_snapshot');
+    }
+    throw error;
   }
 }
 

@@ -28,7 +28,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { HostBindingSchema } from '../bindings.js';
 import { runSandboxed, sandboxAvailable } from '../sandboxedRun.js';
-import { collectChanges, prepareWorktree, removeWorktree } from '../worktree.js';
+import {
+  collectChanges,
+  prepareWorktree,
+  removeWorktree,
+  snapshotCheckout,
+  WorktreeError,
+} from '../worktree.js';
 import { CONFINEMENT_LISTENERS, requires } from './fixtures/capabilities.js';
 
 const confined = requires(...CONFINEMENT_LISTENERS);
@@ -296,10 +302,34 @@ describe('dependencies in the isolated checkout', () => {
       await chmod(unreadable, 0o000);
       try {
         const prepared = prepareWorktree(repo, scratch, 'work');
+        await expect(prepared).rejects.toBeInstanceOf(WorktreeError);
+        await expect(prepared).rejects.toMatchObject({ kind: 'dependencies_incomplete' });
         await expect(prepared).rejects.toThrow(/copy is partial/);
         await expect(prepared).rejects.toThrow(/left-pad[/\\]index\.js: .*EACCES/);
+        // Neither the clone, its git directory nor the partial copy is left.
+        expect(await readdir(scratch)).toEqual([]);
       } finally {
         await chmod(unreadable, 0o644);
+      }
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'removes a preview snapshot whose copy is partial',
+    async () => {
+      const wt = await prepareWorktree(repo, scratch, 'work');
+      const previewScratch = await mkdtemp(join(tmpdir(), 'aflow-deps-preview-'));
+      const unreadable = join(repo, 'node_modules', 'left-pad', 'index.js');
+      await chmod(unreadable, 0o000);
+      try {
+        const snapshot = snapshotCheckout(repo, wt, previewScratch, 'preview-tree');
+        await expect(snapshot).rejects.toMatchObject({ kind: 'dependencies_incomplete' });
+        await expect(snapshot).rejects.toThrow(/^For the preview's copy of the run's checkout: /);
+        expect(await readdir(previewScratch)).toEqual([]);
+      } finally {
+        await chmod(unreadable, 0o644);
+        await removeWorktree(wt.path);
+        await rm(previewScratch, { recursive: true, force: true });
       }
     },
   );

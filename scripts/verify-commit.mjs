@@ -27,7 +27,7 @@
  * Run by hand from a checkout, it measures `HEAD` against `origin/main`.
  *
  * It runs where a check runs: a detached checkout with the folder's installed
- * dependencies linked, nothing built and egress closed. So it calls the
+ * dependencies copied in, nothing built and egress closed. So it calls the
  * installed tools directly — Yarn, through Corepack, would fetch itself into an
  * empty home — and builds what postinstall builds after an install, since a
  * checkout holds none of it.

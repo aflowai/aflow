@@ -193,7 +193,7 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    `node scripts/verify-commit.mjs` (`aflow harness checks hb_aflow -- node
 scripts/verify-commit.mjs`), and Local Publish runs it after the commit and before the
    scan, the review and the push, in a detached checkout of the commit with the folder's
-   dependencies linked, under the folder's sandbox posture (below). The script reads what changed from
+   dependencies copied in, under the folder's sandbox posture (below). The script reads what changed from
    `AFLOW_CHECK_BASE...AFLOW_CHECK_SHA` and runs, each step named as it starts
    (`building @aflow/schemas`) and ended in one line, stopping at the
    first failure: the two CI guards; a build of every package the touched workspaces

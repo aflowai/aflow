@@ -95,7 +95,8 @@ export class WorktreeError extends Error {
       | 'unresolved_conflict'
       | 'binary_conflict'
       | 'checkout_replaced'
-      | 'alternates_too_deep',
+      | 'alternates_too_deep'
+      | 'dependencies_incomplete',
   ) {
     super(message);
     this.name = 'WorktreeError';
@@ -961,9 +962,27 @@ export async function prepareWorktree(
     );
   }
   if ((options.dependencies ?? 'copied') === 'copied') {
-    await copyDependencies(top, checkout);
+    await copyDependenciesOrRemove(top, checkout);
   }
   return { ...checkout, baseSha };
+}
+
+/**
+ * `copyDependencies`, with the clone removed when the copy fails: a partial
+ * installation is no checkout to run in, and nothing else holds its path to
+ * remove it. The failure is the checkout's, so it is a `WorktreeError`, its
+ * message led by `lead` where one is given.
+ */
+async function copyDependenciesOrRemove(top: string, checkout: Checkout, lead = ''): Promise<void> {
+  try {
+    await copyDependencies(top, checkout);
+  } catch (error) {
+    await removeWorktree(checkout.path);
+    throw new WorktreeError(
+      `${lead}${error instanceof Error ? error.message : String(error)}`,
+      'dependencies_incomplete',
+    );
+  }
 }
 
 /**
@@ -1035,7 +1054,7 @@ export async function snapshotCheckout(
       'git_failed',
     );
   }
-  await copyDependencies(top, snapshot);
+  await copyDependenciesOrRemove(top, snapshot, "For the preview's copy of the run's checkout: ");
   return { ...snapshot, baseSha: sha };
 }
 
