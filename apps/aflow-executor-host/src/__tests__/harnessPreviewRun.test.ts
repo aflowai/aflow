@@ -186,6 +186,30 @@ vi.mock('../sandboxedRun.js', async (importOriginal) => {
   };
 });
 
+/** Whether the preview snapshot's dependency copy fails, as a partial copy does. */
+let failPreviewCopy = false;
+/** The snapshot paths a failed copy left behind, read when it failed. */
+const snapshotsLeft: string[] = [];
+
+vi.mock('../checkoutDependencies.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../checkoutDependencies.js')>();
+  return {
+    ...actual,
+    copyDependencies: async (
+      top: string,
+      checkout: Parameters<typeof actual.copyDependencies>[1],
+    ): Promise<void> => {
+      if (failPreviewCopy && checkout.path.endsWith('preview-tree')) {
+        snapshotsLeft.push(checkout.path);
+        throw new Error(
+          "Could not copy the folder's installed dependencies into the checkout: 1 entry failed, so the copy is partial.\n  node_modules/x: EACCES",
+        );
+      }
+      await actual.copyDependencies(top, checkout);
+    },
+  };
+});
+
 const { createHostHarnessHandler } = await import('../handlers/harnessHandlers.js');
 const { claimPreviewPort, previewPortHolder } = await import('../previewSupervisor.js');
 
@@ -532,5 +556,43 @@ describe('a harness run whose rule asked for its preview if available (D21)', ()
     expect(ran.status).toBe('SUCCEEDED');
     expect(ran.output?.['previewUnavailable']).toContain('`hb-none` declares no preview');
     expect(hadBrowser()).toBe(false);
+  }, 60_000);
+
+  it('runs on without them when the preview’s copy of the dependencies is partial', async () => {
+    failPreviewCopy = true;
+    snapshotsLeft.length = 0;
+    try {
+      const ran = await runHarness({ ...ruled }, 'run-ruled-partial');
+      expect(ran.status).toBe('SUCCEEDED');
+      const line = String(ran.output?.['previewUnavailable']);
+      expect(line).toContain("For the preview's copy of the run's checkout");
+      expect(line).toContain('the copy is partial');
+      expect(line).toContain('Failed: node_modules/x: EACCES');
+      expect(ran.output).not.toHaveProperty('previewUrl');
+      expect(handed).toHaveLength(1);
+      expect(started).toHaveLength(0);
+      expect(hadBrowser()).toBe(false);
+      expect(snapshotsLeft).toHaveLength(1);
+      expect(existsSync(snapshotsLeft[0] ?? '')).toBe(false);
+    } finally {
+      failPreviewCopy = false;
+    }
+  }, 60_000);
+});
+
+describe('a harness run that asked for its preview outright', () => {
+  it('is refused as the checkout’s failure when the preview’s copy is partial', async () => {
+    failPreviewCopy = true;
+    snapshotsLeft.length = 0;
+    try {
+      const ran = await runHarness({}, 'run-partial');
+      expect(ran.status).toBe('FAILED');
+      expect(ran.error?.classification).toBe('validation');
+      expect(ran.error?.message).toContain('the copy is partial');
+      expect(started).toHaveLength(0);
+      expect(existsSync(snapshotsLeft[0] ?? '')).toBe(false);
+    } finally {
+      failPreviewCopy = false;
+    }
   }, 60_000);
 });

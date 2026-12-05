@@ -4,9 +4,9 @@
  *
  * Home is denied as a region and re-allowed a path at a time. The clone of
  * such a folder owns no object — it borrows every one from the repository's
- * store, at `<top>/.git/objects` — and its mirrored top-level installation
- * leads into `<top>/node_modules`. Both are outside the folder and under home,
- * so the run reads them only because the sandbox is told to. A linked worktree
+ * store, at `<top>/.git/objects`, which is outside the folder and under home,
+ * so the run reads it only because the sandbox is told to. Its top-level
+ * installation is a copy inside the clone, which needs no read. A linked worktree
  * is a top level whose store is the main repository's, outside it, and is told
  * the same.
  */
@@ -94,23 +94,16 @@ afterEach(async () => {
 });
 
 describe('a folder connected inside a repository under a denied home', () => {
-  it('borrows the repository’s object store and the installation above it', async () => {
-    expect(await borrowedReads(folder)).toEqual([
-      join(top, '.git', 'objects'),
-      join(top, 'node_modules'),
-    ]);
+  it('borrows the repository’s object store and no installation, which the clone copies', async () => {
+    expect(await borrowedReads(folder)).toEqual([join(top, '.git', 'objects')]);
     expect(await borrowedReads(top)).toEqual([]);
   });
 
-  it('borrows each installation on the way up from a folder below the scan’s depth', async () => {
+  it('borrows no installation on the way up from a folder below the scan’s depth', async () => {
     const deep = join(top, 'packages', 'group', 'pkg', 'lib');
     await mkdir(deep, { recursive: true });
     await mkdir(join(top, 'packages', 'group', 'pkg', 'node_modules'), { recursive: true });
-    expect(await borrowedReads(deep)).toEqual([
-      join(top, '.git', 'objects'),
-      join(top, 'node_modules'),
-      join(top, 'packages', 'group', 'pkg', 'node_modules'),
-    ]);
+    expect(await borrowedReads(deep)).toEqual([join(top, '.git', 'objects')]);
   });
 
   it.skipIf(!sandboxAvailable() || confined.skip)(
@@ -136,7 +129,7 @@ describe('a folder connected inside a repository under a denied home', () => {
   );
 
   it.skipIf(!sandboxAvailable() || confined.skip)(
-    confined.title('reads neither without them, so the home is denied indeed'),
+    confined.title('reads no history without them, and resolves its own copy of the package'),
     { tags: ['listener'], timeout: 120_000 },
     async () => {
       const scratch = await makeScratch('aflow-check-', base);
@@ -158,8 +151,9 @@ describe('a folder connected inside a repository under a denied home', () => {
           onDelta: () => undefined,
         });
 
+        // The home is denied indeed, and the package needs no read of it.
         expect(result.stdout).not.toContain('the base commit');
-        expect(result.stdout).not.toContain(HOISTED);
+        expect(result.stdout).toContain(HOISTED);
       } finally {
         await removeWorktree(wt.path);
       }

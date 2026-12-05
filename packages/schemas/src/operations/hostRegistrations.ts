@@ -561,7 +561,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
     semanticDescription:
       'Run the checks the operator declared for a connected repository — one command, set on ' +
       'their machine — in a detached checkout of one commit, with the folder’s installed ' +
-      "dependencies linked so nothing is installed, under the folder's sandbox posture, " +
+      "dependencies copied in so nothing is installed, under the folder's sandbox posture, " +
       'and report whether they passed, with the end of what they printed. The commit and the ' +
       'base it is measured against reach the command as `AFLOW_CHECK_SHA` and ' +
       '`AFLOW_CHECK_BASE`. The checkout is removed afterwards; the folder, its working tree ' +
