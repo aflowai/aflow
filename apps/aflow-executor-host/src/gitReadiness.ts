@@ -1,12 +1,13 @@
 /**
  * The git a publication needs on this machine.
  *
- * A publication's commit reaches the folder by the executor's git fetching it
- * from the clone it was made in with `--no-write-fetch-head`
- * (`commitPatchOnBranch`), so the FETCH_HEAD another fetch is about to read is
- * never overwritten. Git 2.29 is the first release with that flag; below it the
- * fetch fails, so the publication is refused before it makes anything. Nothing
- * else the lane runs needs the flag, so nothing else is refused for it.
+ * Every fetch a publication makes runs with `--no-write-fetch-head`: the fetch
+ * of its commit from the clone it was made in (`commitPatchOnBranch`), and the
+ * fetches of its push base and merge source (`fetchBranchCommit`). Each then
+ * writes no file another fetch in the folder writes. Git 2.29 is the first
+ * release with that flag. Below it those fetches fail, so the publication is
+ * refused before it makes anything. Nothing else the lane runs needs the flag,
+ * so nothing else is refused for it.
  */
 import { gitVersionText } from './worktree.js';
 

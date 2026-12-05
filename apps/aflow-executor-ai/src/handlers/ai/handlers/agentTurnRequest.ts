@@ -10,6 +10,7 @@ import {
   type TokenBreakdown,
 } from '../../conversationStateStore.js';
 import { ConversationHistoryHydrationError } from '../../historyHydrationError.js';
+import { dropInterruptedTurnOutput } from '../../interruptedTurnOutput.js';
 import { appendRunWakeups } from '../../runWakeupsInTurn.js';
 import type { ReasoningContinuityResetReason } from '../../reasoningContinuity.js';
 import { ESTIMATED_CHARS_PER_TOKEN } from '../../tokenEstimate.js';
@@ -57,6 +58,8 @@ export async function prepareAgentRequest(
     useNativeFC: boolean;
     provider: string;
     model: string;
+    /** The model's catalog `assistantPrefill` capability. */
+    acceptsAssistantPrefill: boolean;
     continuity?: ReasoningContinuityContext;
   },
 ): Promise<PreparedAgentRequest> {
@@ -82,6 +85,27 @@ export async function prepareAgentRequest(
     },
     params.conversationStateRef,
   );
+
+  const droppedOutput = await dropInterruptedTurnOutput(
+    store.getState(),
+    deps.payloadStore,
+    params.turnNumber,
+  );
+  for (const dropped of droppedOutput) {
+    ctx.log.warn('agent_turn_interrupted_output_dropped', {
+      tenantId: ctx.job.tenantId,
+      runId: ctx.runId,
+      stepExecutionId: ctx.job.stepExecutionId,
+      turnNumber: params.turnNumber,
+      interruptedTurnNumber: dropped.interruptedTurnNumber,
+      atomId: dropped.atomId,
+      sourceId: dropped.sourceId,
+      sourceKind: dropped.sourceKind,
+      ref: dropped.ref,
+      textBytes: dropped.textBytes,
+      toolCallNames: dropped.toolCallNames,
+    });
+  }
 
   const fullSystemPrompt = options.useNativeFC
     ? buildNativeFCSystemPrompt({
@@ -176,7 +200,10 @@ export async function prepareAgentRequest(
     const merged = mergeConsecutiveMessages(messages);
     const stats = emptySanitizationStats();
     const sanitized = convertOrphanToolMessages(merged, stats);
-    const patched = enforceToolResultAdjacency(sanitized, stats);
+    const patched = endOnUserTurn(
+      enforceToolResultAdjacency(sanitized, stats),
+      options.acceptsAssistantPrefill,
+    );
 
     if (
       stats.orphanToUserConversions > 0 ||
@@ -226,4 +253,23 @@ export async function prepareAgentRequest(
     }
     throw err;
   }
+}
+
+/** What a model that takes no assistant prefill reads after a reply nothing has answered. */
+export const NO_NEW_MESSAGE_NOTE =
+  '[No new message has arrived since your last reply. Continue from where it left off.]';
+
+/**
+ * A request for a model without `assistantPrefill` must end on a user turn: the
+ * provider refuses one that ends on the assistant's, and every retry replays
+ * the same list. The assistant message stays, because it is a finished reply.
+ */
+export function endOnUserTurn(
+  messages: ChatMessage[],
+  acceptsAssistantPrefill: boolean,
+): ChatMessage[] {
+  if (acceptsAssistantPrefill || messages[messages.length - 1]?.role !== 'assistant') {
+    return messages;
+  }
+  return [...messages, { role: 'user', content: NO_NEW_MESSAGE_NOTE }];
 }

@@ -6,14 +6,12 @@
  * which is measured when the commit is made and measured again in the push's
  * own step, just before git is spawned.
  */
-import { readFile } from 'node:fs/promises';
-
 import {
-  fetchFromRemote,
-  gitPath,
+  fetchBranchCommit,
   isPlainRefName,
   remoteFetchUrl,
   remoteNames,
+  remoteLacksBranch,
   remotePushUrls,
   resolveCommit,
   WorktreeError,
@@ -43,19 +41,14 @@ function withoutCredentials(url: string): string {
 }
 
 /**
- * How FETCH_HEAD names the remote a branch was fetched from: the URL without
- * its credentials, then without trailing slashes, then without one `.git`.
- */
-export function fetchHeadSource(url: string): string {
-  const trimmed = withoutCredentials(url).replace(/\/+$/, '');
-  return trimmed.length > 5 && trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
-}
-
-/**
- * Where `origin/<pushBase>` is now, read from the fetch's own `FETCH_HEAD`.
+ * Where `origin/<pushBase>` is now, read from the fetch's own ref.
  * The remote-tracking ref moves only where the remote's fetch refspec maps
  * the branch to it, so under a narrowed refspec it stays where it was and
  * would leave out of the push range commits the remote has since lost.
+ *
+ * A `pushBase` only the folder has is refused by name. The pull request a
+ * publication opens needs its base on `origin`, so a commit and a push made
+ * against a local-only base would leave a pushed branch and no pull request.
  */
 export async function resolvePushBase(root: string, pushBase: string): Promise<string> {
   const named = `${PUSH_REMOTE}/${pushBase}`;
@@ -67,29 +60,35 @@ export async function resolvePushBase(root: string, pushBase: string): Promise<s
       'unknown_ref',
     );
   }
-  await fetchFromRemote(root, PUSH_REMOTE, pushBase);
-  return await fetchedBranch(root, PUSH_REMOTE, pushBase);
+  try {
+    return await fetchBranchCommit(root, PUSH_REMOTE, pushBase);
+  } catch (error) {
+    if (!(await localBranchWhereRemoteLacksIt(root, pushBase))) throw error;
+    throw new WorktreeError(
+      `The base branch \`${pushBase}\` is local-only: this folder has it and ` +
+        `\`${PUSH_REMOTE}\` does not. No pull request can be opened against a base ` +
+        `\`${PUSH_REMOTE}\` lacks. Push \`${pushBase}\` to \`${PUSH_REMOTE}\` first, or name ` +
+        `a base \`${PUSH_REMOTE}\` holds. Nothing was made and nothing was pushed.`,
+      'unknown_ref',
+    );
+  }
 }
 
 /**
- * The commit FETCH_HEAD records for `branch` fetched from `remote`, refused
- * unless its first line names both. Another fetch in the same folder rewrites
- * FETCH_HEAD, and a branch of the same name fetched from another remote is not
- * where this remote's is.
+ * Whether the folder has its own `pushBase` branch, asked only where `origin`
+ * answered and has no such branch. An unreachable `origin` answers false, so
+ * its own failure is reported rather than taken for a local-only base.
  */
-export async function fetchedBranch(root: string, remote: string, branch: string): Promise<string> {
-  const source = fetchHeadSource(await remoteFetchUrl(root, remote));
-  const first = (await readFile(await gitPath(root, 'FETCH_HEAD'), 'utf8')).split('\n')[0] ?? '';
-  const [sha, , description] = first.split('\t');
-  const name = branch.replace(/^refs\/heads\//, '');
-  if (sha === undefined || description !== `branch '${name}' of ${source}`) {
-    throw new WorktreeError(
-      `\`${remote}/${branch}\` was fetched, but FETCH_HEAD no longer names it — another fetch ` +
-        'in the folder replaced it before it was read. Run this again.',
-      'fetch_failed',
-    );
-  }
-  return await resolveCommit(root, sha);
+async function localBranchWhereRemoteLacksIt(root: string, pushBase: string): Promise<boolean> {
+  if (!(await remoteLacksBranch(root, PUSH_REMOTE, pushBase))) return false;
+  return await resolveCommit(root, localRef(pushBase)).then(
+    () => true,
+    () => false,
+  );
+}
+
+function localRef(branch: string): string {
+  return branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
 }
 
 /**

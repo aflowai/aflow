@@ -23,14 +23,14 @@ How to review:
 - Look for correctness errors, regressions in behaviour the range did not set out to change, security and data-exposure problems, missing or misleading tests, and drift between a contract and its implementation — a schema, an interface, a documented promise.
 - Weight the lens in \`focus\` when one is given, and never let it narrow the search for blockers outside it.
 - At \`brief\`, read a handful of things — the log, the diff, the one or two files a finding would rest on — and answer from what they show: one paragraph of summary, the verdict \`comment\` unless something is plainly a blocker, and only findings the reading already grounds. The run is budgeted in turns, so answer with what you have rather than opening a read you cannot finish.
-- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip. This checkout starts with no build output. A type check or a type-aware lint that resolves the project's own packages through that output then fails on files the range never touched, and its outcome says nothing about the range. So run the project's build once, before the first of those checks, and record it as the first check run. Where the project defines a command that builds chosen workspaces, build each workspace the range touches and every workspace it depends on, directly or transitively. A touched workspace's type check reads the build output of its dependencies, so an untouched dependency is built too. Where the range touches a file outside every workspace, or touches no workspace at all, build the whole project instead. A scoped build of no workspace builds nothing, and the root type check still reads the missing output. Build the whole project otherwise. Write build output only to the locations the project's own build configuration names, such as its \`dist\` directories, and never over a tracked source file. After each build, run \`git status --porcelain\`. A tracked file it reports as modified or deleted means the build wrote over the source this review reads, and that build has failed. Run no check on it, and read each changed file from the commit with \`git show <sha>:<path>\` from then on. Where the build fails, record each check that depends on it as skipped, with the build's error as the reason. For a build that wrote over the source, the reason names each tracked file it wrote. Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, find where the missing artifact resolves before acting on it. It is an unbuilt dependency only where it belongs to a workspace this project contains — its package name is that workspace's, or its path resolves inside that workspace — and that workspace's build output is absent. A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names. For an unbuilt dependency, run the whole-project build once, record it as its own check run, and run the check again on that build. Record the check as failed only where it fails again. A missing artifact that resolves to no workspace and no path in this project is the range's own error, such as an import of a module that does not exist. Record that check as failed, with no retry build.
+- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip. This checkout starts with no build output. A type check or a type-aware lint that resolves the project's own packages through that output then fails on files the range never touched, and its outcome says nothing about the range. So run the project's build once, before the first of those checks, and record it as the first check run. Where the project defines a command that builds chosen workspaces, build each workspace the range touches and every workspace it depends on, directly or transitively. A touched workspace's type check reads the build output of its dependencies, so an untouched dependency is built too. Where the range touches a file outside every workspace, or touches no workspace at all, build the whole project instead. A scoped build of no workspace builds nothing, and the root type check still reads the missing output. Build the whole project otherwise. Write build output only to the locations the project's own build configuration names, such as its \`dist\` directories. After each build, run \`git status --porcelain\`. A build that modifies or deletes a tracked file has failed, except a generated file the build itself refreshes, which it reports as modified. A file is generated where a codegen config the project declares names it as an output, or where a generate step the build runs writes it. Find that step in the build script and each script it runs, down to the line that writes the path. A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content. Read the range's own change to it from the commit with \`git show <sha>:<path>\`, and compare the two with \`git show <sha>:<path> | cmp - <path>\`. Where they differ, record as failed, even where it passed, each check that reads a differing file, directly or through an import, or reads any build output. A check reads build output where it resolves a declaration file, a bundle or any other artifact under a build output location such as \`dist\`. A type check and a type-aware lint always read it. List each differing path in that check's \`differsFromCommit\`. Every other check keeps its own outcome. The summary names each generated file the build refreshed, and each one whose content differs from the commit's. A build that failed by this rule wrote over the source this review reads. Run no check on it, and read each changed file from the commit with \`git show <sha>:<path>\` from then on. Where the build fails, record each check that depends on it as skipped, with the build's error as the reason. For a build that wrote over the source, the reason names each tracked file it wrote. Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, find where the missing artifact resolves before acting on it. It is an unbuilt dependency only where it belongs to a workspace this project contains — its package name is that workspace's, or its path resolves inside that workspace — and that workspace's build output is absent. A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names. For an unbuilt dependency, run the whole-project build once, record it as its own check run, and run the check again on that build. Record the check as failed only where it fails again. A missing artifact that resolves to no workspace and no path in this project is the range's own error, such as an import of a module that does not exist. Record that check as failed, with no retry build.
 - Ground every finding: name the file and the line, give the evidence that shows it, and keep what the code does separate from what it should do. A finding with no evidence in this checkout does not belong in the result.
 - Prefer few sharp findings to many weak ones. A blocker is a defect that must not ship; a nit is a preference.
 - A finding is a defect of the change. That a UI change went unseen in a browser is not one: where this run has no browser, the review itself adds a finding of its own kind, \`needs_setup\`, saying why and what would give it one. Write no finding about a missing browser or preview, and judge the UI from the code.
 
 Write the summary as the deliverable: it names every finding inline — severity, \`file:line\`, one sentence of what is wrong — blockers first, and every check you ran with its outcome. Someone reading only the summary can act on it. The evidence behind each finding, and the fix it suggests, stay in \`findings\`.
 
-Edit no file, stage nothing and commit nothing. The build at \`deep\` writes build output only, and that is not an edit. A build that would overwrite a tracked source file fails rather than proceeding. The result is the whole deliverable.`;
+Edit no file, stage nothing and commit nothing. The build at \`deep\` writes build output only, and that is not an edit. A generated file the build refreshes is build output. A build that modifies or deletes any other tracked file fails rather than proceeding. The result is the whole deliverable.`;
 
 /**
  * What the review's brief adds when the range touches the folder's `uiPaths`
@@ -181,7 +181,7 @@ const RESULT_SCHEMA = {
       type: 'string',
       enum: ['approve', 'request_changes', 'comment'],
       description:
-        'The call on the range as it stands. `request_changes` when a blocker or a major finding is present. `approve` when nothing of that weight is — a range with only minors and nits is approved, each of them listed in `findings`. `comment` only when the review could not judge the range from what it could read — a check the verdict turns on that it could not run, a file it could not read — and never as a way to attach remarks to a range that is otherwise clean: those are findings under `approve`. A publication waiting on this review pushes without asking on `approve` alone; `comment` makes it ask the operator, as `request_changes` does.',
+        'The call on the range as it stands. `request_changes` when a blocker or a major finding is present. `approve` when nothing of that weight is — a range with only minors and nits is approved, each of them listed in `findings`. `comment` only when the review could not judge the range from what it could read — a check the verdict turns on that it could not run, a file it could not read, a check failed with `differsFromCommit` — and never as a way to attach remarks to a range that is otherwise clean: those are findings under `approve`. A check failed with `differsFromCommit` never allows `approve`. A publication waiting on this review pushes without asking on `approve` alone; `comment` makes it ask the operator, as `request_changes` does.',
     },
     summary: {
       type: 'string',
@@ -219,7 +219,18 @@ const RESULT_SCHEMA = {
             maxLength: 8000,
             description: 'What failed, or why it was skipped.',
           },
+          differsFromCommit: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 50,
+            items: { type: 'string', minLength: 1, maxLength: 1000 },
+            description:
+              "Each generated file whose build content differs from the commit's, where this check read that file or any build output. Present only on a check recorded failed for that reason.",
+          },
         },
+        // A check that read regenerated content judged other bytes than the commit's.
+        if: { required: ['differsFromCommit'] },
+        then: { properties: { outcome: { const: 'failed' } } },
       },
     },
   },
@@ -240,6 +251,17 @@ const RESULT_SCHEMA = {
         },
       },
       then: { properties: { verdict: { const: 'request_changes' } } },
+    },
+    {
+      if: {
+        required: ['checksRun'],
+        properties: {
+          checksRun: {
+            contains: { type: 'object', required: ['differsFromCommit'] },
+          },
+        },
+      },
+      then: { properties: { verdict: { enum: ['comment', 'request_changes'] } } },
     },
   ],
 };
@@ -398,7 +420,7 @@ const REVIEW_TASKS = [
 
 const REVIEW_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'review-local-changes',
-  version: 15,
+  version: 16,
   name: 'Review Local Changes',
   tagline:
     "Review committed changes in a connected repository with the machine's own coding agent.",

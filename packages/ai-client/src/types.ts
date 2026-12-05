@@ -861,6 +861,14 @@ export interface ModelCapabilities {
    * model rather than forwarding it and failing the request.
    */
   forcedToolChoice?: boolean | undefined;
+  /**
+   * `true` when the provider accepts a request whose last message is the
+   * assistant's, and continues that message. Absent means refused, unlike the
+   * flags above: Anthropic's Sonnet 5.x answers such a request with a 400, and
+   * a retry replays the same list. A caller that can end a request on an
+   * assistant message must end it on a user message for any other model.
+   */
+  assistantPrefill?: boolean | undefined;
   /** Tools can be used within chain-of-thought (o3/o4-mini) */
   toolInCoT?: boolean | undefined;
   /** Native structured outputs with JSON schema */

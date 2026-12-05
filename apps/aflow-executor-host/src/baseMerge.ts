@@ -12,11 +12,11 @@
  */
 import { HOST_FULL_SHA_PATTERN } from '@aflow/schemas';
 
-import { fetchedBranch } from './pushBase.js';
 import {
   APPLY_OUTPUT_CAP_BYTES,
   commitIdentityArgs,
   commitNamedBySha,
+  fetchBranchCommit,
   fetchFromRemote,
   git,
   isAncestor,
@@ -68,7 +68,7 @@ function firstLine(error: unknown): string {
 
 /**
  * Fetch `<remote>/<ref>` and return the commit the fetch brought, read from its
- * own FETCH_HEAD: a remote-tracking ref under a narrowed fetch refspec stays
+ * own ref: a remote-tracking ref under a narrowed fetch refspec stays
  * where it was. Only a remote the folder has is fetched from.
  */
 export async function fetchMergeSource(root: string, mergeFrom: string): Promise<string> {
@@ -93,8 +93,7 @@ export async function fetchMergeSource(root: string, mergeFrom: string): Promise
       'unknown_ref',
     );
   }
-  await fetchFromRemote(root, remote, ref, 'leave `mergeFrom` out, and nothing is merged');
-  return await fetchedBranch(root, remote, ref);
+  return await fetchBranchCommit(root, remote, ref, 'leave `mergeFrom` out, and nothing is merged');
 }
 
 /**
