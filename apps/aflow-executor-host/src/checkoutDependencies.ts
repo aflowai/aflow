@@ -2,14 +2,13 @@
  * A checkout's installed dependencies.
  *
  * A run's checkout carries only what the repository tracks, so the folder's
- * installations are mirrored into it as links (`linkDependencies`) and taken
- * out again without following any of them (`unlinkDependencies`). Everything
- * here is filesystem work: no git runs, so nothing the repository configures
- * can execute through it.
+ * installations are copied into it (`copyDependencies`), and the copy goes
+ * with the checkout. Everything here is filesystem work: no git runs, so
+ * nothing the repository configures can execute through it.
  */
-import type { Dirent } from 'node:fs';
-import { lstat, mkdir, readdir, realpath, rmdir, symlink, unlink } from 'node:fs/promises';
-import { dirname, join, relative as relativePath, sep } from 'node:path';
+import { constants, type Dirent } from 'node:fs';
+import { copyFile, lstat, mkdir, readdir, readlink, realpath, symlink } from 'node:fs/promises';
+import { dirname, join, relative as relativePath, resolve as resolvePath, sep } from 'node:path';
 
 import type { Checkout } from './worktree.js';
 
@@ -20,7 +19,7 @@ import type { Checkout } from './worktree.js';
  * and nothing else — and installed dependencies are, correctly, not tracked. A
  * harness asked to run the tests or the typecheck therefore reaches for the
  * package registry, which the boundary denies, and reports a network failure
- * for work the operator's own machine could already do. Linking the folder's
+ * for work the operator's own machine could already do. Copying the folder's
  * installation in is what makes the checkout runnable.
  *
  * By directory name, with no ecosystem named anywhere: which manifest put it
@@ -93,100 +92,141 @@ export async function repositoryInstallations(top: string, prefix: string): Prom
   return [...installations];
 }
 
-interface MirrorContext {
+/**
+ * How many filesystem calls one copy keeps in flight. An installation is tens
+ * of thousands of small files, and one at a time leaves the disk idle between
+ * them.
+ */
+const COPY_CONCURRENCY = 64;
+
+interface CopyContext {
+  /** The installation being copied, resolved: a link inside it lands in the copy. */
+  readonly sourceReal: string;
+  /** Where the installation's copy is made. */
+  readonly destination: string;
   /**
-   * The repository's top level, resolved, so containment is decided on real
-   * paths: a workspace link from a connected package may lead to a sibling
-   * package, which the clone carries as much as the folder itself.
+   * The repository's top level, as named and resolved, so containment holds
+   * on either spelling: a workspace link from a connected package may lead to
+   * a sibling package, which the clone carries as much as the folder itself.
    */
-  readonly rootReal: string;
+  readonly roots: readonly string[];
   /** The clone's top level, where a path inside the repository lands. */
   readonly worktreePath: string;
+  readonly limit: <T>(task: () => Promise<T>) => Promise<T>;
+}
+
+function limiter(slots: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= slots) await new Promise<void>((resolve) => waiting.push(resolve));
+    active += 1;
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      waiting.shift()?.();
+    }
+  };
+}
+
+/** `path` relative to `base` when it lies inside it, `base` itself included. */
+function inside(path: string, base: string): string | undefined {
+  if (path === base) return '';
+  return path.startsWith(base + sep) ? path.slice(base.length + 1) : undefined;
 }
 
 /**
- * Where one entry of the operator's installation should point from inside the
- * checkout.
+ * Where a link copied from `from` to `to` should point.
  *
- * A workspace package manager puts links in `node_modules` that lead back into
- * the repository — `@scope/pkg -> ../../packages/pkg`. Reached through a link
- * to the operator's installation, every one of those resolves into the folder
- * the operator is editing, so a harness typechecking the checkout read source
- * that was never committed and the promise that a run sees committed work only
- * was false on any workspace.
+ * A link leading inside the installation or the repository is pointed at the
+ * same place in the checkout, relative, so it resolves to the copy or to the
+ * committed source — a workspace package manager's
+ * `@scope/pkg -> ../../packages/pkg` among them. Kept as written, an absolute
+ * one led into the folder the operator is editing, and a bundler refuses a link
+ * that leaves the project. A link leading anywhere else is pointed there,
+ * absolute, since a relative spelling would resolve from the checkout instead.
  *
- * So an entry that resolves to a path the repository itself carries — under
- * its root and outside any installation — is a workspace package. Its link is
- * computed from that real path, relative from the mirrored entry to the same
- * path in the checkout, so from wherever the checkout is reached it resolves
- * to the committed version. An entry that resolves anywhere else —
- * a real dependency, or a link landing within an installation — is pointed at
- * the operator's, which is the tree this lane will not duplicate.
+ * Decided on the target as written first, then on its real path: a link may
+ * name the repository through another spelling of it, such as `/var` for
+ * `/private/var`.
  */
-async function mirrorTarget(
-  entryPath: string,
-  mirroredPath: string,
-  context: MirrorContext,
+async function copiedLinkTarget(
+  from: string,
+  to: string,
+  target: string,
+  context: CopyContext,
 ): Promise<string> {
-  let resolved: string;
-  try {
-    resolved = await realpath(entryPath);
-  } catch {
-    return entryPath;
-  }
-  if (!resolved.startsWith(context.rootReal + sep)) return entryPath;
-  const inside = resolved.slice(context.rootReal.length + 1);
-  if (inside.split(sep).includes(DEPENDENCY_DIR)) return entryPath;
-  return relativePath(dirname(mirroredPath), join(context.worktreePath, inside));
+  const resolved = resolvePath(dirname(from), target);
+  const inCheckout = (path: string): string | undefined => {
+    const inInstallation = inside(path, context.sourceReal);
+    if (inInstallation !== undefined) {
+      return relativePath(dirname(to), join(context.destination, inInstallation));
+    }
+    for (const root of context.roots) {
+      const inRepository = inside(path, root);
+      if (inRepository !== undefined) {
+        return relativePath(dirname(to), join(context.worktreePath, inRepository));
+      }
+    }
+    return undefined;
+  };
+  const written = inCheckout(resolved);
+  if (written !== undefined) return written;
+  const real = await realpath(resolved).catch(() => undefined);
+  return (real === undefined ? undefined : inCheckout(real)) ?? resolved;
 }
 
 /**
- * Recreate an installation's surface in the checkout, one link per entry.
- *
- * The directory is real and its entries are links: nothing is copied, and a
- * scope is opened one level further because `@scope` names a shelf of packages
- * rather than a package.
+ * Copy one directory of an installation: each file cloned where the
+ * filesystem can clone it (`COPYFILE_FICLONE` copies the bytes where it
+ * cannot), and each link made again rather than followed.
  *
  * Best effort per entry. A checkout missing one is still a checkout.
  */
-async function mirrorInstallation(
+async function copyDirectory(
   source: string,
   destination: string,
-  context: MirrorContext,
-  expandScopes: boolean,
+  context: CopyContext,
 ): Promise<void> {
   let entries: Dirent[];
   try {
-    entries = await readdir(source, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  try {
+    entries = await context.limit(() => readdir(source, { withFileTypes: true }));
     await mkdir(destination, { recursive: true });
   } catch {
     return;
   }
-  for (const entry of entries) {
-    const from = join(source, entry.name);
-    const to = join(destination, entry.name);
-    if (expandScopes && entry.name.startsWith('@')) {
-      await mirrorInstallation(from, to, context, false);
-      continue;
-    }
-    await symlink(await mirrorTarget(from, to, context), to).catch(() => {});
-  }
+  await Promise.all(
+    entries.map(async (entry) => {
+      const from = join(source, entry.name);
+      const to = join(destination, entry.name);
+      if (entry.isDirectory()) {
+        await copyDirectory(from, to, context);
+      } else if (entry.isFile()) {
+        await context.limit(() => copyFile(from, to, constants.COPYFILE_FICLONE)).catch(() => {});
+      } else if (entry.isSymbolicLink()) {
+        await context
+          .limit(async () => {
+            const target = await readlink(from);
+            await symlink(await copiedLinkTarget(from, to, target, context), to);
+          })
+          .catch(() => {});
+      }
+    }),
+  );
 }
 
 /**
- * Point the checkout at the operator's installed dependencies.
+ * Give the checkout a copy of the folder's installed dependencies.
  *
- * Links rather than copies: an installation is gigabytes and is identical to
- * the one already on disk. What they reach is readable and not writable — the
- * sandbox grants writes to the worktree by path, and a write through a link
- * lands on the folder's own directory, which the harness's policy withholds. So
- * a harness can run the tests and cannot corrupt what the operator installed.
+ * A copy, never a link. Through a link, an install or a removal run in the
+ * checkout reached the operator's own installation, and a bundler refused the
+ * links that left the project. A copy shares nothing with the folder, so what a
+ * run does to it — `npm ci` included — stays in the checkout. Each file is a
+ * copy-on-write clone where the filesystem supports one, which costs its
+ * metadata rather than its bytes.
  *
- * Every installation `repositoryInstallations` names is linked, at the same
+ * Every installation `repositoryInstallations` names is copied, at the same
  * place in the clone, whichever folder of the repository is connected and
  * however deep it lies: the folder's own and each on its way up to the top
  * level, since resolution walks up from the folder into the top level's
@@ -194,14 +234,10 @@ async function mirrorInstallation(
  * every other the scan from the top level reaches, since a workspace link leads
  * into a sibling package, whose own installation holds what was not hoisted.
  */
-export async function linkDependencies(top: string, checkout: Checkout): Promise<void> {
-  let rootReal: string;
-  try {
-    rootReal = await realpath(top);
-  } catch {
-    rootReal = top;
-  }
-  const context: MirrorContext = { rootReal, worktreePath: checkout.path };
+export async function copyDependencies(top: string, checkout: Checkout): Promise<void> {
+  const rootReal = await realpath(top).catch(() => top);
+  const roots = rootReal === top ? [top] : [rootReal, top];
+  const limit = limiter(COPY_CONCURRENCY);
   const prefix = relativePath(checkout.path, checkout.workDir);
   for (const relative of await repositoryInstallations(top, prefix)) {
     const destination = join(checkout.path, relative);
@@ -218,67 +254,24 @@ export async function linkDependencies(top: string, checkout: Checkout): Promise
     } catch {
       // Absent, which is the case this fills.
     }
-    await mirrorInstallation(join(top, relative), destination, context, true);
-  }
-}
-
-/**
- * Take a mirrored installation away without following any part of it.
- *
- * Every removal acts on the link itself, and a directory goes only if emptying
- * it left it empty. That is the property the whole arrangement rests on: a
- * removal that reached through a link would take the operator's installed
- * dependencies, or the repository's own package, with the checkout.
- */
-async function removeMirror(directory: string): Promise<void> {
-  let info;
-  try {
-    info = await lstat(directory);
-  } catch {
-    return;
-  }
-  if (info.isSymbolicLink()) {
-    await unlink(directory).catch(() => {});
-    return;
-  }
-  if (!info.isDirectory()) return;
-
-  let entries: Dirent[];
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const child = join(directory, entry.name);
-    if (entry.isSymbolicLink()) {
-      await unlink(child).catch(() => {});
+    let sourceReal: string;
+    try {
+      // An installation kept elsewhere and linked in is copied from where it is.
+      sourceReal = await realpath(join(top, relative));
+    } catch {
       continue;
     }
-    // A real directory here is a mirrored scope, whose entries are links.
-    if (!entry.isDirectory()) continue;
-    const scope = await readdir(child, { withFileTypes: true }).catch(() => [] as Dirent[]);
-    for (const inner of scope) {
-      if (inner.isSymbolicLink()) await unlink(join(child, inner.name)).catch(() => {});
-    }
-    await rmdir(child).catch(() => {});
+    await copyDirectory(sourceReal, destination, {
+      sourceReal,
+      destination,
+      roots,
+      worktreePath: checkout.path,
+      limit,
+    });
   }
-  await rmdir(directory).catch(() => {});
 }
 
 /** Whether `path` is itself a directory, never one a link leads to. */
 export async function isRealDirectory(path: string): Promise<boolean> {
   return (await lstat(path).catch(() => undefined))?.isDirectory() === true;
-}
-
-/**
- * Take the mirrors out of the checkout at `worktreePath`, and out of nothing
- * else: a checkout path that is a link is not walked, since what it leads to is
- * someone's real `node_modules` and its links are their installation.
- */
-export async function unlinkDependencies(worktreePath: string): Promise<void> {
-  if (!(await isRealDirectory(worktreePath))) return;
-  for (const relative of await dependencyDirs(worktreePath)) {
-    await removeMirror(join(worktreePath, relative));
-  }
 }

@@ -195,8 +195,7 @@ describe('the boundary of a run in a checkout, whole', () => {
     const workDir = join(CLONE, 'packages', 'app');
     const borrowed = [
       join(top, '.git', 'objects'),
-      join(top, 'node_modules'),
-      join(top, 'packages', 'node_modules'),
+      join(HOME, 'projects', 'shared', '.git', 'objects'),
     ];
     expect(boundaryOf(root, workDir, borrowed)).toEqual({
       denyRead: [HOME, HOST_DIR, ...CARGO_CREDENTIALS, ...hooks(root), ...hooks(workDir)],

@@ -5,8 +5,8 @@
  * The folder's installation links its own packages back into the repository
  * (`node_modules/@acme/a -> ../../packages/a`); the checkout's link is relative
  * too, so it resolves inside the checkout from wherever the checkout is
- * reached. A dependency the package manager downloaded — landing inside an
- * installation or outside the repository — is still the folder's.
+ * reached. A dependency the package manager downloaded into an installation is
+ * the checkout's copy, and one kept outside the repository is still where it is.
  *
  * A checkout builds nothing, and a workspace type-checks against the compiled
  * declarations of the packages it references, which the folder has from its
@@ -278,7 +278,7 @@ afterAll(async () => {
 });
 
 describe('a workspace package in the isolated checkout', () => {
-  it('is mirrored as the relative link the folder holds, resolving inside the checkout', async () => {
+  it('is copied as the relative link the folder holds, resolving inside the checkout', async () => {
     const wt = await prepareWorktree(repo, join(dir, 'scratch-mirror'), 'work', { at: sha });
     try {
       const link = join(wt.path, 'node_modules', '@acme', 'a');
@@ -289,14 +289,14 @@ describe('a workspace package in the isolated checkout', () => {
     }
   });
 
-  it('leaves a downloaded dependency resolving to the folder’s installation', async () => {
+  it('resolves a dependency in the installation to its copy, and one outside the repository where it is', async () => {
     const wt = await prepareWorktree(repo, join(dir, 'scratch-deps'), 'work', { at: sha });
     try {
       expect(await realpath(join(wt.path, 'node_modules', 'left-pad'))).toBe(
         join(await realpath(store), 'left-pad'),
       );
       expect(await realpath(join(wt.path, 'node_modules', 'right-pad'))).toBe(
-        join(await realpath(repo), 'node_modules', '.store', 'right-pad'),
+        join(await realpath(wt.path), 'node_modules', '.store', 'right-pad'),
       );
     } finally {
       await removeWorktree(wt.path);

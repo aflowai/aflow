@@ -200,7 +200,7 @@ export function forgetSession(sessionRef: string): void {
 /**
  * Sessions whose scratch should be removed: idle past the ttl, or every one of
  * them when a binding is withdrawn. Returned rather than deleted here, because
- * removing a checkout unlinks the installation mirrored into it first, and this
+ * removing a checkout is `removeWorktree`'s, and this
  * module does not know about checkouts.
  */
 export function expiredSessions(now: number): HarnessSession[] {

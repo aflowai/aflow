@@ -21,7 +21,7 @@
  * (`branchCommit.ts`).
  *
  * It carries only what the repository tracks, so the operator's installed
- * dependencies are linked into it: without them a harness asked to run the
+ * dependencies are copied into it: without them a harness asked to run the
  * tests reaches for a package registry the boundary denies
  * (`checkoutDependencies.ts`).
  */
@@ -39,13 +39,7 @@ import {
 } from 'node:path';
 import { promisify } from 'node:util';
 
-import {
-  dependencyDirs,
-  isRealDirectory,
-  linkDependencies,
-  repositoryInstallations,
-  unlinkDependencies,
-} from './checkoutDependencies.js';
+import { dependencyDirs, isRealDirectory, copyDependencies } from './checkoutDependencies.js';
 import { LineCutter } from './lineCutter.js';
 import { appendAlternateStores } from './objectAlternates.js';
 
@@ -417,17 +411,15 @@ const FOLDER_ALTERNATES_LEVELS = 5;
  * (`appendAlternateStores`), resolved, whenever it lies outside the folder: for
  * a folder inside a repository, and for a top level whose store is elsewhere
  * too — a linked worktree, a submodule, a separate git directory, a clone made
- * with `--shared` or `--reference`. And each installation outside the folder
- * of the same set the clone's mirrored links lead into
- * (`repositoryInstallations`, `linkDependencies`), so those on the folder's way
- * up are readable however deep the folder lies. Read from the folder, never
- * from the checkout, which the run writes.
+ * with `--shared` or `--reference`. Read from the folder, never from the
+ * checkout, which the run writes. No installation is among them: the checkout
+ * holds its own copy of each (`copyDependencies`), and no link in a copy leads
+ * back into the folder's repository.
  */
 export async function borrowedReads(root: string): Promise<string[]> {
   const rootReal = await realpath(root).catch(() => root);
   const outsideRoot = (path: string): boolean =>
     path !== rootReal && !path.startsWith(rootReal + sep);
-  const reads: string[] = [];
   const objects = await gitPath(root, 'objects');
   const objectsReal = await realpath(objects).catch(() => objects);
   const stores = [objectsReal];
@@ -442,23 +434,17 @@ export async function borrowedReads(root: string): Promise<string[]> {
       'alternates_too_deep',
     );
   }
-  reads.push(...stores.filter(outsideRoot));
-  const top = (await git(root, ['rev-parse', '--show-toplevel'])).trim();
-  for (const relative of await repositoryInstallations(top, await folderPrefix(root))) {
-    const installation = join(top, relative);
-    if (outsideRoot(installation)) reads.push(installation);
-  }
-  return reads;
+  return stores.filter(outsideRoot);
 }
 
 export interface PrepareWorktreeOptions {
   /**
    * Whether the checkout carries the folder's installed dependencies. A harness
    * needs them to run anything; a checkout that exists only to hold a commit
-   * needs none, and linking a workspace's installation costs more than the
+   * needs none, and copying a workspace's installation costs more than the
    * commit does.
    */
-  readonly dependencies?: 'linked' | 'none';
+  readonly dependencies?: 'copied' | 'none';
   /** The commit to detach at, already resolved. Absent means the folder's HEAD. */
   readonly at?: string;
 }
@@ -974,8 +960,8 @@ export async function prepareWorktree(
       'git_failed',
     );
   }
-  if ((options.dependencies ?? 'linked') === 'linked') {
-    await linkDependencies(top, checkout);
+  if ((options.dependencies ?? 'copied') === 'copied') {
+    await copyDependencies(top, checkout);
   }
   return { ...checkout, baseSha };
 }
@@ -1023,7 +1009,7 @@ async function clonePrivately(top: string, checkout: Checkout, baseSha: string):
  * at the commit that directory's HEAD names — so it holds what the executor
  * checked out and merged, and nothing the working tree holds uncommitted:
  * nothing the agent writes in the checkout, before the copy or after it,
- * reaches it. The folder's installations (`root`'s) are linked in as a run's
+ * reaches it. The folder's installations (`root`'s) are copied in as a run's
  * are. It borrows the checkout's objects, so it is removed before the checkout.
  */
 export async function snapshotCheckout(
@@ -1049,7 +1035,7 @@ export async function snapshotCheckout(
       'git_failed',
     );
   }
-  await linkDependencies(top, snapshot);
+  await copyDependencies(top, snapshot);
   return { ...snapshot, baseSha: sha };
 }
 
@@ -1082,19 +1068,19 @@ export async function collectChanges(checkout: Checkout): Promise<WorktreeChange
   const within = relativePath(checkout.path, checkout.workDir).split(sep).join('/');
   const anchor = within === '' ? '' : `${within}/`;
   const scope = within === '' ? '.' : `:(top,literal)${within}`;
-  // The mirrored installations are this lane's own doing, not the harness's
-  // work, and git sees a directory of untracked symlinks that `add -A` would
-  // stage. They cannot be removed instead: a session keeps its checkout across
+  // The copied installations are this lane's own doing, not the harness's
+  // work, and git sees an untracked directory that `add -A` would stage. They
+  // cannot be removed instead: a session keeps its checkout across
   // turns, and the next turn would find nothing installed. They are handed to
   // git as an ignore list for this one command rather than as exclude
   // pathspecs: a repository that already ignores `node_modules` makes a
   // pathspec naming it an error, while an ignore rule for an ignored path is
   // simply redundant.
-  const mirrors = await dependencyDirs(checkout.workDir);
+  const installations = await dependencyDirs(checkout.workDir);
   const excludes = join(tmpdir(), `aflow-collect-${String(process.pid)}-${randomUUID()}`);
   await writeFile(
     excludes,
-    [...mirrors, `${RUN_SCRATCH_DIR}/`].map((relative) => `/${anchor}${relative}\n`).join(''),
+    [...installations, `${RUN_SCRATCH_DIR}/`].map((relative) => `/${anchor}${relative}\n`).join(''),
     'utf8',
   );
   try {
@@ -1153,7 +1139,6 @@ export async function collectChanges(checkout: Checkout): Promise<WorktreeChange
  */
 export async function removeWorktree(worktreePath: string): Promise<void> {
   if (await isRealDirectory(worktreePath)) {
-    await unlinkDependencies(worktreePath);
     await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
   }
   const gitDir = checkoutGitDir(worktreePath);
