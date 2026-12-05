@@ -110,6 +110,11 @@ export const LoopPullRequestSchema = z.object({
   headRef: z.string(),
   headSha: z.string(),
   baseRef: z.string(),
+  baseSha: z
+    .string()
+    .describe(
+      'The commit the forge reports as the change request’s base, GitHub’s `base.sha`. A review of the change request as the forge shows it starts there.',
+    ),
   ours: z
     .boolean()
     .describe(

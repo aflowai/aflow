@@ -37,7 +37,7 @@ import {
   REUSE_REVIEW_TASK_ID,
   REVIEW_SKILL_TASK_ID,
   REVIEW_TASK_ID,
-  reviewRunOfRange,
+  reviewRunOfRanges,
 } from './publishLocalChangesReview.js';
 
 /**
@@ -69,9 +69,12 @@ const PUBLICATION_REUSED_REVIEW_READ = 'read-publication-reused-review';
 
 /**
  * The find and the read of the approving Local Code Review run on record for
- * exactly the range the publication pushed — from its `pushBaseSha`, at the
- * head — whoever started it. Read only where the publication's push was
- * approved, so the review stands for the head only beside the push it let go.
+ * a range that ends at exactly the head, whoever started it. The range starts
+ * at the publication's `pushBaseSha`, the range its push sent, or at the pull
+ * request's own base, the range the pull request shows. Both end at the head,
+ * so each reads the head's own commits.
+ * Read only where the publication's push was approved, so the review stands
+ * for the head only beside the push it let go.
  */
 const RANGE_REVIEW_FIND = 'find-range-review';
 const RANGE_REVIEW_READ = 'read-range-review';
@@ -327,8 +330,8 @@ export const MERGE_READ_TASKS = [
 
   {
     taskId: RANGE_REVIEW_FIND,
-    name: 'Find an approving Local Code Review run of the pushed range',
-    goal: "Where the publication pushed the head as its commit and its push was approved, find the newest completed Local Code Review run, whoever started it, that approved the head's own sha. It must have started on the publication's connected folder, from the base of the range that publication pushed, at a depth that satisfies the publication, with no turn budget smaller than that depth needs. A review of another base or folder, a shallower review, a review cut short by its turn budget, or a review of a head that has since moved is not found.",
+    name: 'Find an approving Local Code Review run of a range ending at the head',
+    goal: "Where the publication pushed the head as its commit and its push was approved, find the newest completed Local Code Review run, whoever started it, that approved the head's own sha. It must have started on the publication's connected folder, at a depth that satisfies the publication, with no turn budget smaller than that depth needs. Its range must start at the base of the range that publication pushed or at the pull request's own base. A review of another base or folder, a shallower review, a review cut short by its turn budget, or a review of a head that has since moved is not found.",
     type: 'operation' as const,
     operation: 'workflow.run.list',
     // `pushDecision` is present only on a publication whose push gate
@@ -351,6 +354,7 @@ export const MERGE_READ_TASKS = [
     inputBindings: {
       headSha: out('read-pr', 'data.headSha'),
       pushBaseSha: out(PUBLICATION_REVIEW_READ, 'result.output.pushBaseSha'),
+      prBaseSha: out('read-pr', 'data.baseSha'),
       bindingId: out(PUBLICATION_REVIEW_READ, `result.output.${PUSH_BINDING_STATE}`),
       depthBudgets: out(
         PUBLICATION_REVIEW_READ,
@@ -358,7 +362,7 @@ export const MERGE_READ_TASKS = [
       ),
     },
     context: ctx('workflow.run.list'),
-    inputTemplate: reviewRunOfRange(text('pushBaseSha'), text('headSha'), [
+    inputTemplate: reviewRunOfRanges([text('pushBaseSha'), text('prBaseSha')], text('headSha'), [
       { field: 'bindingId', equals: text('bindingId') },
       { fields: [...DEPTH_BUDGET_INPUTS], oneOf: bind('depthBudgets') },
     ]),
@@ -366,8 +370,8 @@ export const MERGE_READ_TASKS = [
 
   {
     taskId: RANGE_REVIEW_READ,
-    name: 'Read the Local Code Review run of the pushed range',
-    goal: 'Read the review run found for the pushed range: its verdict, and the commit its review stood on, which the merge compares with the head again.',
+    name: 'Read the Local Code Review run found for the head',
+    goal: 'Read the review run found for the head: its verdict, and the commit its review stood on, which the merge compares with the head again.',
     type: 'operation' as const,
     operation: 'workflow.run.detail',
     when: {

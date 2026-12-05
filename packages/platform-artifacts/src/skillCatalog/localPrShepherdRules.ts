@@ -171,11 +171,11 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   // on record for its exact range records that review as its own, with the
   // original review run's id, and `publicationReview` reads it: the push gate
   // that let the head go and this rule read the same record.
-  // Where the publication holds neither, an approving Local Code Review run of
-  // the range its approved push sent, whoever started it, is read instead. The
-  // ledger finds it only by that base and this head as the run recorded them,
-  // and this rule compares its head again, so a review of a head that has
-  // since moved never stands.
+  // Where the publication holds neither, an approving Local Code Review run
+  // beside its approved push, whoever started it, is read instead. Its range
+  // starts at the base that push sent from or at the pull request's base, and
+  // ends at this head, as the run recorded them. This rule compares its head
+  // again, so a review of a head that has since moved never stands.
   {
     when: {
       allOf: [
