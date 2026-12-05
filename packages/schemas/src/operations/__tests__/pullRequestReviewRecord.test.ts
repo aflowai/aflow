@@ -123,14 +123,79 @@ describe('the findings a publication hands on', () => {
       },
     });
     // The review read the range, so its findings replace the open ones; the closed one goes on.
+    // Open ones go first, whatever the closed one's severity.
     expect(findings).toEqual([
-      closed,
       { severity: 'nit', file: 'src/a.ts', claim: 'Rename.', state: 'open' },
+      closed,
     ]);
     // A closed finding is no finding of this review: the push is held to this review's own.
     expect(severest).toBe('nit');
-    // Where no review finished, every finding passed goes on, closed and open.
-    expect(recordOf({ findings: [closed, leftOpen] }).findings).toEqual([closed, leftOpen]);
+    // Where no review finished, every finding passed goes on, open and closed.
+    expect(recordOf({ findings: [closed, leftOpen] }).findings).toEqual([leftOpen, closed]);
+  });
+
+  it('keep an open minor over a closed major where the bound must leave one out', () => {
+    const closed = Array.from({ length: HANDED_ON_FINDINGS_MAX_COUNT }, (_, index) => ({
+      severity: index % 2 === 0 ? ('blocker' as const) : ('major' as const),
+      file: `src/closed${String(index)}.ts`,
+      claim: 'Settled.',
+      state: 'closed' as const,
+      reason: 'Fixed by an earlier round.',
+    }));
+    const review = {
+      verdict: 'comment',
+      outcome: 'completed',
+      findings: [
+        { severity: 'nit', file: 'src/nit.ts', claim: 'Rename.', evidence: 'x' },
+        { severity: 'minor', file: 'src/minor.ts', claim: 'Off by one.', evidence: 'x' },
+      ],
+    };
+    const { findings, findingsLeftOut } = recordOf({ findings: closed, review });
+    expect(findings).toHaveLength(HANDED_ON_FINDINGS_MAX_COUNT);
+    expect(findings.slice(0, 2).map((f) => [f.file, f.state])).toEqual([
+      ['src/minor.ts', 'open'],
+      ['src/nit.ts', 'open'],
+    ]);
+    // The closed ones follow, the blockers before the majors, and the bound drops closed majors.
+    expect(findings.slice(2).every((f) => f.state === 'closed')).toBe(true);
+    expect(findings.slice(2, 8).every((f) => f.severity === 'blocker')).toBe(true);
+    expect(findingsLeftOut).toBe(2);
+    // Where no review finished, the open ones passed outrank the closed ones the same way.
+    const passedOpen = {
+      severity: 'minor' as const,
+      file: 'src/open.ts',
+      claim: 'Open.',
+      state: 'open' as const,
+    };
+    const passed = recordOf({ findings: [...closed, passedOpen] });
+    expect(passed.findings[0]).toEqual(passedOpen);
+    expect(passed.findingsLeftOut).toBe(1);
+  });
+
+  it("cut a closed finding's reason before its claim, so the claim survives a long reason", () => {
+    const claim = 'The plan names no exit for P2, so the phase never ends.';
+    const closed = {
+      severity: 'major' as const,
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 58,
+      claim,
+      state: 'closed' as const,
+      reason: heaviest(1000),
+    };
+    const { findings } = recordOf({ findings: [closed] });
+    const [kept] = findings;
+    expect(bytes(kept)).toBeLessThanOrEqual(HANDED_ON_FINDING_MAX_BYTES);
+    expect(kept?.claim).toBe(claim);
+    expect(kept?.file).toBe(closed.file);
+    expect(kept?.reason?.endsWith('…')).toBe(true);
+    expect(closed.reason.startsWith(kept?.reason?.slice(0, -1) ?? '∅')).toBe(true);
+    // Where both are long, the claim keeps what the reason, cut to nothing, leaves room for.
+    const both = recordOf({
+      findings: [{ ...closed, claim: heaviest(CLAIM_MAX_CHARS) }],
+    }).findings[0];
+    expect(both?.reason).toBe('…');
+    expect(both?.claim.length).toBeGreaterThan(1);
+    expect(bytes(both)).toBeLessThanOrEqual(HANDED_ON_FINDING_MAX_BYTES);
   });
 
   it('put an open finding before a closed one of its severity, so the bound drops a closed one first', () => {
@@ -153,7 +218,7 @@ describe('the findings a publication hands on', () => {
     expect(findingsLeftOut).toBe(1);
   });
 
-  it('fit their share where closed findings carry the longest reasons, cutting the reason after the claim', () => {
+  it('fit their share where closed findings carry the longest reasons, cutting the reason before the claim', () => {
     const passed = largestReview().map(({ evidence: _evidence, ...finding }) => ({
       ...finding,
       state: 'closed' as const,

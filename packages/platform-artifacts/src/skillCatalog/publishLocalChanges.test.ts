@@ -5080,11 +5080,10 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
             claim,
             state: 'open',
           }));
-          // The earlier round's closed minor goes on after the open minors.
+          // The earlier round's closed minor goes on after every open one.
           expect(PullRequestFindingsSchema.parse(outcome.state['findings']), label).toEqual([
-            ...open.slice(0, 2),
+            ...open,
             EARLIER,
-            ...open.slice(2),
           ]);
           const opened = outcome.inputs.get('open-pr') as { params: { body: { body: unknown } } };
           expect(opened.params.body.body, label).toBe(outcome.outputs.get('describe-pr')?.['body']);
@@ -5156,8 +5155,8 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       expect(alone).toMatchObject({ asked: false, pushed: true });
       expect(alone.state['pushDecision']).toBe('push');
       expect(PullRequestFindingsSchema.parse(alone.state['findings']).map((f) => f.claim)).toEqual([
-        EARLIER.claim,
         NAME.claim,
+        EARLIER.claim,
       ]);
       // The composition is handed it, and lists it as not seen in a browser.
       const described = HostCommitDescribeInputSchema.parse(alone.inputs.get('describe-pr'));
@@ -5655,13 +5654,10 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       claim,
       state: 'open',
     }));
-    // The most severe first, so a bounded list keeps what matters most. The
-    // earlier round's open nit is replaced, and its closed minor goes on.
-    expect(PullRequestFindingsSchema.parse(record)).toEqual([
-      ...open.slice(0, 2),
-      EARLIER,
-      open[2],
-    ]);
+    // Every open one first, the most severe first, so a bounded list keeps the
+    // live ones. The earlier round's open nit is replaced, and its closed minor
+    // goes on after this review's open nit.
+    expect(PullRequestFindingsSchema.parse(record)).toEqual([...open, EARLIER]);
     expect(outcome.state['findings']).toEqual(record);
   });
 
@@ -5697,10 +5693,24 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     expect(reviewedWith({}).state['findingsLeftOut']).toBeNull();
   });
 
+  it('describes the hand-on as it is carried: open findings, then closed ones, in every output that holds it', () => {
+    const described = (id: string) =>
+      wf.stateVariables.find((v) => v.variableId === id)?.description ?? '';
+    expect(described('findings')).toContain(
+      "The latest review's open findings, then the earlier rounds' closed ones with their reasons",
+    );
+    expect(described('findingsLeftOut')).toContain(
+      'closed ones before any open one, the least severe of each state first',
+    );
+    expect(described('findingsLeftOut')).not.toContain('open findings');
+    expect(described('fixRound')).toContain('`findings`, open ones first, then closed ones');
+    expect(described('fixRound')).not.toContain('`findings`, the open ones;');
+  });
+
   it('hands on only the closed ones where its review finished finding nothing, and every one it was given where none finished', () => {
     expect(reviewedWith({ review: 'approve', findings: [] }).state['findings']).toEqual([EARLIER]);
     for (const review of ['failed', 'not-started'] as const) {
-      expect(reviewedWith({ review }).state['findings'], review).toEqual([EARLIER, EARLIER_OPEN]);
+      expect(reviewedWith({ review }).state['findings'], review).toEqual([EARLIER_OPEN, EARLIER]);
     }
   });
 

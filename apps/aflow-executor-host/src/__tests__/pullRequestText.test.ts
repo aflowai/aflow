@@ -621,7 +621,11 @@ describe('composePullRequest', () => {
         }),
         commits,
       );
-      expect(composed.findings).toEqual(FINDINGS);
+      // The open ones first, then the closed ones, whatever their severity.
+      expect(composed.findings).toEqual([
+        ...FINDINGS.filter((f) => f.state === 'open'),
+        ...FINDINGS.filter((f) => f.state === 'closed'),
+      ]);
     }
   });
 

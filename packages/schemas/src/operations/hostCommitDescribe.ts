@@ -257,7 +257,7 @@ export type HostCommitDescribeInput = z.infer<typeof HostCommitDescribeInputSche
  */
 export const HANDED_ON_FINDINGS_MAX_BYTES = MAX_PARENT_INPUTS_SERIALIZED_BYTES / 2;
 
-/** The most findings a publication hands on: the most severe of them, in the review's order. */
+/** The most findings a publication hands on: the open ones first, the most severe of each state first, in the review's order. */
 export const HANDED_ON_FINDINGS_MAX_COUNT = 12;
 
 /**
@@ -312,10 +312,14 @@ function shortened(
   return { ...finding, [field]: `${cut(whole, fits)}${TRUNCATED}` };
 }
 
-/** The fields a finding is cut by to fit its bytes, in the order they are cut. */
-const CUT_ORDER = ['claim', 'reason', 'file'] as const;
+/**
+ * The fields a finding is cut by to fit its bytes, in the order they are cut.
+ * The reason goes before the claim: a later review matches a closed finding by
+ * its defect, which the claim names and the reason does not.
+ */
+const CUT_ORDER = ['reason', 'claim', 'file'] as const;
 
-/** `finding` as it is where it fits its bytes. Where not, its claim is cut first, then its reason, then its file. */
+/** `finding` as it is where it fits its bytes. Where not, its reason is cut first, then its claim, then its file. */
 function fitted(finding: PullRequestFinding): PullRequestFinding {
   let kept = finding;
   for (const field of CUT_ORDER) {
@@ -327,9 +331,10 @@ function fitted(finding: PullRequestFinding): PullRequestFinding {
 
 /**
  * The findings a publication hands on, held within their share of a later
- * publication's inputs: the most severe first, an open one before a closed
- * one of its severity, as many as the count allows, each cut to its bytes,
- * and how many the count left out, where it left any.
+ * publication's inputs: every open one before any closed one, the most severe
+ * first within each, as many as the count allows, each cut to its bytes, and
+ * how many the count left out, where it left any. Open ones go first because
+ * closed ones pile up across rounds and must never crowd out a live one.
  * The pull request's own text lists them whole as far as its limit leaves room, and the review run
  * keeps every finding as it returned them, which is what a fix round reads.
  */
@@ -339,8 +344,8 @@ function handedOn(
   const kept = [...findings]
     .sort(
       (a, b) =>
-        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
-        Number(a.state === 'closed') - Number(b.state === 'closed'),
+        Number(a.state === 'closed') - Number(b.state === 'closed') ||
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
     )
     .slice(0, HANDED_ON_FINDINGS_MAX_COUNT)
     .map(fitted);
@@ -455,7 +460,8 @@ export const HostCommitDescribeOutputSchema = z.object({
       '`closed` and a reason given, for its pull request to record and its review to read. ' +
       'Never the brief of a fix round, which reads ' +
       `every finding from the review run itself: at most ${String(HANDED_ON_FINDINGS_MAX_COUNT)}, ` +
-      `the most severe first, each cut to fit, so the list stays within ` +
+      `the open ones first, the most severe first within each state, each cut to fit — a ` +
+      `closed one's reason before its claim — so the list stays within ` +
       `${String(HANDED_ON_FINDINGS_MAX_BYTES)} bytes of that publication's inputs.`,
   ),
   findingsLeftOut: z
@@ -464,8 +470,8 @@ export const HostCommitDescribeOutputSchema = z.object({
     .positive()
     .optional()
     .describe(
-      'How many findings `findings` left out to stay within its share — the least severe of ' +
-        'them, closed ones before open ones of one severity; absent where it left none out. ' +
+      'How many findings `findings` left out to stay within its share — closed ones before ' +
+        'any open one, the least severe of each state first; absent where it left none out. ' +
         'The review run and the pull request keep every one.',
     ),
   afterReview: AfterReviewSchema.optional().describe(

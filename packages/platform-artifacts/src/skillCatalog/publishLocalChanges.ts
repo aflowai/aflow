@@ -1271,7 +1271,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'findingsLeftOut',
           name: 'Findings left out',
           description:
-            'How many open findings `findings` left out to stay within its bound, the least severe of them; null where it left none out. The review run keeps every one.',
+            'How many findings `findings` left out to stay within its bound, open or closed: closed ones before any open one, the least severe of each state first. Null where it left none out. The review run and the pull request keep every one.',
           required: false,
           sensitive: false,
           immutable: false,
@@ -1308,7 +1308,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'fixRound',
           name: 'Fix round',
           description:
-            "On fix_before_merge, or a blocker or major under the autonomy full, what the fix round takes: `branch`, kept local; `headSha`, its head; `baseMovedSince`, whether `origin`'s base moved; `reviewRunId`, the run the round is briefed from, less its `needs_setup` finding, which is setup; `findings`, the open ones; and `commissionInputs`, the Commission Change inputs — `base` the branch, with `mergeFrom: origin/<base>` where the base moved. Never base it on `origin/main`: the branch is not there.",
+            "On fix_before_merge, or a blocker or major under the autonomy full, what the fix round takes: `branch`, kept local; `headSha`, its head; `baseMovedSince`, whether `origin`'s base moved; `reviewRunId`, the run the round is briefed from, less its `needs_setup` finding; `findings`, open ones first, then closed ones; and `commissionInputs`, Commission Change's inputs — `base` the branch, with `mergeFrom: origin/<base>` where the base moved. Never base it on `origin/main`: the branch is not there.",
           required: false,
           sensitive: false,
           immutable: false,

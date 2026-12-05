@@ -186,9 +186,10 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    lands on the branch's head as one more commit and nothing is reset — passing the run's
    `findings`, with those the fix closed marked `closed`, each with its `reason` — the commit
    that fixed it, or why the round ruled it out of scope. That list is for the pull request's
-   record and the next review's context: the latest review's open findings and the earlier
+   record and the next review's context: the latest review's open findings, then the earlier
    rounds' closed ones, bounded to fit the next publication's inputs, with `findingsLeftOut`
-   counting what the bound left out. The publication's review reads the closed ones and
+   counting what the bound left out. The bound drops closed ones before any open one, and it
+   cuts a closed one's reason before its claim. The publication's review reads the closed ones and
    raises none of them again. A publication never starts a
    commission or another publication.
 
