@@ -79,6 +79,8 @@ export class PreviewError extends Error {
  * copy of its dependencies is the preview's failure rather than the run's
  * checkout's, so it is a `PreviewError`: a run that asked for its preview
  * `'if_available'` goes on without it, and one that asked outright is refused.
+ * The failed entries are folded onto the message's first line, because a
+ * best-effort run's `previewUnavailable` keeps only that line.
  */
 export async function previewSnapshot(
   root: string,
@@ -89,10 +91,17 @@ export async function previewSnapshot(
     return await snapshotCheckout(root, checkout, scratchDir, 'preview-tree');
   } catch (error) {
     if (error instanceof WorktreeError && error.kind === 'dependencies_incomplete') {
-      throw new PreviewError(error.message, 'no_snapshot');
+      throw new PreviewError(oneLine(error.message), 'no_snapshot');
     }
     throw error;
   }
+}
+
+/** A copy failure's first line, followed by each failed entry and its cause. */
+function oneLine(message: string): string {
+  const [first = message, ...entries] = message.split('\n');
+  const failed = entries.map((entry) => entry.trim()).filter((entry) => entry !== '');
+  return failed.length === 0 ? first : `${first} Failed: ${failed.join(' | ')}`;
 }
 
 interface PortHolder {

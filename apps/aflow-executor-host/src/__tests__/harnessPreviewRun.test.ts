@@ -567,7 +567,7 @@ describe('a harness run whose rule asked for its preview if available (D21)', ()
       const line = String(ran.output?.['previewUnavailable']);
       expect(line).toContain("For the preview's copy of the run's checkout");
       expect(line).toContain('the copy is partial');
-      expect(line).not.toContain('EACCES');
+      expect(line).toContain('Failed: node_modules/x: EACCES');
       expect(ran.output).not.toHaveProperty('previewUrl');
       expect(handed).toHaveLength(1);
       expect(started).toHaveLength(0);
