@@ -83,6 +83,8 @@ import {
   INCOMPLETE_PUSH_REASON,
   PUSH_GATE_OTHERWISE,
   PUSH_GATE_RULES,
+  REVIEW_REFUSED_GATE_REASON,
+  REVIEW_REFUSED_GATE_REASON_FULL,
 } from './publishLocalChangesGate.js';
 import {
   DECIDE_INCOMPLETE_REVIEW_TASK_ID,
@@ -93,6 +95,7 @@ import {
   INCOMPLETE_UNPLACED_REASON,
   LOCATE_REVIEW_FAILURE_TASK_ID,
   REVIEW_CANCELLED,
+  REVIEW_REFUSED,
   REVIEW_UNFINISHED,
   REVIEW_UNJUDGED,
 } from './publishLocalChangesIncompleteReview.js';
@@ -470,6 +473,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
         'retry-review',
         'reuse-review',
         'reuse-range-review',
+        'decide-review-finished',
         'decide-incomplete-review',
         'verify-override',
         'describe-pr',
@@ -1172,12 +1176,16 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
 
 /**
  * What the review this run starts comes back with: a verdict, a run that did
- * not complete, or — `not-started` — no run at all, the task itself failing
- * (the review missing, edited or refused, or its waiter not registered).
+ * not complete, or — `not-started` — no run at all, the platform refusing its
+ * start and the task itself failing (the review missing, edited or refused).
  */
 type Review =
   'approve' | 'request_changes' | 'comment' | 'failed' | 'cancelled' | 'paused' | 'not-started';
 type Decision = 'approved' | 'declined';
+
+/** The failure a review task records where the platform refused to start the review. */
+const REVIEW_START_REFUSAL =
+  '"review-local-changes" in this space has been edited since the Store installed it from "review-local-changes", so it is no longer that skill. Update it from the Store, replacing the edits.';
 
 /**
  * The review run's ending as the waiter delivers it to the task: the run's
@@ -2052,6 +2060,7 @@ function boundOutputs(
   outputs: ReadonlyMap<string, Record<string, unknown>>,
   runInputs: Readonly<Record<string, unknown>> = RUN_INPUTS,
   autonomy?: Scenario['autonomy'],
+  failures: ReadonlyMap<string, string> = new Map(),
 ): Record<string, unknown> {
   const bound: Record<string, unknown> = {};
   for (const [name, binding] of Object.entries(bindings ?? {})) {
@@ -2062,7 +2071,9 @@ function boundOutputs(
           ? runInputs[binding.path]
           : binding.kind === 'space_autonomy' && autonomy !== undefined
             ? { autonomy, storeUpdates: 'follow-catalog' }
-            : undefined;
+            : binding.kind === 'task_failure'
+              ? failures.get(binding.taskId)
+              : undefined;
     if (value !== undefined) bound[name] = value;
   }
   return bound;
@@ -2119,6 +2130,7 @@ function publish(scenario: Scenario): Outcome {
   const completed = new Set<string>();
   const skipped = new Set<string>();
   const failedOptional = new Set<string>();
+  const failures = new Map<string, string>();
   const statuses = new Map<string, string>();
   const outputs = new Map<string, Record<string, unknown>>();
   const grants = new Set<string>();
@@ -2157,6 +2169,7 @@ function publish(scenario: Scenario): Outcome {
           (scenario.retryReview ?? scenario.review) === 'not-started')
       ) {
         statuses.set(task.taskId, 'failed');
+        failures.set(task.taskId, REVIEW_START_REFUSAL);
         if (task.optional === true) failedOptional.add(task.taskId);
         continue;
       }
@@ -2202,7 +2215,7 @@ function publish(scenario: Scenario): Outcome {
             ? {}
             : substituteTemplateBinds(
                 task.inputTemplate,
-                boundOutputs(task.inputBindings, outputs, runInputs, scenario.autonomy),
+                boundOutputs(task.inputBindings, outputs, runInputs, scenario.autonomy, failures),
                 new Set(Object.keys(task.inputBindings ?? {})),
               );
         inputs.set(task.taskId, input);
@@ -2270,9 +2283,12 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
         // A review that could not finish is the publication's to decide. One
         // short of approve that named nothing is held where the model cannot
         // place what stopped it, and one with no result pushes on the
-        // folder's passed checks. Only a review a person cancelled asks.
+        // folder's passed checks. A review a person cancelled asks, and so
+        // does one the platform refused or that paused for an operator.
         const keptLocal = reviewed && (review === 'request_changes' || review === 'comment');
-        const asks = pushApproval === 'always' || (reviewed && review === 'cancelled');
+        const asks =
+          pushApproval === 'always' ||
+          (reviewed && (review === 'cancelled' || review === 'paused' || review === 'not-started'));
         const pushes = asks ? decision === 'approved' : !keptLocal;
         it(`${pushApproval}, review ${review}, operator ${decision}: ${asks ? 'asks' : 'does not ask'}, ${pushes ? 'pushes' : 'does not push'}`, () => {
           const outcome = publish({ pushApproval, review, decision });
@@ -2431,7 +2447,7 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
     expect(refspec.startsWith(`${review.reviewed.at}:`)).toBe(true);
   });
 
-  it('decides on its own, asking no one, when the review task itself fails', () => {
+  it('asks the operator when the platform refused to start the review: a refusal is no environmental failure', () => {
     // Optional, so its failure satisfies the decision's dependency instead of
     // blocking it; the publication's own rules then read the failure.
     expect(taskOrThrow('review-commit').optional).toBe(true);
@@ -2441,12 +2457,12 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
         review: 'not-started',
         decision,
       });
-      expect(outcome).toMatchObject({ asked: false, pushed: true });
-      expect(outcome.ran).not.toContain('approve-push');
+      expect(outcome).toMatchObject({ asked: true, pushed: decision === 'approved' });
+      expect(outcome.ran).not.toContain(DECIDE_INCOMPLETE_REVIEW_TASK_ID);
+      expect(outcome.state['incompleteReview']).toBeUndefined();
       expect(outcome.state).toMatchObject({
-        incompleteReview: 'push',
-        incompleteReviewReason: INCOMPLETE_UNFINISHED_PUSH_REASON,
-        pushDecision: 'push',
+        pushDecision: 'ask',
+        pushReason: REVIEW_REFUSED_GATE_REASON,
       });
     }
   });
@@ -5753,10 +5769,15 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       const outcome = reviewedWith({ review, findings: FINDINGS, round: 2 });
       expect(outcome.ran, review).not.toContain('settle-after-review');
       expect(outcome.state['afterReview'], review).toBeNull();
-      expect(outcome.state['incompleteReview'], review).toBe('push');
-      expect(outcome.state['pushDecision'], review).toBe('push');
-      expect(outcome.asked, review).toBe(false);
     }
+    const died = reviewedWith({ review: 'failed', findings: FINDINGS, round: 2 });
+    expect(died.state['incompleteReview']).toBe('push');
+    expect(died.state['pushDecision']).toBe('push');
+    expect(died.asked).toBe(false);
+    // A review the platform refused is not decided past: the operator is asked.
+    const refused = reviewedWith({ review: 'not-started', findings: FINDINGS, round: 2 });
+    expect(refused.state['incompleteReview']).toBeUndefined();
+    expect(refused.state['pushDecision']).toBe('ask');
   });
 
   it('names its review run, whose findings a fix round is briefed from, every one whole', () => {
@@ -6352,18 +6373,18 @@ describe('Publish Local Changes — a review that ended without a result is retr
     expect(
       publish({ pushApproval: 'unless-unreviewed', review: 'cancelled', decision: 'approved' }).ran,
     ).not.toContain('retry-review');
-    // A review that could not start at all is no ending to retry; the
-    // publication decides it as one with no result.
+    // A review whose start the platform refused is no ending to retry, and
+    // the operator is asked: a refusal is no environmental failure.
     const notStarted = publish({
       pushApproval: 'unless-unreviewed',
       review: 'not-started',
       decision: 'approved',
     });
     expect(notStarted.ran).not.toContain('retry-review');
-    expect(notStarted.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision']).toBe(REVIEW_UNFINISHED);
+    expect(notStarted.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision']).toBe(REVIEW_REFUSED);
     expect(notStarted.outputs.get('decide-push')).toMatchObject({
-      decision: 'push',
-      reason: INCOMPLETE_PUSH_REASON,
+      decision: 'ask',
+      reason: REVIEW_REFUSED_GATE_REASON,
     });
     for (const pushApproval of ['always', 'never'] as const) {
       expect(publish({ pushApproval, review: 'failed', decision: 'approved' }).ran).not.toContain(
@@ -6663,8 +6684,6 @@ describe('Publish Local Changes — a review that could not finish is decided by
 
   it.each([
     ['the harness died on the review and on its retry', { review: 'failed' as const }],
-    ['the review paused for setup, and so did its retry', { review: 'paused' as const }],
-    ['the review could not start', { review: 'not-started' as const }],
     [
       "the review's build failed outside the change: it commented over nothing",
       { review: 'comment' as const, findings: [], reviewFailureAnswer: ENVIRONMENT },
@@ -6731,7 +6750,7 @@ describe('Publish Local Changes — a review that could not finish is decided by
   });
 
   it('holds the branch, asking no one, where the folder declares no checks: nothing on the machine built the change', () => {
-    for (const review of ['failed', 'not-started'] as const) {
+    for (const review of ['failed', 'comment'] as const) {
       const outcome = published({ review, check: 'skipped' });
       expectNoPause(outcome, review);
       expect(outcome.pushed, review).toBe(false);
@@ -6785,6 +6804,51 @@ describe('Publish Local Changes — a review that could not finish is decided by
       expect(outcome.inputs.get('describe-pr'), review).not.toHaveProperty('incompleteReview');
     }
   });
+
+  it.each<[string, Partial<Scenario>]>([
+    ['the platform refused to start the review, an edited copy', { review: 'not-started' }],
+    [
+      'the platform refused to start the retry, after the harness died',
+      { review: 'failed', retryReview: 'not-started' },
+    ],
+    ['the review paused for what only an operator can supply, twice', { review: 'paused' }],
+  ])(
+    'keeps the approve-push ask where %s, while an environmental failure decides on its own',
+    (label, scenario) => {
+      for (const decision of ['approved', 'declined'] as const) {
+        const refused = published({ ...scenario, decision });
+        expect(refused.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision'], label).toBe(
+          REVIEW_REFUSED,
+        );
+        // The publication does not decide past a refusal: nothing of its own runs.
+        expect(refused.ran, label).not.toContain(LOCATE_REVIEW_FAILURE_TASK_ID);
+        expect(refused.statuses.get(DECIDE_INCOMPLETE_REVIEW_TASK_ID), label).toBe('skipped');
+        expect(refused.state['incompleteReview'], label).toBeUndefined();
+        expect(refused.ran, label).toContain('approve-push');
+        expect(refused, label).toMatchObject({ asked: true, pushed: decision === 'approved' });
+        expect(refused.state, label).toMatchObject({
+          pushDecision: 'ask',
+          pushReason: REVIEW_REFUSED_GATE_REASON,
+        });
+      }
+      // Under the autonomy `full` the ask becomes a branch kept local, never a push.
+      const full = published({ ...scenario, autonomy: 'full' });
+      expect(full, label).toMatchObject({ asked: false, pushed: false });
+      expect(full.state, label).toMatchObject({
+        pushDecision: 'keep_local',
+        pushReason: REVIEW_REFUSED_GATE_REASON_FULL,
+      });
+      // Beside it, a review whose harness died twice is an environmental
+      // failure: the publication pushes on its own, asking no one.
+      const died = published({ review: 'failed', decision: 'declined' });
+      expectNoPause(died, label);
+      expect(died.outputs.get(REVIEW_FINISHED_TASK_ID)?.['decision'], label).toBe(
+        REVIEW_UNFINISHED,
+      );
+      expect(died, label).toMatchObject({ asked: false, pushed: true });
+      expect(died.state['incompleteReview'], label).toBe('push');
+    },
+  );
 
   it('still asks over a review a person cancelled: that is their answer, not a failure', () => {
     const outcome = published({ review: 'cancelled', decision: 'approved' });

@@ -171,8 +171,8 @@ export type AfterReviewOverrideRecord = z.infer<typeof AfterReviewOverrideRecord
 
 /**
  * What a publication decides where its review could not finish — it ended
- * without a result, could not start, or finished without approving and named
- * no defect of the change. No operator is asked: the publication rules from
+ * without a result after its one retry, or finished without approving and
+ * named no defect of the change. No operator is asked: the publication rules from
  * which checks ran, what passed, and whether the failure lies in the change or
  * in the environment.
  */

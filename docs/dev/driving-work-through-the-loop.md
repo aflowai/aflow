@@ -156,13 +156,16 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    `decide-push` follows it — `fix_before_merge` pushes nothing and completes the run,
    `publish_as_is` pushes on its own over minor findings and nits but pauses at
    `approve-push` over a blocker or a major. A review that could not finish never
-   pauses: one that found nothing and did not approve, one whose retry ended without a
-   result too, or one that could not start. The publication decides it itself, by
+   pauses: one that found nothing and did not approve, or one whose retry ended without a
+   result too. The publication decides it itself, by
    `decide-incomplete-review`: `push` on the folder's passed checks where the failure lies
    outside the change, `fix` where it lies in the change, and `hold` where the evidence
    does not decide. Its `incompleteReview` and `incompleteReviewReason`, and the pull
    request's body, record the decision and why, and a pushed head merges only once CI
-   passes. Only a review a person cancelled still pauses. Follow the decision; set it aside
+   passes. A review the platform refused still pauses: a start it refused, an edited copy
+   of Local Code Review or a capability the run lacks among the reasons, or a review that
+   stopped for what only an operator can supply. So does a review a person cancelled.
+   Follow the decision; set it aside
    only on one of three authorities, passing `override` with its `by` and a reason to the
    next publication, which verifies it from what it reads itself:
    - `operator`, the operator's recorded word — taken only from the operator, as their
