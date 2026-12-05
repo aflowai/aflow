@@ -58,32 +58,6 @@ describe('readRunWakeups', () => {
       { eventId: 'e2', envelope: { runId: 'run-a', outcome: 'completed', waiterId: 'w1' } },
     ]);
   });
-
-  it('hands over a stored operator cancel wake-up with the current retry policy', async () => {
-    rows.push({ eventId: 'e1', payloadRef: 'gs://b/cancelled' });
-    const payloadStore = {
-      retrieve: vi.fn(async () => ({
-        runId: 'run-a',
-        outcome: 'cancelled',
-        waiterId: 'w1',
-        cancellation: {
-          cancelledBy: 'operator',
-          retryPolicy: 'do_not_restart_without_explicit_user_instruction',
-        },
-      })),
-      exists: vi.fn(async () => true),
-    };
-
-    const entries = await readRunWakeups(
-      {} as never,
-      payloadStore,
-      'tenant-1' as never,
-      'session-1',
-    );
-
-    expect(entries[0]?.envelope.cancellation?.retryPolicy).toBe('cancel_ends_this_run_only');
-    expect(JSON.stringify(entries)).not.toContain('do_not_restart');
-  });
 });
 
 describe('hasUnreadRunWakeups', () => {

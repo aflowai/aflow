@@ -218,8 +218,8 @@ export async function getRunLearningScope(
 
 /**
  * A skill's run history, newest first. Every caller reads it as what the skill
- * has done: the skill projection, the ledger reads, the operator-cancel gate,
- * the Coach and the campaign-end review. So it holds production runs only.
+ * has done: the skill projection, the ledger reads, the Coach and the
+ * campaign-end review. So it holds production runs only.
  */
 export async function listRecentRuns(
   db: Database,

@@ -1,7 +1,6 @@
 import {
   ClearedObservationSchema,
   ToolResultObservationSchema,
-  readStoredCancelRetryPolicy,
   staleFieldsOf,
   type AiContentPart,
   type AiMessageAtomV1,
@@ -269,17 +268,9 @@ export function renderToolObservations(messages: readonly AiMessageV1[]): AiMess
  * The atoms as the model is sent them, each message rendered by
  * `renderToolObservations` over the whole list. Assembly, compaction and
  * clearing all measure history through this, so none of them counts what a
- * reduced result no longer shows. A run wake-up delivered before the cancel
- * retry policy rename is read here with the current name. The assistant's own
- * messages stay as the model wrote them.
+ * reduced result no longer shows.
  */
 export function atomsAsSent(atoms: readonly AiMessageAtomV1[]): AiMessageAtomV1[] {
   const sent = renderToolObservations(atoms.map((atom) => atom.message));
-  return atoms.map((atom, i) => ({ ...atom, message: withCurrentCancelRetryPolicy(sent[i]!) }));
-}
-
-function withCurrentCancelRetryPolicy(message: AiMessageV1): AiMessageV1 {
-  if (message.role === 'assistant') return message;
-  const parts = readStoredCancelRetryPolicy(message.parts);
-  return parts === message.parts ? message : { ...message, parts };
+  return atoms.map((atom, i) => ({ ...atom, message: sent[i]! }));
 }

@@ -68,23 +68,6 @@ describe('describeRunWakeup', () => {
     });
   });
 
-  it('shows the cancel line for a stored envelope that holds the earlier retry policy', () => {
-    const envelope = readRunWakeupEnvelope({
-      runId: RUN,
-      outcome: 'cancelled',
-      waiterId: 'w1',
-      cancellation: {
-        cancelledBy: 'operator',
-        retryPolicy: 'do_not_restart_without_explicit_user_instruction',
-      },
-    });
-    expect(envelope?.cancellation?.retryPolicy).toBe('cancel_ends_this_run_only');
-    expect(describeRunWakeup('cancelled', envelope)).toMatchObject({
-      headline: 'Cancelled',
-      line: 'Stopped by an operator.',
-    });
-  });
-
   it('reads an envelope that does not parse as none', () => {
     expect(readRunWakeupEnvelope({ nothing: 'here' })).toBeUndefined();
     expect(describeRunWakeup('completed', undefined).line).toBeUndefined();

@@ -1,6 +1,7 @@
 /**
  * A half-paused session is RUNNING, with a pause type set, over an agent turn
- * that has already SUCCEEDED having decided pause_for_input. No resume accepts
+ * that has already SUCCEEDED having paused for input, by deciding
+ * pause_for_input or, for an assistant, complete. No resume accepts
  * it (`run_not_paused`), no interrupt finds a step in flight, and no step write
  * arms it for the watchdog again.
  *
@@ -120,8 +121,15 @@ function turn(overrides: Partial<StepHotState> = {}): StepHotState {
   };
 }
 
-/** The StepSucceeded event an agent turn's pause_for_input writes beside its pause. */
-function pauseDecisionEvent(): SessionEvent {
+/**
+ * The agent decisions that pause the session for input. An assistant turn that
+ * decides `complete` pauses through the same `waitForInput` write as
+ * `pause_for_input`, so the StepSucceeded event is all that tells them apart.
+ */
+type InputPausingDecision = 'pause_for_input' | 'complete';
+
+/** The StepSucceeded event an agent turn's decision writes beside its pause. */
+function pauseDecisionEvent(agentAction: InputPausingDecision | 'invoke_steps'): SessionEvent {
   return {
     eventId: crypto.randomUUID(),
     eventType: 'StepSucceeded',
@@ -131,12 +139,15 @@ function pauseDecisionEvent(): SessionEvent {
     stepExecutionId: TURN,
     stepType: 'agent',
     attempt: 1,
-    metadata: { stepName: 'Agent', operationId: 'ai.agent.turn', agentAction: 'pause_for_input' },
+    metadata: { stepName: 'Agent', operationId: 'ai.agent.turn', agentAction },
   };
 }
 
 /** The agent turn's pause, as `applyAgentDecision` asks for it. */
-function pauseForInput(deps: { redis: RedisType }) {
+function pauseForInput(
+  deps: { redis: RedisType },
+  decision: InputPausingDecision = 'pause_for_input',
+) {
   return waitForInput(
     { redis: deps.redis, payloadStore: payloadStore as never },
     {
@@ -162,7 +173,7 @@ function pauseForInput(deps: { redis: RedisType }) {
     {
       prompt: 'Which branch should I ship?',
       eventMeta: { agentResponse: 'Which branch should I ship?' },
-      additionalEvents: [pauseDecisionEvent()],
+      additionalEvents: [pauseDecisionEvent(decision)],
       stepStateUpdates: { status: 'SUCCEEDED', endedAt: Date.now() },
       pauseType: 'user_input',
     },
@@ -278,10 +289,12 @@ function landingBeforeScript(marker: string, land: () => Promise<void>): RedisTy
 }
 
 /** The session as it stood after the resume above: half-paused, past the grace. */
-async function halfPausedPastGrace(): Promise<{ state: SessionHotState; nowMs: number }> {
+async function halfPausedPastGrace(
+  decision: InputPausingDecision = 'pause_for_input',
+): Promise<{ state: SessionHotState; nowMs: number }> {
   await setSessionState(redis, session({ pauseType: 'user_input' }));
   await setStepState(redis, turn());
-  await pauseForInput({ redis });
+  await pauseForInput({ redis }, decision);
   await resumeThatDiedBeforeScheduling();
   const state = await getSessionState(redis, TENANT, SESSION);
   if (!state) throw new Error('session state missing');
@@ -524,9 +537,55 @@ describe('the half-paused watchdog', () => {
     expect(await stallScore()).toBe(rescored);
   });
 
-  it('leaves a finished turn alone that did not decide pause_for_input', async () => {
+  it('repairs a session paused after its agent completed, which a dead resume left half-paused', async () => {
+    // An assistant turn that decides `complete` pauses through the same write
+    // as pause_for_input, so a resume that dies over it leaves the same shape.
+    const { state, nowMs } = await halfPausedPastGrace('complete');
+    const step = await getStepState(redis, TENANT, TURN);
+    expect(isHalfPaused(state, step)).toBe(true);
+
+    const outcome = await settleHalfPausedSession(sweepDeps(), state, step!, await lookAt(nowMs));
+
+    expect(outcome).toBe('repaired');
+    const repaired = await getSessionState(redis, TENANT, SESSION);
+    expect(repaired).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
+    const contract = (await payloadStore.retrieve(repaired?.requestedInputRef ?? '')) as {
+      resumeContract: { targetVariableId: string };
+    };
+    expect(contract.resumeContract.targetVariableId).toBe(CHAT_INPUT);
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('leaves a finished turn alone that did not pause for input', async () => {
     await setSessionState(redis, session({ pauseType: 'user_input' }));
     await setStepState(redis, turn({ status: 'SUCCEEDED' }));
+    const state = await getSessionState(redis, TENANT, SESSION);
+    const step = await getStepState(redis, TENANT, TURN);
+
+    const outcome = await settleHalfPausedSession(sweepDeps(), state!, step!, {
+      dueAtMs: 0,
+      nowMs: state!.lastUpdatedAt + HALF_PAUSED_SESSION_GRACE_MS + 1,
+    });
+
+    expect(outcome).toBe('not_half_paused');
+    expect((await getSessionState(redis, TENANT, SESSION))?.status).toBe('RUNNING');
+  });
+
+  it('leaves a finished turn alone whose recorded decision was a tool call', async () => {
+    await setSessionState(redis, session({ pauseType: 'user_input' }));
+    await setStepState(redis, turn({ status: 'SUCCEEDED' }));
+    await atomicCompleteStep(
+      redis,
+      TENANT,
+      { stepExecutionId: TURN },
+      { sessionId: SESSION },
+      pauseDecisionEvent('invoke_steps'),
+    );
     const state = await getSessionState(redis, TENANT, SESSION);
     const step = await getStepState(redis, TENANT, TURN);
 
@@ -585,11 +644,13 @@ describe('the half-paused scan on shard acquisition', () => {
    * A session stranded before this code first booted: active, half-paused and
    * long quiet, with no stall candidate armed and no write still to come.
    */
-  async function strandedBeforeThisBoot(): Promise<void> {
+  async function strandedBeforeThisBoot(
+    decision: InputPausingDecision = 'pause_for_input',
+  ): Promise<void> {
     await setSessionState(redis, session({ pauseType: 'user_input' }));
     await setStepState(redis, turn());
     await markRunActive(redis, TENANT, SESSION);
-    await pauseForInput({ redis });
+    await pauseForInput({ redis }, decision);
     await resumeThatDiedBeforeScheduling();
     await redis.zrem(StreamKeys.stepStallCandidatesKey, `${TENANT}:${SESSION}`);
     await redis.hset(
@@ -723,6 +784,30 @@ describe('the half-paused scan on shard acquisition', () => {
       currentStepExecutionId: TURN,
     });
     expect(repaired?.requestedInputRef).toBeDefined();
+    expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
+      repairedHalfPausedSession: true,
+    });
+    expect(await stallScore()).toBeNull();
+  });
+
+  it('finds and repairs a session paused after its agent completed and stranded before it booted', async () => {
+    await strandedBeforeThisBoot('complete');
+    expect(
+      isHalfPaused(
+        await getSessionState(redis, TENANT, SESSION),
+        await getStepState(redis, TENANT, TURN),
+      ),
+    ).toBe(true);
+    expect(await stallScore()).toBeNull();
+
+    await recoverOrphanedSessions([shardFor(SESSION)]);
+
+    expect(await getSessionState(redis, TENANT, SESSION)).toMatchObject({
+      status: 'PAUSED',
+      pauseType: 'user_input',
+      pauseReason: 'input_required',
+      currentStepExecutionId: TURN,
+    });
     expect((await sessionPausedEvents()).at(-1)?.metadata).toMatchObject({
       repairedHalfPausedSession: true,
     });
