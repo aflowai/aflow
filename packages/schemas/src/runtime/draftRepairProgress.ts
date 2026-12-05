@@ -3,7 +3,7 @@
  *
  * Two caps end a repair loop and prose defeats neither: the consecutive-failure
  * counter compares only the first 500 characters of the message, and the total
- * counter never resets. So progress is stated structurally, at the front of the
+ * counter resets only when the tool succeeds. So progress is stated structurally, at the front of the
  * message, in a form both the writer and the accounting read from here — a
  * second spelling of this marker would silently stop matching.
  */

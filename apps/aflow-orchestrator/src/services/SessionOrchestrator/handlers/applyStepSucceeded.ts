@@ -48,6 +48,7 @@ import type { ScheduleStepParams, ToolResultSummary } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
 import { routeSessionPauseToSubscribers } from './pausedSessionRouting.js';
+import { recordToolSuccess } from './toolFailureAccounting.js';
 import {
   accumulateUsageSummary,
   applyOutputMapping,
@@ -579,20 +580,15 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
 
       toolResultsForAgent = [toolResult];
 
-      const failuresVarKey = `ai.agent.toolFailures.${nextStepId}`;
-      const toolFailures = readInlineVar<Record<string, number>>(updatedState, failuresVarKey, {});
-      if (toolFailures[attributionStepId] != null && toolFailures[attributionStepId] > 0) {
-        const resetFailures = { ...toolFailures };
-        delete resetFailures[attributionStepId];
-        const failVars = { ...updatedState.variables };
-        writeInlineVar(failVars, failuresVarKey, resetFailures, {
-          nowMs: now,
-          stepExecutionId: result.stepExecutionId,
-          stepId: result.stepId,
-        });
+      const clearedFailureVars = recordToolSuccess(updatedState, nextStepId, attributionStepId, {
+        nowMs: now,
+        stepExecutionId: result.stepExecutionId,
+        stepId: result.stepId,
+      });
+      if (clearedFailureVars) {
         updatedState = {
           ...updatedState,
-          variables: failVars,
+          variables: clearedFailureVars,
         };
       }
     }
