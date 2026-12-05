@@ -35,7 +35,6 @@ import {
   PLAN_DOCUMENT_FORM,
   PLAN_INDEX_FORM,
   REVIEW_CRITERIA,
-  reviewCriteriaFor,
   REVIEW_FINDING_SCHEMA,
   REVIEW_LOCAL_CHANGES,
   REVIEW_PREVIEW_PARAGRAPH,
@@ -1340,39 +1339,23 @@ describe('Review Local Changes — the plan form, as data the review reads', () 
     expect(REVIEW_CRITERIA[1]?.requires).toEqual(PLAN_INDEX_FORM.requires);
   });
 
-  const formsOf = (path: string) => reviewCriteriaFor(path).map((criterion) => criterion.form);
-
-  it('grades a numbered plan document by the plan form alone', () => {
-    for (const path of [
-      'docs/plans/320-agents-use-a-browser.md',
-      'docs/plans/aflow/completed/190-skill-validity-standing-property.md',
-      'docs/plans/7-a-short-number.md',
-    ]) {
-      expect(formsOf(path)).toEqual([PLAN_DOCUMENT_FORM.form]);
-    }
-  });
-
-  it('never grades an index, a README or the guide by the plan form', () => {
-    for (const path of [
-      'docs/plans/README.md',
-      'docs/plans/00-master-plan.md',
-      'docs/plans/aflow/README.md',
-      'docs/plans/aflow/00-master-plan.md',
-    ]) {
-      expect(formsOf(path)).toEqual([PLAN_INDEX_FORM.form]);
-      expect(formsOf(path)).not.toContain(PLAN_DOCUMENT_FORM.form);
-    }
-  });
-
-  it('grades no file outside docs/plans/, and no plan data that is not Markdown', () => {
-    for (const path of [
-      'README.md',
-      'docs/dev/README.md',
-      'docs/plans/323-p0/apple-m3-24gb.json',
-      'x/docs/plans/320-agents-use-a-browser.md',
-    ]) {
-      expect(formsOf(path)).toEqual([]);
-    }
+  // Nothing in the platform runs these patterns: the coding agent reads them as
+  // text, beside the brief's sentence saying how to apply them. So the text the
+  // harness is handed is what is pinned.
+  it('hands the harness each pathPattern as this exact text, the index excluded from the plan form', () => {
+    const delivered = call.inputs?.['criteria'] as Array<Record<string, unknown>>;
+    expect(
+      delivered.map((criterion) => [criterion['pathPattern'], criterion['appliesTo']]),
+    ).toEqual([
+      [
+        '^docs/plans/(?:[^/]+/)*(?!00-)\\d+-[^/]*\\.md$',
+        'Each changed plan document: a Markdown file under docs/plans/ whose name starts with its plan number, by its path alone. An index numbered 00 is not one.',
+      ],
+      [
+        '^docs/plans/(?:[^/]+/)*(?:README|00-[^/]*)\\.md$',
+        'Each changed index, README or guide under docs/plans/: a README.md, or a Markdown file numbered 00, by its path alone. The plan document form does not apply to it.',
+      ],
+    ]);
   });
 
   it('holds an index, a README and the guide to the truth of what they say', () => {
@@ -1404,9 +1387,9 @@ describe('Review Local Changes — the plan form, as data the review reads', () 
     expect(JSON.stringify(PLAN_DOCUMENT_FORM)).not.toMatch(/code|repositor|test|docs\/|file/i);
   });
 
-  it('names the criteria input in the brief once: apply each form where its pathPattern matches, grade at severityWhenUnmet', () => {
+  it('names the criteria input in the brief once: a pathPattern is a regular expression over the whole root-relative path, graded at severityWhenUnmet', () => {
     const sentence =
-      'Apply each form in `criteria` only to the changed files whose path its `pathPattern` matches, and grade each unmet form point at its `severityWhenUnmet`.';
+      'Apply each form in `criteria` only to the changed files whose path, relative to the repository root, its `pathPattern` regular expression matches in full, and grade each unmet form point at its `severityWhenUnmet`.';
     expect(call.task.split(sentence)).toHaveLength(2);
     expect(call.task.replace(` ${sentence}`, '')).not.toMatch(
       /docs\/plans|plan document|criteria/i,
@@ -1415,25 +1398,35 @@ describe('Review Local Changes — the plan form, as data the review reads', () 
 });
 
 describe('Review Local Changes — the closed findings of earlier rounds', () => {
-  /** The plan-320 marks one branch's first round closed as out of scope. */
-  const CLOSED: PullRequestFinding[] = [
-    {
-      severity: 'major',
-      file: 'docs/plans/320-agents-use-a-browser.md',
-      line: 58,
-      claim: 'The plan names no exit a reader can check for P2.',
-      state: 'closed',
-      reason: 'Out of scope: this branch changes the checkout copy, not plan 320.',
-    },
-    {
-      severity: 'minor',
-      file: 'docs/plans/320-agents-use-a-browser.md',
-      line: 262,
-      claim: 'An open question carries no recommendation.',
-      state: 'closed',
-      reason: 'Out of scope: this branch changes the checkout copy, not plan 320.',
-    },
-  ];
+  /** One branch's first round: two findings a commit fixed, and one the operator ruled out of scope. */
+  const FIXED_MAJOR = {
+    severity: 'major',
+    file: 'scripts/checkout.mjs',
+    line: 58,
+    claim: 'A linked dependency lets a checkout write into the source tree.',
+    state: 'closed',
+    closure: 'fixed',
+    reason: 'Fixed by "Copy installed dependencies into checkouts".',
+  } as const satisfies PullRequestFinding;
+  const FIXED_MINOR = {
+    severity: 'minor',
+    file: 'scripts/checkout.mjs',
+    line: 262,
+    claim: 'The copy step logs nothing when it skips a package.',
+    state: 'closed',
+    closure: 'fixed',
+    reason: 'Fixed by "Log each skipped package".',
+  } as const satisfies PullRequestFinding;
+  const RULING = {
+    severity: 'major',
+    file: 'docs/plans/320-agents-use-a-browser.md',
+    line: 58,
+    claim: 'The plan names no exit a reader can check for P2.',
+    state: 'closed',
+    closure: 'out_of_scope',
+    reason: "The operator's word: this branch changes the checkout copy, not plan 320.",
+  } as const satisfies PullRequestFinding;
+  const CLOSED: PullRequestFinding[] = [FIXED_MAJOR, FIXED_MINOR, RULING];
 
   function reviewCall(runInputs: Record<string, unknown>) {
     return HostHarnessRunInputSchema.parse(
@@ -1481,40 +1474,69 @@ describe('Review Local Changes — the closed findings of earlier rounds', () =>
     expect(first.inputs ?? {}).not.toHaveProperty('priorFindings');
   });
 
-  it('tells the reviewer to re-check each closed finding against the range, wherever its line now falls', () => {
+  it('tells the reviewer the two closures are read differently', () => {
     const brief = reviewBrief();
     expect(brief).toContain(
-      'its `reason` says why: a commit fixed it, or the round ruled it out of scope.',
-    );
-    expect(brief).toContain(
-      "A reason records that round's judgment. It never outweighs the code in front of you.",
-    );
-    expect(brief).toContain(
-      'Re-check each closed finding against the range, wherever its line now falls.',
+      'One marked `closed` carries a `closure` and a `reason`, and the two closures are read differently.',
     );
     expect(brief).toContain('An `open` one may be raised again where the range still leaves it.');
     expect(skillGuidance(REVIEW_LOCAL_CHANGES)).toContain('`priorFindings`');
   });
 
-  it('raises a closed finding again at its original severity where the range still holds its defect, and not where it is gone', () => {
+  it('re-checks a fixed closure against the range and raises it again, at its original severity, where its defect remains', () => {
     const brief = reviewBrief();
-    expect(brief).toContain('Where its defect is gone, do not raise it again.');
+    expect(brief).toContain(
+      "A `fixed` closure says a commit fixed the defect. Its reason records that round's judgment, and it never outweighs the code in front of you.",
+    );
+    expect(brief).toContain(
+      'Re-check the finding against the range, wherever its line now falls. Where its defect is gone, do not raise it again.',
+    );
     expect(brief).toContain(
       'Where the range still holds its defect, raise it again at its original severity, whatever its reason says.',
     );
-    // No close reason silences a defect the range still holds.
-    expect(brief).not.toMatch(/Raise no finding again that a closed one/);
+    expect(brief).toContain(
+      "Copy the closed finding's `file` and `claim` into the new finding's `reraises`.",
+    );
     const input = (wf.runInputs ?? []).find((i) => i.id === 'priorFindings');
     expect(input?.description).toContain(
-      'raises it again, at its original severity, where the range still holds its defect.',
+      'The review re-checks each `fixed` closure against the range and raises it again, at its original severity, where the range still holds its defect.',
     );
-    expect(input?.description).not.toMatch(/raises no closed one again/);
+  });
+
+  it('holds an out-of-scope ruling across rounds and never raises it again, while the pull request lists it', () => {
+    const brief = reviewBrief();
+    expect(brief).toContain(
+      "An `out_of_scope` closure records a ruling that the defect lies outside this branch: the operator's word, or a round's recorded decision. The ruling holds across rounds. Do not raise its defect again, even where the range still holds it.",
+    );
+    expect(brief).toContain(
+      'The pull request lists every such ruling under its own heading each round, so the ruling stays in view.',
+    );
+    const input = (wf.runInputs ?? []).find((i) => i.id === 'priorFindings');
+    expect(input?.description).toContain(
+      'An `out_of_scope` closure is a ruling, and the review does not raise it again.',
+    );
+    // A fixed closure's reason never quiets a defect the range still holds.
+    expect(brief).not.toMatch(/Raise no finding again that a closed one/);
+  });
+
+  it('lets the reviewer name the fixed closure a finding raises again, by its file and claim', () => {
+    const reraises = (REVIEW_FINDING_SCHEMA.properties as Record<string, { required?: string[] }>)[
+      'reraises'
+    ];
+    expect(reraises?.required).toEqual(['file', 'claim']);
+    const finding = {
+      severity: 'major',
+      file: 'scripts/checkout.mjs',
+      line: 61,
+      claim: 'A checkout still writes into the source tree.',
+      evidence: 'The link is still made for workspace packages.',
+      reraises: { file: FIXED_MAJOR.file, claim: FIXED_MAJOR.claim },
+    };
+    expect(validFinding(finding)).toBe(true);
+    expect(validFinding({ ...finding, reraises: { file: FIXED_MAJOR.file } })).toBe(false);
   });
 
   describe("a publication's record of a closed finding its review re-checked", () => {
-    const [stillHeld, gone] = CLOSED;
-    if (stillHeld === undefined || gone === undefined) throw new Error('no closed findings');
-
     function recordOf(reviewFindings: Array<Record<string, unknown>>) {
       return pullRequestReviewRecord(
         HostCommitDescribeInputSchema.parse({
@@ -1530,31 +1552,37 @@ describe('Review Local Changes — the closed findings of earlier rounds', () =>
       );
     }
 
-    it('hands on a re-raised closed major as open at major, and holds the push to it', () => {
+    it('hands on a re-raised fixed major as open at major in place of its closure, and holds the push to it', () => {
       const record = recordOf([
         {
-          severity: stillHeld.severity,
-          file: stillHeld.file,
+          severity: FIXED_MAJOR.severity,
+          file: FIXED_MAJOR.file,
           line: 61,
-          claim: stillHeld.claim,
-          evidence: 'The range still leaves P2 with no exit a reader can check.',
+          claim: 'A checkout still writes into the source tree.',
+          evidence: 'The link is still made for workspace packages.',
+          reraises: { file: FIXED_MAJOR.file, claim: FIXED_MAJOR.claim },
         },
       ]);
-      expect(record.findings[0]).toEqual({
-        severity: 'major',
-        file: stillHeld.file,
-        line: 61,
-        claim: stillHeld.claim,
-        state: 'open',
-      });
+      expect(record.findings).toEqual([
+        {
+          severity: 'major',
+          file: FIXED_MAJOR.file,
+          line: 61,
+          claim: 'A checkout still writes into the source tree.',
+          state: 'open',
+        },
+        // The ruling goes on ahead of the fixed closure whose defect is gone.
+        RULING,
+        FIXED_MINOR,
+      ]);
+      // The stale closure that called the live defect fixed is not handed on.
+      expect(record.findings).not.toContainEqual(FIXED_MAJOR);
       expect(record.severest).toBe('major');
-      // The defect that is gone is not raised again: it goes on closed only.
-      expect(record.findings.filter((finding) => finding.claim === gone.claim)).toEqual([gone]);
     });
 
     it('raises nothing and holds no push where every closed defect is gone', () => {
       const record = recordOf([]);
-      expect(record.findings).toEqual(CLOSED);
+      expect(record.findings).toEqual([RULING, FIXED_MAJOR, FIXED_MINOR]);
       expect(record.findings.every((finding) => finding.state === 'closed')).toBe(true);
       expect(record).not.toHaveProperty('severest');
     });

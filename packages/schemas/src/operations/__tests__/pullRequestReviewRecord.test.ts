@@ -105,6 +105,7 @@ describe('the findings a publication hands on', () => {
       line: 58,
       claim: 'The plan names no exit for P2.',
       state: 'closed' as const,
+      closure: 'out_of_scope' as const,
       reason: 'Out of scope: this branch changes the checkout copy, not plan 320.',
     };
     const leftOpen = {
@@ -134,12 +135,140 @@ describe('the findings a publication hands on', () => {
     expect(recordOf({ findings: [closed, leftOpen] }).findings).toEqual([leftOpen, closed]);
   });
 
+  it('hand on a re-raised fixed closure as the open finding alone, never beside its stale closed entry', () => {
+    const fixed = {
+      severity: 'major' as const,
+      file: 'src/cache.ts',
+      line: 40,
+      claim: 'The cache is never invalidated after a write.',
+      state: 'closed' as const,
+      closure: 'fixed' as const,
+      reason: 'Fixed by "Invalidate the cache on write".',
+    };
+    const stillFixed = { ...fixed, line: 90, claim: 'The cache key omits the tenant.' };
+    const { findings, severest } = recordOf({
+      findings: [fixed, stillFixed],
+      review: {
+        verdict: 'request_changes',
+        outcome: 'completed',
+        findings: [
+          {
+            severity: 'major',
+            file: 'src/cache.ts',
+            line: 44,
+            claim: 'A write still leaves the cache entry in place.',
+            evidence: 'write() returns before invalidate().',
+            reraises: { file: fixed.file, claim: fixed.claim },
+          },
+        ],
+      },
+    });
+    // The live defect goes on open, and the closure that called it fixed does not.
+    expect(findings).toEqual([
+      {
+        severity: 'major',
+        file: 'src/cache.ts',
+        line: 44,
+        claim: 'A write still leaves the cache entry in place.',
+        state: 'open',
+      },
+      stillFixed,
+    ]);
+    expect(severest).toBe('major');
+    // Where no review finished, nothing re-raised it, and the closure goes on.
+    expect(recordOf({ findings: [fixed] }).findings).toEqual([fixed]);
+  });
+
+  it('hold an out-of-scope ruling across rounds, whatever a review raises', () => {
+    const ruling = {
+      severity: 'major' as const,
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 58,
+      claim: 'The plan names no exit for P2.',
+      state: 'closed' as const,
+      closure: 'out_of_scope' as const,
+      reason: "The operator's word: plan 320 is not this branch's change.",
+    };
+    let carried = [ruling];
+    for (let round = 2; round <= 4; round += 1) {
+      const { findings } = recordOf({
+        findings: carried,
+        review: {
+          verdict: 'request_changes',
+          outcome: 'completed',
+          findings: [
+            {
+              severity: 'major',
+              file: ruling.file,
+              claim: 'P2 still has no exit.',
+              evidence: 'Read.',
+              reraises: { file: ruling.file, claim: ruling.claim },
+            },
+          ],
+        },
+      });
+      expect(findings, `round ${String(round)}`).toContainEqual(ruling);
+      carried = findings.filter((f) => f.state === 'closed') as (typeof ruling)[];
+    }
+  });
+
+  it('keep the rulings over the fixed closures where the bound must leave closed ones out', () => {
+    const fixed = Array.from({ length: HANDED_ON_FINDINGS_MAX_COUNT }, (_, index) => ({
+      severity: 'blocker' as const,
+      file: `src/fixed${String(index)}.ts`,
+      claim: 'Settled.',
+      state: 'closed' as const,
+      closure: 'fixed' as const,
+      reason: 'Fixed by an earlier round.',
+    }));
+    const ruling = {
+      severity: 'nit' as const,
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      claim: 'A heading reads oddly.',
+      state: 'closed' as const,
+      closure: 'out_of_scope' as const,
+      reason: 'A round recorded plan 320 as out of scope.',
+    };
+    const open = {
+      severity: 'nit' as const,
+      file: 'src/a.ts',
+      claim: 'Rename.',
+      state: 'open' as const,
+    };
+    const { findings, findingsLeftOut } = recordOf({ findings: [...fixed, ruling, open] });
+    expect(findings.slice(0, 2)).toEqual([open, ruling]);
+    expect(findingsLeftOut).toBe(2);
+  });
+
+  it('refuse a closed finding without its closure and reason, and an open one carrying either', () => {
+    const base = { severity: 'minor', file: 'src/a.ts', claim: 'Off by one.' };
+    for (const finding of [
+      { ...base, state: 'closed' },
+      { ...base, state: 'closed', reason: 'Fixed.' },
+      { ...base, state: 'closed', closure: 'fixed' },
+      { ...base, state: 'closed', closure: 'wontfix', reason: 'No.' },
+      { ...base, state: 'open', reason: 'Fixed.' },
+      { ...base, state: 'open', closure: 'fixed' },
+    ]) {
+      expect(PullRequestFindingSchema.safeParse(finding).success, JSON.stringify(finding)).toBe(
+        false,
+      );
+    }
+    for (const closure of ['fixed', 'out_of_scope']) {
+      expect(
+        PullRequestFindingSchema.safeParse({ ...base, state: 'closed', closure, reason: 'Why.' })
+          .success,
+      ).toBe(true);
+    }
+  });
+
   it('keep an open minor over a closed major where the bound must leave one out', () => {
     const closed = Array.from({ length: HANDED_ON_FINDINGS_MAX_COUNT }, (_, index) => ({
       severity: index % 2 === 0 ? ('blocker' as const) : ('major' as const),
       file: `src/closed${String(index)}.ts`,
       claim: 'Settled.',
       state: 'closed' as const,
+      closure: 'fixed' as const,
       reason: 'Fixed by an earlier round.',
     }));
     const review = {
@@ -180,6 +309,7 @@ describe('the findings a publication hands on', () => {
       line: 58,
       claim,
       state: 'closed' as const,
+      closure: 'fixed' as const,
       reason: heaviest(1000),
     };
     const { findings } = recordOf({ findings: [closed] });
@@ -204,6 +334,7 @@ describe('the findings a publication hands on', () => {
       file: `src/closed${String(index)}.ts`,
       claim: 'Settled.',
       state: 'closed' as const,
+      closure: 'fixed' as const,
       reason: 'Fixed by the second round.',
     }));
     const { findings, findingsLeftOut } = recordOf({
@@ -222,6 +353,7 @@ describe('the findings a publication hands on', () => {
     const passed = largestReview().map(({ evidence: _evidence, ...finding }) => ({
       ...finding,
       state: 'closed' as const,
+      closure: 'fixed' as const,
       reason: heaviest(1000),
     }));
     const { findings } = recordOf({ findings: passed });

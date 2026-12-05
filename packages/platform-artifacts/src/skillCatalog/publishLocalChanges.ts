@@ -429,7 +429,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           id: 'findings',
           required: false,
           description:
-            "The findings of the review rounds before this publication, as each review named them: `closed` with a `reason` where a commit fixed it or a round ruled it out of scope, `open` where it was left. The pull request records them. This run's review raises a closed one again, at its original severity, only where the range still holds its defect. Where that review finishes, its findings replace the open ones in what the run hands on, and the closed ones go on. Omit it where no review ran before.",
+            "The findings of the review rounds before this publication, as each review named them: `open` where it was left, or `closed` with a `closure` and a `reason`. This run's review raises a `fixed` closure again where the range still holds its defect. An `out_of_scope` closure is a ruling that holds, and the pull request lists it under its own heading. Omit it where no review ran before.",
           schema: FINDINGS_SCHEMA,
         },
         {
@@ -776,7 +776,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
         {
           taskId: 'describe-pr',
           name: 'Compose the pull request from the branch',
-          goal: "Compose the pull request's title and body from everything the push sends — the subject of the branch's first commit as the title, and as the body every commit's message oldest first, the review findings closed and left open, the folder's checks as verification, and the gaps the commissions recorded — and read that text for secrets, before anything is pushed. A title a person passed stands as it is; a summary heads the body, never replaces it. Not composed where an override was refused.",
+          goal: "Compose the pull request's title and body from everything the push sends — the subject of the branch's first commit as the title, and as the body every commit's message oldest first, the review findings ruled out of scope, closed and left open, the folder's checks as verification, and the gaps the commissions recorded — and read that text for secrets, before anything is pushed. A title a person passed stands as it is; a summary heads the body, never replaces it. Not composed where an override was refused.",
           failureInstruction:
             "The pull request composed from the branch holds what looks like a secret, named above by where it is in the title or the body, line and rule — never by its value — and nothing was pushed: the commit is still on its branch in the folder. Where the line came from `findings` or `gaps`, or from a title or summary passed in, publish this branch as it stands without it. Where it came from the review's summary or the end of what the checks printed, that text is the review's or the checks' own: take the secret out of the code or the environment they read, rotate it if it was real, and publish again. Where it came from a commit's message — a line marked allowed, which the scan let the operator read — that commit has to be rewritten before the branch is published.",
           type: 'operation' as const,
@@ -1262,7 +1262,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'findings',
           name: 'Findings',
           description:
-            "The latest review's open findings, then the earlier rounds' closed ones with their reasons, bounded to fit a later publication's inputs. That publication takes them as its `findings`, each one its fix closed marked closed with a reason, for its pull request to record and its review to read. A fix round is briefed from the review run's own findings, never from these.",
+            "The latest review's open findings, then the earlier rounds' closed ones with their closures and reasons, less each `fixed` closure the review raised again, bounded to fit a later publication's inputs. That publication takes them as its `findings`, each one its fix closed marked closed and `fixed` with a reason, for its pull request to record and its review to read. A fix round is briefed from the review run's own findings, never from these.",
           required: false,
           sensitive: false,
           immutable: false,
@@ -1271,7 +1271,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'findingsLeftOut',
           name: 'Findings left out',
           description:
-            'How many findings `findings` left out to stay within its bound, open or closed: closed ones before any open one, the least severe of each state first. Null where it left none out. The review run and the pull request keep every one.',
+            'How many findings `findings` left out to stay within its bound, open or closed: `fixed` closures first, then `out_of_scope` rulings, then open ones, the least severe of each first. Null where it left none out. The review run and the pull request keep every one.',
           required: false,
           sensitive: false,
           immutable: false,

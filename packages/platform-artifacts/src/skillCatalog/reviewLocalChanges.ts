@@ -19,9 +19,12 @@ import { bind, runInput } from './localPrShepherdWiring.js';
 
 const REVIEW_TASK = `Review the changes in a revision range of this repository and report what is wrong with them. This checkout is an isolated copy of the connected folder detached at the commit the range ends at — the commit this review judges — so every file on disk is that file as the range leaves it, and a check run here runs on the change. The range's base names only where the diff starts; it is never what is checked out. Only committed work is visible here.
 
-The review request arrives as the inputs of this task: \`range\` is the revision range to review, \`focus\` is the lens to weight when it is present, and \`depth\` is \`brief\`, \`standard\` or \`deep\` — absent means \`standard\`. Apply each form in \`criteria\` only to the changed files whose path its \`pathPattern\` matches, and grade each unmet form point at its \`severityWhenUnmet\`.
+The review request arrives as the inputs of this task: \`range\` is the revision range to review, \`focus\` is the lens to weight when it is present, and \`depth\` is \`brief\`, \`standard\` or \`deep\` — absent means \`standard\`. Apply each form in \`criteria\` only to the changed files whose path, relative to the repository root, its \`pathPattern\` regular expression matches in full, and grade each unmet form point at its \`severityWhenUnmet\`.
 
-\`priorFindings\`, where present, holds the findings of the review rounds before this one on this branch, each with its file, line, claim and state. One marked \`closed\` was closed in an earlier round, and its \`reason\` says why: a commit fixed it, or the round ruled it out of scope. A reason records that round's judgment. It never outweighs the code in front of you. Re-check each closed finding against the range, wherever its line now falls. Where its defect is gone, do not raise it again. Where the range still holds its defect, raise it again at its original severity, whatever its reason says. An \`open\` one may be raised again where the range still leaves it.
+\`priorFindings\`, where present, holds the findings of the review rounds before this one on this branch, each with its file, line, claim and state. An \`open\` one may be raised again where the range still leaves it. One marked \`closed\` carries a \`closure\` and a \`reason\`, and the two closures are read differently.
+
+- A \`fixed\` closure says a commit fixed the defect. Its reason records that round's judgment, and it never outweighs the code in front of you. Re-check the finding against the range, wherever its line now falls. Where its defect is gone, do not raise it again. Where the range still holds its defect, raise it again at its original severity, whatever its reason says. Copy the closed finding's \`file\` and \`claim\` into the new finding's \`reraises\`.
+- An \`out_of_scope\` closure records a ruling that the defect lies outside this branch: the operator's word, or a round's recorded decision. The ruling holds across rounds. Do not raise its defect again, even where the range still holds it. The pull request lists every such ruling under its own heading each round, so the ruling stays in view.
 
 How to review:
 
@@ -142,11 +145,6 @@ export const REVIEW_CRITERIA = [
   },
 ];
 
-/** The forms in `REVIEW_CRITERIA` that judge the changed file at `path`, relative to the repository root. */
-export function reviewCriteriaFor(path: string): typeof REVIEW_CRITERIA {
-  return REVIEW_CRITERIA.filter((criterion) => new RegExp(criterion.pathPattern).test(path));
-}
-
 /** The most findings one review returns. */
 export const REVIEW_FINDINGS_MAX = 50;
 
@@ -190,6 +188,17 @@ const REVIEWER_FINDING_SCHEMA = {
       minLength: 1,
       maxLength: 8000,
       description: 'What would settle it, where the review can say.',
+    },
+    reraises: {
+      type: 'object',
+      required: ['file', 'claim'],
+      additionalProperties: false,
+      properties: {
+        file: { type: 'string', minLength: 1, maxLength: 1000 },
+        claim: { type: 'string', minLength: 1, maxLength: 4000 },
+      },
+      description:
+        'Present only where this finding raises again a `fixed` closure from `priorFindings`: that closure’s `file` and `claim`, copied as they were given. The publication then hands this finding on in place of the closure, so the live defect is never listed as fixed. Never an `out_of_scope` closure: a ruling is not raised again.',
     },
   },
 };
@@ -324,7 +333,7 @@ const REVIEW_PITFALLS: string[] = [
   `Depth is a first-class choice, not something to ask the coding agent for in \`focus\`. \`brief\` is the smoke test — a first look, a check that the mechanics work: a handful of tool calls, one paragraph, and a verdict of \`comment\` unless something is plainly a blocker. An operator asking for something quick, a glance or a sanity check means \`brief\`, and it is budgeted in coding-agent turns (\`maxTurns\`: ${String(BRIEF_MAX_TURNS)}) so that it stays brief. \`standard\` reads the range with the repository around it. \`deep\` also runs the project's own checks over the touched files, and costs the most.`,
   `The browser is never asked for, in \`focus\` or anywhere else. Where the range touches the folder's \`uiPaths\` and the folder declares a preview, the review runs with a browser and that preview by rule, opens the pages the range changes, exercises what changed and reports what it saw as part of its verdict. Where the folder declares no preview, or the browser or its preview cannot be had, it reviews the range as a diff and \`uiNotSeen\` says why, with the command that settles it; its \`findings\` end with the same as a finding of kind \`needs_setup\`, minor, which asks for no fix and blocks no push.`,
   `The review stands on the commit it judges. It runs over an isolated copy of the repository detached at \`at\`, so the files it reads whole and the checks it runs at \`deep\` are the change's own; the range's base names only where the diff starts. Only committed work is reviewed: anything still uncommitted in the working tree is invisible to it. When the request is about work in progress, say so and ask for it to be committed first — a branch is fine — then review the range those commits make.`,
-  `With the result: report the verdict and the summary. The summary is the review — it names every finding with its severity and its file and line, blockers first, and the checks that ran — so it needs nothing added to it. The evidence behind each finding and the fix it suggests stay on the run, to be opened when someone wants them. Nothing was changed, so a finding is a proposal until someone acts on it: offer to commission the fix as its own piece of work, and never edit the files while reporting. Run the review again once a fix lands as a new commit, over the range that includes it — a verdict covers the commits it read and nothing later. Pass the earlier rounds' findings as \`priorFindings\`, each marked \`closed\` or \`open\`, and each closed one with its \`reason\`. The review re-checks each closed one and raises it again, at its original severity, only where the range still holds its defect.`,
+  `With the result: report the verdict and the summary. The summary is the review — it names every finding with its severity and its file and line, blockers first, and the checks that ran — so it needs nothing added to it. The evidence behind each finding and the fix it suggests stay on the run, to be opened when someone wants them. Nothing was changed, so a finding is a proposal until someone acts on it: offer to commission the fix as its own piece of work, and never edit the files while reporting. Run the review again once a fix lands as a new commit, over the range that includes it — a verdict covers the commits it read and nothing later. Pass the earlier rounds' findings as \`priorFindings\`, each marked \`open\` or \`closed\`, and each closed one with its \`closure\` and \`reason\`. A \`fixed\` closure is a claim about the code: the review re-checks it and raises it again, at its original severity, where the range still holds its defect. An \`out_of_scope\` closure is a ruling, the operator's word or a round's recorded decision. It holds, and the review does not raise it again. Mark a finding \`out_of_scope\` only on such a ruling, never to quiet a finding that was not fixed.`,
 ];
 
 /** The earlier rounds' findings, in the form a publication of the branch takes and hands on. */
@@ -386,7 +395,7 @@ const REVIEW_RUN_INPUTS = [
     id: 'priorFindings',
     required: false,
     description:
-      'The findings of the review rounds before this one on the branch, each marked `closed` or `open`, and each closed one with its `reason`: how a commit fixed it, or why a round ruled it out of scope. The review re-checks each closed one against the range and raises it again, at its original severity, where the range still holds its defect. Omit it where no review ran before.',
+      'The findings of the review rounds before this one on the branch, each marked `open` or `closed`, and each closed one with its `closure` and `reason`. The review re-checks each `fixed` closure against the range and raises it again, at its original severity, where the range still holds its defect. An `out_of_scope` closure is a ruling, and the review does not raise it again. Omit it where no review ran before.',
     schema: PRIOR_FINDINGS_SCHEMA,
   },
 ];

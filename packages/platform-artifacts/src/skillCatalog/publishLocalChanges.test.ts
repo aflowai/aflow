@@ -108,7 +108,11 @@ import {
   COMMIT_EMPTY,
   CONFLICT_REMEDIES,
 } from './publishLocalChangesCommitStops.js';
-import { PUBLISH_AS_IT_STANDS, publishAsItStands } from './publishLocalChangesProse.js';
+import {
+  PUBLISH_AS_IT_STANDS,
+  PUBLISH_PITFALLS,
+  publishAsItStands,
+} from './publishLocalChangesProse.js';
 import { FIX_ROUND_BRIEF_FINDINGS } from './publishLocalChangesFixRound.js';
 import { REPOSITORY_UNKNOWN_FAILURE } from './publishLocalChangesRepository.js';
 import {
@@ -4532,6 +4536,8 @@ describe('Publish Local Changes — the pull request describes the branch as a w
       line: 40,
       claim: 'The cache is never invalidated.',
       state: 'closed',
+      closure: 'fixed',
+      reason: 'Fixed by "Invalidate the cache on write".',
     },
     { severity: 'nit', file: 'src/cache.ts', claim: 'A name says what it was.', state: 'open' },
   ] as const;
@@ -4956,6 +4962,8 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     line: 12,
     claim: 'The size is read twice.',
     state: 'closed',
+    closure: 'fixed',
+    reason: 'Fixed by "Read the size once".',
   } as const;
   /** An earlier round's finding the branch still leaves as the review found it. */
   const EARLIER_OPEN = {
@@ -5697,14 +5705,33 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     const described = (id: string) =>
       wf.stateVariables.find((v) => v.variableId === id)?.description ?? '';
     expect(described('findings')).toContain(
-      "The latest review's open findings, then the earlier rounds' closed ones with their reasons",
+      "The latest review's open findings, then the earlier rounds' closed ones with their closures and reasons, less each `fixed` closure the review raised again",
     );
     expect(described('findingsLeftOut')).toContain(
-      'closed ones before any open one, the least severe of each state first',
+      '`fixed` closures first, then `out_of_scope` rulings, then open ones, the least severe of each first',
     );
     expect(described('findingsLeftOut')).not.toContain('open findings');
     expect(described('fixRound')).toContain('`findings`, open ones first, then closed ones');
     expect(described('fixRound')).not.toContain('`findings`, the open ones;');
+  });
+
+  it('teaches the Helmsman the two closures: a fixed one is re-checked, an out-of-scope ruling holds and is listed', () => {
+    const pitfall = PUBLISH_PITFALLS.find((p) => p.includes('closure'));
+    expect(pitfall).toContain(
+      "Mark each finding the fix closed `closed` with `closure: 'fixed'` and a `reason` naming the commit.",
+    );
+    expect(pitfall).toContain(
+      'A fixed closure is a claim about the code: the next review re-checks it and raises it again where the defect remains.',
+    );
+    expect(pitfall).toContain(
+      "Mark a finding `closure: 'out_of_scope'` only on the operator's word or a round's recorded decision",
+    );
+    expect(pitfall).toContain(
+      'That ruling holds across rounds, and each pull request lists it again under its own heading.',
+    );
+    expect(pitfall).toContain('A reason never quiets a finding the fix left in place.');
+    // No pitfall teaches a reason to silence the next review.
+    expect(PUBLISH_PITFALLS.join('\n')).not.toMatch(/raises that finding no more/);
   });
 
   it('hands on only the closed ones where its review finished finding nothing, and every one it was given where none finished', () => {

@@ -21,51 +21,74 @@ export const PULL_REQUEST_BODY_CAP_CHARS = 60_000;
 /** The longest title a publication takes from a person. */
 export const PULL_REQUEST_TITLE_MAX_CHARS = 500;
 
-export const PullRequestFindingSchema = z
-  .object({
-    severity: z
-      .enum(['blocker', 'major', 'minor', 'nit'])
-      .describe(
-        'As the review named it. blocker: must not ship. major: wrong or unsafe in a case ' +
-          'that will occur. minor: a real defect with narrow effect. nit: a preference.',
-      ),
-    file: z.string().min(1).max(1000).describe('Path relative to the repository root.'),
-    line: z.number().int().positive().optional().describe('The line it is about, where it is.'),
-    claim: z
-      .string()
-      .min(1)
-      .max(4000)
-      .describe('What the review said is wrong, in its words or near them.'),
-    state: z
-      .enum(['closed', 'open'])
-      .describe(
-        '`closed` where a commit of the branch fixed it or a round ruled it out of scope. ' +
-          '`open` where the branch leaves it as the review found it.',
-      ),
-    reason: z
-      .string()
-      .min(1)
-      .max(1000)
-      .optional()
-      .describe(
-        'Why it was closed: the commit that fixed it, or why the round ruled it out of scope. ' +
-          'Give it on every `closed` finding. A later review of the branch reads it and ' +
-          're-checks the finding against its range. Where the range still holds the defect, ' +
-          'that review raises it again at its original severity.',
-      ),
-  })
-  .strict();
+const FindingFieldsSchema = z.object({
+  severity: z
+    .enum(['blocker', 'major', 'minor', 'nit'])
+    .describe(
+      'As the review named it. blocker: must not ship. major: wrong or unsafe in a case ' +
+        'that will occur. minor: a real defect with narrow effect. nit: a preference.',
+    ),
+  file: z.string().min(1).max(1000).describe('Path relative to the repository root.'),
+  line: z.number().int().positive().optional().describe('The line it is about, where it is.'),
+  claim: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('What the review said is wrong, in its words or near them.'),
+});
+
+/**
+ * How a finding was closed. A `fixed` closure is a claim about the code, so
+ * each later review re-checks it. An `out_of_scope` closure is a ruling, so
+ * it holds across rounds and the pull request lists it every round.
+ */
+export const FINDING_CLOSURES = ['fixed', 'out_of_scope'] as const;
+export type FindingClosure = (typeof FINDING_CLOSURES)[number];
+
+const OpenFindingSchema = FindingFieldsSchema.extend({
+  state: z.literal('open').describe('The branch leaves it as the review found it.'),
+}).strict();
+
+const ClosedFindingSchema = FindingFieldsSchema.extend({
+  state: z.literal('closed').describe('A commit fixed it, or a ruling put it out of scope.'),
+  closure: z
+    .enum(FINDING_CLOSURES)
+    .describe(
+      '`fixed`: a commit of the branch fixed it. A later review re-checks it against its ' +
+        'range and raises it again, at its original severity, where the range still holds ' +
+        'the defect. `out_of_scope`: the operator ruled it out of scope, or a round recorded ' +
+        'that decision. The ruling holds across rounds: no later review raises it again, and ' +
+        'each pull request lists it under its own heading.',
+    ),
+  reason: z
+    .string()
+    .min(1)
+    .max(1000)
+    .describe(
+      'Why it was closed. For `fixed`, the commit that fixed it and how. For ' +
+        "`out_of_scope`, whose ruling it is — the operator's word or the round that " +
+        'recorded it — and why the defect lies outside the branch.',
+    ),
+}).strict();
+
+export const PullRequestFindingSchema = z.discriminatedUnion('state', [
+  OpenFindingSchema,
+  ClosedFindingSchema,
+]);
 export type PullRequestFinding = z.infer<typeof PullRequestFindingSchema>;
+export type ClosedPullRequestFinding = z.infer<typeof ClosedFindingSchema>;
 
 export const PullRequestFindingsSchema = z
   .array(PullRequestFindingSchema)
   .describe(
     'The findings of the review rounds before this publication — each Local Code Review ' +
       'whose findings a later commission on the branch was briefed to fix — as the reviews ' +
-      "named them, each marked `closed` or `open`. The publication's own review reads them. " +
-      'It raises a closed one again only where its range still holds the defect. ' +
-      'Where that review finishes, its findings replace the ' +
-      'open ones in what the publication hands on. The closed ones go on with them.',
+      'named them, each marked `open` or `closed`, and each closed one with its `closure` ' +
+      "and `reason`. The publication's own review reads them. It raises a `fixed` one " +
+      'again where its range still holds the defect, and never an `out_of_scope` one. ' +
+      'Where that review finishes, its findings replace the open ones in what the ' +
+      'publication hands on, and each `fixed` one it raised again too. The other closed ' +
+      'ones go on with them.',
   );
 
 /**
@@ -82,10 +105,39 @@ export const NEEDS_SETUP_FINDING_KIND = 'needs_setup';
  * request records is read: the evidence and the suggestion stay on the
  * review's run.
  */
-const ReviewFindingSchema = PullRequestFindingSchema.omit({ state: true, reason: true })
-  .extend({ kind: z.literal(NEEDS_SETUP_FINDING_KIND).optional() })
-  .strip();
+const ReviewFindingSchema = FindingFieldsSchema.extend({
+  kind: z.literal(NEEDS_SETUP_FINDING_KIND).optional(),
+  reraises: FindingFieldsSchema.pick({ file: true, claim: true })
+    .strip()
+    .optional()
+    .describe(
+      'The `fixed` closure from the earlier rounds this finding raises again: its file and ' +
+        'claim as they were handed to the review.',
+    ),
+}).strip();
 type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
+
+/**
+ * The earlier rounds' closed findings that go on past this review. An
+ * `out_of_scope` closure always goes on. A `fixed` closure goes on unless the
+ * review raised it again: the open finding then stands for the live defect,
+ * and the stale closure would list it as fixed. Where no review finished,
+ * every closed finding goes on.
+ */
+export function heldClosedFindings(
+  findings: readonly PullRequestFinding[],
+  reviewFindings: readonly ReviewFinding[] | null | undefined,
+): ClosedPullRequestFinding[] {
+  const reraised = (reviewFindings ?? []).flatMap((finding) =>
+    finding.reraises === undefined ? [] : [finding.reraises],
+  );
+  return findings.filter(
+    (finding): finding is ClosedPullRequestFinding =>
+      finding.state === 'closed' &&
+      (finding.closure === 'out_of_scope' ||
+        !reraised.some((r) => r.file === finding.file && r.claim === finding.claim)),
+  );
+}
 
 /** Whether `finding` is one a rule added for missing setup, not one of the change's defects. */
 export function isNeedsSetupFinding(finding: { readonly kind?: string | undefined }): boolean {
@@ -259,7 +311,11 @@ export type HostCommitDescribeInput = z.infer<typeof HostCommitDescribeInputSche
  */
 export const HANDED_ON_FINDINGS_MAX_BYTES = MAX_PARENT_INPUTS_SERIALIZED_BYTES / 2;
 
-/** The most findings a publication hands on: the open ones first, the most severe of each state first, in the review's order. */
+/**
+ * The most findings a publication hands on: the open ones first, then the
+ * out-of-scope rulings, then the fixed closures, the most severe of each
+ * first, in the review's order.
+ */
 export const HANDED_ON_FINDINGS_MAX_COUNT = 12;
 
 /**
@@ -276,6 +332,16 @@ const SEVERITY_RANK: Record<PullRequestFinding['severity'], number> = {
   minor: 2,
   nit: 3,
 };
+
+/**
+ * Where a finding ranks in the hand-on. A ruling outranks a fixed closure:
+ * one the bound drops is raised again by the next review, while a dropped
+ * fixed closure costs only a re-check.
+ */
+function standingRank(finding: PullRequestFinding): number {
+  if (finding.state === 'open') return 0;
+  return finding.closure === 'out_of_scope' ? 1 : 2;
+}
 
 const TRUNCATED = '…';
 const utf8 = new TextEncoder();
@@ -301,7 +367,8 @@ function shortened(
   finding: PullRequestFinding,
   field: 'claim' | 'reason' | 'file',
 ): PullRequestFinding {
-  const whole = finding[field];
+  const whole =
+    field !== 'reason' ? finding[field] : finding.state === 'closed' ? finding.reason : undefined;
   if (whole === undefined) return finding;
   let fits = 0;
   let over = whole.length;
@@ -333,12 +400,13 @@ function fitted(finding: PullRequestFinding): PullRequestFinding {
 
 /**
  * The findings a publication hands on, held within their share of a later
- * publication's inputs: every open one before any closed one, the most severe
- * first within each, as many as the count allows, each cut to its bytes, and
- * how many the count left out, where it left any. Open ones go first because
- * closed ones pile up across rounds and must never crowd out a live one.
- * The pull request's own text lists them whole as far as its limit leaves room, and the review run
- * keeps every finding as it returned them, which is what a fix round reads.
+ * publication's inputs: every open one before any closed one, each ruling
+ * before any fixed closure, the most severe first within each, as many as the
+ * count allows, each cut to its bytes, and how many the count left out, where
+ * it left any. Open ones go first because closed ones pile up across rounds
+ * and must never crowd out a live one. The pull request's own text lists them
+ * whole as far as its limit leaves room, and the review run keeps every
+ * finding as it returned them, which is what a fix round reads.
  */
 function handedOn(
   findings: readonly PullRequestFinding[],
@@ -346,8 +414,7 @@ function handedOn(
   const kept = [...findings]
     .sort(
       (a, b) =>
-        Number(a.state === 'closed') - Number(b.state === 'closed') ||
-        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
+        standingRank(a) - standingRank(b) || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
     )
     .slice(0, HANDED_ON_FINDINGS_MAX_COUNT)
     .map(fitted);
@@ -383,10 +450,12 @@ function severestOf(
  * review of the branch, and the closed ones of every round before it. Where
  * this publication's own review finished, its findings replace the earlier
  * rounds' open ones — it read the whole range, so it is the latest word on
- * them, and nothing has fixed its findings yet. Where no review finished,
- * the open findings it was passed go on as they are. The closed ones go on
- * either way, each with its reason, so the next round's review re-checks
- * them and raises one again only where its range still holds the defect. The list is held within its share of a
+ * them, and nothing has fixed its findings yet. A `fixed` closure that review
+ * raised again is replaced the same way, so the live defect goes on open and
+ * never as fixed (`heldClosedFindings`). Where no review finished, the
+ * findings it was passed go on as they are. Every other closed one goes on
+ * with its closure and reason: the next review re-checks a `fixed` one, and
+ * an `out_of_scope` ruling holds. The list is held within its share of a
  * later publication's inputs (`handedOn`), so the publication taking it back
  * as `findings` is never refused for its size.
  *
@@ -406,9 +475,12 @@ export function pullRequestReviewRecord(input: HostCommitDescribeInput): PullReq
   // A setup finding is no defect of the change: nothing is handed on to fix,
   // and the push is held to the severest of the change's own.
   const { defects } = splitReviewFindings(reviewFindings);
-  const closed = (input.findings ?? []).filter((finding) => finding.state === 'closed');
+  const closed = heldClosedFindings(input.findings ?? [], reviewFindings);
   const handed = handedOn([
-    ...defects.map(({ kind: _kind, ...finding }) => ({ ...finding, state: 'open' as const })),
+    ...defects.map(({ kind: _kind, reraises: _reraises, ...finding }): PullRequestFinding => ({
+      ...finding,
+      state: 'open',
+    })),
     ...closed,
   ]);
   const severest = defects.length === 0 ? {} : { severest: severestOf(defects) };
@@ -448,7 +520,8 @@ export const HostCommitDescribeOutputSchema = z.object({
       "The pull request's body: the summary given, where one was, then what the branch " +
         "changes — every commit's message, oldest first — the review and the decision on its " +
         "findings, the checks' results as verification, the gaps the commissions recorded, and " +
-        'last the findings — closed and left open — as far as the limit leaves room. Read for ' +
+        'last the findings — the `out_of_scope` rulings under their own heading, then those ' +
+        'fixed and those left open — as far as the limit leaves room. Read for ' +
         'secrets under the same rules as the commits before it is returned.',
     ),
   commits: z
@@ -456,14 +529,16 @@ export const HostCommitDescribeOutputSchema = z.object({
     .describe('Every commit of the range, oldest first.'),
   findings: PullRequestFindingsSchema.describe(
     "The open findings of the latest review: this publication's own review's where it " +
-      "finished, replacing the earlier rounds' open ones. Otherwise the open ones it was " +
-      "passed. The earlier rounds' closed ones follow, each with its reason. A later " +
-      'publication of the branch takes them as `findings`, with those its fix closed marked ' +
-      '`closed` and a reason given, for its pull request to record and its review to read. ' +
-      'Never the brief of a fix round, which reads ' +
+      "finished, replacing the earlier rounds' open ones and each `fixed` closure it raised " +
+      "again. Otherwise the open ones it was passed. The earlier rounds' other closed ones " +
+      'follow, each with its closure and reason. A later publication of the branch takes ' +
+      'them as `findings`, with those its fix closed marked `closed`, `fixed` and a reason ' +
+      'given, for its pull request to record and its review to read. Never the brief of a ' +
+      'fix round, which reads ' +
       `every finding from the review run itself: at most ${String(HANDED_ON_FINDINGS_MAX_COUNT)}, ` +
-      `the open ones first, the most severe first within each state, each cut to fit — a ` +
-      `closed one's reason before its claim — so the list stays within ` +
+      'the open ones first, then the `out_of_scope` rulings, then the `fixed` closures, the ' +
+      `most severe first within each, each cut to fit — a closed one's reason before its ` +
+      `claim — so the list stays within ` +
       `${String(HANDED_ON_FINDINGS_MAX_BYTES)} bytes of that publication's inputs.`,
   ),
   findingsLeftOut: z
@@ -472,8 +547,9 @@ export const HostCommitDescribeOutputSchema = z.object({
     .positive()
     .optional()
     .describe(
-      'How many findings `findings` left out to stay within its share — closed ones before ' +
-        'any open one, the least severe of each state first. Absent where it left none out. ' +
+      'How many findings `findings` left out to stay within its share — `fixed` closures ' +
+        'first, then `out_of_scope` rulings, then open ones, the least severe of each first. ' +
+        'Absent where it left none out. ' +
         'The review run and the pull request keep every one.',
     ),
   afterReview: AfterReviewSchema.optional().describe(
@@ -484,7 +560,7 @@ export const HostCommitDescribeOutputSchema = z.object({
     'The override that turned the decision into `publish_as_is`, with the decision it set ' +
       'aside; absent where none did.',
   ),
-  severest: PullRequestFindingSchema.shape.severity
+  severest: FindingFieldsSchema.shape.severity
     .optional()
     .describe(
       "The most severe of this publication's review findings, which a `publish_as_is` is " +

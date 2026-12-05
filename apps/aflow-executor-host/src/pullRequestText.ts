@@ -11,12 +11,14 @@
 import {
   type AfterReview,
   type AfterReviewOverrideRecord,
+  type FindingClosure,
   HOST_COMMIT_RANGE_PATTERN,
   type HostCommitDescribeCommit,
   type HostCommitDescribeInput,
   LOCAL_PUBLISH_PULL_REQUEST_MARKER,
   PULL_REQUEST_BODY_CAP_CHARS,
   type PullRequestCheckRun,
+  heldClosedFindings,
   type PullRequestFinding,
   type PullRequestReviewRecord,
   pullRequestReviewRecord,
@@ -173,10 +175,14 @@ function findingLine(finding: PullRequestFinding): string {
   const where =
     finding.line === undefined ? finding.file : `${finding.file}:${String(finding.line)}`;
   const line = `- **${finding.severity}** \`${where}\` — ${finding.claim}`;
-  return finding.state === 'closed' && finding.reason !== undefined
-    ? `${line} Closed: ${finding.reason}`
-    : line;
+  if (finding.state === 'open') return line;
+  return `${line} ${CLOSURE_LABELS[finding.closure]}: ${finding.reason}`;
 }
+
+const CLOSURE_LABELS: Record<FindingClosure, string> = {
+  fixed: 'Closed',
+  out_of_scope: 'Ruled out of scope',
+};
 
 const AFTER_REVIEW_LINES: Record<AfterReview, string> = {
   fix_before_merge:
@@ -196,6 +202,9 @@ function overrideLine(override: AfterReviewOverrideRecord): string {
 }
 
 const AS_IS_LIST = 'Left open by `publish_as_is`';
+
+/** The heading the operator's out-of-scope rulings are listed under, every round. */
+export const OUT_OF_SCOPE_LIST = 'Ruled out of scope';
 
 /**
  * How a `publish_as_is` cleared its push, as the gate decides it from the
@@ -299,8 +308,11 @@ function moreFindings(count: number): string {
 /**
  * The findings, under the record of what was decided about them: those a
  * `publish_as_is` leaves open first — what the merge lets through — then the
- * earlier rounds', closed and left open, since no text of this round names
- * them. They are listed as far as `room` reaches, a whole line at a time, and
+ * earlier rounds', since no text of this round names them: the rulings that
+ * put a finding out of scope under their own heading, so each round shows
+ * what the review was told to hold, then those fixed and those left open. A
+ * fixed closure this round's review raised again is not listed as fixed: the
+ * review lists the live defect. They are listed as far as `room` reaches, a whole line at a time, and
  * the rest counted, so the list never runs past the limit into what the
  * body must carry. Empty where there is none to list.
  */
@@ -310,6 +322,7 @@ function findingsSection(
   room: number,
 ): string {
   const earlier = input.findings ?? [];
+  const closed = heldClosedFindings(earlier, input.review?.findings);
   const groups: Array<[heading: string, lines: string[]]> = [
     [
       `### ${AS_IS_LIST}`,
@@ -319,7 +332,11 @@ function findingsSection(
           )
         : [],
     ],
-    ['### Closed', earlier.filter((f) => f.state === 'closed').map(findingLine)],
+    [
+      `### ${OUT_OF_SCOPE_LIST}`,
+      closed.filter((f) => f.closure === 'out_of_scope').map(findingLine),
+    ],
+    ['### Closed', closed.filter((f) => f.closure === 'fixed').map(findingLine)],
     ['### Left open', earlier.filter((f) => f.state === 'open').map(findingLine)],
   ];
   const total = groups.reduce((sum, [, lines]) => sum + lines.length, 0);
