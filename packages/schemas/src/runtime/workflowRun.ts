@@ -81,33 +81,50 @@ export type WorkflowRunCancelRetryPolicy = z.infer<typeof WorkflowRunCancelRetry
 const STORED_OPERATOR_CANCEL_RETRY_POLICY = 'do_not_restart_without_explicit_user_instruction';
 
 /**
- * The value with every stored operator cancel name read as
+ * A stored operator cancel name where it is a JSON `retryPolicy` value inside
+ * text, at any depth of string escaping. The name anywhere else in the text
+ * stays as written.
+ */
+const STORED_RETRY_POLICY_IN_JSON_TEXT = new RegExp(
+  String.raw`(\\*"retryPolicy\\*"\s*:\s*\\*")` +
+    STORED_OPERATOR_CANCEL_RETRY_POLICY +
+    String.raw`(?=\\*")`,
+  'g',
+);
+
+/**
+ * The value with every stored operator cancel retry policy read as
  * `cancel_ends_this_run_only`. A delivered wake-up stays in an agent's
  * conversation as raw JSON, often inside a string, so it never meets the
- * envelope parse again. The model request maps it here instead. Returns the
- * same reference when nothing changes.
+ * envelope parse again. The model request maps it here instead. Only the
+ * policy itself is rewritten: a `retryPolicy` field whose whole value is the
+ * stored name, or the same field in JSON text. Other content that holds the
+ * name stays as written. Returns the same reference when nothing changes.
  */
 export function readStoredCancelRetryPolicy<T>(value: T): T {
-  return mapStoredCancelRetryPolicy(value) as T;
+  return mapStoredCancelRetryPolicy(value, undefined) as T;
 }
 
-function mapStoredCancelRetryPolicy(value: unknown): unknown {
+function mapStoredCancelRetryPolicy(value: unknown, key: string | undefined): unknown {
   if (typeof value === 'string') {
+    if (key === 'retryPolicy' && value === STORED_OPERATOR_CANCEL_RETRY_POLICY) {
+      return 'cancel_ends_this_run_only';
+    }
     return value.includes(STORED_OPERATOR_CANCEL_RETRY_POLICY)
-      ? value.replaceAll(STORED_OPERATOR_CANCEL_RETRY_POLICY, 'cancel_ends_this_run_only')
+      ? value.replace(STORED_RETRY_POLICY_IN_JSON_TEXT, '$1cancel_ends_this_run_only')
       : value;
   }
   if (Array.isArray(value)) {
-    const mapped = value.map((item: unknown) => mapStoredCancelRetryPolicy(item));
+    const mapped = value.map((item: unknown) => mapStoredCancelRetryPolicy(item, undefined));
     return mapped.some((item, index) => item !== value[index]) ? mapped : value;
   }
   if (value !== null && typeof value === 'object') {
     let changed = false;
     const mapped: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      const next = mapStoredCancelRetryPolicy(item);
+    for (const [itemKey, item] of Object.entries(value)) {
+      const next = mapStoredCancelRetryPolicy(item, itemKey);
       if (next !== item) changed = true;
-      mapped[key] = next;
+      mapped[itemKey] = next;
     }
     return changed ? mapped : value;
   }

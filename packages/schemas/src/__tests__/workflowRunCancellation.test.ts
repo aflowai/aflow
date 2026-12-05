@@ -110,6 +110,22 @@ describe('readStoredCancelRetryPolicy', () => {
     expect(JSON.stringify(parts)).toContain(stored);
   });
 
+  it('leaves the stored name as written outside a retry policy value', () => {
+    const parts = [
+      { kind: 'text', text: `Please explain ${stored} to me.` },
+      { kind: 'json', json: { note: stored, path: `/docs/${stored}.md` } },
+      { kind: 'text', text: JSON.stringify({ label: stored }) },
+    ];
+    expect(readStoredCancelRetryPolicy(parts)).toBe(parts);
+  });
+
+  it('rewrites only the retry policy value in text that also holds other content', () => {
+    const text = `${stored} is old. ${JSON.stringify({ retryPolicy: stored, note: stored })}`;
+    expect(readStoredCancelRetryPolicy(text)).toBe(
+      `${stored} is old. ${JSON.stringify({ retryPolicy: 'cancel_ends_this_run_only', note: stored })}`,
+    );
+  });
+
   it('returns the same value when it holds no stored name', () => {
     const parts = [{ kind: 'json', json: { cancellation: { retryPolicy: 'may_restart' } } }];
     expect(readStoredCancelRetryPolicy(parts)).toBe(parts);
