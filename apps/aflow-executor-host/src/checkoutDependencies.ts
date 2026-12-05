@@ -223,8 +223,10 @@ async function copyDirectory(
  * checkout reached the operator's own installation, and a bundler refused the
  * links that left the project. A copy shares nothing with the folder, so what a
  * run does to it — `npm ci` included — stays in the checkout. Each file is a
- * copy-on-write clone where the filesystem supports one, which costs its
- * metadata rather than its bytes.
+ * copy-on-write clone where the filesystem supports one (APFS, Btrfs, XFS),
+ * which costs its metadata rather than its bytes. Elsewhere it is a full copy:
+ * every byte of each installation is written again into every checkout, in
+ * time and in disk space.
  *
  * Every installation `repositoryInstallations` names is copied, at the same
  * place in the clone, whichever folder of the repository is connected and
