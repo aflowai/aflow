@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import AjvModule from 'ajv';
+import { datetimeRegex } from 'zod';
+import { emittedObjectFieldBounds } from '../../operations/workflow/emittedFieldBounds.js';
+import { retryFailedTaskResolutionBranch } from '../../operations/workflow/registrations.js';
+import { WorkflowRunResumeInputSchema } from '../../operations/workflow/runResume.js';
 import { buildCoreToolSpec } from '../coreToolSpec.js';
 import { getAllOperationIds, getOperation } from '../registry.js';
 
@@ -90,6 +94,32 @@ const FULL_NESTED_ARGS: Record<string, Record<string, unknown>> = {
   },
 };
 
+/**
+ * The most chars one collapsed field may emit. `workflow.run.resume` alone
+ * gets more room: its ceiling sits below the 1,578-char union it collapses and
+ * leaves room for the Zod datetime regex its `failedAt` carries as a
+ * `pattern`. Every other operation keeps the 900-char bound.
+ */
+const DEFAULT_COLLAPSED_FIELD_CEILING = 900;
+const COLLAPSED_FIELD_CEILING_BY_OPERATION: Readonly<Record<string, number>> = {
+  'workflow.run.resume': 1200,
+};
+function collapsedFieldCeiling(operationId: string): number {
+  return COLLAPSED_FIELD_CEILING_BY_OPERATION[operationId] ?? DEFAULT_COLLAPSED_FIELD_CEILING;
+}
+
+describe('collapsedFieldCeiling', () => {
+  it('holds every operation but workflow.run.resume to 900 chars', () => {
+    expect(Object.keys(COLLAPSED_FIELD_CEILING_BY_OPERATION)).toEqual(['workflow.run.resume']);
+    const over900 = 'x'.repeat(900);
+    for (const operationId of ['plan.node.create', 'memory.store.query', 'host.harness.run']) {
+      expect(collapsedFieldCeiling(operationId)).toBe(900);
+      expect(over900.length < collapsedFieldCeiling(operationId), operationId).toBe(false);
+    }
+    expect(over900.length < collapsedFieldCeiling('workflow.run.resume')).toBe(true);
+  });
+});
+
 describe('agentCollapsedFields — emission narrows, acceptance does not', () => {
   const collapsed = getAllOperationIds().filter(
     (id) => getOperation(id)?.agentCollapsedFields !== undefined,
@@ -116,11 +146,8 @@ describe('agentCollapsedFields — emission narrows, acceptance does not', () =>
           // An object-form replacement may keep part of the shape typed (an
           // `enum` constrains generation in a way prose cannot). What must be
           // gone either way is the full nesting the collapse exists to remove.
-          // The ceiling sits below the 1,578-char union `workflow.run.resume`
-          // collapses, and leaves room for the Zod datetime regex its
-          // `failedAt` carries as a `pattern`.
           const emitted = JSON.stringify(props[field]);
-          expect(emitted.length).toBeLessThan(1200);
+          expect(emitted.length).toBeLessThan(collapsedFieldCeiling(operationId));
         }
       });
 
@@ -245,6 +272,33 @@ describe('workflow.run.resume — every resolution mode survives the collapse', 
     const atBound = { runId: RUN_ID, resolution: { ...valid, taskId: 'x'.repeat(64) } };
     expect(validate(atBound)).toBe(true);
     expect(op?.inputZod.safeParse(atBound).success).toBe(true);
+  });
+
+  it('reads the CAS field bounds from inputZod, so a Zod bound change reaches the tool gate', () => {
+    const resolution = (
+      spec?.inputSchema as Record<string, Record<string, Record<string, unknown>>>
+    )['properties']?.['resolution'] as Record<string, Record<string, Record<string, unknown>>>;
+    const emitted = {
+      taskId: resolution['properties']?.['taskId'],
+      failedAt: resolution['properties']?.['failedAt'],
+      attempt: resolution['properties']?.['attempt'],
+    };
+    expect(op?.inputZod).toBe(WorkflowRunResumeInputSchema);
+    const branch = retryFailedTaskResolutionBranch(WorkflowRunResumeInputSchema);
+    expect(emitted).toEqual(emittedObjectFieldBounds(branch, ['taskId', 'failedAt', 'attempt']));
+    // The bounds RetryFailedTaskResolutionSchema sets today, in the bytes the
+    // emitted schema has carried. A change to the Zod bounds moves this line.
+    expect(JSON.stringify(emitted)).toBe(
+      JSON.stringify({
+        taskId: { type: 'string', minLength: 1, maxLength: 64 },
+        failedAt: {
+          type: 'string',
+          format: 'date-time',
+          pattern: datetimeRegex({ precision: null, offset: false, local: false }).source,
+        },
+        attempt: { type: 'integer', minimum: 1 },
+      }),
+    );
   });
 
   it('leaves the CAS fields optional at the tool gate, so inputZod refuses a mode-only call', () => {
