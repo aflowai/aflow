@@ -1,4 +1,6 @@
+import type { z } from 'zod';
 import type { OperationRegistration } from '../../catalog/operationCatalog.js';
+import { emittedObjectFieldBounds } from './emittedFieldBounds.js';
 import type {
   WorkflowPutInputSchema as WorkflowPutInputSchemaT,
   WorkflowPutOutputSchema as WorkflowPutOutputSchemaT,
@@ -453,11 +455,16 @@ export function createWorkflowOperationRegistrations(
       // The seven-branch union was 1,578 chars of the emitted schema and carried
       // no descriptions — every branch repeated the same discriminator wrapper.
       // `mode` stays a real enum, because that is the part that constrains
-      // generation; the per-mode payload moves into prose. The authoritative
-      // shape for a given pause is `pause.pausedTaskInputContract`, delivered
-      // with the envelope at the point of use, and the description above already
-      // tells the agent to start from `suggestedResumeCall` rather than compose
-      // this by hand.
+      // generation; the rest of the per-mode payload moves into prose. The
+      // retry_failed_task CAS fields (`taskId`, `failedAt`, `attempt`) stay
+      // typed too, with bounds read from `inputZod` itself, so the tool gate
+      // refuses every value dispatch would refuse. Typing does not make them
+      // present: they stay optional here because only that mode needs them,
+      // and `inputZod` refuses a retry_failed_task call that omits one. The
+      // authoritative shape for a given
+      // pause is `pause.pausedTaskInputContract`, delivered with the envelope
+      // at the point of use, and the description above already tells the agent
+      // to start from `suggestedResumeCall` rather than compose this by hand.
       agentCollapsedFields: {
         resolution: {
           type: 'object',
@@ -474,6 +481,7 @@ export function createWorkflowOperationRegistrations(
                 'retry_failed_task',
               ],
             },
+            ...retryFailedTaskCasFields(WorkflowRunResumeInputSchema),
           },
           required: ['mode'],
           description:
@@ -1200,4 +1208,29 @@ export function createWorkflowOperationRegistrations(
       outputZod: WorkflowWaitOutputSchema,
     },
   ];
+}
+
+/** The retry_failed_task branch of the resume input's resolution union. */
+export function retryFailedTaskResolutionBranch(
+  resumeInput: typeof WorkflowRunResumeInputSchemaT,
+): z.AnyZodObject {
+  const branch = resumeInput
+    .innerType()
+    .shape.resolution.innerType()
+    .optionsMap.get('retry_failed_task');
+  if (branch === undefined) {
+    throw new Error('workflow.run.resume: the resolution union has no retry_failed_task branch');
+  }
+  return branch;
+}
+
+/** The CAS fields' emitted JSON Schema, read from the bounds `inputZod` sets on them. */
+function retryFailedTaskCasFields(
+  resumeInput: typeof WorkflowRunResumeInputSchemaT,
+): Record<string, Record<string, unknown>> {
+  return emittedObjectFieldBounds(retryFailedTaskResolutionBranch(resumeInput), [
+    'taskId',
+    'failedAt',
+    'attempt',
+  ]);
 }
