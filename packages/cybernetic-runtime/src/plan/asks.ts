@@ -15,6 +15,7 @@
 import type { Redis } from 'ioredis';
 import {
   isClosedPlanNodeStatus,
+  isWaitingPlanNode,
   OPEN_PLAN_NODE_STATUSES,
   PLAN_NODE_MERGE_WAIT_LINE,
   PLAN_NODE_ASK_HEAD,
@@ -120,23 +121,6 @@ export async function claimAsk(
     spaceId: ctx.spaceId,
   });
   return true;
-}
-
-/**
- * Whether a node waits on a person, by the rule the Action Center lists by
- * (Plan 338 D1): open, not a `decide` node, and `blocked` or carrying the
- * merge-wait line. A `decide` node is raised by its own item. Whether every
- * branch above it is open is the walk's to say, which passes no closed node.
- * The store's summaries carry `mergeWait`, read from the whole note.
- */
-export function isWaitingPlanNode(
-  node: Pick<PlanNodeSummary, 'kind' | 'status' | 'mergeWait'>,
-): boolean {
-  if (node.kind === 'decide' || isClosedPlanNodeStatus(node.status)) return false;
-  return (
-    node.status === 'blocked' ||
-    ((node.status === 'active' || node.status === 'waiting') && node.mergeWait === true)
-  );
 }
 
 function waitingNode(node: PlanNode | null): node is PlanNode {

@@ -17,7 +17,9 @@
  * its goal, and the goal folds. **Read the plan** opens the step's newest plan
  * document (Plan 337 P2). The goal, criteria, note and outcome render as
  * markdown, as their writers put them (Plan 332). The note and the outcome
- * keep each line the engine writes on its own line. It is
+ * keep each line the engine writes on its own line. Under the title the rail
+ * says whether the step needs the operator or is FYI, read from the step's
+ * state, and every action button says what pressing it does. It is
  * the page's inspector, headed, sectioned and set as the skill designer's is.
  */
 import { useState } from 'react';
@@ -36,6 +38,8 @@ import {
 } from '@aflow/design-system';
 import {
   PLAN_NODE_CONVERSATION_LINK_LABEL,
+  planNodeApprovalAsked,
+  planNoteHoldsMergeWait,
   type PlanBoardColumn,
   type PlanNeedsYouReason,
   type PlanNodeDetailOutput,
@@ -55,7 +59,6 @@ import {
   planDetailRailNode,
   planRailOpen,
   reviewRoundsLabel,
-  WAIT_REASON_LABEL,
   runKindLabel,
   runLinkStatus,
   shortTime,
@@ -82,7 +85,14 @@ import {
   railProse,
 } from './PlanParts.js';
 import { PlanCardSections } from './PlanCardSections.js';
+import { PlanAudienceBanner, WithConsequence } from './PlanNodeGuide.js';
 import { planDocumentTarget } from '../../lib/plan-card.js';
+import {
+  planNodeAudience,
+  planReopenAboveAction,
+  planReopenAction,
+  type PlanNodeAction,
+} from '../../lib/plan-node-guide.js';
 
 /** Run links the rail lists before "All runs". */
 export const PLAN_RAIL_RUNS = 5;
@@ -118,7 +128,7 @@ export function planNodePath(spaceId: string, nodeId: string, query: string): st
 /** The rail's own dismiss, a quiet icon in its corner. */
 function RailDismiss({ onDismiss }: { onDismiss: () => void }) {
   return (
-    <Tooltip content="Close" side="left">
+    <Tooltip content="Close this panel. The step stays as it is." side="left">
       <IconButton
         size="sm"
         variant="ghost"
@@ -315,6 +325,7 @@ export type PlanRailNode = Pick<
   | 'kind'
   | 'title'
   | 'status'
+  | 'mergeWait'
   | 'revision'
   | 'noteHead'
   | 'closedAt'
@@ -427,6 +438,19 @@ export function PlanRail({
   const runsTotal = detail.data?.linksTotal ?? node.counts.runs;
   const open = !isClosedStatus(full?.status ?? node.status);
   const railOpen = planRailOpen(reason, full);
+  const railOpenAction: PlanNodeAction =
+    railOpen?.label === 'Resume'
+      ? 'resume'
+      : railOpen?.waitsOn === undefined
+        ? 'approve_live_check'
+        : 'approve';
+  const audience = planNodeAudience({
+    status: full?.status ?? node.status,
+    kind: full?.kind ?? node.kind,
+    mergeWait: full !== undefined ? planNoteHoldsMergeWait(full.note) : node.mergeWait,
+    reason,
+    waitsOn: full !== undefined ? planNodeApprovalAsked(full) : undefined,
+  });
   const railRead = freshRead(detail);
   // A lane row carries no children; the rail's own read lists them.
   const openUnder = [...node.children, ...(detail.data?.children ?? [])].some(
@@ -454,6 +478,7 @@ export function PlanRail({
         )}
         <Heading level={4}>{node.title}</Heading>
       </Column>
+      <PlanAudienceBanner audience={audience} />
       <Row gap="xs" align="center" wrap>
         {node.pullRequest !== undefined && (
           <a href={node.pullRequest.url} target="_blank" rel="noopener noreferrer">
@@ -609,7 +634,7 @@ export function PlanRail({
         </RailSection>
       )}
       <RailSection label="Discuss">
-        <Row gap="xs" align="center" wrap>
+        <WithConsequence action="discuss">
           <Link
             href={spaceRoute(
               spaceSlug,
@@ -620,7 +645,7 @@ export function PlanRail({
           >
             Discuss with the Helmsman
           </Link>
-        </Row>
+        </WithConsequence>
         {conversationLinks.length > 0 && (
           <ul style={listStyle} data-plan-conversations>
             {conversationLinks.map((link) => (
@@ -648,30 +673,22 @@ export function PlanRail({
         style={{ borderTop: '1px solid var(--color-border-subtle)', paddingTop: 'var(--space-md)' }}
       >
         {railOpen !== undefined && (
-          <Column gap="xs">
-            {railOpen.label === 'Approve' && railOpen.waitsOn !== undefined && (
-              <Column gap="xs" data-plan-approve-decision>
-                <Text size="xs" weight="medium">
-                  {`Asks you · ${WAIT_REASON_LABEL[railOpen.waitsOn.reason]}`}
-                </Text>
-                <Text size="sm">{railOpen.waitsOn.decision}</Text>
-              </Column>
-            )}
-            <PlanNodeOpenControl
-              nodeId={node.nodeId}
-              verb="approve"
-              label={railOpen.label}
-              read={railRead}
-              onOpen={onOpen}
-              onRevise={onRevise}
-            />
-          </Column>
+          <PlanNodeOpenControl
+            nodeId={node.nodeId}
+            verb="approve"
+            label={railOpen.label}
+            action={railOpenAction}
+            read={railRead}
+            onOpen={onOpen}
+            onRevise={onRevise}
+          />
         )}
         {reason === 'stranded' && closedAncestor !== undefined && (
           <PlanNodeOpenControl
             nodeId={closedAncestor.nodeId}
             verb="reopen"
             label={`Reopen ${phaseLabel(closedAncestor.title)}`}
+            action={planReopenAboveAction(ancestorDetail.data?.node.note)}
             read={freshRead(ancestorDetail)}
             onOpen={onOpen}
           />
@@ -690,6 +707,7 @@ export function PlanRail({
             nodeId={node.nodeId}
             verb="reopen"
             label="Reopen"
+            action={planReopenAction(full?.note ?? node.noteHead)}
             read={railRead}
             onOpen={onOpen}
           />
