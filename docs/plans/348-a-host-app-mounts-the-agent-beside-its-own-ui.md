@@ -134,6 +134,7 @@ Option B wins because the same fold serves the web product, the snapshot and the
   AgentClient.resume(sessionId) -> Session        reattach: snapshot, then tail
   AgentClient.capabilities                        what this transport carries
   Session.id
+  Session.hostContextKind                         the kind the agent declares, or null
   Session.send({ text, hostContext? })            the next user message
   Session.respond(approvalId, response)           answer an approval
   Session.settleProposal(proposalId, outcome)     queue an outcome for the next message
@@ -190,15 +191,17 @@ A transport moves events in and commands out. It interprets nothing.
 ```text
 AgentTransport
   capabilities: ClientCapabilities
-  start(request) -> { sessionId }
+  start(request) -> { sessionId, hostContextKind }
   send(sessionId, request) -> void
   respond(sessionId, approval, response) -> void
   interrupt(sessionId) -> void
   stop(sessionId) -> void
-  snapshot(sessionId) -> { state: RunViewState, cursor }
+  snapshot(sessionId) -> { state: RunViewState, cursor, hostContextKind }
   subscribe(sessionId, cursor, sink) -> unsubscribe     sink takes SessionEvent and LiveDeltaFrame
   readPayload(ref) -> unknown
 ```
+
+`hostContextKind` is the `kind` of the agent's `hostContext` declaration, or null when it declares none. The sidecar reads it from the agent's definition and returns it in the start response and the snapshot. The engine reads it from the definition passed to `createEngine`. Section 6 says what the client does with it.
 
 `ClientCapabilities` states what the agent behind the transport carries: `approvals`, `memory`, `webSearch`, `integrations`, `skills` and `reattachAfterRestart`. The library reads it to hide what cannot happen.
 
@@ -292,7 +295,7 @@ AgentDefinition.hostContext?
   description   what the agent reads it for
 ```
 
-The agent's definition declares the host context it accepts. The schema's field descriptions teach the agent what `camera.target` or `selection` means, so no prompt prose carries it. A definition with no declaration accepts no host context, and a message carrying one is refused with the kind it named.
+The agent's definition declares the host context it accepts. The schema's field descriptions teach the agent what `camera.target` or `selection` means, so no prompt prose carries it. A definition with no declaration accepts no host context, and a message carrying one is refused with the kind it named. A message without a host context is accepted for any agent. Section 6 says what then happens to queued proposal outcomes.
 
 A planner message could carry this host context.
 
@@ -372,6 +375,26 @@ The client emits `proposal` when a tool step's output parses as this schema. The
 
 The tool's output description says the proposal waits on the user. The agent reads that on its next turn, so no prompt prose explains it.
 
+### Outcomes without a host context
+
+Outcomes travel only inside a host context. Two cases leave them with no context to travel in. The client handles both before anything leaves it, so both transports behave the same.
+
+**The agent declares no host context.** `Session.hostContextKind` is null. `Session.settleProposal` rejects with `host_context_undeclared` and queues nothing.
+
+- The outcome is refused, not dropped. A dropped outcome would fail silently, and section 3.4 rules that out.
+- A queued outcome would wait forever. No message to this agent may carry a host context, so the outcome has no channel.
+- The refusal reaches the host when it acts. A host that wants the agent to read accept and discard declares a host context in the agent's definition.
+- The host's change is already applied, because the host applies it before it calls `settleProposal`. The refusal says only that the agent will not learn the outcome.
+- The library still renders the proposal slot, and `accept` and `discard` still apply the host's change. It does not call `settleProposal`. It shows one `notice` with code `host_context_undeclared` the first time a proposal is settled.
+
+**The agent declares a host context, and the message carries none.**
+
+- With no outcome queued, the message is accepted. The agent sees no `HostContext` block in that cycle, as section 5.4 says. History keeps no summary beside the message, and `message.user` carries none.
+- With outcomes queued, `Session.send` rejects with `host_context_required` and names the number of queued outcomes. The message is not sent, and the queue stays intact. The host sends again with a host context, and the outcomes ride on it.
+- The client refuses here because the message would start a cycle on a stale scene. The agent would act without knowing the user accepted a change to the state it works on.
+- The client does not build a host context itself. It cannot produce `data` that the host's declared schema accepts. Reusing the last context would show the agent a view the user may have left, which section 8 rejects.
+- `<AgentChat>` calls its `hostContext` callback on every send, so the library meets this refusal only when the callback returns nothing. It then shows the error as a `notice` and keeps the composer's text.
+
 ## 7. One conformance suite, two transports
 
 `conformanceSuite(makeTransport)` in `@aflow/agent-client/testing` runs each scenario against a transport. CI runs it twice: against the sidecar on CI's Redis and Postgres, and against the engine. Both use Plan 347's scripted model and the parity fixture's in-process MCP server.
@@ -382,6 +405,8 @@ The scenarios:
 - one tool call: `tool.started` and `tool.finished` name the same step and operation
 - host context: the agent turn's `HostContext` block equals the one sent, and the next cycle has none
 - a proposal: `proposal` arrives, `settleProposal` queues it, and the next block carries the outcome
+- a proposal to an agent with no host context: `settleProposal` rejects with `host_context_undeclared`, and the next message is sent
+- a message without a host context: it is sent when no outcome is queued, and it rejects with `host_context_required` when one is
 - interrupt: the reply stops, the session stays, and a later `send` succeeds
 - stop: `status` turns `cancelled`, and a later `send` rejects
 - reattach: `detach`, then `resume`, yields the same `RunViewState` as an unbroken stream
@@ -446,6 +471,7 @@ _Exit:_ a fixture app built by Vite, with no `next` installed, mounts `<AgentCha
 
 - The conformance suite (section 7) fails when the two transports disagree on any scenario.
 - The M0 test fails when a host context outlives its cycle or misses a turn inside it.
+- The conformance suite fails when a queued outcome is lost or a message leaves without the host context its outcomes need.
 - The closure guard fails when `@aflow/agent-ui` imports `next`, React Query or the web product.
 - The Vite fixture build fails when a module in the library needs `process` or a Next subpath.
 - `node scripts/publishable-contracts.mjs --check` fails when either package is publishable but undeclared.
