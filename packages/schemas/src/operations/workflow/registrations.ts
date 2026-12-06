@@ -453,7 +453,10 @@ export function createWorkflowOperationRegistrations(
       // The seven-branch union was 1,578 chars of the emitted schema and carried
       // no descriptions — every branch repeated the same discriminator wrapper.
       // `mode` stays a real enum, because that is the part that constrains
-      // generation; the per-mode payload moves into prose. The authoritative
+      // generation; the rest of the per-mode payload moves into prose. The
+      // retry_failed_task CAS fields (`taskId`, `failedAt`, `attempt`) stay
+      // typed too: the platform refuses that mode without them, and a field
+      // named only in prose is one a model can leave out. The authoritative
       // shape for a given pause is `pause.pausedTaskInputContract`, delivered
       // with the envelope at the point of use, and the description above already
       // tells the agent to start from `suggestedResumeCall` rather than compose
@@ -474,6 +477,9 @@ export function createWorkflowOperationRegistrations(
                 'retry_failed_task',
               ],
             },
+            taskId: { type: 'string' },
+            failedAt: { type: 'string', format: 'date-time' },
+            attempt: { type: 'integer', minimum: 1 },
           },
           required: ['mode'],
           description:

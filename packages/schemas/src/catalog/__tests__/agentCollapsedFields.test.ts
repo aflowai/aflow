@@ -189,6 +189,36 @@ describe('workflow.run.resume — every resolution mode survives the collapse', 
     expect(new Set(modes)).toEqual(new Set(byMode.map(([m]) => m)));
   });
 
+  it('declares the retry_failed_task CAS fields, so a call carrying them validates intact', () => {
+    const resolution = (
+      spec?.inputSchema as Record<string, Record<string, Record<string, unknown>>>
+    )['properties']?.['resolution'] as Record<string, Record<string, Record<string, unknown>>>;
+    expect(resolution['properties']?.['taskId']).toMatchObject({ type: 'string' });
+    expect(resolution['properties']?.['failedAt']).toMatchObject({
+      type: 'string',
+      format: 'date-time',
+    });
+    expect(resolution['properties']?.['attempt']).toMatchObject({ type: 'integer', minimum: 1 });
+
+    const args = {
+      runId: RUN_ID,
+      resolution: {
+        mode: 'retry_failed_task',
+        taskId: 'round-4-review',
+        failedAt: '2026-12-05T22:05:00.000Z',
+        attempt: 1,
+      },
+    };
+    expect(validate(args)).toBe(true);
+    const parsed = op?.inputZod.safeParse(args);
+    expect(parsed?.success).toBe(true);
+    expect((parsed?.data as { resolution: unknown }).resolution).toEqual(args.resolution);
+    expect(
+      validate({ runId: RUN_ID, resolution: { ...args.resolution, attempt: 0 } }),
+      'attempt is a positive integer on the emitted schema as on inputZod',
+    ).toBe(false);
+  });
+
   for (const [mode, resolution] of byMode) {
     it(`accepts mode "${mode}"`, () => {
       // `retry_failed_task` is the one mode that must NOT carry pauseVersion.

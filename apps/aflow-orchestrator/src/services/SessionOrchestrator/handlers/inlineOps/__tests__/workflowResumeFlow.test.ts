@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InlineHandlerArgs } from '../types.js';
-import { RESUME_REPLACE_OUTPUT_ATTEMPT_CAP, type WorkflowResumeContract } from '@aflow/schemas';
+import {
+  RESUME_REPLACE_OUTPUT_ATTEMPT_CAP,
+  WorkflowRunResumeInputSchema,
+  type WorkflowResumeContract,
+} from '@aflow/schemas';
 
 // ── DB / runtime mocks ────────────────────────────────────────────────────
 const mockLoadRunById = vi.fn();
@@ -1080,6 +1084,48 @@ describe('workflow.run.resume — Plan 130 Phase 1 cross-boundary loop', () => {
       unknown
     >;
     expect(error['code']).toBe('RETRY_ATTEMPT_BUDGET_EXHAUSTED');
+  });
+
+  it('retry_failed_task carries taskId, failedAt and attempt through validation to the CAS commit', async () => {
+    mockLoadRunById.mockResolvedValueOnce(
+      makePausedRun({
+        status: 'failed',
+        completedAt: new Date('2026-12-05T22:05:00.000Z'),
+        pausedReason: null,
+        pausedPayloadRef: null,
+        tasks: [
+          {
+            id: 'task-row-1',
+            runId: RUN_ID,
+            taskId: 'score-task',
+            status: 'failed',
+            attempt: 2,
+            failedAt: new Date('2026-12-05T22:05:00.000Z'),
+            failureReason: 'Rate limited (429)',
+          },
+        ],
+      }),
+    );
+
+    const resolution = {
+      mode: 'retry_failed_task',
+      taskId: 'score-task',
+      failedAt: '2026-12-05T22:05:00.000Z',
+      attempt: 2,
+    };
+    const parsed = WorkflowRunResumeInputSchema.safeParse({ runId: RUN_ID, resolution });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.resolution).toEqual(resolution);
+
+    await handleWorkflowCrudInline(makeArgs(parsed.data as unknown as Record<string, unknown>));
+
+    expect(mockCommitRetryFailedTaskAndResume).toHaveBeenCalledTimes(1);
+    expect(mockCommitRetryFailedTaskAndResume.mock.calls[0]![2]).toMatchObject({
+      runId: RUN_ID,
+      taskId: 'score-task',
+      failedAt: new Date('2026-12-05T22:05:00.000Z'),
+      attempt: 2,
+    });
   });
 
   it('Plan 173 — retry_failed_task refuses cancel_siblings tasks before commit', async () => {
