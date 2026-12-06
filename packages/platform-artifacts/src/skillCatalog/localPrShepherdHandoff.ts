@@ -9,6 +9,13 @@ import {
 } from '@aflow/schemas';
 import { fromCommission, REMEDY, REMEDY_CHANGE_TASK } from './localPrShepherdRemedies.js';
 import {
+  recordBindings,
+  recordText,
+  RERUN_JUDGE_TASK,
+  RERUN_READ_TASK,
+  RERUN_TASK,
+} from './localPrShepherdRerun.js';
+import {
   bind,
   ctx,
   FORGE,
@@ -79,18 +86,19 @@ function writtenValue(name: string) {
 /**
  * The record a pass leaves: the last action and this pass's decision, as
  * `key: value` lines the next pass reads back (`parseShepherdHandoff`), then
- * the same in words. What was acted on comes from the lease — which a pass
- * takes only to act — and otherwise stands as the earlier record had it.
+ * the same in words. What was acted on comes from the record of the remedy
+ * taken, and otherwise stands as the earlier record had it.
  */
 /** The first of the alternatives each node offers, then `fallback`. */
 function firstText(nodes: Array<{ $firstOf: unknown[] }>, fallback: string) {
   return { $firstOf: [...nodes.flatMap((node) => node.$firstOf), fallback] };
 }
 
-// The count a fix writes rides on its remedy record, which only a fix makes:
-// a merge takes the lease too, and is no failure acted on.
-const ATTEMPTS = firstText([{ $firstOf: [text('fixAttempt')] }, handoffText('priorAttempt')], '0');
-const CHECK_RUN = firstText([leaseText('leaseCheckRun'), handoffText('priorCheckRun')], '');
+// The count and the check run a remedy acts on ride on its record, which only
+// a remedy taken makes: a merge takes the lease too, and is no failure acted
+// on, and a re-run that started no new attempt changed nothing.
+const ATTEMPTS = firstText([recordText('fixAttempt'), handoffText('priorAttempt')], '0');
+const CHECK_RUN = firstText([recordText('actedCheckRun'), handoffText('priorCheckRun')], '');
 const HEAD_SHA = firstText([leaseText('leaseHeadSha'), handoffText('priorHeadSha')], '');
 const CLASSIFICATION = firstText(
   [{ $firstOf: [text('classification')] }, handoffText('priorClassification')],
@@ -100,7 +108,7 @@ const PUBLICATION = firstText(
   [{ $firstOf: [text('publicationRunId')] }, handoffText('priorPublication')],
   '',
 );
-const REMEDY_TAKEN = firstText([{ $firstOf: [text('remedy')] }, handoffText('priorRemedy')], '');
+const REMEDY_TAKEN = firstText([recordText('remedy'), handoffText('priorRemedy')], '');
 
 /**
  * Each merge outcome an earlier pass recorded, carried forward: the rules
@@ -126,13 +134,34 @@ const MERGE_OUTCOME = optionalPart(
 
 /**
  * This pass's decision: the rule step's, unless the remedy it took ran and
- * published nothing, which makes the pass a wait. The reason keeps the rule
- * step's words and adds what came of the remedy.
+ * published nothing, or re-ran the failed jobs and started no new attempt,
+ * which makes the pass a wait. The reason keeps the rule step's words and adds
+ * what came of the remedy. At most one remedy is judged in a pass.
  */
-const DECISION = { $firstOf: [bind('remedyDecision'), bind('decision')] };
+const REMEDY_DECISION = { $firstOf: [bind('remedyDecision'), bind('rerunDecision')] };
+const DECISION = { $firstOf: [REMEDY_DECISION, bind('decision')] };
 const REASON = {
-  $firstOf: [{ $concat: [bind('reason'), ' ', bind('remedyReason')] }, bind('reason')],
+  $firstOf: [
+    { $concat: [bind('reason'), ' ', bind('remedyReason')] },
+    { $concat: [bind('reason'), ' ', bind('rerunReason')] },
+    bind('reason'),
+  ],
 };
+
+/** What GitHub answered the re-run, and the run as the one read after it found it. */
+const RERUN_ANSWER = optionalPart(
+  '\n\nThe re-run of the failed jobs: GitHub answered ',
+  text('rerunStatus'),
+  optionalPart(': ', text('rerunMessage')),
+  '.',
+  optionalPart(
+    ' Read once after it, the run stands at attempt ',
+    text('rerunAttempt'),
+    ', ',
+    text('rerunState'),
+    '.',
+  ),
+);
 
 const HANDOFF_BODY = {
   $concat: [
@@ -168,6 +197,7 @@ const HANDOFF_BODY = {
       { $firstOf: [text('ciRequiredUnmet'), text('requiredUnmet')] },
       '.',
     ),
+    RERUN_ANSWER,
     optionalPart('\n\nThe merge: ', bind('mergeReason')),
     optionalPart(' GitHub answered ', text('mergeStatus'), ': ', text('mergeMessage')),
     optionalPart(
@@ -184,7 +214,7 @@ const HANDOFF_BODY = {
     '\n\nFailures acted on: ',
     ATTEMPTS,
     '. Last acted on check run `',
-    firstText([leaseText('leaseCheckRun'), handoffText('priorCheckRun')], 'none'),
+    firstText([recordText('actedCheckRun'), handoffText('priorCheckRun')], 'none'),
     '`; the remedy question answered `',
     firstText(
       [{ $firstOf: [text('classification')] }, handoffText('priorClassification')],
@@ -202,7 +232,14 @@ const HANDOFF_BINDINGS = {
   reason: out('decide', 'reason'),
   remedyDecision: out(REMEDY_CHANGE_TASK, 'decision'),
   remedyReason: out(REMEDY_CHANGE_TASK, 'reason'),
-  fixAttempt: out('record-remedy', 'round.attempt'),
+  rerunDecision: out(RERUN_JUDGE_TASK, 'decision'),
+  rerunReason: out(RERUN_JUDGE_TASK, 'reason'),
+  rerunStatus: out(RERUN_TASK, 'statusCode'),
+  rerunMessage: out(RERUN_TASK, FORGE.refusalMessagePath),
+  rerunAttempt: out(RERUN_READ_TASK, 'attempt'),
+  rerunState: out(RERUN_READ_TASK, 'state'),
+  ...recordBindings('fixAttempt', 'round.attempt'),
+  ...recordBindings('actedCheckRun', 'round.checkRunId'),
   ...Object.fromEntries(
     SHEPHERD_MERGE_OUTCOME_FIELDS.flatMap((field) =>
       Object.entries(handoffBindings(`prior_${field}`, `data.${field}`)),
@@ -220,7 +257,6 @@ const HANDOFF_BINDINGS = {
   mergeAgainStatus: out('merge-again', 'statusCode'),
   mergeAgainMessage: out('merge-again', FORGE.refusalMessagePath),
   handOverSchedule: out('hand-over-to-agent', 'scheduleId'),
-  ...leaseBindings('leaseCheckRun', 'lease.inlineJson.checkRunId'),
   ...leaseBindings('leaseHeadSha', 'lease.inlineJson.headSha'),
   ...handoffBindings('priorAttempt', 'data.attemptCount'),
   ...handoffBindings('priorCheckRun', 'data.checkRunId'),
@@ -228,7 +264,7 @@ const HANDOFF_BINDINGS = {
   ...handoffBindings('priorClassification', 'data.classification'),
   ...handoffBindings('priorPublication', 'data.publicationRunId'),
   classification: out('classify-failure', `${REMEDY}.value`),
-  remedy: out('record-remedy', 'decision'),
+  ...recordBindings('remedy', 'decision'),
   ...handoffBindings('priorRemedy', 'data.remedy'),
   publicationRunId: out('publish', 'runId'),
 };
@@ -238,13 +274,13 @@ const REMEDY_MERGED_FROM = fromCommission('merge.from');
 /**
  * The base the remedy for {@link CHECK_RUN} was taken against: the base a
  * commission merged in, else where the base stood when this pass took its
- * remedy, else the one the pin kept. `record-remedy` runs only on a remedy,
+ * remedy, else the one the pin kept. A remedy's record is made only on a remedy taken,
  * so a pass that waits carries the earlier base rather than recording its own.
  */
 const REMEDY_BASE = firstText(
   [
     { $firstOf: Object.keys(REMEDY_MERGED_FROM).map((name) => text(name)) },
-    { $firstOf: [text('remedyBase')] },
+    recordText('remedyBase'),
     { $firstOf: [text('priorRemedyBase')] },
   ],
   '',
@@ -253,12 +289,12 @@ const REMEDY_BASE = firstText(
 /** What {@link ATTEMPTS}, {@link CHECK_RUN} and {@link REMEDY_BASE} read, for the pin that keeps them. */
 const ATTEMPT_STATE_BINDINGS = {
   ...REPOSITORY,
-  fixAttempt: HANDOFF_BINDINGS.fixAttempt,
-  ...leaseBindings('leaseCheckRun', 'lease.inlineJson.checkRunId'),
+  ...recordBindings('fixAttempt', 'round.attempt'),
+  ...recordBindings('actedCheckRun', 'round.checkRunId'),
   ...handoffBindings('priorAttempt', 'data.attemptCount'),
   ...handoffBindings('priorCheckRun', 'data.checkRunId'),
   ...REMEDY_MERGED_FROM,
-  remedyBase: out('record-remedy', 'round.baseSha'),
+  ...recordBindings('remedyBase', 'round.baseSha'),
   priorRemedyBase: out('read-handoff-pin', 'dataJson.remedyBaseSha'),
 };
 

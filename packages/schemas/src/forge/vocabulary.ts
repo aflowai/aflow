@@ -22,8 +22,8 @@ export type ForgeProviderId = z.infer<typeof ForgeProviderIdSchema>;
  * opens and updates. The shepherd lists, reads and merges, and it keeps its
  * handoff in a comment. The event source reads.
  *
- * The nine acts of D1 come first. The reads, the search and the re-run after
- * them are the parts of a change request's state the shepherd reads one call
+ * The nine acts of D1 come first. The reads, the search, the re-run and the
+ * read after it are the parts of a change request's state the shepherd reads one call
  * at a time. Every act but `nameProvider` is a call of the skills'
  * `SkillForge`, and a test in `@aflow/platform-artifacts` fails where the two
  * name different acts.
@@ -51,6 +51,7 @@ export const FORGE_ACTS = {
   readFailingJobs: "Read the jobs of a failing check's CI run that failed.",
   readJobLog: "Read the end of one failing job's log.",
   rerunFailedJobs: 'Run the failed jobs of a CI run again.',
+  readCiRun: 'Read one CI run as it stands, to see whether a re-run started a new attempt of it.',
   findHandoff: "Find the shepherd's handoff on one page of a change request's conversation.",
 } as const;
 export type ForgeAct = keyof typeof FORGE_ACTS;

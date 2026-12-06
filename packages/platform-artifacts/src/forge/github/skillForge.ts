@@ -99,7 +99,7 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
     shepherd: {
       apiId: GITHUB_API_ID,
       description:
-        "GitHub REST API — list and read the loop's pull requests, their check runs, commit statuses, Actions runs, reviews and comments, the repository's Actions workflows, the base branch's required checks, a failing run's jobs and the end of a job's log, re-run failed jobs, write the handoff comment, and merge where the folder's posture allows.",
+        "GitHub REST API — list and read the loop's pull requests, their check runs, commit statuses, Actions runs, reviews and comments, the repository's Actions workflows, the base branch's required checks, a failing run's jobs and the end of a job's log, re-run failed jobs and read the run again to see the new attempt started, write the handoff comment, and merge where the folder's posture allows.",
       requiredEndpoints: [
         'listPullRequests',
         'getPullRequest',
@@ -112,6 +112,7 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
         'listWorkflowRunJobs',
         'getJobLogs',
         'reRunFailedJobs',
+        'getWorkflowRun',
         'createIssueComment',
         'updateIssueComment',
         'getBranchRules',
@@ -254,6 +255,26 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
     ),
   readJobLog: ({ owner, repo, job }) => call('getJobLogs', { owner, repo, job_id: job }),
   rerunFailedJobs: ({ owner, repo, run }) => call('reRunFailedJobs', { owner, repo, run_id: run }),
+  readCiRun: ({ owner, repo, run }) => call('getWorkflowRun', { owner, repo, run_id: run }),
+  // GitHub accepts a re-run with 201 and no body, so its answer never names the
+  // attempt. A re-run that started shows on the run as an attempt past the first
+  // that has not completed: the failed attempt it follows had completed.
+  rerun: {
+    accepted: (ref) => `${ref}.statusCode == 201`,
+    refused: (ref) => `${ref}.statusCode != 201`,
+    runProjection: {
+      statusCode: { path: 'statusCode', onMissing: 'error' },
+      attempt: { path: 'data.run_attempt', onMissing: 'null' },
+      state: { path: 'data.status', onMissing: 'null' },
+    },
+    noNewAttempt: (ref) => [
+      `${ref}.statusCode != 200`,
+      `${ref}.attempt == null`,
+      `${ref}.attempt < 2`,
+      `${ref}.state == null`,
+      `${ref}.state == 'completed'`,
+    ],
+  },
 
   openChangeRequest: ({ owner, repo, branch, base, title, body }) =>
     call('createPullRequest', {

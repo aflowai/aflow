@@ -126,6 +126,23 @@ export interface SkillForge extends Record<SkillForgeAct, unknown> {
   readJobLog(args: ForgeRepository & { job: TemplateValue }): ForgeCall;
   /** Run the failed jobs of a CI run again. */
   rerunFailedJobs(args: ForgeRepository & { run: TemplateValue }): ForgeCall;
+  /** Read one CI run as it stands, to see whether a re-run started a new attempt of it. */
+  readCiRun(args: ForgeRepository & { run: TemplateValue }): ForgeCall;
+  /**
+   * What a re-run's answer and the run read after it say, worded over the
+   * output `ref` names. An answer that accepts a re-run need not name the new
+   * attempt, so only the run read after it shows one started.
+   */
+  readonly rerun: {
+    /** The forge accepted the re-run. */
+    accepted(ref: string): string;
+    /** The forge refused the re-run: it answered, and not with acceptance. */
+    refused(ref: string): string;
+    /** `statusCode`, `attempt` and `state` of the run read after the re-run, null where not read. */
+    readonly runProjection: ForgeProjection;
+    /** Each holds where that run, as `runProjection` keeps it, shows no new attempt under way. */
+    noNewAttempt(ref: string): readonly string[];
+  };
 
   /** Open a change request from a branch into a base branch (D1). */
   openChangeRequest(
