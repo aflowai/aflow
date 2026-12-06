@@ -5,7 +5,7 @@
  * binding — a patch is a third way to write files and gets the same gate.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -1942,6 +1942,66 @@ describe("a commission's diff taken by reference", () => {
       expect(
         (await git(root, 'worktree', 'list')).split('\n').filter((l) => l !== ''),
       ).toHaveLength(1);
+    }, 30_000);
+
+    it('probes a folder connected inside the repository from the top level, where the patch reads whole', async () => {
+      // The commit applies the patch at the clone's top level, `a.txt` included.
+      // Probed from the folder, `git apply` skips `a.txt`, which sits outside
+      // it, and the probe fits on the folder's part of the change alone.
+      const folder = join(root, 'packages', 'app');
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, 'index.ts'), 'export const app = 1;\n');
+      await git(root, 'add', '-A');
+      await git(root, 'commit', '-qm', 'a package');
+      const madeAt = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'packages', 'app', 'index.ts'), 'export const app = 2;\n');
+        await writeFile(join(d, 'a.txt'), 'one\nOUTSIDE THE FOLDER\nthree\n');
+      }, 'aflow/fix');
+      expect(patch).toContain('a/packages/app/index.ts');
+      expect(patch).toContain('a/a.txt');
+
+      // The branch moved on with the folder's part of the change and not the rest.
+      await git(root, 'checkout', '-q', 'aflow/fix');
+      await writeFile(join(folder, 'index.ts'), 'export const app = 2;\n');
+      await git(root, 'commit', '-qam', 'the folder part only');
+      await git(root, 'checkout', '-q', 'main');
+      const moved = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+
+      const folderPolicy = join(base, 'folder-policy.json');
+      await writeFile(
+        folderPolicy,
+        JSON.stringify({
+          version: 1,
+          bindings: [
+            {
+              id: 'hb_folder',
+              root: folder,
+              mode: 'readwrite',
+              allowsExecution: false,
+              singleFile: false,
+              spaceId: 'space-test',
+            },
+          ],
+        }),
+      );
+      const captured: Captured = {};
+      const input = {
+        bindingId: 'hb_folder',
+        patchRef: REF,
+        commit: { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+      };
+      const result = await createHostPatchHandler(folderPolicy).execute(
+        contextWithStore(input, new Map([[REF, patch]]), captured),
+      );
+
+      // The branch lacks `a.txt`'s part, so publishing it as it stands would drop it.
+      expect(result.status).toBe('FAILED');
+      const message = result.error?.message ?? '';
+      expect(message).not.toContain('already holds this patch');
+      expect(message).toContain(`\`aflow/fix\` is at \`${moved}\``);
+      expect(message).toContain('Commission the fix again');
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(moved);
     }, 30_000);
   });
 
