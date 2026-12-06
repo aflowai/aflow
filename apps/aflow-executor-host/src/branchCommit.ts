@@ -172,9 +172,9 @@ async function commitHoldsPatch(
 
 /**
  * Whether a branch that moved on from `stated` did so by committing this
- * patch: its head descends from `stated` and already holds the change. That
- * is a publication's own commit whose push did not land, and appending the
- * patch to it again would double the change.
+ * patch: its head descends from `stated` and already holds the change.
+ * Appending the patch to it again would double the change. Whether that
+ * commit has been pushed is not measured here.
  */
 async function branchHoldsPatch(
   root: string,
@@ -264,8 +264,8 @@ async function commitTarget(
       if (await branchHoldsPatch(root, head, stated, patch)) {
         throw new WorktreeError(
           `\`${branch}\` is at \`${head}\`, which already holds this patch on top of ` +
-            `\`${baseSha ?? stated}\`: the patch's commit is on the branch and has not been ` +
-            'pushed, so committing the patch again would double it, and nothing was committed. ' +
+            `\`${baseSha ?? stated}\`. The patch's commit is already on the branch, so ` +
+            'committing the patch again would double it, and nothing was committed. ' +
             `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`${branch}\` and ` +
             `\`baseSha\` \`${head}\`, so the branch is published as it stands.`,
           'stale_base',

@@ -1895,7 +1895,7 @@ describe("a commission's diff taken by reference", () => {
       expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
     }, 30_000);
 
-    it('never drops a patchRef for the branch as it stands, even with no message', async () => {
+    it('has the input schema refuse a patchRef with no message, so the branch is never published as it stands', async () => {
       const head = await roundOneBranch();
       const patch = await diffFor(async (d) => {
         await writeFile(join(d, 'b.txt'), 'round two\n');
@@ -1903,12 +1903,16 @@ describe("a commission's diff taken by reference", () => {
 
       const { result, output } = await publishByRef({ branch: 'aflow/fix', baseSha: head }, patch);
       expect(result.status).toBe('FAILED');
-      expect(result.error?.message ?? '').toContain('never dropped for a branch as it stands');
+      // The refusal is HostFilePatchInputSchema's `commit.message` issue. The
+      // handler has no refusal of its own for this call.
+      const message = result.error?.message ?? '';
+      expect(message).toContain('every commit this makes needs one');
+      expect(message).toContain('never dropped for a branch as it stands');
       expect(output?.['commit']).toBeUndefined();
       expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
     }, 30_000);
 
-    it('refuses a patchRef whose commit is already the branch head, naming it as unpushed', async () => {
+    it('refuses a patchRef whose commit is already the branch head, naming it as on the branch', async () => {
       const madeAt = await roundOneBranch();
       const patch = await diffFor(async (d) => {
         await writeFile(join(d, 'b.txt'), 'round two\n');
@@ -1927,7 +1931,8 @@ describe("a commission's diff taken by reference", () => {
       expect(again.result.status).toBe('FAILED');
       const message = again.result.error?.message ?? '';
       expect(message).toContain(`\`aflow/fix\` is at \`${committed}\`, which already holds`);
-      expect(message).toContain("the patch's commit is on the branch and has not been pushed");
+      expect(message).toContain("The patch's commit is already on the branch");
+      expect(message).not.toContain('pushed');
       expect(message).toContain(
         `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`aflow/fix\` and \`baseSha\` \`${committed}\``,
       );

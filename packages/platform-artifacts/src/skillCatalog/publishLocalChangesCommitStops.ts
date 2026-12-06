@@ -4,9 +4,12 @@ import { bind, ctx, out, runInput, SKIP } from './localPrShepherdWiring.js';
 import { publishAsItStands } from './publishLocalChangesProse.js';
 
 /**
- * The commit task's two endings that make no commit. Every task after it is
- * gated on `applied`, so without a stop of its own either ending skips the
- * rest and the run completes with no pull request and no account of why.
+ * The commit task's three endings that make no commit of a named change.
+ * `conflict` and `empty` fail the gate on `applied`, so without a stop of its
+ * own either ending skips the rest. The run then completes with no pull
+ * request and no account of why. The third is `applied` with `asItStands`
+ * where the run named a change. It passes that gate, so its stop fails the run
+ * before the checks, the review and the push run on the old head.
  */
 
 /** A run that made no commit reports no `commit.sha`, so the head is named by the input. */
@@ -54,7 +57,7 @@ export const COMMIT_EMPTY =
 export const COMMIT_DROPPED =
   'The run named a change, but the commit task published the branch as it stands, so the change was not committed. Nothing left the machine. ' +
   'A `patchRef` or `patch` always lands as a commit, or the run refuses it by name. Publish the same change again on this branch with its `baseSha` and a commit message. ' +
-  'Where the branch already holds that change as an unpushed commit, publish it with no `patchRef` or `patch` instead. ' +
+  'Where the branch already holds that change as a commit, publish it with no `patchRef` or `patch` instead. ' +
   AS_IT_STANDS_AT_HEAD;
 
 /**
