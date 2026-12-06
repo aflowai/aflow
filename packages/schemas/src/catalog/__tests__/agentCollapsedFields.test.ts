@@ -116,8 +116,11 @@ describe('agentCollapsedFields — emission narrows, acceptance does not', () =>
           // An object-form replacement may keep part of the shape typed (an
           // `enum` constrains generation in a way prose cannot). What must be
           // gone either way is the full nesting the collapse exists to remove.
+          // The ceiling sits below the 1,578-char union `workflow.run.resume`
+          // collapses, and leaves room for the Zod datetime regex its
+          // `failedAt` carries as a `pattern`.
           const emitted = JSON.stringify(props[field]);
-          expect(emitted.length).toBeLessThan(900);
+          expect(emitted.length).toBeLessThan(1200);
         }
       });
 
@@ -217,6 +220,39 @@ describe('workflow.run.resume — every resolution mode survives the collapse', 
       validate({ runId: RUN_ID, resolution: { ...args.resolution, attempt: 0 } }),
       'attempt is a positive integer on the emitted schema as on inputZod',
     ).toBe(false);
+  });
+
+  it('refuses at the tool gate every retry_failed_task CAS value that inputZod refuses', () => {
+    const valid = {
+      mode: 'retry_failed_task',
+      taskId: 'round-4-review',
+      failedAt: '2026-12-05T22:05:00.000Z',
+      attempt: 1,
+    };
+    const refused: Array<[string, Record<string, unknown>]> = [
+      ['failedAt with an offset', { failedAt: '2026-12-05T23:05:00+01:00' }],
+      ['failedAt with no time', { failedAt: '2026-12-05' }],
+      ['failedAt on a day the calendar lacks', { failedAt: '2026-02-30T10:00:00Z' }],
+      ['failedAt as free text', { failedAt: 'yesterday' }],
+      ['taskId empty', { taskId: '' }],
+      ['taskId over 64 chars', { taskId: 'x'.repeat(65) }],
+    ];
+    for (const [label, patch] of refused) {
+      const args = { runId: RUN_ID, resolution: { ...valid, ...patch } };
+      expect(op?.inputZod.safeParse(args).success, `inputZod refuses ${label}`).toBe(false);
+      expect(validate(args), `the tool gate refuses ${label}`).toBe(false);
+    }
+    const atBound = { runId: RUN_ID, resolution: { ...valid, taskId: 'x'.repeat(64) } };
+    expect(validate(atBound)).toBe(true);
+    expect(op?.inputZod.safeParse(atBound).success).toBe(true);
+  });
+
+  it('leaves the CAS fields optional at the tool gate, so inputZod refuses a mode-only call', () => {
+    // Only retry_failed_task needs them, and the emitted schema has no per-mode
+    // `required`. Dispatch is where an omitted field is refused.
+    const args = { runId: RUN_ID, resolution: { mode: 'retry_failed_task' } };
+    expect(validate(args)).toBe(true);
+    expect(op?.inputZod.safeParse(args).success).toBe(false);
   });
 
   for (const [mode, resolution] of byMode) {

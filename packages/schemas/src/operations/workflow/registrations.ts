@@ -1,3 +1,4 @@
+import { datetimeRegex } from 'zod';
 import type { OperationRegistration } from '../../catalog/operationCatalog.js';
 import type {
   WorkflowPutInputSchema as WorkflowPutInputSchemaT,
@@ -455,12 +456,15 @@ export function createWorkflowOperationRegistrations(
       // `mode` stays a real enum, because that is the part that constrains
       // generation; the rest of the per-mode payload moves into prose. The
       // retry_failed_task CAS fields (`taskId`, `failedAt`, `attempt`) stay
-      // typed too: the platform refuses that mode without them, and a field
-      // named only in prose is one a model can leave out. The authoritative
-      // shape for a given pause is `pause.pausedTaskInputContract`, delivered
-      // with the envelope at the point of use, and the description above already
-      // tells the agent to start from `suggestedResumeCall` rather than compose
-      // this by hand.
+      // typed too, with the bounds `inputZod` puts on them, so the tool gate
+      // refuses every value dispatch would refuse. Typing does not make them
+      // present: they stay optional here because only that mode needs them,
+      // and `inputZod` refuses a retry_failed_task call that omits one. The
+      // executor Ajv ignores `format`, so `failedAt` carries Zod's own
+      // datetime regex as its `pattern`. The authoritative shape for a given
+      // pause is `pause.pausedTaskInputContract`, delivered with the envelope
+      // at the point of use, and the description above already tells the agent
+      // to start from `suggestedResumeCall` rather than compose this by hand.
       agentCollapsedFields: {
         resolution: {
           type: 'object',
@@ -477,8 +481,13 @@ export function createWorkflowOperationRegistrations(
                 'retry_failed_task',
               ],
             },
-            taskId: { type: 'string' },
-            failedAt: { type: 'string', format: 'date-time' },
+            taskId: { type: 'string', minLength: 1, maxLength: 64 },
+            failedAt: {
+              type: 'string',
+              format: 'date-time',
+              // `z.string().datetime()` with no options tests exactly this regex.
+              pattern: datetimeRegex({ precision: null, offset: false, local: false }).source,
+            },
             attempt: { type: 'integer', minimum: 1 },
           },
           required: ['mode'],
