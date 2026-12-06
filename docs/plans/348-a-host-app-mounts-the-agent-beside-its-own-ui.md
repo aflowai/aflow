@@ -1,0 +1,477 @@
+# Plan 348 — A host app mounts the agent beside its own UI
+
+**Status:** proposed. Nothing is built. The first consumer's requirements have not arrived yet, and section 9 holds their place.
+
+**Builds on:** Plan 146 (the snapshot and tail mount path), Plan 161 (client server-state and the brokers), Plan 170 (the realtime gateway), Plan 253 (write approvals), Plan 333 D2 (the writing rules), Plan 337 (the decision card), Plan 347 (the engine in the host's process).
+
+**Leaves alone:** the engine and its milestones (Plan 347), the web product's own chat data layer, the AG-UI route, the Action Center, the full stack's coordination and the hosted edition.
+
+## Decision card
+
+**What changes**
+
+- Today: an app that wants an Aflow agent beside its own UI calls the sidecar's HTTP routes and realtime socket by hand. The only chat surface lives in `packages/web-product` and imports `next/*`.
+- After: the app installs `@aflow/agent-client` and `@aflow/agent-ui`, mounts `<AgentChat>` and sends what the user is looking at with each message. The same code runs against the sidecar and the embedded engine.
+
+**Why**
+
+- The qualia3d planner's scene assistant needs a chat beside the 3D view. Without a client and a component library, every host rebuilds the session protocol and the transcript.
+- The agent must see the planner's view, camera and selection with each message. No field carries per-turn host data to the agent today.
+- Plan 347 gives the engine two modes. A host should choose the mode in one line, not write its UI twice.
+
+**What it affects**
+
+- `@aflow/schemas`: new `HostContextSchema`, `HostProposalSchema` and `ProposalOutcomeSchema`, a `hostContext` declaration on `AgentDefinitionSchema` and a `host_context` payload kind.
+- `packages/agent-client`, new and public: the client, its sidecar transport and its embedded transport.
+- `packages/agent-ui`, new and public: the chat surface, compiled with no Next and no React Query.
+- `packages/web-product`: the session-events broker and the realtime client move to `@aflow/agent-client`. The Next-free chat components move to `@aflow/agent-ui`, and the rest split into a view and a container.
+- `packages/server-runtime`: `POST /v1/sessions` and `POST /v1/sessions/:sessionId/resume` accept a `hostContext`.
+- `apps/aflow-orchestrator` and `@aflow/agent-loop` (Plan 347 M0): the turn carries a `HostContext` block for one reply cycle.
+- `@aflow/engine` (Plan 347): its session must wait for the next user message. Section 5.3 names this as a requirement on that plan.
+- `scripts/publishable-contracts.mjs`: both new packages join `CONTRACTS`.
+- The qualia3d planner team: the first consumer.
+
+**Risks**
+
+- The two transports drift, so a host sees different events in each mode. Mitigation: both deliver `SessionEvent` values, one fold derives the client's events, and one conformance suite runs against both.
+- Moving chat components out of `packages/web-product` breaks the web product's chat. Mitigation: the move changes imports only, and the existing render tests pass with no change except imports.
+- Host context grows every prompt and every stored history. Mitigation: its data reaches only the turns of one reply cycle, and history keeps the host's short summary only.
+- A host puts instructions in its host context. Mitigation: the kernel renders it as data under one fixed block key, and it grants no capability.
+- The realtime gateway may refuse a host's origin or an API-key principal. Mitigation: M1 runs the sidecar transport from a second origin and names each refusal it meets.
+- The requirements from qualia3d change the host context shape or the proposal flow. Mitigation: section 9 lists what each may change, and M0 lands only the general contract.
+
+**Open questions**
+
+- Does the embedded engine carry the wait for the next user message before Plan 347 M4? Recommended: yes, as an amendment to Plan 347 M1. A chat is the first consumer, and this wait holds nothing a restart would lose.
+- Must the embedded agent carry memory and web search to count as a full Aflow agent? Recommended: yes, as Plan 347 milestones after M3. Until then the planner runs the full agent on the sidecar.
+- Does the planner run the engine in the same process as its UI? Recommended: wait for the requirements. Section 9 names the bridge transport a split would need.
+- Must a proposal's outcome reach the agent before the user's next message? Recommended: no. The outcome rides on the next message's host context, and a change that must block is an approval.
+- Under which licence does qualia3d link the two new packages? Recommended: the operator decides with Plan 347's licence question, before M4 ships.
+
+**Not done on purpose**
+
+- The web product's space chat keeps its own data layer. It shares components and the broker with the library, not the client.
+- No session list, space switcher, routing or memory browser in the library.
+- No applet, artifact or surface cards in the library's first form.
+- No change to host context in the middle of a reply cycle.
+- No change to the AG-UI route.
+
+**Done when**
+
+- A host app with no Next dependency mounts `<AgentChat>` against the sidecar. It streams a reply, shows tool activity and resolves an approval.
+- The same host switches to the embedded transport in one line and runs the same conversation.
+- One conformance suite runs every client scenario against both transports in CI.
+- An agent turn started with a host context carries a `HostContext` block, and the next reply cycle without one carries none.
+- The qualia3d planner renders a scene proposal in its own slot, and the agent reads the accept or discard on the next message.
+
+## 1. The problem
+
+An app that wants an Aflow agent beside its own UI has nothing to build on. Plan 347 lets it run the engine in its own process. It still needs three more things.
+
+- A client: start a session, send a message, stream the reply, stop it and reattach to it later. Today a host writes this against `POST /v1/sessions`, `POST /v1/sessions/:sessionId/resume`, the snapshot route and the realtime socket.
+- A chat surface it mounts beside its own UI. The only one compiles under Next.
+- A way to tell the agent what the user is looking at. The planner's user asks "move this one left", and the agent cannot see what "this one" is.
+
+The first consumer is the qualia3d planner's in-app scene assistant. Its Helmsman is writing the planner's requirements into `design/scene-assistant.md` (qualia3d PR #18). This plan designs against the planner's use case and keeps a section for those requirements.
+
+### What the code says
+
+- The sidecar's session API is `packages/server-runtime/src/routes/runs.ts` under `/v1/sessions`. `POST /` starts a session, `POST /:sessionId/resume` delivers the next message, and `POST /:sessionId/interrupt` and `POST /:sessionId/cancel` stop it. `GET /:sessionId/snapshot` returns the folded state Plan 146 mounts from.
+- The resume request already carries one per-turn field. `voiceMode` travels from `runs.ts` through `services/sessions.ts`, the control message in `streamMessages.ts`, `ControlConsumer.ts`, `resumeRun.ts` and the session hot state. `scheduleStep.ts` passes it on, and `helpers/agentTurn.ts` turns it into a `VoiceMode` context block.
+- `helpers/agentTurn.ts` (2,108 lines) assembles the turn from keyed context blocks. Each block carries a `cacheHint` of `stable`, `run_stable` or `volatile`. `ToolAvailability`, `LoopWarning` and `InterruptNotice` are volatile blocks today.
+- Session events reach the browser over the realtime WebSocket, not over SSE. `session-events-broker.ts` (519 lines) subscribes to the `session.events` topic through `lib/realtimeClient.ts` (637 lines).
+- The broker's import closure is three files: itself, `lib/types.ts` and `realtimeClient.ts`. None imports `next`. Two couplings remain. It reads `process.env['NODE_ENV']` and `NEXT_PUBLIC_TENANT_ID`, and the realtime client mints its token at the web app's own `/api/realtime/token` route.
+- `@aflow/run-view` depends on `@aflow/schemas` only. `runViewReducer` folds `SessionEvent` values into `RunViewState`, and the server folds the same reducer for the snapshot.
+- `@aflow/design-system` imports no `next`. Its dependencies are `@aflow/schemas`, `@phosphor-icons/react` and `framer-motion`. `ChatMessage` and `ChatMessageList` are exported from `@aflow/design-system/aflow`.
+- `components/chat` holds about 9,400 lines, tests included. 15 of its modules import nothing outside themselves and React: `ChatInputArea`, `ThinkingBody`, `AwaitingApprovalNotice`, `McpElicitationForm`, `SubflowClusterHeader`, `TranscriptEntranceContext`, `findFirstUnread`, `waitOutcomeLine`, `RunCompletionBanner`, `RunSeparatorLine`, `WaitOutcomeNotice`, `conversation-items`, `runWakeup`, `chat-message-grouping` and `use-chat-run-gating`.
+- The rest reach `next/*` or `components/providers.tsx`. `next/link` enters through `ChatHeader`, `InlineFocusedItem` and `markdown-renderer.tsx`. `providers.tsx` imports `next/navigation` and `next/dynamic`, and every component that calls `useApi` or `useSpace` reaches it. `AgentDecisionCard` reaches Next only through `markdown-renderer.tsx`.
+- `hooks/use-run-reducer.ts` folds the stream for the chat. It reads `useApi` from `providers.tsx`.
+- An AG-UI route exists, `POST /v1/agui/run`, with its projection in `packages/schemas/src/interop/agui/projection.ts`. It starts a session and streams AG-UI events. It cannot deliver a second message, answer an approval or carry host context.
+- The full agent's tools include `search.web.search`, `search.web.fetch`, `memory.store.get` and `memory.store.put`, plus the space's API and MCP integrations and skills.
+- Plan 347's first engine form runs one `Engine.run` to a result. A step that pauses fails with `embedded_pause_unsupported`. Its first form carries agent turns, MCP tools and, from M2, API tools. It carries no memory, no Store, no platform agents and no pauses, and its table does not list web search.
+
+## 2. The decision: one event source, one fold, two transports
+
+### Option A — a projected protocol, such as AG-UI
+
+The client speaks a published agent-UI protocol. Each transport projects Aflow's events into it, as `projection.ts` does for AG-UI.
+
+What A buys: a host already speaking that protocol plugs in.
+
+What A costs:
+
+- The projection drops what the chat needs. It carries no step tree, no approval to answer and no cursor to reattach from.
+- The library could not fold with `runViewReducer`, which reads `SessionEvent`. It would need a second transcript reducer.
+- Each transport would project on its own, so the two could disagree silently.
+
+### Option B — the client delivers `SessionEvent` and folds it once
+
+Both transports deliver the same `SessionEvent` values and live delta frames. Plan 347 already moves `SessionEventSchema` into `@aflow/schemas`, and the engine emits it. The client folds the stream with `runViewReducer` and derives its own typed events from the fold.
+
+What B buys:
+
+- The interface is the same in both modes by construction. Transports differ only in how they move events and commands.
+- The library reuses the reducer the web product and the snapshot route already use.
+- One derivation function maps the fold to client events, and one test suite covers it.
+
+What B costs:
+
+- The host sees a protocol of Aflow's own, not a published one.
+- `@aflow/run-view` enters the client's bundled closure.
+
+### Recommendation: Option B
+
+Option B wins because the same fold serves the web product, the snapshot and the library. A host that needs AG-UI keeps the existing route. Section 8 rejects a second AG-UI client.
+
+## 3. The client: `@aflow/agent-client`
+
+### 3.1 The surface
+
+```text
+@aflow/agent-client
+  createAgentClient({ transport }) -> AgentClient
+  AgentClient.start({ agent, text?, hostContext?, signal? }) -> Session
+  AgentClient.resume(sessionId) -> Session        reattach: snapshot, then tail
+  AgentClient.capabilities                        what this transport carries
+  Session.id
+  Session.hostContextKind                         the kind the agent declares, or null
+  Session.send({ text, hostContext? })            the next user message
+  Session.respond(approvalId, response)           answer an approval
+  Session.settleProposal(proposalId, outcome)     queue an outcome for the next message
+  Session.interrupt()                             stop the reply in flight, keep the session
+  Session.stop()                                  end the session
+  Session.events                                  async iterator of AgentClientEvent
+  Session.subscribe(listener) -> unsubscribe
+  Session.getState() -> RunViewState              for useSyncExternalStore
+  Session.readPayload(ref) -> unknown
+  Session.detach()                                release the stream, leave the session running
+  types: AgentClient, Session, AgentClientEvent, AgentTransport, ClientCapabilities
+
+@aflow/agent-client/sidecar
+  sidecarTransport({ baseUrl, spaceId, tenantId, credential, mintRealtimeToken? })
+
+@aflow/agent-client/embedded
+  embeddedTransport(engine)                       @aflow/engine is a peer dependency
+
+@aflow/agent-client/testing
+  conformanceSuite(makeTransport)                 the section 7 scenarios
+```
+
+`agent` names an agent the transport knows. On the sidecar it is a `custom-agent` id or a slug pair, as `StartSessionRequestSchema` takes. In the engine it is an id from the definitions passed to `createEngine`.
+
+`resume` and `send` mean different things, and the names follow the host's view. `AgentClient.resume` reattaches to a session that exists. `Session.send` delivers the next message, which the sidecar's API calls `resume`.
+
+### 3.2 The event model
+
+The client emits `AgentClientEvent`, a discriminated union in `@aflow/schemas` under `client/`. Each event carries `sessionId`, `at` and `cursor`.
+
+| Event                | Carries                                                                                                      | Derived from                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `status`             | `running`, `waiting_for_user`, `waiting_for_approval`, `completed`, `failed`, `cancelled`, and a typed error | session lifecycle events                                    |
+| `message.user`       | message id, text, host context summary                                                                       | the user message in the fold                                |
+| `message.delta`      | message id, the text so far                                                                                  | live delta frames, which carry no cursor                    |
+| `message.assistant`  | message id, the final text                                                                                   | the agent turn's reply in the fold                          |
+| `tool.started`       | step execution id, operation, label, parent step                                                             | `StepStarted` of a tool step                                |
+| `tool.finished`      | step execution id, `succeeded` or `failed`, output ref, error                                                | `StepSucceeded` or `StepFailed` of a tool step              |
+| `approval.requested` | approval id, kind, title, body, review data, response schema                                                 | `StepPaused`, `SessionPaused` and `McpElicitationRequested` |
+| `approval.settled`   | approval id, outcome                                                                                         | the resume or the elicitation's resolution                  |
+| `proposal`           | proposal id, kind, title, summary, data, step execution id                                                   | a tool output that parses as `HostProposalSchema`           |
+| `notice`             | code, text                                                                                                   | loop warnings, guardrail violations, stalls                 |
+
+An approval's `kind` is one of `human_input`, `human_approval`, `write_approval` and `mcp_elicitation`. Labels come from `op-labels.ts` in `@aflow/run-view`, as the web product reads them.
+
+A cursor is opaque to the host. On the sidecar it is the session stream's event id. In the engine it is a sequence number per session.
+
+`deriveClientEvents(previous, next)` compares two `RunViewState` values and returns the events between them. A live delta frame never enters the fold, as in `use-run-reducer.ts` today, so `deriveDeltaEvent(frame)` turns it into `message.delta`. Both are pure, and they are the only places a client event is made.
+
+### 3.3 The transport contract
+
+A transport moves events in and commands out. It interprets nothing.
+
+```text
+AgentTransport
+  capabilities: ClientCapabilities
+  start(request) -> { sessionId, hostContextKind }
+  send(sessionId, request) -> void
+  respond(sessionId, approval, response) -> void
+  interrupt(sessionId) -> void
+  stop(sessionId) -> void
+  snapshot(sessionId) -> { state: RunViewState, cursor, hostContextKind }
+  subscribe(sessionId, cursor, sink) -> unsubscribe     sink takes SessionEvent and LiveDeltaFrame
+  readPayload(ref) -> unknown
+```
+
+`hostContextKind` is the `kind` of the agent's `hostContext` declaration, or null when it declares none. The sidecar reads it from the agent's definition and returns it in the start response and the snapshot. The engine reads it from the definition passed to `createEngine`. Section 6 says what the client does with it.
+
+`ClientCapabilities` states what the agent behind the transport carries: `approvals`, `memory`, `webSearch`, `integrations`, `skills` and `reattachAfterRestart`. The library reads it to hide what cannot happen.
+
+### 3.4 How each call maps
+
+| Client call                  | Sidecar                                                                       | Embedded (Plan 347)                                             |
+| ---------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `start`                      | `POST /v1/sessions` with `target`, `input` and `hostContext`                  | `engine.run({ agent, input, hostContext, signal })`             |
+| `send`                       | `POST /v1/sessions/:sessionId/resume` with the paused step's id               | `session.send(input, hostContext)`, the section 5.3 requirement |
+| `respond`, input or approval | `POST /v1/sessions/:sessionId/resume` with the paused step's id               | Refused until Plan 347 M4, then `engine.resume(token, input)`   |
+| `respond`, write             | `POST /v1/spaces/:spaceId/action-center/:itemId/resolve`                      | Refused until Plan 347 M4                                       |
+| `respond`, elicitation       | `POST /v1/sessions/:sessionId/elicitations/:elicitationId/respond`            | Refused until Plan 347 M4                                       |
+| `interrupt`                  | `POST /v1/sessions/:sessionId/interrupt`                                      | Abort the reply cycle's signal and keep the session             |
+| `stop`                       | `POST /v1/sessions/:sessionId/cancel`                                         | Abort the session and drop its payloads                         |
+| `snapshot`                   | `GET /v1/sessions/:sessionId/snapshot`                                        | Fold the engine's retained events                               |
+| `subscribe`                  | The realtime topic `session.events` from the cursor, through the moved broker | The engine session's event iterator from the cursor             |
+| `readPayload`                | `GET /v1/payloads?ref=`                                                       | The engine's payload store                                      |
+
+A refused call rejects with a typed error that names the capability, such as `approvals_unsupported`. It never fails silently.
+
+On the sidecar, `credential` is a callback that returns a bearer credential. The transport mints realtime tokens with it at `POST /v1/realtime/token`. The web product passes `mintRealtimeToken` to keep its own BFF route.
+
+In the engine, sessions live in memory. `AgentClient.resume` works for the life of the host's process. After a restart it rejects with `session_not_found` until Plan 347 M5.
+
+## 4. The component library: `@aflow/agent-ui`
+
+### 4.1 The surface
+
+```text
+@aflow/agent-ui
+  <AgentChat client session? agent hostContext? slots? labels? />
+  useAgentSession(client, { sessionId? | agent }) -> { state, events, session }
+  <AgentChatProvider client>                      for a host composing its own layout
+  slots:
+    proposal: { kind -> (proposal, { accept, discard }) }   the host renders its own card
+    toolResult: { operation -> (step) }                     optional, overrides one tool's row
+    link(href, children)                           replaces next/link
+    emptyState, composerAccessory, header
+@aflow/agent-ui/styles.css                        design-system tokens, scoped to the root
+```
+
+`hostContext` is a callback the library calls when the user sends. The planner returns the view, camera and selection at that moment.
+
+`useAgentSession` reads the session through `useSyncExternalStore` over `Session.subscribe` and `Session.getState`. It needs no React Query.
+
+### 4.2 What it renders
+
+- Streaming replies: `message.delta` updates the reply in flight, and `message.assistant` replaces it.
+- Session resume: `AgentChat` takes a `session` id and calls `AgentClient.resume`. The transcript renders from the snapshot before the tail arrives.
+- Tool activity: one row per tool step with its label and outcome, grouped as `InterimGroup` groups them today.
+- Approvals: a built-in card for each approval kind, showing the call it holds and the person's answer.
+- Host cards: a `proposal` event renders through `slots.proposal[kind]`. A proposal with no slot renders its title and summary.
+- Notices: loop warnings, guardrail refusals and refused capabilities, each in plain words.
+
+### 4.3 What is reused
+
+- **The run-view reducer**, unchanged. The client folds with `runViewReducer`, and the library renders `RunViewState`. Both bundle `@aflow/run-view`.
+- **The design system**, unchanged. The library uses its primitives and `ChatMessage`, and it bundles `@aflow/design-system` with its CSS. The tokens are scoped under the chat's root class, so the host's styles stay its own.
+- **The session-events broker**, moved. `session-events-broker.ts` and `realtimeClient.ts` move into `@aflow/agent-client/sidecar`. The web product imports them from there, and no copy stays behind.
+- **The 15 Next-free chat modules**, moved as they are into `packages/agent-ui`. The web product imports them from there.
+
+### 4.4 What is separated, and how
+
+- **The broker's environment reads.** `NEXT_PUBLIC_TENANT_ID` becomes the transport's `tenantId`. `process.env['NODE_ENV']` becomes a `dev` flag the caller passes. A host bundled by Vite has no `process`, and the read would throw there.
+- **The realtime token mint.** `realtimeClient.ts` takes a `mintRealtimeToken` function. The web product passes one that calls `/api/realtime/token`. The sidecar transport's default calls `POST /v1/realtime/token` with the host's credential.
+- **`next/link` in `markdown-renderer.tsx`.** The renderer reads a `Link` component from a `LinkProvider`. The web product provides `next/link`, and the library provides the host's `link` slot or a plain anchor. `markdown-renderer.tsx` and `AgentDecisionCard` then move to the library.
+- **Components that call `useApi`, `useSpace` or React Query.** Each splits into a view that takes data and callbacks as props and a container that binds them. `MessageWithCopy`, `ContentRenderer`, `HitlInline`, `ChatMessages` and `InlineFocusedProposal` split this way. The views move to the library. The web product keeps its containers, bound to `useApi` and the Action Center broker. The library binds the same views to `Session`.
+- **Payload reads.** `fetchPayload` becomes a `PayloadReader` context. The web product binds it to its API, and the library binds it to `Session.readPayload`.
+- **What stays in the web product.** `ChatHeader`, `use-chat-session`, `AgentChatHistory`, `ChatConversationTitle`, `InlineFocusedItem`, `InlineUiCards` and `WorkbenchDock` route, list sessions or render applets. The library carries none of them.
+
+`packages/agent-ui` compiles under `moduleResolution: "Bundler"` with the repository's strictness. A guard test walks its import closure and fails on `next`, `@tanstack/react-query` or `packages/web-product`.
+
+## 5. The host-context contract
+
+### 5.1 Shape
+
+```text
+HostContextSchema
+  kind          string, dotted, host-owned          e.g. qualia3d.planner.view
+  summary       string up to 8,000 characters       kept in history with the message
+  data          JSON value                          reaches the reply cycle's turns only
+  capturedAt    epoch ms, host clock
+  proposalOutcomes?  ProposalOutcome[] up to 200     outcomes settled since the last message
+
+ProposalOutcomeSchema
+  proposalId, outcome (accepted | discarded | edited), note? up to 8,000 characters
+
+AgentDefinition.hostContext?
+  kind          the kind this agent accepts
+  schema        JSON Schema for data
+  description   what the agent reads it for
+```
+
+The agent's definition declares the host context it accepts. The schema's field descriptions teach the agent what `camera.target` or `selection` means, so no prompt prose carries it. A definition with no declaration accepts no host context, and a message carrying one is refused with the kind it named. A message without a host context is accepted for any agent. Section 6 says what then happens to queued proposal outcomes.
+
+A planner message could carry this host context.
+
+```json
+{
+  "kind": "qualia3d.planner.view",
+  "summary": "Plan view, level 2. Two walls selected.",
+  "data": {
+    "view": { "mode": "plan", "level": 2 },
+    "camera": { "position": [4.2, 9.0, 3.1], "target": [4.2, 0, 3.1], "fov": 50 },
+    "selection": [
+      { "id": "wall-17", "type": "wall" },
+      { "id": "wall-18", "type": "wall" }
+    ]
+  },
+  "capturedAt": 1796515200000
+}
+```
+
+The serialized host context has a ceiling of 256 KB. It is a storage ceiling, set wide. A larger one is refused with its size and the ceiling.
+
+### 5.2 Transport on the sidecar
+
+1. `POST /v1/sessions` and `POST /v1/sessions/:sessionId/resume` accept `hostContext`. The route parses it with `HostContextSchema` and validates `data` against the agent's declared schema. A failure is a 400 naming the JSON path.
+2. The route stores it with `PayloadStore.store()` as kind `host_context`. A small one is an inline ref, by the existing rule.
+3. The start and resume control messages in `streamMessages.ts` carry `hostContextRef`, beside `voiceMode`.
+4. `startRun` and `resumeRun` write `hostContextRef` to the session hot state, as they write `voiceMode`.
+5. `scheduleStep` passes the ref to the agent turn. Turn assembly reads it and adds one `HostContext` block.
+
+### 5.3 Transport in the engine
+
+`Session.send({ text, hostContext })` validates as the route does and stores the host context in the engine's payload store. The kernel's turn assembly reads it and adds the same block.
+
+This needs one thing Plan 347 does not yet give. An engine session must wait for the next user message instead of ending. In the full stack that wait is a pause, and Plan 347's first form fails every pause. This plan asks Plan 347 to carry this one wait from M1. It holds a promise in memory and nothing more.
+
+### 5.4 Lifetime and placement
+
+- A host context lives for one reply cycle. The cycle starts with the user's message and ends when the session waits for the user again.
+- Every agent turn in the cycle sees the same `HostContext` block. Tool results arrive between those turns, and the view the user asked about stays the agent's frame.
+- The block is `volatile` and sits after the run-stable blocks, so it never invalidates the cached prefix.
+- At the cycle's end the ref leaves the hot state. The next cycle has no block unless its message carries one.
+- History keeps `summary` beside the user's message. The agent can then read "two walls selected" ten messages later without the camera data.
+- Each agent turn's step input keeps `hostContextRef`. `inspect_session` and the parity suite can then show what the agent saw.
+- The host context cannot change during a cycle. A camera moved while the agent works reaches the next message.
+
+### 5.5 How it reaches the agent
+
+Turn assembly lives in `@aflow/agent-loop` after Plan 347 M0, and the block is written there once. Both modes then render the same block from the same ref. The kernel renders `data` as JSON under the key `HostContext`, with `kind` and `capturedAt`. It grants no capability and changes no tool surface. The agent reads it as it reads the user's message: as what the user supplied.
+
+If M0 of this plan lands before Plan 347 M0, the block is written in `helpers/agentTurn.ts` and moves with the rest of turn assembly.
+
+## 6. A full Aflow agent behind the chat
+
+The add-on agent is a full Aflow agent. On the sidecar it is a space agent with the space's integrations, memory, skills, `search.web.search` and `search.web.fetch`. It is not a loop over the host's tools. That has five consequences.
+
+- **The host's tools are one integration among many.** The planner exposes its scene operations as an MCP server bound in the space. The agent may also search the web, read memory or run a skill in the same reply cycle. Tool activity must therefore render any operation, not a fixed list.
+- **Approvals are real and come from Aflow.** A write to a gated API endpoint pauses for a `write_approval` (Plan 253). An MCP tool may ask for input by elicitation. A skill may ask for `human_approval`. The library renders each with a built-in card, and `Session.respond` answers it. The host does not choose which calls need approval. The space's write policy does.
+- **Proposals are the host's, approvals are Aflow's.** A proposal is a tool result the host applies to its own state, such as a scene change. It does not pause the agent. An approval pauses the agent until the person answers. The planner's accept and discard are proposals. If the planner needs the agent to wait for one, that tool asks for an approval instead.
+- **Memory shows as activity, not as a browser.** A `memory.store.put` renders as a row saying what was saved and where. The library offers no memory editor. A host that sets `aflowAppUrl` gets a link that opens the path in Aflow's own memory view.
+- **What the embedded agent carries is smaller.** Plan 347's first form carries no memory, Store, pauses or platform agents, and it does not list web search. The interface stays the same, and `ClientCapabilities` says what is missing. The library hides the approval cards and the memory link when the capability is absent. A tool that would pause fails the cycle with `embedded_pause_unsupported`, and the library shows that error in plain words.
+
+### Proposals in detail
+
+A host tool returns a proposal in its output.
+
+```text
+HostProposalSchema
+  hostProposal
+    id         stable per proposal
+    kind       dotted, host-owned          e.g. qualia3d.scene.change
+    title      string
+    summary    string up to 8,000 characters
+    data       JSON value the host's card reads
+```
+
+The client emits `proposal` when a tool step's output parses as this schema. The library renders `slots.proposal[kind]` with `accept` and `discard` callbacks. The host applies the change to its own state, then calls `Session.settleProposal`. The client queues the outcome and attaches it to the next message's `proposalOutcomes`. The agent reads it in that cycle's `HostContext` block.
+
+The tool's output description says the proposal waits on the user. The agent reads that on its next turn, so no prompt prose explains it.
+
+### Outcomes without a host context
+
+Outcomes travel only inside a host context. Two cases leave them with no context to travel in. The client handles both before anything leaves it, so both transports behave the same.
+
+**The agent declares no host context.** `Session.hostContextKind` is null. `Session.settleProposal` rejects with `host_context_undeclared` and queues nothing.
+
+- The outcome is refused, not dropped. A dropped outcome would fail silently, and section 3.4 rules that out.
+- A queued outcome would wait forever. No message to this agent may carry a host context, so the outcome has no channel.
+- The refusal reaches the host when it acts. A host that wants the agent to read accept and discard declares a host context in the agent's definition.
+- The host's change is already applied, because the host applies it before it calls `settleProposal`. The refusal says only that the agent will not learn the outcome.
+- The library still renders the proposal slot, and `accept` and `discard` still apply the host's change. It does not call `settleProposal`. It shows one `notice` with code `host_context_undeclared` the first time a proposal is settled.
+
+**The agent declares a host context, and the message carries none.**
+
+- With no outcome queued, the message is accepted. The agent sees no `HostContext` block in that cycle, as section 5.4 says. History keeps no summary beside the message, and `message.user` carries none.
+- With outcomes queued, `Session.send` rejects with `host_context_required` and names the number of queued outcomes. The message is not sent, and the queue stays intact. The host sends again with a host context, and the outcomes ride on it.
+- The client refuses here because the message would start a cycle on a stale scene. The agent would act without knowing the user accepted a change to the state it works on.
+- The client does not build a host context itself. It cannot produce `data` that the host's declared schema accepts. Reusing the last context would show the agent a view the user may have left, which section 8 rejects.
+- `<AgentChat>` calls its `hostContext` callback on every send, so the library meets this refusal only when the callback returns nothing. It then shows the error as a `notice` and keeps the composer's text.
+
+## 7. One conformance suite, two transports
+
+`conformanceSuite(makeTransport)` in `@aflow/agent-client/testing` runs each scenario against a transport. CI runs it twice: against the sidecar on CI's Redis and Postgres, and against the engine. Both use Plan 347's scripted model and the parity fixture's in-process MCP server.
+
+The scenarios:
+
+- start, stream deltas, finish: the `message.delta` texts grow, and one `message.assistant` follows
+- one tool call: `tool.started` and `tool.finished` name the same step and operation
+- host context: the agent turn's `HostContext` block equals the one sent, and the next cycle has none
+- a proposal: `proposal` arrives, `settleProposal` queues it, and the next block carries the outcome
+- a proposal to an agent with no host context: `settleProposal` rejects with `host_context_undeclared`, and the next message is sent
+- a message without a host context: it is sent when no outcome is queued, and it rejects with `host_context_required` when one is
+- interrupt: the reply stops, the session stays, and a later `send` succeeds
+- stop: `status` turns `cancelled`, and a later `send` rejects
+- reattach: `detach`, then `resume`, yields the same `RunViewState` as an unbroken stream
+- an approval: the sidecar resolves it, and the engine rejects with `approvals_unsupported` until Plan 347 M4
+
+The case that fails if the design is wrong: a transport delivers an event the other omits, or maps a command differently. The suite then names the first scenario whose derived events differ.
+
+## 8. Rejected alternatives
+
+- **Build the client on AG-UI (Option A).** Rejected in section 2. The projection drops the step tree, approvals and cursors, and it needs a second reducer.
+- **Export the web product's chat with Next as a peer dependency.** Rejected because a host on Vite or Electron would install Next to render a transcript. `providers.tsx` would also bring routing and the space model with it.
+- **Copy the chat components into the library.** Rejected because the two copies would drift. The repository's rule is one copy in `packages/`.
+- **Rebuild the web product's chat on `@aflow/agent-client` now.** Rejected for this plan because it rewrites the product's busiest screen for no user-visible change. It may follow once the library has a consumer.
+- **Put host context in the message text.** Rejected because the history would grow with every camera matrix, and nothing could validate it.
+- **Store host context on the session for its whole life.** Rejected because the agent would act on a view the user left long ago.
+- **Let the host push host context during a reply cycle.** Rejected for the first form because the agent's frame would shift under its own tool loop. The requirements may reopen it.
+- **Make proposals pause the agent.** Rejected because the planner's user may decide minutes later, and the embedded engine cannot pause yet. A change that must block uses an approval.
+
+## 9. Requirements from the first consumer — pending
+
+> **Not yet received.** qualia3d's Helmsman is writing the planner's requirements for the client and the component library into `design/scene-assistant.md` (qualia3d PR #18). When they land, this section records them as facts, and the sections they change are edited to match. Until then, every planner detail above is a design assumption.
+
+What each requirement may change:
+
+- **Where the planner runs.** A browser tab cannot host Plan 347's engine with stdio MCP servers. If the planner's UI and engine sit in two processes, M3 adds a bridge transport that carries the same events over a message channel.
+- **The host context's fields.** The planner may need more than view, camera and selection, such as units or the active tool. Only the planner's declared schema changes. `HostContextSchema` does not.
+- **Mid-cycle updates.** If the planner needs the agent to see the camera move during a reply, section 5.4's rule changes, and a `Session.updateHostContext` joins the surface.
+- **The proposal flow.** If accept must reach the agent at once, outcomes gain their own transport call. If one proposal must block, it becomes an approval.
+- **Slots and styling.** The planner may need slots this plan does not name, or a theme its tokens cannot express.
+- **Session list.** If the planner keeps several conversations, the library gains a list, and the client gains a list call.
+- **MCP gaps.** The gaps Plan 347 waits for may add tool or approval kinds the library must render.
+
+## 10. Milestones
+
+Each milestone lands on its own and leaves the web product's behaviour unchanged.
+
+### M0 — the host-context contract on the sidecar
+
+Add `HostContextSchema`, `ProposalOutcomeSchema`, `HostProposalSchema`, the `host_context` payload kind and `AgentDefinition.hostContext` to `@aflow/schemas`. Carry `hostContext` from the two routes to the `HostContext` block, as section 5.2 says.
+
+_Exit:_ a session started with a host context has a `HostContext` block in each agent turn of its first cycle, and none in the second. A message whose `data` breaks the declared schema gets a 400 naming the path.
+
+### M1 — the client and the sidecar transport
+
+Build `packages/agent-client` with the surface of section 3, the event derivation and the sidecar transport. Move the broker and the realtime client into it, and point the web product at them.
+
+_Exit:_ the conformance suite passes against the sidecar in CI. The web product's broker tests pass with imports changed only. A host page on a second origin streams a session, or the refusal it meets is named and fixed.
+
+### M2 — the component library
+
+Build `packages/agent-ui`. Move the Next-free modules, split the views from their containers and add the `LinkProvider` and `PayloadReader` contexts. Land the closure guard.
+
+_Exit:_ a fixture app built by Vite, with no `next` installed, mounts `<AgentChat>` against the sidecar. It streams a reply, shows a tool row, answers an approval and renders a proposal through a slot. The web product's chat render tests pass with imports changed only.
+
+### After M2
+
+- **M3 — the embedded transport.** Build `embeddedTransport` once Plan 347 M1 carries the wait for the next message. _Exit:_ the conformance suite passes against the engine, with the approval scenario rejecting as section 7 says.
+- **M4 — the first consumer and publication.** Add both packages to `CONTRACTS` and publish them. The qualia3d planner mounts `<AgentChat>` with its scene proposal slot. _Exit:_ a project outside this repository installs both packages from the registry and runs the conformance suite. Section 9 holds the planner's requirements as facts.
+- **M5 — approvals in the engine.** Follows Plan 347 M4. _Exit:_ the approval scenario passes against both transports.
+
+## 11. How it is proven
+
+- The conformance suite (section 7) fails when the two transports disagree on any scenario.
+- The M0 test fails when a host context outlives its cycle or misses a turn inside it.
+- The conformance suite fails when a queued outcome is lost or a message leaves without the host context its outcomes need.
+- The closure guard fails when `@aflow/agent-ui` imports `next`, React Query or the web product.
+- The Vite fixture build fails when a module in the library needs `process` or a Next subpath.
+- `node scripts/publishable-contracts.mjs --check` fails when either package is publishable but undeclared.
