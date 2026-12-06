@@ -79,6 +79,8 @@ const FINDINGS = [
     line: 412,
     claim: 'The old cache directory is left on disk.',
     state: 'closed',
+    closure: 'fixed',
+    reason: 'Fixed by "Fix the review\'s findings".',
   },
   {
     severity: 'nit',
@@ -205,7 +207,9 @@ describe('host.commit.describe', () => {
     const findings = at('## Findings');
     expect(findings).toBeLessThan(at('### Closed'));
     expect(at('### Closed')).toBeLessThan(
-      at('- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk.'),
+      at(
+        '- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk. Closed: Fixed by "Fix the review\'s findings".',
+      ),
     );
     expect(at('### Left open')).toBeLessThan(
       at('- **nit** `scripts/check-tests.mjs` — The constant is named for the old default.'),
@@ -400,6 +404,103 @@ describe('composePullRequest', () => {
     expect(body.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
   });
 
+  describe('the closures of earlier rounds', () => {
+    const RULING = {
+      severity: 'major',
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 58,
+      claim: 'The plan names no exit for P2.',
+      state: 'closed',
+      closure: 'out_of_scope',
+      reason: "The operator's word: plan 320 is not this branch's change.",
+    } as const;
+    const FIXED = {
+      severity: 'major',
+      file: 'src/cache.ts',
+      line: 40,
+      claim: 'The cache is never invalidated after a write.',
+      state: 'closed',
+      closure: 'fixed',
+      reason: 'Fixed by "Invalidate the cache on write".',
+    } as const;
+    const REVIEWED = {
+      verdict: 'request_changes',
+      outcome: 'completed',
+      reviewSummary: 'major src/cache.ts:44: a write still leaves the cache entry in place.',
+      findings: [
+        {
+          severity: 'major',
+          file: 'src/cache.ts',
+          line: 44,
+          claim: 'A write still leaves the cache entry in place.',
+          evidence: 'write() returns before invalidate().',
+          reraises: { file: FIXED.file, claim: FIXED.claim },
+        },
+      ],
+    } as const;
+
+    it('lists an out-of-scope ruling under its own heading every round, ahead of the fixed ones', () => {
+      for (const review of [undefined, REVIEWED]) {
+        const composed = composePullRequest(
+          HostCommitDescribeInputSchema.parse({
+            bindingId: 'hb_app',
+            range,
+            findings: [FIXED, RULING],
+            ...(review === undefined ? {} : { review, afterReview: 'fix_before_merge' }),
+          }),
+          commits,
+        );
+        const { body } = composed;
+        expect(body).toContain(
+          "### Ruled out of scope\n\n- **major** `docs/plans/320-agents-use-a-browser.md:58` — The plan names no exit for P2. Ruled out of scope: The operator's word: plan 320 is not this branch's change.",
+        );
+        // The ruling goes on in the hand-on, so the next round's body lists it again.
+        expect(composed.findings).toContainEqual(RULING);
+        if (body.includes('### Closed')) {
+          expect(body.indexOf('### Ruled out of scope')).toBeLessThan(body.indexOf('### Closed'));
+        }
+      }
+    });
+
+    it('lists a fixed closure the review raised again nowhere as fixed, and hands on the live defect in its place', () => {
+      const composed = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          findings: [FIXED, RULING],
+          review: REVIEWED,
+          afterReview: 'fix_before_merge',
+        }),
+        commits,
+      );
+      expect(composed.body).not.toContain('### Closed');
+      expect(composed.body).not.toContain(FIXED.claim);
+      expect(composed.findings).toEqual([
+        {
+          severity: 'major',
+          file: 'src/cache.ts',
+          line: 44,
+          claim: 'A write still leaves the cache entry in place.',
+          state: 'open',
+        },
+        RULING,
+      ]);
+      // The next round takes that hand-on back, and its body lists the defect as no closure.
+      const next = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          findings: composed.findings,
+        }),
+        commits,
+      ).body;
+      expect(next).not.toContain('### Closed');
+      expect(next).toContain(
+        '### Left open\n\n- **major** `src/cache.ts:44` — A write still leaves the cache entry in place.',
+      );
+    });
+  });
+
   it('cuts the gaps before the review where the record passes its room', () => {
     const { body } = composePullRequest(
       HostCommitDescribeInputSchema.parse({
@@ -551,7 +652,7 @@ describe('composePullRequest', () => {
       ...(afterReview !== undefined ? { afterReview } : {}),
     });
 
-  it("hands on the latest review's findings as the open ones, replacing the earlier rounds', with only what the record reads", () => {
+  it("hands on the latest review's findings as the open ones, replacing the earlier rounds' open ones and carrying their closed ones", () => {
     const composed = composePullRequest(reviewed('fix_before_merge'), commits);
     expect(composed.findings).toEqual([
       {
@@ -561,8 +662,10 @@ describe('composePullRequest', () => {
         claim: 'The cache is never invalidated after a write.',
         state: 'open',
       },
+      FINDINGS[0],
     ]);
-    // Round after round, what goes on is one review's findings, never every round's.
+    // Round after round, what goes on is one review's open findings, never every
+    // round's, with the closed ones carried for a later review to re-check.
     const next = composePullRequest(
       HostCommitDescribeInputSchema.parse({
         bindingId: 'hb_app',
@@ -577,7 +680,8 @@ describe('composePullRequest', () => {
       }),
       commits,
     );
-    expect(next.findings).toHaveLength(1);
+    expect(next.findings).toHaveLength(2);
+    expect(next.findings).toContainEqual(FINDINGS[0]);
   });
 
   it("says each finding once where nothing merges past it: the earlier rounds' listed, this review's in its own summary", () => {
@@ -602,7 +706,7 @@ describe('composePullRequest', () => {
     expect(body).not.toContain(REVIEW_FINDING.evidence);
   });
 
-  it('passes on the open findings it was given where no review of its own finished', () => {
+  it('passes on every finding it was given, closed and open, where no review of its own finished', () => {
     for (const review of [
       undefined,
       { verdict: null, outcome: 'failed', reviewSummary: null, findings: null },
@@ -616,7 +720,11 @@ describe('composePullRequest', () => {
         }),
         commits,
       );
-      expect(composed.findings).toEqual(FINDINGS.filter((f) => f.state === 'open'));
+      // The open ones first, then the closed ones, whatever their severity.
+      expect(composed.findings).toEqual([
+        ...FINDINGS.filter((f) => f.state === 'open'),
+        ...FINDINGS.filter((f) => f.state === 'closed'),
+      ]);
     }
   });
 
@@ -1001,7 +1109,9 @@ describe('composePullRequest', () => {
       file: 'src/earlier.ts',
       line: index + 1,
       claim: `Earlier ${String(index)}: ${'a round before this one found it. '.repeat(40)}`,
-      state: index % 2 === 0 ? ('closed' as const) : ('open' as const),
+      ...(index % 2 === 0
+        ? { state: 'closed' as const, closure: 'fixed' as const, reason: 'Fixed.' }
+        : { state: 'open' as const }),
     }));
     const compose = (summary: string, withCommits = commits) =>
       composePullRequest(

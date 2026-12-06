@@ -324,6 +324,7 @@ function reviewTask(retry: boolean) {
       reviewHarness: runInput('reviewHarness'),
       depth: out(REVIEW_DEPTH_TASK_ID, 'decision'),
       maxTurns: out(REVIEW_DEPTH_TASK_ID, 'value'),
+      findings: runInput('findings'),
     },
     context: ctx('workflow.run.start'),
     inputTemplate: {
@@ -337,6 +338,8 @@ function reviewTask(retry: boolean) {
         // Unset, each key is dropped: no turn budget, and the review's own default harness.
         maxTurns: bind('maxTurns'),
         harness: bind('reviewHarness'),
+        // The earlier rounds' closed marks, which this round re-checks against its range.
+        priorFindings: bind('findings'),
       },
       wait: 'until_complete',
     },
