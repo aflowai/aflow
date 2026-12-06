@@ -848,7 +848,11 @@ export const HostFilePatchInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['commit', 'message'],
-        message: '`commit.message` is the commit’s message, and every commit this makes needs one.',
+        message: noDiff
+          ? '`commit.message` is the commit’s message, and every commit this makes needs one.'
+          : '`commit.message` is the commit’s message, and every commit this makes needs one. ' +
+            'A `patchRef` or `patch` is always committed, never dropped for a branch as it ' +
+            'stands. Drop the diff to publish the branch as it stands.',
       });
     }
     if (input.patch !== undefined && input.patchRef !== undefined) {

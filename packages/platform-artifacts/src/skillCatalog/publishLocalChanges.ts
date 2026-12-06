@@ -15,7 +15,7 @@ import {
   SETTLE_AFTER_REVIEW_TASK,
 } from './publishLocalChangesAfterReview.js';
 import { FIX_ROUND_TASKS, READ_REVIEW_TASK } from './publishLocalChangesFixRound.js';
-import { COMMIT_STOP_TASKS } from './publishLocalChangesCommitStops.js';
+import { COMMIT_DROPPED_TASK_ID, COMMIT_STOP_TASKS } from './publishLocalChangesCommitStops.js';
 import { decidePushTask } from './publishLocalChangesGate.js';
 import {
   DECIDE_INCOMPLETE_REVIEW_TASK_ID,
@@ -325,7 +325,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 65,
+  version: 66,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -552,7 +552,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           failureInstruction: CHECKS_COULD_NOT_RUN,
           type: 'operation' as const,
           operation: 'host.commit.check',
-          dependsOn: ['commit'],
+          dependsOn: ['commit', COMMIT_DROPPED_TASK_ID],
           when: {
             expression: "tasks.commit.output.state == 'applied'",
             onMissingRef: 'skip' as const,

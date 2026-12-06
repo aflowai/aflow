@@ -145,7 +145,7 @@ export interface PatchCommitOutcome {
  * already written to the checkout is a party to the answer.
  */
 async function commitHoldsPatch(
-  checkout: Checkout,
+  checkout: string | Checkout,
   at: string,
   patch: string,
   scratch: string,
@@ -167,6 +167,32 @@ async function commitHoldsPatch(
   } finally {
     await rm(patchPath, { force: true });
     await rm(env.GIT_INDEX_FILE, { force: true });
+  }
+}
+
+/**
+ * Whether a branch that moved on from `stated` did so by committing this
+ * patch: its head descends from `stated` and already holds the change.
+ * Appending the patch to it again would double the change. Whether that
+ * commit has been pushed is not measured here.
+ */
+async function branchHoldsPatch(
+  root: string,
+  head: string,
+  stated: string,
+  patch: string,
+): Promise<boolean> {
+  if (patch.trim() === '' || !(await isAncestor(root, stated, head))) return false;
+  const scratch = await makeScratch(PUBLICATION_SCRATCH_PREFIX);
+  try {
+    // `git apply` ignores paths outside the directory it runs in, and a
+    // patch's paths start at the repository's top level, not at the folder.
+    const top = (await git(root, ['rev-parse', '--show-toplevel'])).trim();
+    return await commitHoldsPatch(top, head, patch, scratch);
+  } catch {
+    return false;
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -219,6 +245,7 @@ async function commitTarget(
   root: string,
   branch: string,
   baseSha: string | undefined,
+  patch: string,
 ): Promise<{ at: string | undefined; appended: boolean }> {
   const appended = await branchExists(root, branch);
   const stated = baseSha === undefined ? undefined : await resolveSha(root, baseSha);
@@ -234,10 +261,20 @@ async function commitTarget(
     }
     const head = await resolveCommit(root, `refs/heads/${branch}`);
     if (stated !== head) {
+      if (await branchHoldsPatch(root, head, stated, patch)) {
+        throw new WorktreeError(
+          `\`${branch}\` is at \`${head}\`, which already holds this patch on top of ` +
+            `\`${baseSha ?? stated}\`. The change is already on the branch, so ` +
+            'committing the patch again would double it, and nothing was committed. ' +
+            `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`${branch}\` and ` +
+            `\`baseSha\` \`${head}\`, so the branch is published as it stands.`,
+          'stale_base',
+        );
+      }
       throw new WorktreeError(
         `The patch was made against \`${baseSha ?? stated}\` but \`${branch}\` is at \`${head}\`. ` +
           'A patch is appended only to the commit it was made against, never merged onto a ' +
-          `branch that has moved; commission the fix again from \`${branch}\`.`,
+          `branch that has moved. Commission the fix again from \`${branch}\`.`,
         'stale_base',
       );
     }
@@ -378,7 +415,7 @@ export async function commitPatchOnBranch(
   if (!gitReadiness.ready) {
     throw new WorktreeError(noPublicationGitMessage(gitReadiness.missing), 'git_failed');
   }
-  const target = await commitTarget(root, branch, options.baseSha);
+  const target = await commitTarget(root, branch, options.baseSha, patch);
   const mergeFrom = await mergeSource(root, branch, target, options.mergeFrom);
 
   const scratch = await makeScratch(PUBLICATION_SCRATCH_PREFIX);

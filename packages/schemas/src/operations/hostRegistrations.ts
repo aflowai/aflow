@@ -200,6 +200,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
         '`merge` can leave conflict markers in the working tree. The files carrying them come back in `conflicts`.',
         'Paths inside a repository `.git` are refused, whatever the diff says.',
         'An existing branch is appended to only when `commit.baseSha` is its head. A branch that moved since the commission started refuses the append rather than merging it — commission the fix again from the branch.',
+        'A branch that has moved on from `baseSha` to a head whose files already hold the change refuses the append, whichever commit put the change there, because the change would land twice. Publish that branch as it stands, with no `patchRef` or `patch`.',
       ],
     },
   },

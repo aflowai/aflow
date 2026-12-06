@@ -124,6 +124,8 @@ import {
 } from './publishLocalChangesReview.js';
 import {
   COMMIT_CONFLICT,
+  COMMIT_DROPPED,
+  COMMIT_DROPPED_TASK_ID,
   COMMIT_EMPTY,
   CONFLICT_REMEDIES,
 } from './publishLocalChangesCommitStops.js';
@@ -276,7 +278,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     expect(validity.status).toBe('valid');
   });
 
-  it("is forty-nine tasks — where the commit message comes from, the commission found, a named one checked against it and the stop on one that differs, its summary read, the folder read, the repository settled and the stop where none is, commit, the stops on a patch that does not apply and on one that touches no file, check, the stop on a failed check, scan, what decides the approval, the approving review on record for a head as it stands found and read, as a publication recorded it and as a review run of its range at a depth that satisfies it, and decided on, the review's depth, the review and its one retry, its findings graded, looked up in the rounds rule, asked of the decision model only where no row covers them and recorded, whether the review finished and, where it could not, where it was stopped and the publication's own decision on it, the check of an override and the stop on its refusal, the pull request composed, the push gate, the fix round handed its branch, approve, push, the pull request found, rewritten or opened, and the review read back", () => {
+  it("is fifty tasks — where the commit message comes from, the commission found, a named one checked against it and the stop on one that differs, its summary read, the folder read, the repository settled and the stop where none is, commit, the stops on a patch that does not apply, on one that touches no file and on a named change published as it stands, check, the stop on a failed check, scan, what decides the approval, the approving review on record for a head as it stands found and read, as a publication recorded it and as a review run of its range at a depth that satisfies it, and decided on, the review's depth, the review and its one retry, its findings graded, looked up in the rounds rule, asked of the decision model only where no row covers them and recorded, whether the review finished and, where it could not, where it was stopped and the publication's own decision on it, the check of an override and the stop on its refusal, the pull request composed, the push gate, the fix round handed its branch, approve, push, the pull request found, rewritten or opened, and the review read back", () => {
     expect(wf.tasks.map((t) => t.taskId)).toEqual([
       'message-from',
       'find-commission',
@@ -289,6 +291,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       'commit',
       'commit-conflict',
       'commit-empty',
+      'commit-dropped',
       'check-commit',
       'checks-failed',
       'recheck-commit',
@@ -354,7 +357,8 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       ],
       'commit-conflict': ['commit'],
       'commit-empty': ['commit'],
-      'check-commit': ['commit'],
+      'commit-dropped': ['message-from', 'commit'],
+      'check-commit': ['commit', 'commit-dropped'],
       'checks-failed': ['check-commit'],
       'recheck-commit': ['commit', 'check-commit'],
       'scan-commit': ['commit', 'check-commit', 'recheck-commit'],
@@ -542,6 +546,7 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
       commit: 'host.file.patch',
       'commit-conflict': 'workflow.run.fail',
       'commit-empty': 'workflow.run.fail',
+      'commit-dropped': 'workflow.run.fail',
       'check-commit': 'host.commit.check',
       'checks-failed': 'workflow.run.fail',
       'recheck-commit': 'host.commit.check',
@@ -4309,8 +4314,8 @@ describe('Publish Local Changes — a commit that makes nothing fails the run, n
     expect(failure).toContain('no `patchRef`, `patch`, `mergeFrom` or `commitMessage`');
   });
 
-  it('writes both stops to the house rules: no semicolon', () => {
-    for (const text of [COMMIT_CONFLICT, COMMIT_EMPTY]) {
+  it('writes every stop to the house rules: no semicolon', () => {
+    for (const text of [COMMIT_CONFLICT, COMMIT_EMPTY, COMMIT_DROPPED]) {
       expect(text.replace(/`[^`]*`/g, '')).not.toContain(';');
     }
   });
@@ -4350,7 +4355,7 @@ describe("Publish Local Changes — the folder's checks run before anything leav
   });
 
   it('checks after the commit and before the scan, and so before the review, the approval and the push', () => {
-    expect(taskOrThrow('check-commit').dependsOn).toEqual(['commit']);
+    expect(taskOrThrow('check-commit').dependsOn).toEqual(['commit', 'commit-dropped']);
     expect(taskOrThrow('scan-commit').dependsOn).toContain('check-commit');
     const outcome = publish({ pushApproval: 'never', review: 'approve', decision: 'approved' });
     expect(outcome.ran.indexOf('check-commit')).toBeGreaterThan(outcome.ran.indexOf('commit'));
@@ -6059,6 +6064,83 @@ describe("Publish Local Changes — the commit is made under the commission's su
       expect(validate({ summary }), JSON.stringify(summary)).toBe(false);
     }
     expect(validate({})).toBe(false);
+  });
+
+  describe('a fix round publishes its patch onto the branch head it was made on', () => {
+    /** The branch's head after the fix's commit lands on `HEAD`, the round's `baseSha`. */
+    const FIXED = 'f'.repeat(40);
+    const APPENDED = {
+      ...COMMIT,
+      sha: FIXED,
+      baseSha: HEAD,
+      appended: true,
+      range: `${HEAD}..${FIXED}`,
+      pushRange: `${ORIGIN_BASE}..${FIXED}`,
+      pushRefspec: `${FIXED}:refs/heads/aflow/x`,
+    };
+    const fixRound = (extra: Partial<Scenario>) =>
+      publish({
+        pushApproval: 'never',
+        review: 'approve',
+        decision: 'approved',
+        commission,
+        ...extra,
+        inputs: {
+          owner: 'aflowai',
+          repo: 'aflow',
+          patchRef: PATCH_REF,
+          commission: COMMISSION_RUN_ID,
+          baseSha: HEAD,
+          ...extra.inputs,
+        },
+      });
+
+    it('hands the commit its patchRef, the head as baseSha and a message, and publishes the appended head', () => {
+      const outcome = fixRound({ commit: APPENDED });
+      const sent = HostFilePatchInputSchema.parse(outcome.inputs.get('commit'));
+      expect(sent.patchRef).toBe(PATCH_REF);
+      expect(sent.commit).toMatchObject({
+        branch: 'aflow/x',
+        baseSha: HEAD,
+        message: `${SUMMARY.title}\n\n${SUMMARY.paragraph}`,
+      });
+      expect(outcome.outputs.get('commit')).toMatchObject({
+        state: 'applied',
+        filesChanged: 1,
+        commit: { sha: FIXED, appended: true },
+      });
+      expect(outcome.statuses.get(COMMIT_DROPPED_TASK_ID)).toBe('skipped');
+      expect(outcome.inputs.get('check-commit')).toMatchObject({ sha: FIXED });
+      expect(outcome.pushed).toBe(true);
+    });
+
+    it('still publishes a branch as it stands for `baseSha` alone, with no patchRef', () => {
+      const outcome = publish({
+        pushApproval: 'never',
+        review: 'approve',
+        decision: 'approved',
+        asItStands: true,
+      });
+      expect(outcome.outputs.get('message-from')?.['decision']).toBe('as_it_stands');
+      expect(outcome.inputs.get('commit')).not.toHaveProperty('patchRef');
+      expect(outcome.statuses.get(COMMIT_DROPPED_TASK_ID)).toBe('skipped');
+      expect(outcome.ran).toContain('check-commit');
+      expect(outcome.pushed).toBe(true);
+    });
+
+    it('fails the run, naming the contradiction, where a named patch comes back as the branch as it stands', () => {
+      const outcome = fixRound({ asItStands: true });
+      expect(outcome.statuses.get(COMMIT_DROPPED_TASK_ID)).toBe('failed');
+      expect(outcome.inputs.get(COMMIT_DROPPED_TASK_ID)).toEqual({
+        reason: `The run named a change, but \`aflow/x\` came back as it stands at \`${STRANDED}\` with no commit made, so the change was not committed and nothing was pushed.`,
+      });
+      expect(outcome.ran).not.toContain('check-commit');
+      expect(outcome.ran).not.toContain('review-commit');
+      expect(outcome.asked).toBe(false);
+      expect(outcome.pushed).toBe(false);
+      expect(taskOrThrow(COMMIT_DROPPED_TASK_ID).failureInstruction).toBe(COMMIT_DROPPED);
+      expect(COMMIT_DROPPED).toContain('no `patchRef` or `patch`');
+    });
   });
 });
 

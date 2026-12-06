@@ -128,7 +128,8 @@ async function applyHostPatch(ctx: ExecutorContext, policyPath: string): Promise
     }
 
     // The input schema admits a commit with no message only for a branch
-    // published as it stands.
+    // published as it stands, with no diff named. It refuses a `patchRef` or
+    // `patch` with no message, so a named diff never reaches this path.
     if (input.commit !== undefined && input.commit.message === undefined) {
       const commit = await branchAsItStands(
         binding.root,
