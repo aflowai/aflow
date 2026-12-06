@@ -5,13 +5,13 @@
  * its card's `waitsOn` — and never from a note or other text an agent writes.
  * Pure, so it is tested without rendering.
  */
-import type {
-  PlanNeedsYouReason,
-  PlanNodeKind,
-  PlanNodeStatus,
-  PlanNodeWaitsOn,
+import {
+  PLAN_NODE_LIVE_CHECK_HEAD,
+  type PlanNeedsYouReason,
+  type PlanNodeKind,
+  type PlanNodeStatus,
+  type PlanNodeWaitsOn,
 } from '@aflow/schemas';
-import { WAIT_REASON_LABEL } from './plan-board.js';
 
 /** Who a step is for: the operator, nobody yet, or nobody any more. */
 export type PlanNodeAudience =
@@ -28,6 +28,16 @@ export const PLAN_AUDIENCE_DECIDE_ACTION =
   'Make this decision. Read the card, then record your choice with Decide.';
 export const PLAN_AUDIENCE_BLOCKED_ACTION =
   'This step is blocked until you act. Read Now, then choose an action below.';
+
+/** The action a blocked step's card asks of the operator, one sentence for each reason. */
+export const PLAN_AUDIENCE_WAIT_ACTION: Record<PlanNodeWaitsOn['reason'], string> = {
+  design_decision: 'You are asked for a design decision.',
+  design_approval: 'You are asked to read and approve a merged design document.',
+  decision_change: 'You are asked to approve a change to a decision in a plan document.',
+  authority:
+    'You are asked to approve work that touches policy, egress, write authority or confinement.',
+  operator_question: 'You are asked to answer a question.',
+};
 
 /**
  * The step's audience. A closed step says so. An open step needs the operator
@@ -54,7 +64,7 @@ export function planNodeAudience(node: {
     return {
       audience: 'needs_you',
       label: 'Needs you',
-      action: `You are asked for ${WAIT_REASON_LABEL[node.waitsOn.reason]}.`,
+      action: PLAN_AUDIENCE_WAIT_ACTION[node.waitsOn.reason],
       decision: node.waitsOn.decision,
     };
   }
@@ -79,9 +89,18 @@ export type PlanNodeAction =
   | 'resume'
   | 'revise'
   | 'reopen'
+  | 'reopen_live_check'
   | 'reopen_above'
   | 'cancel'
   | 'discuss';
+
+/**
+ * Reopen on a closed step: a live check goes back to blocked and waits on a
+ * person, and every other step goes back to the agents.
+ */
+export function planReopenAction(note: string | undefined): 'reopen' | 'reopen_live_check' {
+  return note?.includes(PLAN_NODE_LIVE_CHECK_HEAD) === true ? 'reopen_live_check' : 'reopen';
+}
 
 /** What happens when the operator presses each button, one line each. */
 export const PLAN_ACTION_CONSEQUENCE: Record<PlanNodeAction, string> = {
@@ -97,6 +116,8 @@ export const PLAN_ACTION_CONSEQUENCE: Record<PlanNodeAction, string> = {
     'Unblocks the step. The agents start work again, and the brief opens with your instructions.',
   revise: 'Keeps the step blocked. The Helmsman rewrites it from your instructions.',
   reopen: 'Opens the step again. The agents start work on it again.',
+  reopen_live_check:
+    'Opens the check again as blocked. It waits for a person to read the folder head again.',
   reopen_above: 'Opens the closed step above this one again. The agents then reach this step.',
   cancel: 'Closes this form. Nothing changes.',
   discuss: 'Opens the space chat about this step. Nothing changes on the step.',

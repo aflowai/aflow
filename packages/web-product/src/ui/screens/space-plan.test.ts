@@ -3772,7 +3772,7 @@ describe('SpacePlanPage — who a step is for, and what each button does', () =>
     expect(shown.kind).toBe('needs_you');
     expect(shown.label).toBe('Needs you');
     expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
-      'You are asked for a merged design document to read and approve.',
+      'You are asked to read and approve a merged design document.',
     );
     expect(rail().querySelector('[data-plan-approve-decision]')?.textContent).toBe(
       WAITS_ON.decision,
@@ -3935,6 +3935,28 @@ describe('SpacePlanPage — who a step is for, and what each button does', () =>
       ['Reopen', 'Opens the step again. The agents start work on it again.'],
       ['Cancel', 'Closes this form. Nothing changes.'],
     ]);
+  });
+
+  it('says Reopen on a closed live check puts it back to wait on a person', async () => {
+    recorded.details[CLOSED] = detail(
+      fullNode(CLOSED, 'P3 — proposing', {
+        parentId: R331,
+        status: 'done',
+        outcome: 'Read the folder head.',
+        revision: 5,
+        closedAt: at(10, 22),
+        note: `${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person to read the connected folder's head.`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(CLOSED));
+
+    const line =
+      'Opens the check again as blocked. It waits for a person to read the folder head again.';
+    expect(buttonConsequences(rail())).toContainEqual(['Reopen', line]);
+    expect(consequenceLine(rail(), 'reopen')).toBe(undefined);
+    await click(button(rail(), 'Reopen'));
+    expect(consequenceLine(openForm(), 'reopen_live_check')).toBe(line);
   });
 
   it('says what Discuss with the Helmsman does', async () => {

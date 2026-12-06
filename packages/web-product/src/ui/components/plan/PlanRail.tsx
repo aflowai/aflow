@@ -86,7 +86,11 @@ import {
 import { PlanCardSections } from './PlanCardSections.js';
 import { PlanAudienceBanner, WithConsequence } from './PlanNodeGuide.js';
 import { planDocumentTarget } from '../../lib/plan-card.js';
-import { planNodeAudience, type PlanNodeAction } from '../../lib/plan-node-guide.js';
+import {
+  planNodeAudience,
+  planReopenAction,
+  type PlanNodeAction,
+} from '../../lib/plan-node-guide.js';
 
 /** Run links the rail lists before "All runs". */
 export const PLAN_RAIL_RUNS = 5;
@@ -699,7 +703,7 @@ export function PlanRail({
             nodeId={node.nodeId}
             verb="reopen"
             label="Reopen"
-            action="reopen"
+            action={planReopenAction(full?.note ?? node.noteHead)}
             read={railRead}
             onOpen={onOpen}
           />
