@@ -1931,7 +1931,7 @@ describe("a commission's diff taken by reference", () => {
       expect(again.result.status).toBe('FAILED');
       const message = again.result.error?.message ?? '';
       expect(message).toContain(`\`aflow/fix\` is at \`${committed}\`, which already holds`);
-      expect(message).toContain("The patch's commit is already on the branch");
+      expect(message).toContain('The change is already on the branch');
       expect(message).not.toContain('pushed');
       expect(message).toContain(
         `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`aflow/fix\` and \`baseSha\` \`${committed}\``,
