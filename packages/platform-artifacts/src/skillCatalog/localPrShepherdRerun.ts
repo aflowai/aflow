@@ -1,6 +1,10 @@
 import type { WorkflowRunDecideRule } from '@aflow/schemas';
 import { REMEDY } from './localPrShepherdRemedies.js';
-import { REMEDY_TAKEN_OTHERWISE, REMEDY_TAKEN_RULES } from './localPrShepherdRules.js';
+import {
+  REMEDY_TAKEN_OTHERWISE,
+  REMEDY_TAKEN_RULES,
+  RERUN_STARTED_NOTHING,
+} from './localPrShepherdRules.js';
 import {
   bind,
   ctx,
@@ -32,36 +36,56 @@ const RERUN_RAN = [
   `tasks.${RERUN_TASK}.status == 'failed'`,
 ];
 
-/** A re-run that started no new attempt changes nothing on the pull request, so nothing records it. */
-const NOT_TAKEN =
-  'The re-run is not recorded as taken. The next pass reads this check run as not acted on and acts on it again.';
+/**
+ * A re-run that started no new attempt is still the act on this check run,
+ * and its outcome. Sending it again would repeat an unsafe call that may
+ * never start anything.
+ */
+const STARTED_NOTHING = `The re-run is recorded as acted on, as \`${RERUN_STARTED_NOTHING}\`, and counts against the budget. The next pass does not send it again: it hands this check run to the Helmsman.`;
 
 /**
- * A re-run counts as taken only once GitHub has started a new attempt of the
- * run. A refusal, a call that got no answer and an accepted re-run that the
- * run read after it does not show are each a wait.
+ * The re-run call may have started an attempt wherever GitHub did not refuse
+ * it: an accepted call, and one that timed out or lost its answer. The run is
+ * read after each, and the read decides.
+ */
+const RERUN_MAY_HAVE_STARTED = {
+  anyOf: [
+    FORGE.rerun.accepted(`tasks.${RERUN_TASK}.output`),
+    `tasks.${RERUN_TASK}.status == 'failed'`,
+    `tasks.${RERUN_TASK}.output.statusCode == null`,
+  ],
+  onMissingRef: SKIP,
+};
+
+/**
+ * A re-run counts as started only once the run read after it shows a new
+ * attempt. A refusal, a call with no answer whose run shows no new attempt,
+ * and an accepted re-run whose run shows none are each a wait. Each is
+ * recorded as acted on all the same.
  */
 export const RERUN_RULES: readonly WorkflowRunDecideRule[] = [
   {
+    when: {
+      allOf: ['state.rerun.statusCode != null', FORGE.rerun.refused('state.rerun')],
+    },
+    decision: 'wait',
+    reason: `GitHub refused to re-run the failed jobs, so no new attempt started. The handoff names the status code and the words it answered. ${STARTED_NOTHING}`,
+  },
+  {
+    when: { allOf: [...FORGE.rerun.newAttempt('state.run')] },
+    decision: 'fix',
+    reason: 'GitHub started a new attempt of the run, and the failed jobs run again in it.',
+  },
+  {
     when: { expression: 'state.rerun.statusCode == null' },
     decision: 'wait',
-    reason: `The call to re-run the failed jobs got no answer from GitHub, so no new attempt started. ${NOT_TAKEN}`,
-  },
-  {
-    when: { expression: FORGE.rerun.refused('state.rerun') },
-    decision: 'wait',
-    reason: `GitHub refused to re-run the failed jobs, so no new attempt started. The handoff names the status code it answered. ${NOT_TAKEN}`,
-  },
-  {
-    when: { anyOf: [...FORGE.rerun.noNewAttempt('state.run')] },
-    decision: 'wait',
-    reason: `GitHub accepted the re-run of the failed jobs, but the run read once after it shows no new attempt. ${NOT_TAKEN}`,
+    reason: `The call to re-run the failed jobs got no answer from GitHub, and the run read once after it shows no new attempt. ${STARTED_NOTHING}`,
   },
 ];
 
 export const RERUN_OTHERWISE = {
-  decision: 'fix',
-  reason: 'GitHub started a new attempt of the run, and the failed jobs run again in it.',
+  decision: 'wait',
+  reason: `GitHub accepted the re-run of the failed jobs, but the run read once after it shows no new attempt. ${STARTED_NOTHING}`,
 };
 
 export const RERUN_TASKS = [
@@ -83,11 +107,11 @@ export const RERUN_TASKS = [
   {
     taskId: RERUN_READ_TASK,
     name: 'Read the run once after the re-run',
-    goal: 'Read the Actions run once, with a short timeout, after GitHub accepted the re-run of its failed jobs. Its answer to the re-run names no attempt, so this read is what shows a new attempt started.',
+    goal: 'Read the Actions run once, with a short timeout, after GitHub accepted the re-run of its failed jobs or the call got no answer. An accepted answer names no attempt, and a lost one may hide an attempt that started, so this read is what shows a new attempt started.',
     type: 'operation' as const,
     operation: 'api.http.call',
     dependsOn: [RERUN_TASK],
-    when: { expression: FORGE.rerun.accepted(`tasks.${RERUN_TASK}.output`), onMissingRef: SKIP },
+    when: RERUN_MAY_HAVE_STARTED,
     // A read that fails leaves the run unread, which the judgement reads as no new attempt.
     optional: true,
     retryability: 'safe' as const,
@@ -101,7 +125,7 @@ export const RERUN_TASKS = [
   {
     taskId: RERUN_JUDGE_TASK,
     name: 'Judge whether the re-run started',
-    goal: 'Say whether the re-run of the failed jobs started a new attempt of the run. GitHub may refuse it, the call may get no answer, or the run read after it may show no new attempt. Each of those is a wait with its reason, and the re-run is not recorded as taken.',
+    goal: 'Say whether the re-run of the failed jobs started a new attempt of the run. GitHub may refuse it, or the run read after it may show no new attempt, whether GitHub accepted the call or gave no answer. Each of those is a wait with its reason, and the re-run is recorded as acted on with that outcome.',
     type: 'operation' as const,
     operation: 'workflow.run.decide',
     dependsOn: [RERUN_TASK, RERUN_READ_TASK],
@@ -137,26 +161,38 @@ export const RERUN_TASKS = [
 
 /**
  * The two records of a remedy taken, of which at most one runs: every remedy
- * but the re-run is recorded once its route is taken, and the re-run only once
- * GitHub started its new attempt. The record is what counts the failure as
- * acted on, so a re-run that started nothing leaves the count and the check
- * run as the earlier record had them.
+ * but the re-run is recorded once its route is taken, and the re-run once
+ * GitHub's answer to it is judged. The record is what counts the failure as
+ * acted on. A re-run that started no new attempt is recorded and counted too,
+ * as {@link RERUN_STARTED_NOTHING}, so no later pass sends it again.
  */
 export const RECORD_TASKS = ['record-remedy', 'record-rerun'] as const;
+
+/** The re-run's record names its outcome before the remedy the routes took. */
+const RERUN_RECORD_RULES: readonly WorkflowRunDecideRule[] = [
+  {
+    when: { expression: "state.rerun != 'fix'" },
+    decision: RERUN_STARTED_NOTHING,
+    reason:
+      'The failed jobs were sent to run again, and GitHub started no new attempt: it refused, gave no answer, or the run read after it showed none.',
+  },
+  ...REMEDY_TAKEN_RULES,
+];
 
 function recordTask(
   taskId: (typeof RECORD_TASKS)[number],
   when:
     | { expression: string; onMissingRef: typeof SKIP }
+    | { anyOf: string[]; onMissingRef: typeof SKIP }
     | { allOf: string[]; onMissingRef: typeof SKIP },
   dependsOn: string[],
 ) {
   const rerun = taskId === 'record-rerun';
   return {
     taskId,
-    name: rerun ? 'Record the re-run that started' : 'Record which remedy was taken',
+    name: rerun ? 'Record the re-run and its outcome' : 'Record which remedy was taken',
     goal: rerun
-      ? 'Name the re-run of the failed jobs as the remedy taken, once GitHub started its new attempt, with the check run and the base it was taken against, for the handoff and its pin to record.'
+      ? 'Name the re-run of the failed jobs as the remedy taken, with its outcome — a new attempt started, or none did — and the check run and the base it was taken against, for the handoff and its pin to record.'
       : 'Name the remedy taken — the one the routes took from the remedy question’s answer: fix, bump, merge round, or a wait on CI; or, where the base moved after the last remedy, the merge round — with the check run and the base it was taken against, for the handoff and its pin to record, so the next round is briefed with it.',
     type: 'operation' as const,
     operation: 'workflow.run.decide',
@@ -169,6 +205,7 @@ function recordTask(
       baseSha: out('read-base', 'sha'),
       checkRunId: out('read-pr-checks', 'data.firstFailing.id'),
       ...handoffBindings('attempt', 'data.nextAttemptCount'),
+      ...(rerun ? { rerun: out(RERUN_JUDGE_TASK, 'decision') } : {}),
     },
     context: ctx('workflow.run.decide'),
     inputTemplate: {
@@ -180,8 +217,9 @@ function recordTask(
         baseSha: { $firstOf: [bind('baseSha'), ''] },
         checkRunId: bind('checkRunId'),
         attempt: handoffValue('attempt'),
+        ...(rerun ? { rerun: bind('rerun') } : {}),
       },
-      rules: REMEDY_TAKEN_RULES,
+      rules: rerun ? RERUN_RECORD_RULES : REMEDY_TAKEN_RULES,
       otherwise: REMEDY_TAKEN_OTHERWISE,
     },
     // The round this remedy is, read back by the handoff: only a remedy taken
@@ -205,7 +243,13 @@ export const RECORD_REMEDY_TASKS = [
   ),
   recordTask(
     'record-rerun',
-    { expression: `tasks.${RERUN_JUDGE_TASK}.output.decision == 'fix'`, onMissingRef: SKIP },
+    {
+      anyOf: [
+        `tasks.${RERUN_JUDGE_TASK}.output.decision == 'fix'`,
+        `tasks.${RERUN_JUDGE_TASK}.output.decision == 'wait'`,
+      ],
+      onMissingRef: SKIP,
+    },
     [RERUN_JUDGE_TASK],
   ),
 ];

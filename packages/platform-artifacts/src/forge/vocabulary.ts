@@ -140,8 +140,8 @@ export interface SkillForge extends Record<SkillForgeAct, unknown> {
     refused(ref: string): string;
     /** `statusCode`, `attempt` and `state` of the run read after the re-run, null where not read. */
     readonly runProjection: ForgeProjection;
-    /** Each holds where that run, as `runProjection` keeps it, shows no new attempt under way. */
-    noNewAttempt(ref: string): readonly string[];
+    /** All hold where that run, as `runProjection` keeps it, shows a new attempt under way. */
+    newAttempt(ref: string): readonly string[];
   };
 
   /** Open a change request from a branch into a base branch (D1). */

@@ -267,12 +267,12 @@ export const GITHUB_SKILL_FORGE: SkillForge = {
       attempt: { path: 'data.run_attempt', onMissing: 'null' },
       state: { path: 'data.status', onMissing: 'null' },
     },
-    noNewAttempt: (ref) => [
-      `${ref}.statusCode != 200`,
-      `${ref}.attempt == null`,
-      `${ref}.attempt < 2`,
-      `${ref}.state == null`,
-      `${ref}.state == 'completed'`,
+    newAttempt: (ref) => [
+      `${ref}.statusCode == 200`,
+      `${ref}.attempt != null`,
+      `${ref}.attempt >= 2`,
+      `${ref}.state != null`,
+      `${ref}.state != 'completed'`,
     ],
   },
 

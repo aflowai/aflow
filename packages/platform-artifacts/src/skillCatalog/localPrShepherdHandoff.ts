@@ -96,7 +96,7 @@ function firstText(nodes: Array<{ $firstOf: unknown[] }>, fallback: string) {
 
 // The count and the check run a remedy acts on ride on its record, which only
 // a remedy taken makes: a merge takes the lease too, and is no failure acted
-// on, and a re-run that started no new attempt changed nothing.
+// on. A re-run is recorded whatever GitHub answered, so it is never sent twice.
 const ATTEMPTS = firstText([recordText('fixAttempt'), handoffText('priorAttempt')], '0');
 const CHECK_RUN = firstText([recordText('actedCheckRun'), handoffText('priorCheckRun')], '');
 const HEAD_SHA = firstText([leaseText('leaseHeadSha'), handoffText('priorHeadSha')], '');
@@ -148,11 +148,20 @@ const REASON = {
   ],
 };
 
-/** What GitHub answered the re-run, and the run as the one read after it found it. */
+/**
+ * The re-run as recorded, what GitHub answered it, and the run as the one read
+ * after it found it. A call that timed out or lost its answer has no status.
+ */
 const RERUN_ANSWER = optionalPart(
-  '\n\nThe re-run of the failed jobs: GitHub answered ',
-  text('rerunStatus'),
-  optionalPart(': ', text('rerunMessage')),
+  '\n\nThe re-run of the failed jobs, recorded as `',
+  bind('rerunRecorded'),
+  '`: GitHub ',
+  {
+    $firstOf: [
+      { $concat: ['answered ', text('rerunStatus'), optionalPart(': ', text('rerunMessage'))] },
+      'gave no answer',
+    ],
+  },
   '.',
   optionalPart(
     ' Read once after it, the run stands at attempt ',
@@ -234,6 +243,7 @@ const HANDOFF_BINDINGS = {
   remedyReason: out(REMEDY_CHANGE_TASK, 'reason'),
   rerunDecision: out(RERUN_JUDGE_TASK, 'decision'),
   rerunReason: out(RERUN_JUDGE_TASK, 'reason'),
+  rerunRecorded: out('record-rerun', 'decision'),
   rerunStatus: out(RERUN_TASK, 'statusCode'),
   rerunMessage: out(RERUN_TASK, FORGE.refusalMessagePath),
   rerunAttempt: out(RERUN_READ_TASK, 'attempt'),

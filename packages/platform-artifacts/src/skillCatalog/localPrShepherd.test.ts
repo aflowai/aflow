@@ -87,6 +87,7 @@ import {
   MERGE_REFUSAL_RULES,
   MERGE_ROUND_AFTER_BASE_MOVED,
   MERGE_RULES,
+  RERUN_STARTED_NOTHING,
   SHEPHERD_RULES,
 } from './localPrShepherdRules.js';
 import { REMEDY_QUESTION, REMEDY_ROUTES, type Remedy } from './localPrShepherdDecisions.js';
@@ -325,7 +326,7 @@ interface Scenario {
    */
   rerun?: { status: number; message: string } | 'no-answer';
   /**
-   * The run as the one read after an accepted re-run finds it: a new attempt
+   * The run as the one read after an accepted or unanswered re-run finds it: a new attempt
    * queued where unnamed, the failed attempt as it was, or a read that fails.
    */
   rerunRun?: 'unchanged' | 'fails';
@@ -1743,8 +1744,17 @@ describe('Local PR Shepherd — a failure acted on is acted on again once the ba
   });
 });
 
-describe('Local PR Shepherd — a re-run counts only once GitHub started its new attempt', () => {
+describe('Local PR Shepherd — a re-run is acted on once, and its outcome recorded', () => {
   const FLAKY = { remedy: { value: 'flaky_or_timeout', decided: true } } as const;
+  const REFUSED = { status: 403, message: 'Resource not accessible by integration' } as const;
+
+  function failingOn(id: string): CheckRunsSummary {
+    return {
+      ...FAILING,
+      failing: [{ ...FAILING.firstFailing!, id }],
+      firstFailing: { ...FAILING.firstFailing!, id },
+    };
+  }
 
   function bodyOf(p: Pass): string {
     const written = p.inputs.get('handoff') ?? p.inputs.get('handoff-edit');
@@ -1756,15 +1766,18 @@ describe('Local PR Shepherd — a re-run counts only once GitHub started its new
       .inlineJson as Record<string, unknown>;
   }
 
-  /** Nothing of the re-run is recorded: no remedy, no failure acted on, no check run. */
-  function expectNotTaken(p: Pass) {
+  /** The re-run is recorded as acted on, with the outcome that it started nothing. */
+  function expectStartedNothing(p: Pass, attemptCount = 1, checkRunId: string = FAILING_CHECK) {
     expect(p.outputs.get('judge-rerun')).toMatchObject({ decision: 'wait' });
-    expect(p.statuses.get('record-rerun')).toBe('skipped');
+    expect(p.outputs.get('record-rerun')).toMatchObject({ decision: RERUN_STARTED_NOTHING });
     expect(p.statuses.get('record-remedy')).toBe('skipped');
-    expect(p.handoff).toMatchObject({ decision: 'wait', attemptCount: 0 });
-    expect(p.handoff?.checkRunId).toBeUndefined();
-    expect(p.handoff?.remedy).toBeUndefined();
-    expect(pinned(p)).toMatchObject({ attemptCount: '0', checkRunId: '' });
+    expect(p.handoff).toMatchObject({
+      decision: 'wait',
+      attemptCount,
+      checkRunId,
+      remedy: RERUN_STARTED_NOTHING,
+    });
+    expect(pinned(p)).toMatchObject({ attemptCount: String(attemptCount), checkRunId });
     expect(bodyOf(p)).toContain(String(p.outputs.get('judge-rerun')?.['reason']));
   }
 
@@ -1787,77 +1800,125 @@ describe('Local PR Shepherd — a re-run counts only once GitHub started its new
       checkRunId: FAILING_CHECK,
     });
     expect(bodyOf(started)).toContain(
-      'GitHub answered 201. Read once after it, the run stands at attempt 2, queued.',
+      'The re-run of the failed jobs, recorded as `rerun_failed_jobs`: GitHub answered 201. Read once after it, the run stands at attempt 2, queued.',
     );
   });
 
-  it('reports a refused re-run with its status code, and records it as not taken', () => {
-    const refused = pass({
-      ...FLAKY,
-      rerun: { status: 403, message: 'Resource not accessible by integration' },
-    });
+  it('records a refused re-run as acted on, counted, with the status code and words GitHub answered', () => {
+    const refused = pass({ ...FLAKY, rerun: REFUSED });
     expect(refused.statuses.get('read-rerun')).toBe('skipped');
     expect(String(refused.outputs.get('judge-rerun')?.['reason'])).toContain(
       'GitHub refused to re-run the failed jobs',
     );
-    expectNotTaken(refused);
+    expectStartedNothing(refused);
     expect(bodyOf(refused)).toContain(
-      'The re-run of the failed jobs: GitHub answered 403: Resource not accessible by integration.',
+      `The re-run of the failed jobs, recorded as \`${RERUN_STARTED_NOTHING}\`: GitHub answered 403: Resource not accessible by integration.`,
     );
-    // The next pass reads the same check run as not acted on, and acts on it again.
-    const next = pass({ ...FLAKY, pinned: 'found', handoff: readBack(refused) });
-    expect(next.decision).toBe('fix');
-    expect(next.ran).toContain('rerun-jobs');
+  });
+
+  it('does not send a re-run that started nothing again: the next pass on the check run hands it over', () => {
+    const refused = pass({ ...FLAKY, rerun: REFUSED });
+    const handOvers = new Map<string, Record<string, unknown>>();
+    const next = pass({ ...FLAKY, pinned: 'found', handoff: readBack(refused), handOvers });
+    expect(next.decision).toBe('leave');
+    const reason = String(next.outputs.get('decide')?.['reason']);
+    expect(reason).toContain('The re-run is not sent again');
+    expect(reason).toMatch(/handed to the Helmsman/);
+    for (const action of ACTIONS) expect(next.ran).not.toContain(action);
+    expect(next.statuses.get('hand-over-to-agent')).toBe('succeeded');
+    expect([...handOvers.values()]).toEqual([
+      expect.objectContaining({ headSha: HEAD, case: RERUN_STARTED_NOTHING }),
+    ]);
     expect(next.handoff).toMatchObject({
-      remedy: 'rerun_failed_jobs',
       attemptCount: 1,
       checkRunId: FAILING_CHECK,
+      remedy: RERUN_STARTED_NOTHING,
     });
   });
 
-  it('records a re-run whose new attempt never appears as not taken, saying so', () => {
+  it('counts each refused re-run against the budget, so the budget abandons the pull request', () => {
+    let previous: Pass | undefined;
+    for (const [index, id] of ['555', '556', '557'].entries()) {
+      const refused: Pass = pass({
+        ...FLAKY,
+        checks: failingOn(id),
+        rerun: REFUSED,
+        ...(previous === undefined ? {} : { pinned: 'found', handoff: readBack(previous) }),
+      });
+      expect(refused.ran).toContain('rerun-jobs');
+      expectStartedNothing(refused, index + 1, id);
+      previous = refused;
+    }
+    const spent = pass({
+      ...FLAKY,
+      checks: failingOn('558'),
+      rerun: REFUSED,
+      pinned: 'found',
+      handoff: readBack(previous!),
+    });
+    expect(spent.decision).toBe('abandon');
+    for (const action of ACTIONS) expect(spent.ran).not.toContain(action);
+    expect(spent.handoff).toMatchObject({ decision: 'abandon', attemptCount: 3 });
+  });
+
+  it('records a re-run whose new attempt never appears as started nothing, saying so', () => {
     const absent = pass({ ...FLAKY, rerunRun: 'unchanged' });
     expect(absent.statuses.get('read-rerun')).toBe('succeeded');
     expect(String(absent.outputs.get('judge-rerun')?.['reason'])).toContain(
       'the run read once after it shows no new attempt',
     );
-    expectNotTaken(absent);
+    expectStartedNothing(absent);
     expect(bodyOf(absent)).toContain('the run stands at attempt 1, completed.');
   });
 
-  it('records it as not taken where the read after it fails, or the re-run got no answer', () => {
+  it('records it as started nothing where the read after it fails', () => {
     const unread = pass({ ...FLAKY, rerunRun: 'fails' });
     expect(unread.statuses.get('read-rerun')).toBe('failed');
-    expectNotTaken(unread);
-    const unanswered = pass({ ...FLAKY, rerun: 'no-answer' });
-    expect(unanswered.statuses.get('rerun-jobs')).toBe('failed');
-    expect(unanswered.statuses.get('read-rerun')).toBe('skipped');
+    expectStartedNothing(unread);
+  });
+
+  it('reads the run after a re-run with no answer, and records the attempt it started', () => {
+    const timedOut = pass({ ...FLAKY, rerun: 'no-answer' });
+    expect(timedOut.statuses.get('rerun-jobs')).toBe('failed');
+    expect(timedOut.statuses.get('read-rerun')).toBe('succeeded');
+    expect(timedOut.inputs.get('read-rerun')).toMatchObject({
+      endpointId: 'getWorkflowRun',
+      timeoutMs: RERUN_READ_TIMEOUT_MS,
+    });
+    expect(timedOut.outputs.get('judge-rerun')).toMatchObject({ decision: 'fix' });
+    expect(timedOut.outputs.get('record-rerun')).toMatchObject({
+      decision: 'rerun_failed_jobs',
+    });
+    expect(timedOut.handoff).toMatchObject({
+      decision: 'fix',
+      remedy: 'rerun_failed_jobs',
+      attemptCount: 1,
+      checkRunId: FAILING_CHECK,
+    });
+    expect(bodyOf(timedOut)).toContain(
+      'The re-run of the failed jobs, recorded as `rerun_failed_jobs`: GitHub gave no answer. Read once after it, the run stands at attempt 2, queued.',
+    );
+  });
+
+  it('records a re-run with no answer as started nothing where the run read after it shows none', () => {
+    const unanswered = pass({ ...FLAKY, rerun: 'no-answer', rerunRun: 'unchanged' });
+    expect(unanswered.statuses.get('read-rerun')).toBe('succeeded');
     expect(String(unanswered.outputs.get('judge-rerun')?.['reason'])).toContain(
       'got no answer from GitHub',
     );
-    expectNotTaken(unanswered);
+    expectStartedNothing(unanswered);
   });
 
-  it('keeps the earlier record where a re-run on a new check run starts nothing', () => {
-    const later: CheckRunsSummary = {
-      ...FAILING,
-      failing: [{ ...FAILING.firstFailing!, id: '556' }],
-      firstFailing: { ...FAILING.firstFailing!, id: '556' },
-    };
+  it('counts a re-run on a new check run that starts nothing over the earlier record', () => {
     const refused = pass({
       ...FLAKY,
-      checks: later,
+      checks: failingOn('556'),
       pinned: 'found',
       handoff: readBack(pass()),
       rerun: { status: 409, message: 'This workflow is already running' },
     });
     expect(refused.decision).toBe('fix');
-    expect(refused.handoff).toMatchObject({
-      decision: 'wait',
-      attemptCount: 1,
-      checkRunId: FAILING_CHECK,
-      remedy: 'fix_commission',
-    });
+    expectStartedNothing(refused, 2, '556');
   });
 });
 

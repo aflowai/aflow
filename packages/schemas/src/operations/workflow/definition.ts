@@ -25,7 +25,7 @@ import { WorkflowTaskSchema } from './task.js';
  * its head as the merge of a moved base, was sixty-four. It reads whether a
  * live conversation drives its branch before it hands a case over, too, and
  * reads the run once after it re-runs failed jobs, judges whether a new attempt
- * started and records only one that did, so the ceiling stands at seventy-six.
+ * started and records the re-run with that outcome, so the ceiling stands at seventy-six.
  * It bounds every shape a workflow's tasks take: the stored
  * workflow, workflow.manage.put's input, and the compose-skill draft
  * (ComposedWorkflowSchema), so a draft holds as many as a stored workflow.

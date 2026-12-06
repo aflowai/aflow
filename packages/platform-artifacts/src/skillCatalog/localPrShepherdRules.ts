@@ -20,6 +20,13 @@ export const SHEPHERD_BUDGET_SPENT = 'abandon';
 /** The case a pass whose budget is spent hands to the Helmsman (Plan 345 C). */
 export const SHEPHERD_BUDGET_SPENT_CASE = 'budget_spent';
 
+/**
+ * The remedy a pass records where it re-ran the failed jobs and GitHub
+ * started no new attempt: it refused, gave no answer, or the run read after
+ * it showed none. It is also the case the next pass hands to the Helmsman.
+ */
+export const RERUN_STARTED_NOTHING = 'rerun_started_nothing';
+
 const GREEN = "state.checks.data.state == 'passing'";
 
 /**
@@ -656,6 +663,18 @@ export const SHEPHERD_RULES: readonly WorkflowRunDecideRule[] = [
   }),
   CI_NOT_FAILED,
   BASE_MOVED_AFTER_REMEDY,
+  // A check run is acted on once per outcome (D4). A re-run that started no
+  // attempt is an outcome: the re-run is not sent again, and the case is handed over.
+  handedOver(RERUN_STARTED_NOTHING, {
+    when: {
+      allOf: [
+        'state.checks.data.firstFailing.id == state.handoff.data.checkRunId',
+        `state.handoff.data.remedy == '${RERUN_STARTED_NOTHING}'`,
+      ],
+    },
+    decision: 'leave',
+    reason: `The shepherd re-ran the failed jobs of this check run, and GitHub started no new attempt: it refused, gave no answer, or the run read after it showed none. The handoff names what GitHub answered. The re-run is not sent again, and no other remedy of the shepherd's answers a failure the machine caused.${HANDED_OVER_HEAD}`,
+  }),
   {
     when: { expression: 'state.checks.data.firstFailing.id == state.handoff.data.checkRunId' },
     decision: 'wait',

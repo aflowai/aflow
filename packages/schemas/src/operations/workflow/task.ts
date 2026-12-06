@@ -57,7 +57,12 @@ function staticRunDeriverName(task: {
  */
 const PredicateExpressionSchema = z.string().min(1).max(500);
 
-const PredicateExpressionListSchema = z.array(PredicateExpressionSchema).min(1).max(10);
+/**
+ * A storage ceiling, not a style limit. A guard generated over a rule set —
+ * one comparison per rule that hands a case over, as the Local PR Shepherd's
+ * does — has to fit under it whole.
+ */
+const PredicateExpressionListSchema = z.array(PredicateExpressionSchema).min(1).max(20);
 
 const OnMissingRefSchema = z
   .enum(['skip', 'error'])
