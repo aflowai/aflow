@@ -13,6 +13,8 @@ import {
   AFTER_REVIEW_QUESTION_NAME,
 } from './publishLocalChangesDecisions.js';
 import {
+  REVIEW_FINISHED,
+  REVIEW_FINISHED_TASK_ID,
   REVIEW_TASK_IDS,
   reviewBindings,
   reviewHas,
@@ -234,12 +236,17 @@ export const GRADE_FINDINGS_TASK = {
 export const RULE_AFTER_REVIEW_TASK = {
   taskId: RULE_AFTER_REVIEW_TASK_ID,
   name: 'Look the review up in the rounds rule',
-  goal: "Look up this publication's round, the severest finding and the verdict in the rounds rule's table. A row covering the case decides it. A case no row covers is `uncovered`, and only then is the decision model asked. No model is asked here.",
+  goal: "Where the review finished — it approved, or named a defect of the change — look up this publication's round, the severest finding and the verdict in the rounds rule's table. A row covering the case decides it. A case no row covers is `uncovered`, and only then is the decision model asked. No model is asked here.",
   type: 'operation' as const,
   operation: 'workflow.run.decide',
-  dependsOn: [...REVIEW_TASK_IDS, GRADE_FINDINGS_TASK_ID],
+  dependsOn: [...REVIEW_TASK_IDS, GRADE_FINDINGS_TASK_ID, REVIEW_FINISHED_TASK_ID],
+  // A review that could not judge the range named nothing to weigh, so the
+  // publication decides it from the evidence instead (`publishLocalChangesIncompleteReview.ts`).
   when: {
-    expression: `tasks.${GRADE_FINDINGS_TASK_ID}.output.decision != null`,
+    allOf: [
+      `tasks.${GRADE_FINDINGS_TASK_ID}.output.decision != null`,
+      `tasks.${REVIEW_FINISHED_TASK_ID}.output.decision == '${REVIEW_FINISHED}'`,
+    ],
     onMissingRef: SKIP,
   },
   retryability: 'safe' as const,

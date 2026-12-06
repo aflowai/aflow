@@ -28,6 +28,10 @@ export const DECIDE_REVIEW_REUSE_TASK_ID = 'decide-review-reuse';
 export const FIND_REVIEWED_RANGE_TASK_ID = 'find-reviewed-range';
 export const REUSE_RANGE_REVIEW_TASK_ID = 'reuse-range-review';
 export const REQUIRED_DEPTH_TASK_ID = 'decide-required-depth';
+/** Whether the review that counts finished: read by the rounds rule and by the decision where it did not. */
+export const REVIEW_FINISHED_TASK_ID = 'decide-review-finished';
+/** Its decision where the review approved or named a defect of the change. */
+export const REVIEW_FINISHED = 'finished';
 
 /**
  * The slug of the publication itself, whose earlier runs hold the review
@@ -120,7 +124,7 @@ const REVIEW_GATED_POSTURE: HostPushApproval = 'unless-unreviewed';
  * the coding agent's provider must not see, and the approval is asked for
  * such a range whatever a review says.
  */
-const REVIEW_RUNS = [
+export const REVIEW_RUNS = [
   `tasks.read-push-approval.output.branchPolicy.pushApproval == '${REVIEW_GATED_POSTURE}'`,
   'tasks.scan-commit.output.clean == true',
 ];
@@ -283,7 +287,7 @@ function reviewTask(retry: boolean) {
     taskId: retry ? RETRY_REVIEW_TASK_ID : REVIEW_TASK_ID,
     name: retry ? 'Review the commit again, once' : 'Review the commit',
     goal: retry
-      ? 'Where the review ended without a result — its run failed, or its harness exited without writing one — run the same Local Code Review once more, as a run of its own with the same inputs, and wait for it to finish with its verdict. Only a second review without a result leaves the push to the operator.'
+      ? "Where the review ended without a result — its run failed, or its harness exited without writing one — run the same Local Code Review once more, as a run of its own with the same inputs, and wait for it to finish with its verdict. Only a second review without a result leaves the push to the publication's own decision on a review that could not finish."
       : "Run a Local Code Review of everything the push would add — this run's commit and every commit under it that `origin`'s base branch does not hold — as a run of its own, at the depth decided from the commit's shape, and wait for it to finish with its verdict.",
     type: 'operation' as const,
     operation: 'workflow.run.start',
@@ -303,7 +307,7 @@ function reviewTask(retry: boolean) {
         }
       : { allOf: FRESH_REVIEW_RUNS, onMissingRef: SKIP },
     // A review that could not run is no verdict, not a failed publication:
-    // the approval reads its status and asks.
+    // the decision on a review that could not finish reads its status.
     optional: true,
     // A second attempt starts a second review, and the one retry is its own
     // task so the run shows it happened.
