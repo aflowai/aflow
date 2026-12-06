@@ -1624,8 +1624,9 @@ describe('measuring what a push of the commit would add', () => {
       const again = await publish({ pushBase: 'main', baseSha: madeAgainst });
       expect(again.result.status).toBe('FAILED');
       expect(again.result.error?.message).toContain(
-        `The patch was made against \`${madeAgainst}\` but \`aflow/x\` is at \`${sha}\``,
+        `\`aflow/x\` is at \`${sha}\`, which already holds this patch on top of \`${madeAgainst}\``,
       );
+      expect(again.result.error?.message).toContain('so the branch is published as it stands');
 
       // With no change, the same base publishes the branch at its head.
       const { result, output } = await asItStands(madeAgainst);
@@ -1842,6 +1843,102 @@ describe("a commission's diff taken by reference", () => {
     });
     expect(committed).toBe(body);
   }, 60_000);
+
+  describe('a fix round publishes its patchRef onto the branch head it was made on', () => {
+    /** A branch one commit ahead of main, its head the fix round's `baseSha`. */
+    async function roundOneBranch(): Promise<string> {
+      await git(root, 'checkout', '-q', '-b', 'aflow/fix');
+      await writeFile(join(root, 'b.txt'), 'round one\n');
+      await git(root, 'add', '-A');
+      await git(root, 'commit', '-qm', 'round one');
+      await git(root, 'checkout', '-q', 'main');
+      return (await git(root, 'rev-parse', 'aflow/fix')).trim();
+    }
+
+    async function publishByRef(commit: Record<string, string>, patch?: string) {
+      const captured: Captured = {};
+      const input = { bindingId: 'hb', ...(patch === undefined ? {} : { patchRef: REF }), commit };
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(input, new Map(patch === undefined ? [] : [[REF, patch]]), captured),
+      );
+      return { result, output: captured.output };
+    }
+
+    it('applies the patch on top of the head and reports appended true with a new head', async () => {
+      const head = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+
+      const { result, output } = await publishByRef(
+        { branch: 'aflow/fix', baseSha: head, message: 'Round two' },
+        patch,
+      );
+      expect(result.status).toBe('SUCCEEDED');
+      expect(output).toMatchObject({ state: 'applied', filesChanged: 1, files: ['b.txt'] });
+      const commit = output?.['commit'] as Record<string, unknown>;
+      expect(commit['appended']).toBe(true);
+      expect(commit['asItStands']).toBeUndefined();
+      expect(commit['baseSha']).toBe(head);
+      const newHead = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+      expect(newHead).not.toBe(head);
+      expect(commit['sha']).toBe(newHead);
+      expect(await git(root, 'show', 'aflow/fix:b.txt')).toBe('round two\n');
+    }, 30_000);
+
+    it('still publishes the branch as it stands for `baseSha` alone, with no patchRef', async () => {
+      const head = await roundOneBranch();
+      const { result, output } = await publishByRef({ branch: 'aflow/fix', baseSha: head });
+      expect(result.status).toBe('SUCCEEDED');
+      expect(output).toMatchObject({ state: 'applied', filesChanged: 0 });
+      expect(output?.['commit']).toMatchObject({ sha: head, appended: false, asItStands: true });
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
+    }, 30_000);
+
+    it('never drops a patchRef for the branch as it stands, even with no message', async () => {
+      const head = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+
+      const { result, output } = await publishByRef({ branch: 'aflow/fix', baseSha: head }, patch);
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.message ?? '').toContain('never dropped for a branch as it stands');
+      expect(output?.['commit']).toBeUndefined();
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
+    }, 30_000);
+
+    it('refuses a patchRef whose commit is already the branch head, naming it as unpushed', async () => {
+      const madeAt = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+      const first = await publishByRef(
+        { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+        patch,
+      );
+      expect(first.result.status).toBe('SUCCEEDED');
+      const committed = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+
+      const again = await publishByRef(
+        { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+        patch,
+      );
+      expect(again.result.status).toBe('FAILED');
+      const message = again.result.error?.message ?? '';
+      expect(message).toContain(`\`aflow/fix\` is at \`${committed}\`, which already holds`);
+      expect(message).toContain("the patch's commit is on the branch and has not been pushed");
+      expect(message).toContain(
+        `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`aflow/fix\` and \`baseSha\` \`${committed}\``,
+      );
+      expect(message).not.toContain('commission the fix again');
+      expect(message).not.toContain('Commission the fix again');
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(committed);
+      expect(
+        (await git(root, 'worktree', 'list')).split('\n').filter((l) => l !== ''),
+      ).toHaveLength(1);
+    }, 30_000);
+  });
 
   it('refuses a call naming neither, saying which to pass', async () => {
     const captured: Captured = {};

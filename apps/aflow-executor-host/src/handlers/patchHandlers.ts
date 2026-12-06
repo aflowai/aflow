@@ -127,9 +127,22 @@ async function applyHostPatch(ctx: ExecutorContext, policyPath: string): Promise
       );
     }
 
-    // The input schema admits a commit with no message only for a branch
-    // published as it stands.
-    if (input.commit !== undefined && input.commit.message === undefined) {
+    const namesDiff = input.patchRef !== undefined || input.patch !== undefined;
+    // A named diff always lands or is refused. A branch is published as it
+    // stands only where the call names no diff, so a patch is never dropped
+    // for a head that merely equals `baseSha`.
+    if (input.commit !== undefined && input.commit.message === undefined && namesDiff) {
+      return await failureWithError(
+        ctx,
+        validationError(
+          'The call names a diff to commit but no `commit.message`, so nothing was committed. ' +
+            'A `patchRef` or `patch` is always committed and never dropped for a branch as it ' +
+            'stands. Pass `commit.message` to commit it, or drop the diff to publish the branch ' +
+            'as it stands.',
+        ),
+      );
+    }
+    if (input.commit !== undefined && input.commit.message === undefined && !namesDiff) {
       const commit = await branchAsItStands(
         binding.root,
         input.commit.branch,
