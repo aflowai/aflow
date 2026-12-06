@@ -192,7 +192,7 @@ Three rules keep them the same.
 
 ### The parity suite
 
-`packages/engine/src/__tests__/parity.stack.test.ts` runs in the CI test job, which already starts Postgres and Redis. It uses one fixture: a skill bundle with one starter agent, one agent task and one MCP server with one tool, `scene.object.count`. The MCP server runs in the test process. A scripted model returns a decision that calls the tool, then a final answer that quotes the tool's result.
+A stack-parity test under the engine package's tests runs in the CI test job, which already starts Postgres and Redis. It uses one fixture: a skill bundle with one starter agent, one agent task and one MCP server with one tool, `scene.object.count`. The MCP server runs in the test process. A scripted model returns a decision that calls the tool, then a final answer that quotes the tool's result.
 
 The suite runs the fixture twice.
 
