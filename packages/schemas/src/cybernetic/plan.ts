@@ -341,6 +341,30 @@ export function planNoteHoldsMergeWait(note: string | null | undefined): boolean
   return note?.includes(PLAN_NODE_MERGE_WAIT_LINE) === true;
 }
 
+/**
+ * Whether a node waits on a person, by the rule the Action Center lists by
+ * (Plan 338 D1): open, not a `decide` node, and `blocked` or carrying the
+ * merge-wait line. A `decide` node is raised by its own item. Whether every
+ * branch above it is open is the walk's to say, which passes no closed node.
+ * The store's summaries carry `mergeWait`, read from the whole note.
+ */
+export function isWaitingPlanNode(
+  node: Pick<PlanNodeSummary, 'kind' | 'status'> & { mergeWait?: boolean | undefined },
+): boolean {
+  if (node.kind === 'decide' || isClosedPlanNodeStatus(node.status)) return false;
+  return (
+    node.status === 'blocked' ||
+    ((node.status === 'active' || node.status === 'waiting') && node.mergeWait === true)
+  );
+}
+
+/** Whether a waiting node waits on a person to judge a merge, as the Action Center titles it. */
+export function isMergeWaitPlanNode(
+  node: Pick<PlanNodeSummary, 'kind' | 'status'> & { mergeWait?: boolean | undefined },
+): boolean {
+  return isWaitingPlanNode(node) && node.status !== 'blocked';
+}
+
 /** The line that says what a blocked node waits on, wherever it sits in the note. */
 export function planNoteWaitLine(note: string | undefined): string | undefined {
   return note

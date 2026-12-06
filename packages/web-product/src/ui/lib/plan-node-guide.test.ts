@@ -3,15 +3,22 @@
  * action button of the rail.
  */
 import { describe, expect, it } from 'vitest';
-import { PLAN_NODE_LIVE_CHECK_HEAD, type PlanNodeWaitsOn } from '@aflow/schemas';
+import {
+  isMergeWaitPlanNode,
+  isWaitingPlanNode,
+  PLAN_NODE_LIVE_CHECK_HEAD,
+  type PlanNodeWaitsOn,
+} from '@aflow/schemas';
 import {
   PLAN_ACTION_CONSEQUENCE,
   PLAN_AUDIENCE_BLOCKED_ACTION,
   PLAN_AUDIENCE_DECIDE_ACTION,
   PLAN_AUDIENCE_FYI_LINE,
+  PLAN_AUDIENCE_MERGE_WAIT_ACTION,
   PLAN_AUDIENCE_STRANDED_ACTION,
   PLAN_AUDIENCE_WAIT_ACTION,
   planNodeAudience,
+  planReopenAboveAction,
   planReopenAction,
 } from './plan-node-guide.js';
 
@@ -98,6 +105,38 @@ describe('planNodeAudience', () => {
     }
   });
 
+  it('says an active or waiting step that waits on a merge judgement needs you', () => {
+    for (const status of ['active', 'waiting'] as const) {
+      expect(planNodeAudience({ status, kind: 'execute', mergeWait: true })).toEqual({
+        audience: 'needs_you',
+        label: 'Needs you',
+        action: PLAN_AUDIENCE_MERGE_WAIT_ACTION,
+      });
+    }
+    expect(PLAN_AUDIENCE_MERGE_WAIT_ACTION).toBe(
+      'You are asked to judge this merge. Mark the step done once you accept it, or drop it.',
+    );
+  });
+
+  it('classifies a merge wait by the rule the Action Center lists by', () => {
+    const cases = [
+      { status: 'active', kind: 'execute', mergeWait: true },
+      { status: 'waiting', kind: 'investigate', mergeWait: true },
+      { status: 'active', kind: 'execute', mergeWait: false },
+      { status: 'blocked', kind: 'execute', mergeWait: true },
+      { status: 'done', kind: 'execute', mergeWait: true },
+    ] as const;
+    for (const node of cases) {
+      const shown = planNodeAudience(node);
+      const asksMerge =
+        shown.audience === 'needs_you' && shown.action === PLAN_AUDIENCE_MERGE_WAIT_ACTION;
+      expect(asksMerge, JSON.stringify(node)).toBe(isMergeWaitPlanNode(node));
+      expect(isWaitingPlanNode(node) && !asksMerge, JSON.stringify(node)).toBe(
+        node.status === 'blocked',
+      );
+    }
+  });
+
   it('reads a waitsOn on an open step that is not blocked as asking nothing', () => {
     expect(
       planNodeAudience({ status: 'active', kind: 'execute', waitsOn: WAITS_ON }).audience,
@@ -127,6 +166,23 @@ describe('planReopenAction', () => {
       expect(other).toBe('reopen');
       expect(PLAN_ACTION_CONSEQUENCE[other]).toBe(
         'Opens the step again. The agents start work on it again.',
+      );
+    }
+  });
+});
+
+describe('planReopenAboveAction', () => {
+  it('says Reopen of a live check above a stranded step waits on a person first', () => {
+    const liveCheck = planReopenAboveAction(`${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person.`);
+    expect(liveCheck).toBe('reopen_above_live_check');
+    expect(PLAN_ACTION_CONSEQUENCE[liveCheck]).toBe(
+      'Opens the closed check above this one again as blocked. The agents reach this step once a person approves the check.',
+    );
+    for (const note of ['Merged.', undefined]) {
+      const other = planReopenAboveAction(note);
+      expect(other).toBe('reopen_above');
+      expect(PLAN_ACTION_CONSEQUENCE[other]).toBe(
+        'Opens the closed step above this one again. The agents then reach this step.',
       );
     }
   });

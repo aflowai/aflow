@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PLAN_NODE_APPROVED_HEAD,
   PLAN_NODE_LIVE_CHECK_HEAD,
+  PLAN_NODE_MERGE_WAIT_LINE,
   PLAN_NODE_OPEN_WHY_MAX_CHARS,
   PlanNodeOpenSchema,
   planNodeOperatorLine,
@@ -3809,6 +3810,22 @@ describe('SpacePlanPage — who a step is for, and what each button does', () =>
     expect(rail().querySelector('[data-plan-audience-action]')).toBe(null);
   });
 
+  it('says an active step waiting on a merge judgement needs you, as the Action Center lists it', async () => {
+    recorded.details[UP_A] = detail(
+      fullNode(UP_A, 'P2 — asking', {
+        parentId: R331,
+        note: `Merged as #412.\n${PLAN_NODE_MERGE_WAIT_LINE}`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(UP_A));
+
+    expect(audience()).toMatchObject({ kind: 'needs_you', label: 'Needs you' });
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'You are asked to judge this merge. Mark the step done once you accept it, or drop it.',
+    );
+  });
+
   it('says a step a run is on is FYI', async () => {
     nav.search = `plan=${R322}`;
     await render();
@@ -3859,6 +3876,28 @@ describe('SpacePlanPage — who a step is for, and what each button does', () =>
       ['Mark done', 'Closes the step as met, with your outcome. The agents stop work on it.'],
       ['Drop', 'Closes the step without doing it. The agents stop work on it.'],
     ]);
+  });
+
+  it('says Reopen of a closed live check above a stranded step waits on a person first', async () => {
+    recorded.details[CLOSED] = detail(
+      fullNode(CLOSED, 'P3 — proposing', {
+        parentId: R331,
+        status: 'done',
+        outcome: 'Read the folder head.',
+        revision: 5,
+        closedAt: at(10, 22),
+        note: `${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person to read the connected folder's head.`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(STRANDED));
+
+    const line =
+      'Opens the closed check above this one again as blocked. The agents reach this step once a person approves the check.';
+    expect(buttonConsequences(rail())).toContainEqual(['Reopen P3', line]);
+    expect(consequenceLine(rail(), 'reopen_above')).toBe(undefined);
+    await click(button(rail(), 'Reopen P3'));
+    expect(consequenceLine(openForm(), 'reopen_above_live_check')).toBe(line);
   });
 
   it('puts a consequence line under Mark done and Drop, and under each button of their forms', async () => {

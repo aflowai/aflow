@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import {
+  isWaitingPlanNode,
   OPEN_PLAN_NODE_STATUSES,
   PLAN_NODE_MERGE_WAIT_LINE,
   PLAN_OPEN_ASKS_LIMIT,
@@ -15,14 +16,7 @@ import {
   type PlanNodeCreateInput,
 } from '@aflow/schemas';
 import { createPlanNode, updatePlanNode, type PlanWriteContext } from '../plan/operations.js';
-import {
-  askedKey,
-  claimAsk,
-  findWaitingNode,
-  isAsked,
-  isWaitingPlanNode,
-  listWaitingNodes,
-} from '../plan/asks.js';
+import { askedKey, claimAsk, findWaitingNode, isAsked, listWaitingNodes } from '../plan/asks.js';
 import { InMemoryPlanNodeStore } from './planStoreFake.js';
 
 const TENANT = 'a0000000-0000-4000-8000-000000000338';

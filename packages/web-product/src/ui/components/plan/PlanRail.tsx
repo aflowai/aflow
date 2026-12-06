@@ -39,6 +39,7 @@ import {
 import {
   PLAN_NODE_CONVERSATION_LINK_LABEL,
   planNodeApprovalAsked,
+  planNoteHoldsMergeWait,
   type PlanBoardColumn,
   type PlanNeedsYouReason,
   type PlanNodeDetailOutput,
@@ -88,6 +89,7 @@ import { PlanAudienceBanner, WithConsequence } from './PlanNodeGuide.js';
 import { planDocumentTarget } from '../../lib/plan-card.js';
 import {
   planNodeAudience,
+  planReopenAboveAction,
   planReopenAction,
   type PlanNodeAction,
 } from '../../lib/plan-node-guide.js';
@@ -323,6 +325,7 @@ export type PlanRailNode = Pick<
   | 'kind'
   | 'title'
   | 'status'
+  | 'mergeWait'
   | 'revision'
   | 'noteHead'
   | 'closedAt'
@@ -444,6 +447,7 @@ export function PlanRail({
   const audience = planNodeAudience({
     status: full?.status ?? node.status,
     kind: full?.kind ?? node.kind,
+    mergeWait: full !== undefined ? planNoteHoldsMergeWait(full.note) : node.mergeWait,
     reason,
     waitsOn: full !== undefined ? planNodeApprovalAsked(full) : undefined,
   });
@@ -684,7 +688,7 @@ export function PlanRail({
             nodeId={closedAncestor.nodeId}
             verb="reopen"
             label={`Reopen ${phaseLabel(closedAncestor.title)}`}
-            action="reopen_above"
+            action={planReopenAboveAction(ancestorDetail.data?.node.note)}
             read={freshRead(ancestorDetail)}
             onOpen={onOpen}
           />

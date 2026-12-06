@@ -1,11 +1,13 @@
 /**
  * What a plan step's rail tells the operator before they act: whether the
  * step needs them, and what each button on it does. The audience is read from
- * the step's own state — its status, its kind, where the board places it and
- * its card's `waitsOn` — and never from a note or other text an agent writes.
+ * the step's own state — its status, its kind, where the board places it, its
+ * card's `waitsOn` and the merge-wait flag the Action Center lists it by. It is
+ * never read from other text an agent writes.
  * Pure, so it is tested without rendering.
  */
 import {
+  isMergeWaitPlanNode,
   PLAN_NODE_LIVE_CHECK_HEAD,
   type PlanNeedsYouReason,
   type PlanNodeKind,
@@ -28,6 +30,8 @@ export const PLAN_AUDIENCE_DECIDE_ACTION =
   'Make this decision. Read the card, then record your choice with Decide.';
 export const PLAN_AUDIENCE_BLOCKED_ACTION =
   'This step is blocked until you act. Read Now, then choose an action below.';
+export const PLAN_AUDIENCE_MERGE_WAIT_ACTION =
+  'You are asked to judge this merge. Mark the step done once you accept it, or drop it.';
 
 /** The action a blocked step's card asks of the operator, one sentence for each reason. */
 export const PLAN_AUDIENCE_WAIT_ACTION: Record<PlanNodeWaitsOn['reason'], string> = {
@@ -41,13 +45,15 @@ export const PLAN_AUDIENCE_WAIT_ACTION: Record<PlanNodeWaitsOn['reason'], string
 
 /**
  * The step's audience. A closed step says so. An open step needs the operator
- * where it waits on a person: it is `blocked`, it is a `decide` step, or a
- * closed step above it keeps the agents from it. On a blocked step, its card's
+ * where it waits on a person: it is `blocked`, it is a `decide` step, a closed
+ * step above it keeps the agents from it, or it waits on a merge judgement by
+ * the rule the Action Center lists it by. On a blocked step, its card's
  * `waitsOn` names the action. Every other open step is FYI.
  */
 export function planNodeAudience(node: {
   status: PlanNodeStatus;
   kind: PlanNodeKind;
+  mergeWait?: boolean | undefined;
   reason?: PlanNeedsYouReason | undefined;
   waitsOn?: PlanNodeWaitsOn | undefined;
 }): PlanNodeAudience {
@@ -74,6 +80,9 @@ export function planNodeAudience(node: {
   if (node.status === 'blocked') {
     return { audience: 'needs_you', label: 'Needs you', action: PLAN_AUDIENCE_BLOCKED_ACTION };
   }
+  if (isMergeWaitPlanNode(node)) {
+    return { audience: 'needs_you', label: 'Needs you', action: PLAN_AUDIENCE_MERGE_WAIT_ACTION };
+  }
   return { audience: 'fyi', label: 'FYI', line: PLAN_AUDIENCE_FYI_LINE };
 }
 
@@ -91,6 +100,7 @@ export type PlanNodeAction =
   | 'reopen'
   | 'reopen_live_check'
   | 'reopen_above'
+  | 'reopen_above_live_check'
   | 'cancel'
   | 'discuss';
 
@@ -100,6 +110,19 @@ export type PlanNodeAction =
  */
 export function planReopenAction(note: string | undefined): 'reopen' | 'reopen_live_check' {
   return note?.includes(PLAN_NODE_LIVE_CHECK_HEAD) === true ? 'reopen_live_check' : 'reopen';
+}
+
+/**
+ * Reopen on the closed step above a stranded step. A live check there goes
+ * back to blocked, so the agents reach the stranded step only once a person
+ * approves the check.
+ */
+export function planReopenAboveAction(
+  note: string | undefined,
+): 'reopen_above' | 'reopen_above_live_check' {
+  return planReopenAction(note) === 'reopen_live_check'
+    ? 'reopen_above_live_check'
+    : 'reopen_above';
 }
 
 /** What happens when the operator presses each button, one line each. */
@@ -119,6 +142,8 @@ export const PLAN_ACTION_CONSEQUENCE: Record<PlanNodeAction, string> = {
   reopen_live_check:
     'Opens the check again as blocked. It waits for a person to read the folder head again.',
   reopen_above: 'Opens the closed step above this one again. The agents then reach this step.',
+  reopen_above_live_check:
+    'Opens the closed check above this one again as blocked. The agents reach this step once a person approves the check.',
   cancel: 'Closes this form. Nothing changes.',
   discuss: 'Opens the space chat about this step. Nothing changes on the step.',
 };
