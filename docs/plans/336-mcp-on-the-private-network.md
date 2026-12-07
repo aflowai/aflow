@@ -75,6 +75,8 @@ For a listed host, `resolveAndValidateHost` admits an address labelled `private-
 - `non-canonical-numeric`, `ipv6-literal` and `unrecognized-address-form`.
 - `ietf-protocol`, `benchmark`, `multicast`, `reserved` and `broadcast`.
 
+The local edition reaches one loopback case outside the acknowledgment. Its operator lists exact loopback server URLs in `MCP_LOOPBACK_SERVER_URLS`, in the process environment. `pinOperatorLoopbackUrl` pins a managed connect's `serverUrl` only when that list names it. The acknowledgment is the wrong home for it, because a host-level entry would let an agent move the URL to another loopback port. The `serverUrl` itself grants nothing, because `mcp.server.upsert` and a bundle install write it. The hosted edition drops the list.
+
 Shared address space (`100.64.0.0/10`) is included. Overlay VPNs such as Tailscale give corporate hosts addresses in that block. A corporate server reached that way is the same case as one on `10.x`. One address inside the block is a metadata endpoint on one cloud (`100.100.100.200`). P1 lists it as `cloud-metadata`, ahead of `shared-address-space`. P1 also moves `169.254.169.254/32` ahead of `link-local`, so the metadata label is reachable and D6 can name it (F2).
 
 Metadata names are refused before resolution, in `@aflow/network-safety`, for every caller. The names are `metadata`, `metadata.google.internal` and `metadata.goog`. Today they are refused only through their address (F3). The write route also refuses a listed host that is one of these names. It refuses any host `isBlockedInternalHost` refuses, except under its `*.internal` rule.

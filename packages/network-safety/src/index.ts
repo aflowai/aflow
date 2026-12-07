@@ -248,41 +248,41 @@ export interface PrivateNetworkPolicy {
   /** Hosts acknowledged by the operator that the deployment does not list. */
   readonly withheld: readonly string[];
   /**
-   * Whether `forOperatorAuthoredUrl` may pin a loopback URL on this policy.
-   * Only the local edition sets it. On its own it admits nothing.
+   * Whether this is a local edition policy, where the operator may list
+   * loopback server URLs. It picks the remedy a loopback refusal names. On its
+   * own it admits nothing.
    */
   readonly operatorLoopback: boolean;
   /**
-   * The one loopback URL this policy reaches, pinned by
-   * `forOperatorAuthoredUrl`, or `null`. `privateNetworkPolicyFor` never sets it.
+   * The exact loopback server URLs the operator listed in the process
+   * environment (`MCP_LOOPBACK_SERVER_URLS`). Only a local edition policy
+   * carries any. No stored row and no agent write reaches this list.
    */
-  readonly authoredLoopbackUrl: string | null;
+  readonly operatorLoopbackUrls: readonly string[];
+  /**
+   * The one loopback URL this policy reaches, pinned by
+   * `pinOperatorLoopbackUrl`, or `null`. `privateNetworkPolicyFor` never sets it.
+   */
+  readonly pinnedLoopbackUrl: string | null;
 }
 
 function brandPolicy(
   hosts: readonly string[],
   withheld: readonly string[],
-  operatorLoopback: boolean,
-  authoredLoopbackUrl: string | null = null,
+  operatorLoopbackUrls: readonly string[] | null,
+  pinnedLoopbackUrl: string | null = null,
 ): PrivateNetworkPolicy {
   return Object.freeze({
     hosts: Object.freeze([...hosts]),
     withheld: Object.freeze([...withheld]),
-    operatorLoopback,
-    authoredLoopbackUrl,
+    operatorLoopback: operatorLoopbackUrls !== null,
+    operatorLoopbackUrls: Object.freeze([...(operatorLoopbackUrls ?? [])]),
+    pinnedLoopbackUrl,
   }) as unknown as PrivateNetworkPolicy;
 }
 
 /** The empty policy. It refuses exactly what the guard refused before policies existed. */
-export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], false);
-
-/**
- * The local edition's policy without an acknowledgment. It refuses what the
- * default refuses, and `forOperatorAuthoredUrl` may pin a loopback URL on it.
- * The hosted edition never builds it, because there loopback is the
- * platform's own processes.
- */
-export const LOCAL_EDITION_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], true);
+export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], null);
 
 export type PrivateNetworkEdition = 'community-local' | 'enterprise';
 
@@ -292,6 +292,12 @@ export interface PrivateNetworkPolicyInput {
   edition: PrivateNetworkEdition;
   /** The hosts whoever runs the deployment listed. Read only in `enterprise`. */
   deploymentHosts: readonly string[];
+  /**
+   * The loopback server URLs the operator listed in the process environment.
+   * Read only in `community-local`. Never pass a value a stored row or a
+   * request carries, because an agent can write those.
+   */
+  operatorLoopbackUrls?: readonly string[];
 }
 
 /**
@@ -299,56 +305,58 @@ export interface PrivateNetworkPolicyInput {
  * acknowledgment as set, because its operator runs the deployment. The hosted
  * edition honours a host only when the deployment also lists it, because there
  * a private address may be the platform's own network. Only a local edition
- * policy lets `forOperatorAuthoredUrl` pin a loopback URL.
+ * policy carries the operator's loopback URLs. The hosted edition drops them,
+ * because there loopback is the platform's own processes.
  */
 export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): PrivateNetworkPolicy {
   const acknowledged = [
     ...new Set((input.acknowledgment?.hosts ?? []).map(normalizeHostname)),
   ].filter((host) => host !== '' && !isCloudMetadataHostname(host));
   if (input.edition === 'community-local') {
-    return acknowledged.length === 0
-      ? LOCAL_EDITION_PRIVATE_NETWORK_POLICY
-      : brandPolicy(acknowledged, [], true);
+    const loopbackUrls = (input.operatorLoopbackUrls ?? [])
+      .map(loopbackUrlOf)
+      .filter((url): url is string => url !== null);
+    return brandPolicy(acknowledged, [], [...new Set(loopbackUrls)]);
   }
   if (acknowledged.length === 0) return DEFAULT_PRIVATE_NETWORK_POLICY;
   const listed = new Set(input.deploymentHosts.map(normalizeHostname));
   return brandPolicy(
     acknowledged.filter((host) => listed.has(host)),
     acknowledged.filter((host) => !listed.has(host)),
-    false,
+    null,
   );
 }
 
 /**
- * The policy for a URL the operator wrote: an MCP binding's configured
- * `serverUrl`. In the local edition, a URL whose host is a `127.0.0.0/8`
- * dotted quad is pinned, and `validateUrl` then admits that exact URL, over
- * http and with a credential too. The operator owns the machine and bound the
- * server there on purpose.
+ * The policy for one managed connect to `serverUrl`. When the operator listed
+ * that exact loopback URL (`operatorLoopbackUrls`, local edition only), the
+ * result pins it. `validateUrl` then admits that URL alone, over http and with
+ * a credential too. Any other URL gets the policy back unchanged.
  *
- * Call it only on an operator-authored URL, and keep the result to the
- * requests that dial that URL. A URL that arrives at runtime (an OAuth
- * discovery document, a token endpoint, a redirect, any server-supplied
- * value) is checked under a policy without the pin, so it never reaches
- * loopback. A same-origin redirect is refused too, because the pin is the
- * whole URL. In the hosted edition, and for any other URL, the policy comes
- * back unchanged.
+ * Who wrote `serverUrl` decides nothing. An agent can write a definition's
+ * URL, so the grant is the operator's list, which no agent write reaches. A
+ * loopback URL the list does not name is never pinned.
+ *
+ * Keep the result to the requests that dial that URL. A URL that arrives at
+ * runtime (an OAuth discovery document, a token endpoint, a redirect, any
+ * server-supplied value) is checked under a policy without the pin, so it
+ * never reaches loopback. A same-origin redirect is refused too, because the
+ * pin is the whole URL.
  */
-export function forOperatorAuthoredUrl(
+export function pinOperatorLoopbackUrl(
   policy: PrivateNetworkPolicy,
-  rawUrl: string,
+  serverUrl: string,
 ): PrivateNetworkPolicy {
-  if (!policy.operatorLoopback) return policy;
-  const url = loopbackUrlOf(rawUrl);
-  if (url === null) return policy;
-  return brandPolicy(policy.hosts, policy.withheld, true, url);
+  const url = loopbackUrlOf(serverUrl);
+  if (url === null || !policy.operatorLoopbackUrls.includes(url)) return policy;
+  return brandPolicy(policy.hosts, policy.withheld, policy.operatorLoopbackUrls, url);
 }
 
 /** The URL without its fragment, when its host is a loopback dotted quad over http or https. */
 function loopbackUrlOf(rawUrl: string): string | null {
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(rawUrl.trim());
   } catch {
     return null;
   }
@@ -362,24 +370,28 @@ function loopbackUrlOf(rawUrl: string): string | null {
  * Whether the policy pins this exact URL. A dotted quad has no name a resolver
  * reads again, so the pin cannot be rebound to another address.
  */
-function isAuthoredLoopback(parsed: URL, policy: PrivateNetworkPolicy): boolean {
+function isPinnedLoopback(parsed: URL, policy: PrivateNetworkPolicy): boolean {
   return (
-    policy.authoredLoopbackUrl !== null && loopbackUrlOf(parsed.href) === policy.authoredLoopbackUrl
+    policy.pinnedLoopbackUrl !== null && loopbackUrlOf(parsed.href) === policy.pinnedLoopbackUrl
   );
 }
 
 /**
  * What the operator can do about a refused address. `none` means no setting
- * reaches it.
+ * reaches it. `list_loopback_server_url` means the operator of a local install
+ * can list the exact server URL in the environment.
  */
 export type PrivateNetworkRemedy =
-  'acknowledge_private_network' | 'deployment_must_list_host' | 'none';
+  'acknowledge_private_network' | 'deployment_must_list_host' | 'list_loopback_server_url' | 'none';
 
 function rangeRefusal(
   hostname: string,
   label: string | undefined,
   policy: PrivateNetworkPolicy,
 ): { admitted: boolean; remedy: PrivateNetworkRemedy } {
+  if (label === 'loopback' && policy.operatorLoopback && isIPv4(hostname)) {
+    return { admitted: false, remedy: 'list_loopback_server_url' };
+  }
   if (label === undefined || !LIFTABLE_RANGE_LABELS.has(label)) {
     return { admitted: false, remedy: 'none' };
   }
@@ -411,8 +423,8 @@ function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string 
  * `policy` admits a `private-rfc1918` or `shared-address-space` address for the
  * hosts it lists. It moves no other refusal here, so this function refuses
  * loopback under every policy and in both editions. The default refuses every
- * range. The one loopback URL a policy reaches is the operator-authored URL
- * that `forOperatorAuthoredUrl` pins in the local edition. `validateUrl`
+ * range. The one loopback URL a policy reaches is the operator-listed URL
+ * that `pinOperatorLoopbackUrl` pins in the local edition. `validateUrl`
  * admits that exact URL before it calls this function. A name that resolves
  * to loopback is refused in both editions.
  *
@@ -608,9 +620,9 @@ export async function validateUrl(
     });
   }
 
-  // The operator-authored loopback URL (see forOperatorAuthoredUrl). Only that
+  // The operator-listed loopback URL (see pinOperatorLoopbackUrl). Only that
   // exact URL passes, so a runtime-supplied URL on loopback stays refused.
-  if (isAuthoredLoopback(parsed, policy)) {
+  if (isPinnedLoopback(parsed, policy)) {
     return {
       url: parsed,
       resolvedHost: { hostname: parsed.hostname, ip: parsed.hostname, family: 4 },
@@ -636,7 +648,7 @@ export async function validateUrl(
  * A private network policy does not lift the https rule. It widens the
  * addresses a listed host may resolve to, and the certificate is still what
  * binds that name to the server receiving the secret. The one exception is the
- * loopback URL `forOperatorAuthoredUrl` pins, below.
+ * loopback URL `pinOperatorLoopbackUrl` pins, below.
  */
 export async function validateCredentialedUrl(
   rawUrl: string,
@@ -649,11 +661,14 @@ export async function validateCredentialedUrl(
     throw new SsrfBlockedError(`Invalid URL: ${rawUrl}`, rawUrl, { kind: 'invalid-url' });
   }
   const protocol = parsed.protocol;
-  // A credential may travel over http to the operator-authored loopback URL
-  // (see forOperatorAuthoredUrl). The secret never leaves the machine, and a
-  // dotted quad has no name to rebind, so TLS protects nothing here.
-  const authoredLoopback = protocol === 'http:' && isAuthoredLoopback(parsed, policy);
-  if (protocol !== 'https:' && !authoredLoopback) {
+  // A credential may travel over http to the operator-listed loopback URL
+  // (see pinOperatorLoopbackUrl). The secret never leaves the machine, and a
+  // dotted quad has no name to rebind, so TLS protects nothing here. In the
+  // local edition an unlisted loopback dotted quad goes on to `validateUrl`,
+  // which refuses it and names the list as the remedy.
+  const loopbackOnLocal =
+    protocol === 'http:' && policy.operatorLoopback && loopbackUrlOf(parsed.href) !== null;
+  if (protocol !== 'https:' && !loopbackOnLocal) {
     throw new SsrfBlockedError(
       `Blocked: credentialed request requires https (got ${protocol})`,
       rawUrl,

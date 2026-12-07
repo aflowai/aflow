@@ -8,8 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PRIVATE_NETWORK_POLICY,
-  LOCAL_EDITION_PRIVATE_NETWORK_POLICY,
-  forOperatorAuthoredUrl,
+  pinOperatorLoopbackUrl,
   privateNetworkPolicyFor,
   type PrivateNetworkPolicy,
 } from '@aflow/network-safety';
@@ -252,12 +251,13 @@ describe('the policy carried on McpDiscovery', () => {
 
 /**
  * In the local edition only the binding's own serverUrl reaches loopback, and
- * only once `forOperatorAuthoredUrl` pins it for the connect. Discovery and
+ * only once the operator lists it and `pinOperatorLoopbackUrl` pins it for the connect. Discovery and
  * token calls read the definition's policy, so a loopback URL a server
  * supplies stays refused.
  */
 describe('a loopback server in the local edition', () => {
   const LOOPBACK_SERVER = 'http://127.0.0.1:4100/mcp';
+  const LISTING = { MCP_LOOPBACK_SERVER_URLS: LOOPBACK_SERVER };
   const loopbackDocuments: Record<string, unknown> = {
     'http://127.0.0.1:4100/.well-known/oauth-protected-resource/mcp': {
       resource: LOOPBACK_SERVER,
@@ -280,8 +280,9 @@ describe('a loopback server in the local edition', () => {
   });
 
   it('refuses discovery and the token call under the definition policy', async () => {
-    const policy = mcpPrivateNetworkPolicy(null, {});
-    expect(policy).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+    const policy = mcpPrivateNetworkPolicy(null, LISTING);
+    expect(policy).toMatchObject({ operatorLoopbackUrls: [LOOPBACK_SERVER] });
+    expect(policy.pinnedLoopbackUrl).toBeNull();
     await expect(discoverPRM(LOOPBACK_SERVER, { privateNetwork: policy })).rejects.toMatchObject({
       rangeLabel: 'loopback',
     });
@@ -297,13 +298,13 @@ describe('a loopback server in the local edition', () => {
         missingTokenCode: 'oauth_token_response_missing_access_token',
         privateNetwork: policy,
       }),
-    ).rejects.toMatchObject({ kind: 'invalid-protocol' });
+    ).rejects.toMatchObject({ rangeLabel: 'loopback' });
     expect(dialled).toEqual([]);
   });
 
   it('refuses discovery even under the policy pinned to the serverUrl', async () => {
-    const pinned = forOperatorAuthoredUrl(mcpPrivateNetworkPolicy(null, {}), LOOPBACK_SERVER);
-    expect(pinned.authoredLoopbackUrl).toBe(LOOPBACK_SERVER);
+    const pinned = pinOperatorLoopbackUrl(mcpPrivateNetworkPolicy(null, LISTING), LOOPBACK_SERVER);
+    expect(pinned.pinnedLoopbackUrl).toBe(LOOPBACK_SERVER);
     await expect(discoverPRM(LOOPBACK_SERVER, { privateNetwork: pinned })).rejects.toMatchObject({
       rangeLabel: 'loopback',
     });
@@ -325,7 +326,7 @@ describe('a loopback server in the local edition', () => {
     const descriptor = buildMcpOAuthDescriptor(
       binding,
       definition,
-      mcpPrivateNetworkPolicy(null, {}),
+      mcpPrivateNetworkPolicy(null, LISTING),
     );
     await expect(
       startConsent({
@@ -372,9 +373,28 @@ describe('mcpPrivateNetworkPolicy', () => {
     ).toMatchObject({ hosts: ['10.1.2.3'], withheld: [] });
   });
 
+  it('reads the loopback URLs from the environment, in the local edition only', () => {
+    const env = {
+      MCP_LOOPBACK_SERVER_URLS: 'http://127.0.0.1:4100/mcp, http://localhost:4200/mcp',
+    };
+    expect(mcpPrivateNetworkPolicy(record, env)).toMatchObject({
+      hosts: ['10.1.2.3'],
+      operatorLoopbackUrls: ['http://127.0.0.1:4100/mcp'],
+    });
+    state.edition = 'enterprise';
+    expect(mcpPrivateNetworkPolicy(null, env)).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
+    expect(mcpPrivateNetworkPolicy(record, env).operatorLoopbackUrls).toEqual([]);
+  });
+
   it("reads no record, or one that does not parse, as the edition's default", () => {
-    expect(mcpPrivateNetworkPolicy(null, {})).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
-    expect(mcpPrivateNetworkPolicy({ hosts: 'x' }, {})).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+    for (const stored of [null, { hosts: 'x' }]) {
+      expect(mcpPrivateNetworkPolicy(stored, {})).toMatchObject({
+        hosts: [],
+        withheld: [],
+        operatorLoopback: true,
+        operatorLoopbackUrls: [],
+      });
+    }
     state.edition = 'enterprise';
     expect(mcpPrivateNetworkPolicy(null, {})).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
     expect(mcpPrivateNetworkPolicy({ hosts: 'x' }, {})).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);

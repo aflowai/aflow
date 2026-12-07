@@ -13,6 +13,14 @@ import { isBlockedNetworkHost } from './repoBinding.js';
 /** Where whoever runs a hosted deployment lists the hosts it lets an acknowledgment reach. */
 export const MCP_PRIVATE_NETWORK_HOSTS_ENV = 'MCP_PRIVATE_NETWORK_HOSTS';
 
+/**
+ * Where the operator of a local install lists the exact loopback MCP server
+ * URLs the install may reach. It lives in the process environment because no
+ * operation an agent can call writes there. A definition's `serverUrl` is
+ * agent-writable, so it grants nothing on its own.
+ */
+export const MCP_LOOPBACK_SERVER_URLS_ENV = 'MCP_LOOPBACK_SERVER_URLS';
+
 export const MCP_PRIVATE_NETWORK_MAX_HOSTS = 32;
 
 export const MCP_PRIVATE_NETWORK_AUDIT_ACTIONS = {
@@ -108,7 +116,14 @@ export const McpEgressRefusalDetailsSchema = z.object({
    * What the operator can do. `acknowledge_private_network` is answered by
    * setting the host on the definition's private network acknowledgment.
    */
-  remedy: z.enum(['acknowledge_private_network', 'deployment_must_list_host', 'none']).optional(),
+  remedy: z
+    .enum([
+      'acknowledge_private_network',
+      'deployment_must_list_host',
+      'list_loopback_server_url',
+      'none',
+    ])
+    .optional(),
 });
 export type McpEgressRefusalDetails = z.infer<typeof McpEgressRefusalDetailsSchema>;
 
@@ -123,6 +138,22 @@ export function mcpPrivateNetworkDeploymentHosts(env: NodeJS.ProcessEnv = proces
         .split(',')
         .map(normalizePrivateNetworkHost)
         .filter((host) => host !== ''),
+    ),
+  ];
+}
+
+/**
+ * The URLs the operator lists in `MCP_LOOPBACK_SERVER_URLS`, trimmed. Read only
+ * by the local edition. `@aflow/network-safety` drops any entry that is not a
+ * loopback dotted quad URL.
+ */
+export function mcpLoopbackServerUrls(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [
+    ...new Set(
+      (env[MCP_LOOPBACK_SERVER_URLS_ENV] ?? '')
+        .split(',')
+        .map((url) => url.trim())
+        .filter((url) => url !== ''),
     ),
   ];
 }

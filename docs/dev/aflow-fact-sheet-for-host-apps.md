@@ -17,18 +17,18 @@ An answer the source does not show is marked GAP too.
 
 ## Summary
 
-| #   | Question                                        | Mark    | Short answer                                                                                                     |
-| --- | ----------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| 1   | Start, base URL, authentication, session routes | WORKS   | `http://127.0.0.1:3000/v1`, `Authorization: Bearer phx_…`, the space in `X-Space-ID`. No dedicated sidecar mode. |
-| 2   | Register and bind an MCP server, loopback URL   | PARTIAL | Local edition: `http://127.0.0.1:<port>/mcp` with a bearer token connects. The hosted edition refuses both.      |
-| 3   | Credential storage, one credential per session  | GAP     | One encrypted credential per binding per space. Nothing takes a credential per session.                          |
-| 4   | Agent definition from a host app                | PARTIAL | Inline or published `ai.agent.turn` steps carry instructions, tools and model. No per-chat mode switch.          |
-| 5   | Resolved tool list of a session                 | PARTIAL | `GET /v1/sessions/:id/chat-history` returns the last turn's `toolSurface`. Nothing reads it before a turn runs.  |
-| 6   | Built-in capabilities                           | PARTIAL | Memory, skills, web and shell are operations the agent lists. Fetched content carries no untrusted mark.         |
-| 7   | Session lifecycle over REST and SSE             | PARTIAL | REST start, send, cancel and JSON event pages work. SSE exists only for a session it starts itself.              |
-| 8   | How an MCP tool result reaches the model        | WORKS   | `{content, structuredContent}` as JSON text. `isError: true` fails the step.                                     |
-| 9   | MCP sessions per agent session, client name     | WORKS   | One pooled MCP session per binding per executor process, shared by every agent session. `phoenix-mcp-executor`.  |
-| 10  | Per-message host context, marked untrusted      | GAP     | The resume body has no context field, and nothing marks host data as untrusted.                                  |
+| #   | Question                                        | Mark    | Short answer                                                                                                         |
+| --- | ----------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
+| 1   | Start, base URL, authentication, session routes | WORKS   | `http://127.0.0.1:3000/v1`, `Authorization: Bearer phx_…`, the space in `X-Space-ID`. No dedicated sidecar mode.     |
+| 2   | Register and bind an MCP server, loopback URL   | PARTIAL | Local edition: a listed `http://127.0.0.1:<port>/mcp` with a bearer token connects. The hosted edition refuses both. |
+| 3   | Credential storage, one credential per session  | GAP     | One encrypted credential per binding per space. Nothing takes a credential per session.                              |
+| 4   | Agent definition from a host app                | PARTIAL | Inline or published `ai.agent.turn` steps carry instructions, tools and model. No per-chat mode switch.              |
+| 5   | Resolved tool list of a session                 | PARTIAL | `GET /v1/sessions/:id/chat-history` returns the last turn's `toolSurface`. Nothing reads it before a turn runs.      |
+| 6   | Built-in capabilities                           | PARTIAL | Memory, skills, web and shell are operations the agent lists. Fetched content carries no untrusted mark.             |
+| 7   | Session lifecycle over REST and SSE             | PARTIAL | REST start, send, cancel and JSON event pages work. SSE exists only for a session it starts itself.                  |
+| 8   | How an MCP tool result reaches the model        | WORKS   | `{content, structuredContent}` as JSON text. `isError: true` fails the step.                                         |
+| 9   | MCP sessions per agent session, client name     | WORKS   | One pooled MCP session per binding per executor process, shared by every agent session. `phoenix-mcp-executor`.      |
+| 10  | Per-message host context, marked untrusted      | GAP     | The resume body has no context field, and nothing marks host data as untrusted.                                      |
 
 ## 1. Starting the stack, base URL, authentication, session routes
 
@@ -140,17 +140,22 @@ runs as an operation through `POST /v1/sessions` with the `mcp-runner` platform 
 Each check reads the definition's private network policy, which `privateNetworkPolicyFor` builds
 from the process's edition (`packages/oauth/src/mcpBinding.ts`, `mcpPrivateNetworkPolicy`).
 
-- **Local edition.** The policy sets `operatorLoopback`, which admits nothing on its own. The
-  managed connect passes it through `forOperatorAuthoredUrl` with the definition's own
-  `serverUrl`. When that URL's host is a `127.0.0.0/8` dotted quad, the result pins that exact URL.
-  Its operator owns the machine and bound the server to loopback on purpose. The pinned URL passes
-  the address check, and a credential may travel to it over http. Over http the transport dials the
-  validated address, so the token reaches only that address. Any other loopback URL stays refused:
-  another path or port, a redirect, an OAuth discovery document and a token endpoint. OAuth calls
-  read the unpinned policy. A name that resolves to loopback, `localhost` included, stays refused,
-  and a credential to any other host still requires https.
-- **Hosted edition.** The policy never sets `operatorLoopback`, so nothing is pinned. Every loopback
-  address is refused, and a credential requires https for every host.
+- **Local edition.** The policy carries the URLs the operator lists in `MCP_LOOPBACK_SERVER_URLS`
+  (`mcpLoopbackServerUrls` in `packages/schemas/src/models/mcpPrivateNetwork.ts`). The list admits
+  nothing on its own. The managed connect passes the policy through `pinOperatorLoopbackUrl` with
+  the definition's `serverUrl`. When the list names that exact URL, the result pins it. The pinned
+  URL passes the address check, and a credential may travel to it over http. Over http the
+  transport dials the validated address, so the token reaches only that address. The `serverUrl`
+  grants nothing on its own, because an agent can write it with `mcp.server.upsert`, a bundle
+  install or a connector update. The list lives in the process environment, which no operation
+  writes. A loopback URL the list does not name is refused before it is dialled, and the refusal
+  names the list as its remedy. Any other loopback URL stays refused too: another path or port, a
+  redirect, an OAuth discovery document and a token endpoint. OAuth calls read the unpinned policy.
+  A name that resolves to loopback, `localhost` included, stays refused, and a credential to any
+  other host still requires https. A guard test in `packages/oauth` fails when any other source
+  fills the list.
+- **Hosted edition.** The policy drops the list, so nothing is pinned. Every loopback address is
+  refused, and a credential requires https for every host.
 
 `yarn start` and the appliance run every service as `community-local`
 (`scripts/dev-local.ts:52`, `docker-compose.local.yml:50`).
@@ -158,8 +163,8 @@ from the process's edition (`packages/oauth/src/mcpBinding.ts`, `mcpPrivateNetwo
 The operator's private network acknowledgment cannot list a loopback host. It refuses one as "a
 loopback, link-local, metadata or IPv6 address, which no setting reaches"
 (`packages/schemas/src/models/mcpPrivateNetwork.ts:39-49`,
-`packages/schemas/src/models/repoBinding.ts:155-167`). The local edition reaches loopback without
-it. The raw `serverUrl` path of `mcp.tool.call` is disabled in production, and it runs through the
+`packages/schemas/src/models/repoBinding.ts:155-167`). The local edition reaches loopback through
+`MCP_LOOPBACK_SERVER_URLS` instead. The raw `serverUrl` path of `mcp.tool.call` is disabled in production, and it runs through the
 same transport check under the default policy, which refuses loopback in both editions
 (`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:256-265`, `:280-286`, `:1177`).
 
@@ -169,7 +174,7 @@ for one operation (`apps/aflow-executor-host/src/localMcpClient.ts:1-13`, `:179`
 
 > **GAP in the hosted edition only.** The hosted edition has no path that sends an MCP request to
 > a loopback address, and no path that sends an MCP credential over plain http. The local edition
-> sends both to a `127.0.0.0/8` dotted quad.
+> sends both to a `127.0.0.0/8` dotted quad URL its operator lists in `MCP_LOOPBACK_SERVER_URLS`.
 
 **How long a binding lives.** Until it is deleted. Neither schema has an expiry field
 (`packages/schemas/src/models/mcpServerDefinition.ts:38-77`, `:217-274`).
@@ -451,6 +456,14 @@ Sources: `packages/server-runtime/src/routes/api-keys.ts:16-107`,
 
 ### Step 1. Register and bind the MCP server with a bearer token (WORKS in the local edition)
 
+The operator lists the server's exact URL first, then restarts the stack. Without the line, the
+binding test below fails on the loopback address (§2).
+
+```bash
+# In the checkout's .env, read at service start:
+MCP_LOOPBACK_SERVER_URLS=http://127.0.0.1:<PORT>/mcp
+```
+
 Store the token as a space credential. This works.
 
 ```bash
@@ -636,7 +649,8 @@ Works today:
 
 - Starting the stack, minting an API key and calling `/v1` with it.
 - Registering an MCP definition and binding in a space, and storing its credential.
-- In the local edition, calling an MCP server at `http://127.0.0.1:<port>/mcp` with a bearer token.
+- In the local edition, calling an MCP server at a listed `http://127.0.0.1:<port>/mcp` with a
+  bearer token.
 - Defining an agent inline or published, with instructions, model and an MCP tool set.
 - Starting, sending to, interrupting and cancelling a session over REST.
 - Reading events as JSON pages and over the WebSocket, with a cursor to reconnect from.
@@ -646,8 +660,8 @@ Works today:
 Gaps:
 
 1. **Loopback MCP server in the hosted edition.** The hosted edition sends no MCP request to
-   `127.0.0.0/8`, and no MCP credential over http. The local edition sends both to the binding's
-   own server URL only, so OAuth against a loopback server is refused in both editions (§2).
+   `127.0.0.0/8`, and no MCP credential over http. The local edition sends both only to a server URL
+   its operator lists in `MCP_LOOPBACK_SERVER_URLS`, so OAuth against a loopback server is refused in both editions (§2).
 2. **Credential per session.** A binding has one space credential, and nothing takes one per chat (§3).
 3. **Mode switch per chat.** No field switches instructions or tools per chat or per message (§4).
 4. **Tool list before a turn.** The resolved tool list is readable only after a turn has run (§5).

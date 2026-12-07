@@ -3,7 +3,8 @@
  * definition's policy from its stored acknowledgment, the edition and the
  * deployment list. The managed connect passes it. The raw `serverUrl` path,
  * which an agent chooses, keeps the default. Only the local edition pins a
- * binding's loopback serverUrl, and only that URL is reached on loopback.
+ * loopback serverUrl, only when the operator lists that exact URL in the
+ * environment, and only that URL is reached on loopback.
  *
  * Every address here is a canonical dotted quad, so no case resolves a name.
  * A connect that would pass the guard is stopped by a stub before it dials,
@@ -23,6 +24,7 @@ const state = vi.hoisted(() => ({
   serverUrl: 'https://10.1.2.3/mcp',
   privateNetworkJson: null as unknown,
   authJson: { type: 'none' } as Record<string, unknown>,
+  pinnedOrigin: null as string | null,
 }));
 
 vi.mock('@aflow/schemas', async (importOriginal) => {
@@ -48,6 +50,7 @@ vi.mock('@aflow/database', async (importOriginal) => {
             serverUrl: state.serverUrl,
             transport: 'streamable_http',
             tags: [],
+            toolFilter: { include: ['move_object'] },
             source: 'custom',
           },
           privateNetworkJson: state.privateNetworkJson,
@@ -63,6 +66,7 @@ vi.mock('@aflow/database', async (importOriginal) => {
           spaceId: SPACE,
           scopeJson: { tenantId: TENANT },
           authJson: state.authJson,
+          ...(state.pinnedOrigin === null ? {} : { pinnedOrigin: state.pinnedOrigin }),
           connectionPolicyJson: {},
           subscribeListChanged: 0,
           samplingPolicy: 'off',
@@ -125,6 +129,7 @@ beforeEach(() => {
   state.serverUrl = 'https://10.1.2.3/mcp';
   state.privateNetworkJson = RECORD;
   state.authJson = { type: 'none' };
+  state.pinnedOrigin = null;
   delete process.env['MCP_PRIVATE_NETWORK_HOSTS'];
   handler = new McpHandler({ db: {} });
   acquire = vi.fn<Acquire>(async () => {
@@ -283,14 +288,21 @@ describe('the hosted edition', () => {
 
 /**
  * The local edition reaches a loopback MCP server over http with a bearer
- * token: an app beside Aflow binds one to 127.0.0.1 on purpose. A real MCP
- * server answers in place of the socket, behind the global `fetch` the guard
- * calls once it has passed a URL. So the connect, the transport's later
- * requests and tools/list all run through the guard.
+ * token when the operator lists its exact URL in `MCP_LOOPBACK_SERVER_URLS`:
+ * an app beside Aflow binds one to 127.0.0.1 on purpose. A real MCP server
+ * answers in place of the socket, behind the global `fetch` the guard calls
+ * once it has passed a URL. So the connect, the transport's later requests
+ * and tools/list all run through the guard.
+ *
+ * The stored definition stands for whatever wrote it last, an agent's
+ * `mcp.server.upsert` or a bundle install included. Its serverUrl grants
+ * nothing, so a loopback URL the operator did not list is refused before it
+ * is dialled.
  */
 describe('a loopback server in the local edition', () => {
   const TOKEN = 'planner-token';
   const PORT = 4100;
+  const LISTED_URL = `http://127.0.0.1:${String(PORT)}/mcp`;
   let dialled: Array<{ url: string; authorization: string | null }>;
   let cacheUpdates: Array<{ pinnedOrigin: string; cachedTools: Array<{ name: string }> }>;
 
@@ -318,7 +330,8 @@ describe('a loopback server in the local edition', () => {
       plannerServer(new Request(input, init)),
     );
 
-    state.serverUrl = `http://127.0.0.1:${String(PORT)}/mcp`;
+    process.env['MCP_LOOPBACK_SERVER_URLS'] = LISTED_URL;
+    state.serverUrl = LISTED_URL;
     state.privateNetworkJson = null;
     state.authJson = { type: 'bearer', credentialKey: TOKEN };
     stubBearer(TOKEN);
@@ -335,6 +348,7 @@ describe('a loopback server in the local edition', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    delete process.env['MCP_LOOPBACK_SERVER_URLS'];
   });
 
   it('connects with the bearer token, lists the tools and pins the http origin', async () => {
@@ -350,6 +364,73 @@ describe('a loopback server in the local edition', () => {
     expect(cacheUpdates).toHaveLength(1);
     expect(cacheUpdates[0]?.pinnedOrigin).toBe(`http://127.0.0.1:${String(PORT)}`);
     expect(cacheUpdates[0]?.cachedTools.map((tool) => tool.name)).toEqual(['move_object']);
+  });
+
+  it('calls a tool at the listed URL with the bearer token', async () => {
+    state.pinnedOrigin = new URL(LISTED_URL).origin;
+    const result = await handler.execute(
+      context('mcp.tool.call', {
+        serverId: 'corp',
+        bindingId: 'corp-default',
+        toolName: 'move_object',
+        arguments: {},
+      }),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(dialled.length).toBeGreaterThan(0);
+    for (const call of dialled) {
+      expect(call).toEqual({ url: LISTED_URL, authorization: `Bearer ${TOKEN}` });
+    }
+  });
+
+  describe.each([
+    ['another port', `http://127.0.0.1:${String(PORT + 1)}/mcp`],
+    ['another path', `http://127.0.0.1:${String(PORT)}/admin`],
+    ['another loopback address', `http://127.0.0.2:${String(PORT)}/mcp`],
+    ['https to the listed host and port', `https://127.0.0.1:${String(PORT)}/mcp`],
+  ])('a serverUrl an agent wrote on %s', (_label, agentUrl) => {
+    beforeEach(() => {
+      state.serverUrl = agentUrl;
+      // The binding's origin pin matches, so the origin check passes and the
+      // loopback guard alone decides.
+      state.pinnedOrigin = new URL(agentUrl).origin;
+    });
+
+    it.each([
+      ['mcp.binding.test', { bindingId: 'corp-default' }],
+      [
+        'mcp.tool.call',
+        { serverId: 'corp', bindingId: 'corp-default', toolName: 'move_object', arguments: {} },
+      ],
+    ] as const)('is never pinned, so %s is refused before it dials', async (operationId, input) => {
+      const error = failure(await handler.execute(context(operationId, input)));
+      expect(error.details).toMatchObject({
+        kind: 'private-ip',
+        rangeLabel: 'loopback',
+        remedy: 'list_loopback_server_url',
+      });
+      expect(error.message).toContain('MCP_LOOPBACK_SERVER_URLS');
+      expect(error.message).toContain('An agent cannot set it.');
+      expect(dialled).toEqual([]);
+      expect(cacheUpdates).toEqual([]);
+    });
+
+    it('is refused without a credential too', async () => {
+      state.authJson = { type: 'none' };
+      const error = failure(await test());
+      expect(error.details).toMatchObject({ rangeLabel: 'loopback' });
+      expect(dialled).toEqual([]);
+    });
+  });
+
+  it('refuses the listed URL itself once the operator removes it from the environment', async () => {
+    delete process.env['MCP_LOOPBACK_SERVER_URLS'];
+    const error = failure(await test());
+    expect(error.details).toMatchObject({
+      rangeLabel: 'loopback',
+      remedy: 'list_loopback_server_url',
+    });
+    expect(dialled).toEqual([]);
   });
 
   it('refuses a redirect the server supplies, even to its own origin', async () => {
@@ -374,7 +455,7 @@ describe('a loopback server in the local edition', () => {
     expect(dialled).toEqual([]);
   });
 
-  it('refuses the same binding in the hosted edition before it dials', async () => {
+  it('refuses the same binding in the hosted edition before it dials, though the URL is listed', async () => {
     state.edition = 'enterprise';
     const error = failure(await test());
     expect(error.details).toMatchObject({ kind: 'invalid-protocol', target: '127.0.0.1' });
