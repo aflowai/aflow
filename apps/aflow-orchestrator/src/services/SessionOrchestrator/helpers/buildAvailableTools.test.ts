@@ -25,6 +25,7 @@ import {
   applyBundlePlacements,
   estimateToolSchemaTokens,
   MAX_CAPABILITY_SCHEMA_TOKENS,
+  MAX_CORE_MCP_SCHEMA_TOKENS,
   MAX_PINNED_SCHEMA_TOKENS,
   PROMOTED_SCHEMA_TOKEN_MARGIN,
 } from '@aflow/schemas';
@@ -874,6 +875,27 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
     expect(() => build(mcpSpecs(63), apiSpecs(MAX_TOTAL_TOOLS + 1))).toThrow(
       `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)}`,
     );
+  });
+
+  const largeMcpSpecs = (count: number): AgentToolSpec[] =>
+    mcpSpecs(count).map((s) => ({ ...s, description: 'x '.repeat(1200) }));
+
+  it('refuses a core MCP tier over its schema budget, naming the measured size and the budget', () => {
+    const specs = largeMcpSpecs(63);
+    const measured = specs.reduce((n, s) => n + estimateToolSchemaTokens(s), 0);
+    expect(measured).toBeGreaterThan(MAX_CORE_MCP_SCHEMA_TOKENS);
+    expect(() => build(specs)).toThrow(
+      `Core MCP server schemas (${String(measured)} tokens) exceed ` +
+        `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)}`,
+    );
+  });
+
+  it('starts a turn with a core MCP tier inside its schema budget', () => {
+    const specs = largeMcpSpecs(10);
+    expect(specs.reduce((n, s) => n + estimateToolSchemaTokens(s), 0)).toBeLessThan(
+      MAX_CORE_MCP_SCHEMA_TOKENS,
+    );
+    expect(build(specs)).toHaveLength(10);
   });
 });
 

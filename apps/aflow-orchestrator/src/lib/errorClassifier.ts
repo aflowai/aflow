@@ -115,7 +115,11 @@ export function classifyOrchestratorError(
     );
   }
 
-  if (raw.includes('pinned_tool_cap_exceeded') || raw.includes('exceeds MAX_TOTAL_TOOLS')) {
+  if (
+    raw.includes('pinned_tool_cap_exceeded') ||
+    raw.includes('exceeds MAX_TOTAL_TOOLS') ||
+    raw.includes('core_mcp_schema_budget_exceeded')
+  ) {
     return result('TOOL_BUDGET_EXCEEDED', toolBudgetMessage(raw), 'configuration', false, raw);
   }
 
@@ -207,15 +211,28 @@ export function classifyOrchestratorError(
 }
 
 const TOOL_BUDGET_COUNTS = /Pinned tool count \((\d+)\) exceeds MAX_TOTAL_TOOLS=(\d+)/;
+const CORE_MCP_SCHEMA_SIZES =
+  /Core MCP server schemas \((\d+) tokens\) exceed MAX_CORE_MCP_SCHEMA_TOKENS=(\d+)/;
 
 /**
  * The refusal names the count offered and the cap in force, read from the
- * assembler's message, so an app can filter to a known number.
+ * assembler's message, so an app can filter to a known number. A pinned
+ * connection never causes it: the assembler leaves one past the cap on demand.
  */
 function toolBudgetMessage(raw: string): string {
+  const sizes = CORE_MCP_SCHEMA_SIZES.exec(raw);
+  if (sizes) {
+    return (
+      `This agent's core MCP server tools need about ${sizes[1] ?? '?'} schema tokens, ` +
+      `over the budget of ${sizes[2] ?? '?'}. ` +
+      'Narrow the servers under Tool permissions, or list fewer servers in coreMcpServers.'
+    );
+  }
   const counts = TOOL_BUDGET_COUNTS.exec(raw);
   const remedy =
-    'Move core operations, delegated agents, API endpoints or pinned connections to on demand. ' +
+    'Core operations, delegated agents, API endpoints, applet tools and authored tool steps count against the cap. ' +
+    'Move some to on demand or remove them. ' +
+    'A pinned connection past the cap is left on demand rather than failing the turn. ' +
     'Core MCP server tools do not count against the cap.';
   if (!counts) return `This agent is offered more pinned tools than the cap allows. ${remedy}`;
   return (

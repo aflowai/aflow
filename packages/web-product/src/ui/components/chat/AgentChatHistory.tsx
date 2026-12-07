@@ -560,6 +560,8 @@ function ToolSurfaceSection({ surface }: { surface: ToolSurface }) {
           {surface.scope && (
             <Text variant="muted" size="xs" style={{ fontSize: '9px', whiteSpace: 'nowrap' }}>
               {surface.scope.pinnedUsed}/{surface.scope.pinnedMax} pinned ·{' '}
+              {surface.scope.coreMcpUsed !== undefined &&
+                `${String(surface.scope.coreMcpUsed)} core MCP (uncapped) · `}
               {surface.scope.virtualUsed}/{surface.scope.virtualMax} promoted
               {surface.scope.schemaTokensMax !== undefined &&
                 ` · ~${String(surface.scope.schemaTokensUsed ?? 0)}/${String(surface.scope.schemaTokensMax)} schema tokens`}

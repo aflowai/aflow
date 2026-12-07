@@ -71,7 +71,12 @@ import { readInlineVar } from './runtimeState.js';
 import { loopVarKeys } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
-import { fitToolsToSchemaBudget, measureSchemaBudget, SCHEMA_BUDGET_VAR } from './schemaBudget.js';
+import {
+  assertCoreMcpSchemaBudget,
+  fitToolsToSchemaBudget,
+  measureSchemaBudget,
+  SCHEMA_BUDGET_VAR,
+} from './schemaBudget.js';
 import { encodeTaskInput } from '../../../lib/encodeTaskInput.js';
 import {
   isCyberneticHelmsman,
@@ -339,8 +344,8 @@ export function buildAvailableTools(
   // surface nobody chose.
   // A core MCP server's tools do not count against the cap. No provider limit
   // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
-  // to reach its agent. The server's own `definition.toolFilter` is what
-  // narrows it, and only when the operator chooses to.
+  // to reach its agent. Their schema size is bounded instead, by the Helmsman's
+  // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent.
   const mcpCount = mcpToolSpecs?.length ?? 0;
   const admittedConnections = admitConnectionsWithinCap(
     tools.length - mcpCount,
@@ -368,11 +373,13 @@ export function buildAvailableTools(
       `uncappedMCP=${String(mcpCount)}`;
     const msg =
       `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
-      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / pinned ` +
-      `connections. Core MCP server tools do not count. (pinned_tool_cap_exceeded)`;
+      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / applet tools / ` +
+      `graph steps. Pinned connections past the cap were left on demand. Core MCP server ` +
+      `tools do not count. (pinned_tool_cap_exceeded)`;
     logOrchestratorError(`[buildAvailableTools] ${msg}`, new Error('pinned_tool_cap_exceeded'), {});
     throw new Error(msg);
   }
+  if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(mcpToolSpecs);
 
   // 5. Session-discovered virtual tools (from ai.agent._virtualTools state var)
   if (virtualToolsState) {
@@ -1551,11 +1558,16 @@ export async function buildAgentTurnInput(
 
   applySubmitOutputToolSchema(availableTools, finalOutputSchema);
 
-  // Cap pressure for the inspector: promoted (virtual) tools carry provenance;
-  // everything else counts against the pinned budget.
+  // Cap pressure for the inspector, counted as the cap counts: promoted tools
+  // carry provenance, and a core MCP server's tools sit outside the pinned cap.
+  const coreMcpToolIds = new Set((mergedMcpToolSpecs ?? []).map((t) => t.toolId));
   const virtualUsed = availableTools.filter((t) => t.discoveredAtTurn !== undefined).length;
+  const coreMcpUsed = availableTools.filter(
+    (t) => t.discoveredAtTurn === undefined && coreMcpToolIds.has(t.toolId),
+  ).length;
   const toolScope: ToolSurfaceScope = {
-    pinnedUsed: availableTools.length - virtualUsed,
+    pinnedUsed: availableTools.length - virtualUsed - coreMcpUsed,
+    ...(coreMcpUsed > 0 ? { coreMcpUsed } : {}),
     schemaTokensUsed: availableTools.reduce((n, tool) => n + estimateToolSchemaTokens(tool), 0),
     ...(isHelmsmanDefinition(agentDef.metadata)
       ? { schemaTokensMax: MAX_CAPABILITY_SCHEMA_TOKENS }

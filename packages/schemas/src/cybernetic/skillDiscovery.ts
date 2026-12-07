@@ -28,6 +28,15 @@ export const MAX_PINNED_SCHEMA_TOKENS = 16000;
 export const PROMOTED_SCHEMA_TOKEN_MARGIN = 8000;
 /** The whole surface a Helmsman turn may carry, pinned and promoted together. */
 export const MAX_CAPABILITY_SCHEMA_TOKENS = MAX_PINNED_SCHEMA_TOKENS + PROMOTED_SCHEMA_TOKEN_MARGIN;
+/**
+ * What the core MCP server tier may spend on schemas for an agent other than
+ * the Helmsman. That tier is uncapped by count, so this is the only bound on
+ * what it sends a provider. The Helmsman's core MCP tools are pinned and sit
+ * under `MAX_PINNED_SCHEMA_TOKENS` instead. Twice that ceiling holds 63 tools
+ * averaging 500 tokens, over twice the 225-token median of platform operations.
+ * The rationale is in Plan 324.
+ */
+export const MAX_CORE_MCP_SCHEMA_TOKENS = 2 * MAX_PINNED_SCHEMA_TOKENS;
 export const CAPABILITY_AWARENESS_TOKEN_BUDGET = 1000;
 
 const EMPTY_USAGE: SkillUsage = { whenToUse: [], whenNotToUse: [], next: [], pitfalls: [] };

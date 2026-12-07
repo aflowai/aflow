@@ -674,8 +674,9 @@ export function withGuaranteedReadOps<T extends ShedableCatalogConfig>(
  *
  * No provider limit or measurement backs the number, so it bounds only what a
  * settings panel or platform config pins. A core MCP server's tools do not
- * count against it: a host app's full ops surface reaches its agent, and the
- * server's `definition.toolFilter` narrows it only where the operator chooses.
+ * count against it: a host app's full ops surface reaches its agent, bounded
+ * by schema size (`MAX_CORE_MCP_SCHEMA_TOKENS`, or the Helmsman's pinned
+ * budget) rather than by count.
  */
 export const MAX_PINNED_TOOLS = 50;
 

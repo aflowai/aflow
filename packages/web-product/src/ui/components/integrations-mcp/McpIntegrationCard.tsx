@@ -16,7 +16,11 @@ import {
   Text,
   Tooltip,
 } from '@aflow/design-system';
-import { MCP_SET_PRIVATE_NETWORK_LABEL } from '@aflow/schemas';
+import {
+  MAX_CORE_MCP_SCHEMA_TOKENS,
+  MAX_PINNED_TOOLS,
+  MCP_SET_PRIVATE_NETWORK_LABEL,
+} from '@aflow/schemas';
 import { ChipList, DetailRow, DetailsSection, formatJson } from '../integrations-api/helpers.js';
 import { getMcpReadiness } from './mcpReadiness.js';
 import { McpPrivateNetworkSection, McpTestFailure } from './McpPrivateNetworkSection.js';
@@ -30,10 +34,10 @@ import type {
 } from './use-mcp-integrations.js';
 
 /**
- * Above this threshold the agent's pinned tool budget (MAX_TOTAL_TOOLS=50
- * in the orchestrator) is likely to blow when combined with core ops /
- * API endpoints. The badge flips to a warning + the card surfaces a hint
- * pointing the operator at the integration's Tool permissions.
+ * Above this threshold a server pinned as a connection is unlikely to fit
+ * under MAX_PINNED_TOOLS beside core ops and API endpoints, and one listed in
+ * coreMcpServers spends a large share of its schema budget. The badge flips to
+ * a warning that points the operator at the integration's Tool permissions.
  */
 const MANY_TOOLS_WARN = 30;
 
@@ -168,7 +172,7 @@ export function McpIntegrationCard({
       : filterReducedSurface
         ? `Agent sees ${String(effectiveCount)} of ${String(cachedCount)} tools — narrowed by the Tool permissions filter.`
         : overBudget
-          ? `This server exposes ${String(cachedCount)} tools — agents are capped at ~50 total. Narrow under Tool permissions.`
+          ? `This server exposes ${String(effectiveCount)} tools. An agent that lists it as a core MCP server takes them all, outside the ${String(MAX_PINNED_TOOLS)}-tool pinned cap and within a schema budget of ${String(MAX_CORE_MCP_SCHEMA_TOKENS)} tokens. Pinned as a connection, it is left on demand when it does not fit under the cap. Narrow it under Tool permissions to keep it small.`
           : `${String(effectiveCount)} tool${effectiveCount === 1 ? '' : 's'} available to the agent.`;
 
   const toolBadgeVariant: 'danger' | 'warning' | 'success' | 'info' | 'neutral' = notPickedYet

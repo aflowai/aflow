@@ -1,6 +1,7 @@
 import {
   estimateToolSchemaTokens,
   MAX_CAPABILITY_SCHEMA_TOKENS,
+  MAX_CORE_MCP_SCHEMA_TOKENS,
   MAX_PINNED_SCHEMA_TOKENS,
   type AgentToolSpec,
 } from '@aflow/schemas';
@@ -74,6 +75,38 @@ export function fitToolsToSchemaBudget(
     schemaTokens += tokens;
     return true;
   });
+}
+
+/**
+ * Bound the core MCP server tier of an agent other than the Helmsman. The tier
+ * is not counted against the pinned tool cap, so its schema size is the only
+ * ceiling on what it sends a provider. An overflow throws, because dropping
+ * part of a server would hide a settings error. The error classifier reads the
+ * measured size and the budget out of the message.
+ */
+export function assertCoreMcpSchemaBudget(mcpToolSpecs: AgentToolSpec[] | undefined): void {
+  if (!mcpToolSpecs || mcpToolSpecs.length === 0) return;
+  const byServer = new Map<string, { tools: number; tokens: number }>();
+  let total = 0;
+  for (const spec of mcpToolSpecs) {
+    const tokens = estimateToolSchemaTokens(spec);
+    total += tokens;
+    const serverId = spec.mcpMeta?.serverId ?? spec.toolId;
+    const entry = byServer.get(serverId) ?? { tools: 0, tokens: 0 };
+    entry.tools += 1;
+    entry.tokens += tokens;
+    byServer.set(serverId, entry);
+  }
+  if (total <= MAX_CORE_MCP_SCHEMA_TOKENS) return;
+  const breakdown = [...byServer]
+    .map(([id, e]) => `${id}=${String(e.tools)} tools/${String(e.tokens)} tokens`)
+    .join(', ');
+  const msg =
+    `Core MCP server schemas (${String(total)} tokens) exceed ` +
+    `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)} [${breakdown}]. ` +
+    'Narrow the servers under Tool permissions. (core_mcp_schema_budget_exceeded)';
+  getOrchestratorLogger().warn(`[buildAvailableTools] ${msg}`);
+  throw new Error(msg);
 }
 
 /** Measure a surface `buildAvailableTools` returned. A promoted tool carries `discoveredAtTurn`. */

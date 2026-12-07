@@ -165,8 +165,26 @@ describe('classifyOrchestratorError', () => {
     expect(classified.message).toContain('offered 74 pinned tools');
     expect(classified.message).toContain('cap of 50');
     expect(classified.message).toMatch(/Core MCP server tools do not count/);
+    expect(classified.message).toMatch(/applet tools and authored tool steps count/);
+    expect(classified.message).toMatch(/pinned connection past the cap is left on demand/);
     // Per-source breakdown stays in the internal message for debugging.
     expect(internalMessage).toContain('uncappedMCP=63');
+  });
+
+  it('classifies core_mcp_schema_budget_exceeded naming the measured size and the budget', () => {
+    const err = new Error(
+      'Core MCP server schemas (40123 tokens) exceed MAX_CORE_MCP_SCHEMA_TOKENS=32000 ' +
+        '[qualia3d=120 tools/40123 tokens]. Narrow the servers under Tool permissions. ' +
+        '(core_mcp_schema_budget_exceeded)',
+    );
+    const { classified, internalMessage } = classifyOrchestratorError(err);
+    expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
+    expect(classified.classification).toBe('configuration');
+    expect(classified.retryable).toBe(false);
+    expect(classified.message).toContain('about 40123 schema tokens');
+    expect(classified.message).toContain('budget of 32000');
+    expect(classified.message).toMatch(/Tool permissions/);
+    expect(internalMessage).toContain('qualia3d=120 tools');
   });
 
   // ── Unknown / fallback ───────────────────────────────────────────────────

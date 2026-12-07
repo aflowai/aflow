@@ -241,9 +241,15 @@ and promotes the binding's cached tools that pass `toolFilter.include`
 (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/turnToolSurface.ts:432-645`). A
 missing definition, binding or tool cache, or a disabled binding, throws, and the turn gets no tools
 (same file, `:515-586`). A core MCP server's tools do not count against the 50-tool pinned cap
-(`MAX_PINNED_TOOLS`), so a server offering more than 50 tools starts a turn. The cap still bounds
-core operations, delegated agents, API endpoints and pinned connections. A turn over it fails with
-`TOOL_BUDGET_EXCEEDED`, and the message names the count offered and the cap.
+(`MAX_PINNED_TOOLS`), so a server offering more than 50 tools starts a turn. Their schemas are
+bounded instead. For an agent other than the Helmsman, the core MCP tier may spend at most
+`MAX_CORE_MCP_SCHEMA_TOKENS` (32,000 estimated schema tokens, `packages/schemas/src/cybernetic/skillDiscovery.ts`).
+A turn over that budget fails with `TOOL_BUDGET_EXCEEDED`, and the message names the measured size
+and the budget. The Helmsman's core MCP tools are pinned and sit under `MAX_PINNED_SCHEMA_TOKENS`.
+The cap still bounds core operations, delegated agents, API endpoints, applet tools and authored
+tool steps. A turn over it fails with `TOOL_BUDGET_EXCEEDED`, and the message names the count
+offered and the cap. A pinned connection that does not fit under the cap is dropped: it stays on
+demand and the turn runs without it.
 
 **Mode switch.** String values in the step config are resolved against the session's input
 variables on every turn
