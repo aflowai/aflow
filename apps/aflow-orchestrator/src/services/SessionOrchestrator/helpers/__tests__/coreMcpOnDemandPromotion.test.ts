@@ -98,8 +98,14 @@ const { resolveMcpCallTarget } = await import('../mcpCallTarget.js');
 const { handleCatalogToolPromoteInline } =
   await import('../../handlers/inlineOps/catalogToolPromote.js');
 const { handleCatalogSearchInline } = await import('../../handlers/inlineOps/catalogSearch.js');
-const { MAX_CORE_MCP_SCHEMA_TOKENS, estimateToolSchemaTokens, mapMcpToolToToolSpec } =
-  await import('@aflow/schemas');
+const {
+  MAX_CORE_MCP_SCHEMA_TOKENS,
+  MAX_PINNED_TOOLS,
+  buildCoreToolSpec,
+  estimateToolSchemaTokens,
+  getAllOperations,
+  mapMcpToolToToolSpec,
+} = await import('@aflow/schemas');
 const { createMemoryPayloadStore } = await import('@aflow/payload-store');
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001' as TenantId;
@@ -193,6 +199,14 @@ interface Turn {
   tools: AgentToolSpec[];
   blocks: Array<{ key: string; content: unknown }>;
   discoverable: Record<string, unknown> | undefined;
+  scope: Record<string, unknown> | undefined;
+}
+
+const HELD_ONLY = { coreMcpServers: ['qualia3d'] };
+
+/** Give the fixture agent this catalog for the test. */
+function setCatalog(catalog: Record<string, unknown>): void {
+  (turnStep.config as Record<string, unknown>)['catalog'] = catalog;
 }
 
 function heldSpecs(descriptionWords = 8): AgentToolSpec[] {
@@ -220,13 +234,14 @@ async function assemble(runtimeState: RuntimeState): Promise<Turn> {
   ) as Record<string, unknown>;
   const tools = decoded['availableTools'] as AgentToolSpec[];
   const surface = decoded['toolSurfaceContext'] as
-    { discoverable?: Record<string, unknown> } | undefined;
+    { discoverable?: Record<string, unknown>; scope?: Record<string, unknown> } | undefined;
   return {
     toolIds: tools.map((t) => t.toolId),
     tools,
     blocks:
       (decoded['contextBlocks'] as Array<{ key: string; content: unknown }> | undefined) ?? [],
     discoverable: surface?.discoverable,
+    scope: surface?.scope,
   };
 }
 
@@ -303,6 +318,7 @@ function storedSurface(): string[] {
 const ACT_DOOR = 'mcp:qualia3d-interaction/actDoor';
 
 beforeEach(() => {
+  setCatalog(HELD_ONLY);
   store.runtimeState = undefined;
   store.results = [];
   store.rows = rows();
@@ -411,5 +427,89 @@ describe('an agent whose space has no other MCP binding', () => {
     expect(turn.toolIds).not.toContain('catalog.tool.search');
     expect(turn.blocks.find((b) => b.key === 'DiscoverableTools')).toBeUndefined();
     expect(turn.discoverable).toBeUndefined();
+  });
+});
+
+describe('an agent with an authored discovery block and no promote tool', () => {
+  // allowedAgents is unset, which reads as open to every visible agent.
+  const AUTHORED = {
+    coreMcpServers: ['qualia3d'],
+    discovery: { allowedStepTypes: ['memory'] },
+  };
+
+  it('gains promote for MCP tools alone', async () => {
+    setCatalog(AUTHORED);
+    const turn = await openConversation();
+    expect(turn.toolIds).toEqual(
+      expect.arrayContaining(['catalog.tool.search', 'catalog.tool.promote']),
+    );
+
+    const promoted = await runInline('catalog.tool.promote', {
+      toolIds: ['agent:coach', 'memory.store.put', ACT_DOOR],
+    });
+    expect(promoted['promoted']).toEqual([ACT_DOOR]);
+    expect(promoted['rejected']).toEqual([
+      { toolId: 'agent:coach', reason: expect.stringMatching(/^out_of_scope: .* is an agent\./) },
+      {
+        toolId: 'memory.store.put',
+        reason: expect.stringMatching(/^out_of_scope: .* is a platform operation\./),
+      },
+    ]);
+
+    const next = await nextTurn();
+    expect(next.toolIds).toContain(ACT_DOOR);
+    expect(next.toolIds).not.toContain('memory.store.put');
+    expect(next.toolIds.some((id) => id.startsWith('agent:'))).toBe(false);
+  });
+
+  it('finds MCP tools alone through the added search', async () => {
+    setCatalog(AUTHORED);
+    await openConversation();
+    const found = await runInline('catalog.tool.search', { query: 'memory store door' });
+    const ids = (found['discovered'] as Array<Record<string, unknown>>).map((d) =>
+      String(d['toolId']),
+    );
+    expect(ids).toContain(ACT_DOOR);
+    expect(ids.every((id) => id.startsWith('mcp:'))).toBe(true);
+  });
+
+  it('keeps the authored reach of a promote tool its author listed', async () => {
+    setCatalog({ ...AUTHORED, coreOperations: ['catalog.tool.promote'] });
+    await openConversation();
+    const promoted = await runInline('catalog.tool.promote', {
+      toolIds: ['memory.store.put', ACT_DOOR],
+    });
+    expect(promoted['promoted']).toEqual(expect.arrayContaining(['memory.store.put', ACT_DOOR]));
+  });
+});
+
+describe('an agent at the tool cap', () => {
+  it('keeps starting turns once another MCP binding is enabled', async () => {
+    store.rows = rows().filter((r) => r.sourceKind === 'mcp' && r.serverId === 'qualia3d');
+    const baseline = await openConversation();
+    const candidates = [...getAllOperations().keys()].filter(
+      (id) =>
+        !id.startsWith('catalog.tool.') &&
+        !baseline.toolIds.includes(id) &&
+        buildCoreToolSpec(id) !== undefined,
+    );
+    // The surface drops an operation this edition does not compose, so add
+    // candidates until the capped tier reaches the cap.
+    const extra: string[] = [];
+    let full = baseline;
+    while (Number(full.scope?.['pinnedUsed']) < MAX_PINNED_TOOLS) {
+      const short = MAX_PINNED_TOOLS - Number(full.scope?.['pinnedUsed']);
+      extra.push(...candidates.splice(0, short));
+      setCatalog({ ...HELD_ONLY, coreOperations: extra });
+      full = await openConversation();
+    }
+    expect(full.scope).toMatchObject({ pinnedUsed: MAX_PINNED_TOOLS, coreMcpUsed: 26 });
+
+    store.rows = rows();
+    const turn = await openConversation();
+    expect(turn.toolIds).toEqual(
+      expect.arrayContaining(['catalog.tool.search', 'catalog.tool.promote']),
+    );
+    expect(turn.scope).toMatchObject({ pinnedUsed: MAX_PINNED_TOOLS, coreMcpUsed: 28 });
   });
 });

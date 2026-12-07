@@ -107,12 +107,19 @@ export function groupOnDemandBindings(
   return [...byBinding.values()];
 }
 
-/** Give an agent with on-demand MCP bindings the two tools that reach them. */
-export function withOnDemandPromotion(catalogConfig: CatalogConfig): CatalogConfig {
+/**
+ * Give an agent with on-demand MCP bindings the two tools that reach them.
+ * `added` names the ones the agent did not author. Their reach is MCP only,
+ * and they sit outside the pinned tool cap with the held servers they serve.
+ */
+export function withOnDemandPromotion(catalogConfig: CatalogConfig): {
+  catalogConfig: CatalogConfig;
+  added: string[];
+} {
   const ops = catalogConfig.coreOperations ?? [];
-  const missing = [CATALOG_SEARCH, CATALOG_PROMOTE].filter((op) => !ops.includes(op));
-  if (missing.length === 0) return catalogConfig;
-  return { ...catalogConfig, coreOperations: [...ops, ...missing] };
+  const added = [CATALOG_SEARCH, CATALOG_PROMOTE].filter((op) => !ops.includes(op));
+  if (added.length === 0) return { catalogConfig, added };
+  return { catalogConfig: { ...catalogConfig, coreOperations: [...ops, ...added] }, added };
 }
 
 /**

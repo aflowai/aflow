@@ -12,6 +12,7 @@ import {
   SPACE_POLICY_OPERATION_PREFIXES,
   SPACE_POLICY_RUNS_WHEN_UNSET,
   buildGroupId,
+  buildOperationId,
   grantDecisionForOperation,
   buildCoreToolSpec,
   buildVirtualToolSpec,
@@ -60,6 +61,8 @@ import {
 } from '../../helpers/spacePolicyCapabilities.js';
 import { readIntegrations } from '../../helpers/integrationReader.js';
 import { inlineArgsFromPositional, readInlineInput } from './readInlineInput.js';
+
+const CATALOG_PROMOTE_OP = buildOperationId('catalog', 'tool', 'promote');
 
 interface PromoteRejection {
   toolId: string;
@@ -152,7 +155,13 @@ export async function handleCatalogToolPromoteInline(
     const agentToolIds: string[] = [];
     const integrationToolIds: string[] = [];
     const malformed: PromoteRejection[] = [];
+    const outOfReach: PromoteRejection[] = [];
+    const mcpOnly = discoveryScope?.mcpOnlyOperationIds?.includes(CATALOG_PROMOTE_OP) === true;
     for (const toolId of toolIds) {
+      if (mcpOnly && !toolId.startsWith('mcp:')) {
+        outOfReach.push({ toolId, reason: mcpOnlyPromotionReason(toolId) });
+        continue;
+      }
       if (toolId.startsWith('agent:')) {
         const agentId = toolId.slice('agent:'.length);
         if (!agentId) {
@@ -183,7 +192,7 @@ export async function handleCatalogToolPromoteInline(
     const runGrant = await getRunAccessGrant(redis, context.tenantId, context.runId);
 
     const promoted: string[] = [];
-    const rejected: PromoteRejection[] = [...malformed];
+    const rejected: PromoteRejection[] = [...malformed, ...outOfReach];
 
     // Agent and integration tools dispatch something other than themselves —
     // `agent.control.delegate`, `api.http.call`, `mcp.tool.call` — and the
@@ -590,6 +599,23 @@ export function explainUnavailableIntegrationTool(
  *   `listAgentsWithPlatform` returns). Promoting an agent outside this set
  *   would create a phantom toolbox entry — reject as `unknown_agent`.
  */
+/**
+ * The refusal for a non-MCP toolId when this promote tool was added only to
+ * reach the space's other MCP bindings. The agent's author never listed
+ * promote, so it must not delegate or widen its platform surface through it.
+ */
+export function mcpOnlyPromotionReason(toolId: string): string {
+  const kind = toolId.startsWith('agent:')
+    ? 'an agent'
+    : toolId.startsWith('api:')
+      ? 'an API tool'
+      : 'a platform operation';
+  return (
+    `out_of_scope: "${toolId}" is ${kind}. This agent's catalog.tool.promote reaches only ` +
+    `the tools of the space's MCP bindings, as mcp:{bindingId}/{toolName}.`
+  );
+}
+
 export function checkAgentScope(
   agentId: string,
   scope: DiscoveryScope | undefined,

@@ -231,6 +231,7 @@ export function buildAvailableTools(
   access?: ToolAccessContext,
   connectionToolSpecs?: AgentToolSpec[],
   coreMcpToolIds?: ReadonlySet<string>,
+  onDemandOperationIds?: ReadonlySet<string>,
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -353,18 +354,24 @@ export function buildAvailableTools(
   // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
   // to reach its agent. Their schema size is bounded instead, by the Helmsman's
   // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent. Only
-  // the coreMcpServers tier is exempt. A Runner grant's MCP tools and a
-  // connected machine's local servers arrive in the same list and still count.
+  // the coreMcpServers tier is exempt, with the search and promote tools the
+  // turn added only to reach the space's other MCP bindings. A Runner grant's
+  // MCP tools and a connected machine's local servers arrive in the same list
+  // and still count.
   const coreMcpToolSpecs = (mcpToolSpecs ?? []).filter((s) => coreMcpToolIds?.has(s.toolId));
   const coreMcpCount = coreMcpToolSpecs.length;
+  const onDemandOpCount = onDemandOperationIds
+    ? tools.filter((t) => t.source === 'core' && onDemandOperationIds.has(t.toolId)).length
+    : 0;
+  const uncappedCount = coreMcpCount + onDemandOpCount;
   const admittedConnections = admitConnectionsWithinCap(
-    tools.length - coreMcpCount,
+    tools.length - uncappedCount,
     connectionToolSpecs,
   );
   for (const spec of admittedConnections) tools.push(spec);
 
   const pinnedCount = tools.length;
-  const cappedCount = pinnedCount - coreMcpCount;
+  const cappedCount = pinnedCount - uncappedCount;
   if (cappedCount > MAX_TOTAL_TOOLS) {
     // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
     // message, so the operator-facing refusal names them. The breakdown stays
@@ -373,7 +380,7 @@ export function buildAvailableTools(
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
-    const coreOpsCount = catalogConfig?.coreOperations?.length ?? 0;
+    const coreOpsCount = (catalogConfig?.coreOperations?.length ?? 0) - onDemandOpCount;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
       cappedCount -
@@ -387,7 +394,7 @@ export function buildAvailableTools(
       `MCP=${String(mcpCount)}, API=${String(apiCount)}, applet=${String(appletCount)}, ` +
       `connections=${String(connectionCount)}, coreOps=${String(coreOpsCount)}, ` +
       `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}, ` +
-      `uncappedCoreMCP=${String(coreMcpCount)}`;
+      `uncappedCoreMCP=${String(coreMcpCount)}, uncappedOnDemand=${String(onDemandOpCount)}`;
     const msg =
       `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
       `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / applet tools / ` +
@@ -972,15 +979,6 @@ export async function buildAgentTurnInput(
   let resolvedDiscoveryScope: DiscoveryScope | undefined;
   if (catalogConfig) {
     resolvedDiscoveryScope = resolveDiscoveryScope(catalogConfig, parsedMcpGrants, promotableOps);
-    if (resolvedDiscoveryScope) {
-      runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-      // Also write per-step scope for future multi-agent-step support
-      runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-    }
   }
 
   // The Helmsman already carries search and promote, under its own budgets.
@@ -988,7 +986,24 @@ export async function buildAgentTurnInput(
   const onDemandMcp = isHelmsmanDefinition(agentDef.metadata)
     ? []
     : await resolveOnDemandMcpBindings(tenantId, turnSpaceId, runtimeState, resolvedDiscoveryScope);
-  if (catalogConfig && onDemandMcp.length > 0) catalogConfig = withOnDemandPromotion(catalogConfig);
+  let onDemandOperationIds: ReadonlySet<string> = new Set();
+  if (catalogConfig && resolvedDiscoveryScope && onDemandMcp.length > 0) {
+    const onDemand = withOnDemandPromotion(catalogConfig);
+    catalogConfig = onDemand.catalogConfig;
+    onDemandOperationIds = new Set(onDemand.added);
+    if (onDemand.added.length > 0)
+      resolvedDiscoveryScope = { ...resolvedDiscoveryScope, mcpOnlyOperationIds: onDemand.added };
+  }
+
+  if (resolvedDiscoveryScope) {
+    runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
+    // Also write per-step scope for future multi-agent-step support
+    runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
+  }
 
   const virtualToolsVar = runtimeState.variables['ai.agent._virtualTools'] as
     { ref?: { kind: string; value?: unknown } } | undefined;
@@ -1050,6 +1065,7 @@ export async function buildAgentTurnInput(
     { grant: grant ?? null },
     connectionToolSpecs,
     coreMcpToolIds,
+    onDemandOperationIds,
   );
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
@@ -1586,10 +1602,13 @@ export async function buildAgentTurnInput(
   applySubmitOutputToolSchema(availableTools, finalOutputSchema);
 
   // Cap pressure for the inspector, counted as the cap counts: promoted tools
-  // carry provenance, and a core MCP server's tools sit outside the pinned cap.
+  // carry provenance, and the core MCP tier sits outside the pinned cap: a
+  // core MCP server's tools and the search and promote tools added for it.
   const virtualUsed = availableTools.filter((t) => t.discoveredAtTurn !== undefined).length;
   const coreMcpUsed = availableTools.filter(
-    (t) => t.discoveredAtTurn === undefined && coreMcpToolIds.has(t.toolId),
+    (t) =>
+      t.discoveredAtTurn === undefined &&
+      (coreMcpToolIds.has(t.toolId) || (t.source === 'core' && onDemandOperationIds.has(t.toolId))),
   ).length;
   const toolScope: ToolSurfaceScope = {
     pinnedUsed: availableTools.length - virtualUsed - coreMcpUsed,
@@ -1784,6 +1803,13 @@ export interface DiscoveryScope {
    * search leaves them out and the on-demand listing does not repeat them.
    */
   heldMcpServerIds?: string[];
+  /**
+   * Catalog tools the turn gained only to reach on-demand MCP bindings, which
+   * the agent did not author. Each reaches MCP tools and nothing else: the
+   * authored agent and platform-operation scope belongs to the tools the
+   * author listed.
+   */
+  mcpOnlyOperationIds?: string[];
   integrations?: {
     mode: 'none' | 'bound' | 'allowlist';
     sourceKinds?: Array<'api' | 'mcp'>;

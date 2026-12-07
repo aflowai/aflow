@@ -32,9 +32,12 @@ export const MAX_CAPABILITY_SCHEMA_TOKENS = MAX_PINNED_SCHEMA_TOKENS + PROMOTED_
  * What the core MCP server tier may spend on schemas for an agent other than
  * the Helmsman. That tier is uncapped by count, so this is the only bound on
  * what it sends a provider. The Helmsman's core MCP tools are pinned and sit
- * under `MAX_PINNED_SCHEMA_TOKENS` instead. Twice that ceiling holds 63 tools
- * averaging 500 tokens, over twice the 225-token median of platform operations.
- * The rationale is in Plan 324.
+ * under `MAX_PINNED_SCHEMA_TOKENS` instead. The budget is twice that ceiling,
+ * sized before any MCP server was measured. The 63-tool host app server it was
+ * meant for serves 136,808 bytes of definitions, about 34,000 tokens. It does
+ * not fit, so that server must hold an everyday set in its core binding and
+ * leave the rest to other bindings promoted on demand. The rationale is in
+ * Plan 324 D8.
  */
 export const MAX_CORE_MCP_SCHEMA_TOKENS = 2 * MAX_PINNED_SCHEMA_TOKENS;
 export const CAPABILITY_AWARENESS_TOKEN_BUDGET = 1000;

@@ -987,6 +987,63 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
     );
   });
 
+  describe('the search and promote tools added for on-demand MCP bindings', () => {
+    const onDemand = ['catalog.tool.search', 'catalog.tool.promote'];
+    const buildFull = (exempt: ReadonlySet<string> | undefined) => {
+      const core = mcpSpecs(26);
+      return buildAvailableTools(
+        makeAgent(),
+        'agent',
+        { coreOperations: onDemand },
+        undefined,
+        undefined,
+        apiSpecs(MAX_TOTAL_TOOLS),
+        undefined,
+        core,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        idsOf(core),
+        exempt,
+      );
+    };
+
+    it('start a turn beside a full capped tier', () => {
+      const tools = buildFull(new Set(onDemand));
+      expect(tools).toHaveLength(26 + MAX_TOTAL_TOOLS + 2);
+      expect(tools.map((t) => t.toolId)).toEqual(expect.arrayContaining(onDemand));
+    });
+
+    it('count against the cap when the author listed them', () => {
+      expect(() => buildFull(undefined)).toThrow(
+        `Pinned tool count (${String(MAX_TOTAL_TOOLS + 2)}) exceeds MAX_TOTAL_TOOLS`,
+      );
+    });
+
+    it('do not exempt a capped tool over the cap', () => {
+      const core = mcpSpecs(26);
+      expect(() =>
+        buildAvailableTools(
+          makeAgent(),
+          'agent',
+          { coreOperations: onDemand },
+          undefined,
+          undefined,
+          apiSpecs(MAX_TOTAL_TOOLS + 1),
+          undefined,
+          core,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          idsOf(core),
+          new Set(onDemand),
+        ),
+      ).toThrow(`Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS`);
+    });
+  });
+
   it('leaves local MCP schemas out of the core MCP schema budget', () => {
     const local = localSpecs(MAX_TOTAL_TOOLS);
     expect(local.reduce((n, s) => n + estimateToolSchemaTokens(s), 0)).toBeGreaterThan(

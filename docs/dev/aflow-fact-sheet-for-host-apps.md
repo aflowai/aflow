@@ -252,8 +252,10 @@ turn. The space's other enabled MCP bindings stay off the surface, and the agent
 demand. While one is enabled, the turn carries `catalog.tool.search` and `catalog.tool.promote`, and
 its `DiscoverableTools` block names each binding with its tools and toolId form
 (`mcp:<bindingId>/<tool>`). A promoted tool is callable on the next turn
-(`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/onDemandMcp.ts`). The cap and the
-core MCP budget measure only the held set. An authored `discovery.integrations` or
+(`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/onDemandMcp.ts`). When the agent's
+author did not list those two tools, they reach MCP tools alone: no agent, API tool or platform
+operation. The cap and the core MCP budget measure only the held set, and the two added tools sit
+outside the cap beside it. An authored `discovery.integrations` or
 `discovery.allowedMcpServerIds` replaces this default.
 
 So split a large server into bindings at one URL, each with its own `toolFilter.include`. List the
