@@ -18,6 +18,7 @@ import {
 } from '@aflow/design-system';
 import {
   MAX_CORE_MCP_SCHEMA_TOKENS,
+  MAX_PINNED_SCHEMA_TOKENS,
   MAX_PINNED_TOOLS,
   MCP_SET_PRIVATE_NETWORK_LABEL,
 } from '@aflow/schemas';
@@ -172,7 +173,7 @@ export function McpIntegrationCard({
       : filterReducedSurface
         ? `Agent sees ${String(effectiveCount)} of ${String(cachedCount)} tools — narrowed by the Tool permissions filter.`
         : overBudget
-          ? `This server exposes ${String(effectiveCount)} tools. An agent that lists it as a core MCP server takes them all, outside the ${String(MAX_PINNED_TOOLS)}-tool pinned cap and within a schema budget of ${String(MAX_CORE_MCP_SCHEMA_TOKENS)} tokens. Pinned as a connection, it is left on demand when it does not fit under the cap. Narrow it under Tool permissions to keep it small.`
+          ? `This server exposes ${String(effectiveCount)} tools. An agent that lists it as a core MCP server takes them all, outside the ${String(MAX_PINNED_TOOLS)}-tool pinned cap. Agents other than the Helmsman hold them within a core MCP schema budget of ${MAX_CORE_MCP_SCHEMA_TOKENS.toLocaleString('en-US')} tokens. The Helmsman holds them within its ${MAX_PINNED_SCHEMA_TOKENS.toLocaleString('en-US')}-token pinned schema budget, shared with its other pinned tools. Pinned as a connection, it is left on demand when it does not fit under the cap. Narrow it under Tool permissions to keep it small.`
           : `${String(effectiveCount)} tool${effectiveCount === 1 ? '' : 's'} available to the agent.`;
 
   const toolBadgeVariant: 'danger' | 'warning' | 'success' | 'info' | 'neutral' = notPickedYet

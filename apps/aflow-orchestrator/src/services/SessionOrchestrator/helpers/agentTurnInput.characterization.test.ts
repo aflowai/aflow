@@ -602,6 +602,44 @@ describe('buildAgentTurnInput — every tool source reaches the surface', () => 
     expect(toolIds(with_)).toContain(pinned.toolId);
   });
 
+  it('reports core MCP server tools in coreMcpUsed, outside pinnedUsed', async () => {
+    sources.connectionSpecs = [mcpSpec('always-on-srv', 'ping')];
+    const turn = await renderTurn({
+      config: {
+        catalog: {
+          coreOperations: ['memory.store.put'],
+          coreMcpServers: ['kaggle'],
+        } as CatalogConfig,
+      },
+      flowContextDetails: { space: { id: 'space-1', name: 'Fixture Space' } },
+      variables: {
+        'ai.agent._coreMcpToolSpecs': cachedSpecs([
+          mcpSpec('kaggle', 'search_competitions'),
+          mcpSpec('kaggle', 'download_dataset'),
+          mcpSpec('kaggle', 'list_kernels'),
+        ]),
+      },
+    });
+
+    const ids = toolIds(turn);
+    expect(ids).toContain('mcp:kaggle/search_competitions');
+    expect(ids).toContain('mcp:always-on-srv/ping');
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope['coreMcpUsed']).toBe(3);
+    expect(scope['virtualUsed']).toBe(0);
+    // The pinned connection is an MCP tool too, but not a core MCP server's,
+    // so it stays in the capped figure.
+    expect(scope['pinnedUsed']).toBe(turn.tools.length - 3);
+  });
+
+  it('omits coreMcpUsed when the agent lists no core MCP server', async () => {
+    sources.connectionSpecs = [mcpSpec('always-on-srv', 'ping')];
+    const turn = await renderTurn();
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope).not.toHaveProperty('coreMcpUsed');
+    expect(scope['pinnedUsed']).toBe(turn.tools.length);
+  });
+
   it('orders the surface by source, API before MCP', async () => {
     const turn = await renderTurn({
       config: {
