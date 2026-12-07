@@ -793,7 +793,8 @@ export const MemoryPutInputSchema = z.preprocess(
       .enum(['upsert', 'create', 'overwrite'])
       .default('upsert')
       .describe(
-        'upsert creates or updates; create fails if the path already exists; overwrite fails if it does not.',
+        'upsert creates or updates. create fails if the path already exists. overwrite fails if it does not. ' +
+          'A content.fromPath write that would change nothing fails in every mode.',
       ),
 
     docType: MemoryDocTypeSchema.default('text'),
@@ -1246,6 +1247,8 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
       pitfalls: [
         'To save step output: content: {fromPath: "/run/outputs/<toolCallId>/data"} copies the output to memory. The toolCallId is shown in the step result.',
         'fromPath copies the output of the call it names, never text you wrote. Send your own text as inlineText. The result reports what fromPath resolved to in copiedFrom.',
+        'A fromPath that resolves to empty content fails the write, and nothing is stored.',
+        'A fromPath write fails as MEMORY_UNCHANGED, naming the source, when the document already holds those bytes with the same metadata. Changing tags, summary, semanticType, mimeType, docType or indexing still writes.',
         'Memory is persistent storage (survives across runs). For within-run data piping, use inputPaths on compute.sandbox.exec.',
         'writeMode="create" fails if the path already exists',
         "The output reports ghost links — targets that don't exist yet. A ghost is not an error: write the target later or fix the path.",

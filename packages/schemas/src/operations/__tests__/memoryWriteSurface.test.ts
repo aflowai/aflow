@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MemoryPutInputSchema, MemoryPutOutputSchema, MemoryPatchOutputSchema } from '../memory.js';
+import { getOperation, toJsonSchemaSync } from '../../index.js';
 
 describe('memory write surface schemas (Plan 249 P2)', () => {
   it('drops a caller-supplied provenance — provenance is server-derived', () => {
@@ -39,6 +40,23 @@ describe('memory write surface schemas (Plan 249 P2)', () => {
       const parsed = MemoryPutInputSchema.parse({ path: '/notes/x.md', content });
       expect(parsed.content.fromPath).toBeUndefined();
     }
+  });
+
+  it('put contract names both fromPath refusals and does not promise every upsert writes', () => {
+    const op = getOperation('memory.store.put');
+    const pitfalls = op?.usage?.pitfalls?.join('\n') ?? '';
+    expect(pitfalls).toMatch(/fromPath that resolves to empty content fails the write/);
+    expect(pitfalls).toMatch(/fails as MEMORY_UNCHANGED, naming the source/);
+    expect(pitfalls).toMatch(
+      /Changing tags, summary, semanticType, mimeType, docType or indexing still writes/,
+    );
+
+    const schema = toJsonSchemaSync(op!.inputZod) as {
+      properties: { writeMode: { description: string } };
+    };
+    expect(schema.properties.writeMode.description).toMatch(
+      /fromPath write that would change nothing fails in every mode/,
+    );
   });
 
   it('put output carries what content.fromPath resolved to', () => {

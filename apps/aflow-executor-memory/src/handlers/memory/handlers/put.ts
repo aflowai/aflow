@@ -1,7 +1,7 @@
 import type { ExecutorContext, StepResult } from '@aflow/executor-runtime';
 import { successWithData, failureWithError } from '@aflow/executor-runtime';
 import { validationError, internalError } from '@aflow/executor-runtime';
-import type { MemoryDocRepository, MemoryDirRepository } from '@aflow/database';
+import type { MemoryDoc, MemoryDocRepository, MemoryDirRepository } from '@aflow/database';
 import type { MemoryPutCopiedFrom, MemoryPutInput } from '@aflow/schemas';
 import { resolveMemoryPath, MemoryPathError } from '@aflow/memory-paths';
 import type { PathResolveResult } from '@aflow/memory-paths';
@@ -71,11 +71,11 @@ export async function handlePut(
         );
       }
       const existing = await repo.getByPath(input.path, spaceId);
-      if (existing !== null && existing.contentHash === computeContentHash(resolved.content)) {
+      if (existing !== null && wouldLeaveUnchanged(existing, input, resolved.content)) {
         return await failureWithError(
           ctx,
           validationError(
-            `MEMORY_UNCHANGED: ${existing.path} already holds exactly this content. ` +
+            `MEMORY_UNCHANGED: ${existing.path} already holds exactly this content and metadata. ` +
               `content.fromPath "${fromPath}" resolved to ${describeSource(copiedFrom)}, ` +
               `first line: ${JSON.stringify(copiedFrom.firstLine)}. ` +
               'Writing it again changes nothing. If this is not the content you meant, send your text as content.inlineText.',
@@ -170,6 +170,23 @@ export async function handlePut(
   if (copiedFrom) output['copiedFrom'] = copiedFrom;
 
   return await successWithData(ctx, output);
+}
+
+// Unchanged means the whole resulting document: the bytes and every field the
+// put carries. A put that keeps the bytes but retags or re-summarises the doc
+// is a real write.
+function wouldLeaveUnchanged(existing: MemoryDoc, input: MemoryPutInput, text: string): boolean {
+  const tags = input.tags ?? [];
+  return (
+    existing.contentHash === computeContentHash(text) &&
+    existing.docType === input.docType &&
+    existing.mimeType === input.mimeType &&
+    existing.summary === (input.summary ?? null) &&
+    existing.semanticType === (input.semanticType ?? null) &&
+    existing.indexingMode === input.indexing &&
+    existing.tags.length === tags.length &&
+    existing.tags.every((tag, i) => tag === tags[i])
+  );
 }
 
 const FIRST_LINE_MAX_CHARS = 160;

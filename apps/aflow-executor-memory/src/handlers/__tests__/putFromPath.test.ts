@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ExecutorContext } from '@aflow/executor-runtime';
-import type { MemoryDocRepository } from '@aflow/database';
+import type { MemoryDoc, MemoryDocRepository } from '@aflow/database';
 import { MemoryPutInputSchema, MemoryPutOutputSchema, type AflowError } from '@aflow/schemas';
 import { computeContentHash } from '@aflow/memory-store';
 import { handlePut } from '../memory/handlers/put.js';
@@ -59,14 +59,28 @@ function makeCtx(): { ctx: ExecutorContext; written: Record<string, unknown> } {
   return { ctx, written };
 }
 
-function makeRepo(existing: { path: string; contentHash: string } | null): MemoryDocRepository {
+function makeRepo(existing: Partial<MemoryDoc> | null): MemoryDocRepository {
   return {
     getByPath: vi.fn(async () => existing),
   } as unknown as MemoryDocRepository;
 }
 
-function putInput(fromPath: string) {
-  return MemoryPutInputSchema.parse({ path: '/notes/plan.md', content: { fromPath } });
+function putInput(fromPath: string, fields: Record<string, unknown> = {}) {
+  return MemoryPutInputSchema.parse({ path: '/notes/plan.md', content: { fromPath }, ...fields });
+}
+
+/** The document a default fromPath put of the search output leaves behind. */
+function storedSearchCopy(): Partial<MemoryDoc> {
+  return {
+    path: '/notes/plan.md',
+    contentHash: computeContentHash(JSON.stringify(SEARCH_OUTPUT)),
+    docType: 'text',
+    mimeType: 'text/plain',
+    tags: [],
+    summary: null,
+    semanticType: null,
+    indexingMode: 'auto',
+  };
 }
 
 describe('memory.store.put content.fromPath', () => {
@@ -173,15 +187,38 @@ describe('memory.store.put content.fromPath', () => {
     expect(writeMemoryDoc).not.toHaveBeenCalled();
   });
 
-  it('fails a repeated fromPath write whose bytes the document already holds, naming the source', async () => {
+  it.each([
+    ['tags', { tags: ['desk'] }, { tags: ['desk'] }],
+    ['summary', { summary: 'Search hits' }, { summary: 'Search hits' }],
+    ['semanticType', { semanticType: 'search_result' }, { semanticType: 'search_result' }],
+    ['mimeType', { mimeType: 'application/json' }, { mimeType: 'application/json' }],
+    ['docType', { docType: 'json' }, { docType: 'json' }],
+    ['indexing', { indexing: 'disabled' }, { indexing: 'disabled' }],
+  ])(
+    'writes a fromPath upsert that keeps the bytes but changes %s',
+    async (_field, fields, written) => {
+      const { ctx } = makeCtx();
+      const result = await handlePut(
+        ctx,
+        makeRepo(storedSearchCopy()),
+        putInput(`/run/outputs/${SEARCH_CALL}`, fields),
+        searchDeps(),
+      );
+
+      expect(result.status).toBe('SUCCEEDED');
+      expect(writeMemoryDoc).toHaveBeenCalledTimes(1);
+      expect(writeMemoryDoc.mock.calls[0]?.[0]).toMatchObject({
+        content: { kind: 'text', text: JSON.stringify(SEARCH_OUTPUT) },
+        ...written,
+      });
+    },
+  );
+
+  it('fails a fromPath put identical in content and metadata as MEMORY_UNCHANGED, naming the source', async () => {
     const { ctx } = makeCtx();
-    const existing = {
-      path: '/notes/plan.md',
-      contentHash: computeContentHash(JSON.stringify(SEARCH_OUTPUT)),
-    };
     const result = await handlePut(
       ctx,
-      makeRepo(existing),
+      makeRepo(storedSearchCopy()),
       putInput(`/run/outputs/${SEARCH_CALL}`),
       searchDeps(),
     );
