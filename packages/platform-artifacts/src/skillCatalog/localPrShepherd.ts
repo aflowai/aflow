@@ -43,8 +43,7 @@ import {
   DECIDED_BASE_MOVED,
   DECIDED_OTHER_THAN_BASE_MOVED,
   MERGE_ROUND_AFTER_BASE_MOVED,
-  REMEDY_TAKEN_OTHERWISE,
-  REMEDY_TAKEN_RULES,
+  RERUN_STARTED_NOTHING,
   SHEPHERD_OTHERWISE,
   SHEPHERD_RULES,
 } from './localPrShepherdRules.js';
@@ -68,6 +67,7 @@ import {
   runInput,
   SKIP,
 } from './localPrShepherdWiring.js';
+import { RECORD_REMEDY_TASKS, RERUN_TASKS } from './localPrShepherdRerun.js';
 import { RENEWAL_TASKS, SCHEDULE_ID_SCHEMA, SCHEDULE_INPUT } from './localPrShepherdRenewal.js';
 import {
   LAST_TENDED,
@@ -245,7 +245,7 @@ const SHEPHERD_PITFALLS: string[] = [
   `What it hands to the agent: a pass that ends on a case its rules cannot act on — GitHub refused the merge for anything but a base that moved, the head does not merge into its base while CI has not failed on it and the shepherd would merge it, reviews or check runs past the one page a pass reads, or a repository whose open pull requests the connection has refused to list on every pass for ${String(SHEPHERD_UNLISTED_PERSISTS_AFTER_MS / 60_000)} minutes — starts a Helmsman conversation on it, carrying what the pass read, what it decided and why, and what the handoff records as tried, for the Helmsman to decide and act on with the skills it has. A read that failed once is read again by the next pass, and a draft, or a folder whose merge is the operator's, stays with them. A case is handed over once: a pull request's once per head and case, so a push that moves the head is a new case, and so is another case on the same head; a repository's once until a pass lists its pull requests again. A case on a branch a Helmsman conversation drives is not handed over while that conversation has neither ended nor failed: a publication of the branch that conversation started makes it the branch's owner, and two publications on one branch refuse each other. The pass says so in \`handOverReason\`, and a pass after the owner has ended or failed hands the case over.`,
   `On a pull request's event (Plan 339 D4): the Helmsman conversation that started the publication opening a pull request owns it. The platform wakes that conversation on each \`pull_request.changed\` of the pull request — checks green, checks failed, merged, conflicting, changes requested, closed — and the owner runs a pass aimed at it with \`pullNumber\`, which takes no turn. The pass merges a green head where the posture allows, and commissions the merge round on a conflict. On a red head it takes the remedy its rules choose, and publishes only a head that remedy moved. Once it has merged, the owner closes the plan step and moves the folder where the folder's merge is not the operator's. An owner that has ended is forgotten, and the schedule's sweep tends its pull request.`,
   `On a schedule — the fallback sweep: passes overlap safely. Two on one pull request meet at its branch's lease, and the second acts on nothing. The schedule renews itself: a pass handed \`${SCHEDULE_INPUT}\` — the Local PR Shepherd agent hands it the schedule that started it — reads that schedule, and where it is active and within ${String(SCHEDULE_RENEWAL_WINDOW)} firings of its cap creates its successor, the same agent, cron, input and expiry, which takes over from it. A schedule has one successor however many passes find it due, one its owner paused is not renewed, and the chain ends at the schedule's expiry.`,
-  `What it never does: approve or close a pull request, merge one where the posture is \`never\`, or without the operator's approval where the space's write approval gates the merge, or push other than through Local Publish under the folder's push approval. A pull request a person opened, or one labelled \`${SHEPHERD_HANDS_OFF_LABEL}\`, is left untouched; a branch with a publication or a commission in flight, or whose pull request's plan node has any run in flight serving it, whoever started it, is \`wait\`; the same check run is acted on once, unless the base branch moved after its remedy — GitHub runs no check again for that, and a re-run would read the old base, so the base is merged in and published.`,
+  `What it never does: approve or close a pull request, merge one where the posture is \`never\`, or without the operator's approval where the space's write approval gates the merge, or push other than through Local Publish under the folder's push approval. A pull request a person opened, or one labelled \`${SHEPHERD_HANDS_OFF_LABEL}\`, is left untouched; a branch with a publication or a commission in flight, or whose pull request's plan node has any run in flight serving it, whoever started it, is \`wait\`; the same check run is acted on once, unless the base branch moved after its remedy — GitHub runs no check again for that, and a re-run would read the old base, so the base is merged in and published. A re-run of the failed jobs is acted on once, whatever GitHub answers. The pass reads the run once after GitHub accepts the re-run or gives no answer, to see whether a new attempt started. A refused re-run, or one whose attempt does not show, is a \`wait\`, recorded as \`${RERUN_STARTED_NOTHING}\` and counted against the budget, and the handoff names GitHub's status code and words. The next pass does not send it again: on the same check run it hands the case to the Helmsman.`,
   `With the result: report the decision and its reason; for a fix, the publication's run — its pull request, and whether it pushed or is waiting at its approval; for a merge, whether it merged, waits at its approval, or was declined or refused.`,
   `A pass is one run of the skill over a folder: start the Local PR Shepherd agent, which starts one on each folder it was written with, or workflow.run.start local-pr-shepherd with one folder’s bindingId — and pullNumber to aim it at one pull request. Its decision and reason are in its result and in the handoff comment on the pull request.`,
   `To run it on a schedule: agent.schedule.create, action start_run, target { kind: 'custom-agent', agentId } of the Local PR Shepherd agent — catalog.tool.search with query 'local-pr-shepherd' and sources ['agent'] returns that target, and agent.manage.get { agentSlug: 'local-pr-shepherd' } reads it — cron '${SHEPHERD_SCHEDULE_CRON_DEFAULT}' unless the operator names another, and input { input: 'tend', config: { ${SKILL_STARTER_SCHEDULE_VARIABLE}: { $schedule: 'id' } } }, which hands each pass the schedule that started it. The schedule is a fallback sweep for the pull requests no conversation holds. A firing starts nothing while no loop pull request is open, or while each open one is held by its owner or by a waiter whose window closes before the next firing. A firing that starts tends the next pull request in turn, and firings that overlap meet at the branch's lease.`,
@@ -256,7 +256,7 @@ const SHEPHERD_PITFALLS: string[] = [
 
 const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
   catalogId: 'local-pr-shepherd',
-  version: 30,
+  version: 31,
   name: 'Local PR Shepherd',
   tagline:
     "Tend the pull requests the loop opened: read their CI, fix and publish a red check through Local Publish, and merge a green one where the folder's merge posture allows — never approving or closing.",
@@ -715,61 +715,9 @@ const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
           ],
         },
 
-        {
-          taskId: 'record-remedy',
-          name: 'Record which remedy was taken',
-          goal: 'Name the remedy taken — the one the routes took from the remedy question’s answer: re-run, fix, bump, merge round, or a wait on CI; or, where the base moved after the last remedy, the merge round — with the base it was taken against, for the handoff and its pin to record, so the next round is briefed with it.',
-          type: 'operation' as const,
-          operation: 'workflow.run.decide',
-          when: DECIDED_FIX,
-          dependsOn: ['classify-failure'],
-          retryability: 'safe' as const,
-          inputBindings: {
-            answer: out('classify-failure', REMEDY),
-            rule: out('decide', 'rule'),
-            baseSha: out('read-base', 'sha'),
-            ...handoffBindings('attempt', 'data.nextAttemptCount'),
-          },
-          context: ctx('workflow.run.decide'),
-          inputTemplate: {
-            state: {
-              answer: bind('answer'),
-              rule: bind('rule'),
-              // Empty where the base was not read: the pin then records no
-              // base known, which no later pass reads as a base that moved.
-              baseSha: { $firstOf: [bind('baseSha'), ''] },
-              attempt: handoffValue('attempt'),
-            },
-            rules: REMEDY_TAKEN_RULES,
-            otherwise: REMEDY_TAKEN_OTHERWISE,
-          },
-          // The round this fix is, read back by the handoff: only a fix makes
-          // this record, so only a fix counts as a failure acted on.
-          outputProjection: {
-            decision: { path: 'decision', onMissing: 'error' as const },
-            reason: { path: 'reason', onMissing: 'error' as const },
-            round: { fromInput: 'state' },
-          },
-        },
+        ...RERUN_TASKS,
 
-        {
-          taskId: 'rerun-jobs',
-          name: 'Re-run the failed jobs',
-          goal: 'Re-run the failed jobs of the Actions run the failing check belongs to, as a new attempt on the same commit, for a failure that was the machine and not the change.',
-          type: 'operation' as const,
-          operation: 'api.http.call',
-          dependsOn: [...LEASE_TAKERS],
-          optional: true,
-          retryability: 'unsafe' as const,
-          maxAttempts: 1,
-          inputBindings: { ...REPOSITORY, runId: out('read-pr-checks', 'data.firstFailing.runId') },
-          context: ctx('api.http.call'),
-          inputTemplate: FORGE.rerunFailedJobs({
-            owner: bind('owner'),
-            repo: bind('repo'),
-            run: bind('runId'),
-          }),
-        },
+        ...RECORD_REMEDY_TASKS,
 
         commission(
           'fix',
@@ -887,10 +835,11 @@ const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
           variableId: 'remedyDecision',
           name: 'Remedy outcome',
           description:
-            'What came of the remedy commission that ran: fix where it left a change for Local Publish, wait where it failed or left nothing to publish — the pass then waited, whatever it decided.',
+            'What came of the remedy that ran. For a commission: fix where it left a change for Local Publish, wait where it failed or left nothing to publish. For a re-run of the failed jobs: fix where GitHub started a new attempt, wait where it refused the re-run, did not answer, or the run read after it shows no new attempt. On wait the pass waited, whatever it decided.',
           required: false,
           sensitive: false,
           immutable: false,
+          writers: 'alternatives' as const,
         },
         {
           variableId: 'remedyReason',
@@ -899,6 +848,7 @@ const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
           required: false,
           sensitive: false,
           immutable: false,
+          writers: 'alternatives' as const,
         },
         {
           variableId: 'publicationRunId',
@@ -939,7 +889,7 @@ const LOCAL_PR_SHEPHERD: SkillCatalogEntry = {
       output: {
         primary: 'decision',
         guidance:
-          'Report the decision and its reason; where remedyDecision is wait, the remedy published nothing and remedyReason says why. With publicationRunId, the remedy went through Local Publish: its pull request, and whether it pushed, waits at its approval, or kept the branch local on fix_before_merge (afterReview, reviewRunId). On merge: merged, waiting at the operator’s approval, declined or refused. With handOverScheduleId, the case went to the Helmsman. With handOver defer, handOverReason says why.',
+          'Report the decision and its reason; where remedyDecision is wait, remedyReason says what the remedy failed to do. With publicationRunId, the remedy went through Local Publish: its pull request, and whether it pushed, waits at its approval, or kept the branch local on fix_before_merge (afterReview, reviewRunId). On merge: merged, waiting at the operator’s approval, declined or refused. With handOverScheduleId, the case went to the Helmsman. With handOver defer, handOverReason says why.',
       },
       iteration: { auto: false, maxConsecutiveRuns: 1, stopOnOutcomesMet: true, cooldownMs: 0 },
     },
