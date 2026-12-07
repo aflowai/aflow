@@ -817,6 +817,66 @@ describe('capability bundles — the pinned connection cap', () => {
   });
 });
 
+describe('buildAvailableTools — core MCP servers are not capped', () => {
+  const mcpSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) => makeMcpSpec('qualia3d', `op${String(i)}`));
+  const apiSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) =>
+      buildVirtualToolSpec({
+        operationId: `api:core/ep${String(i)}`,
+        stepType: 'api',
+        name: `ep${String(i)}`,
+        description: 'endpoint',
+        inputSchema: { type: 'object' },
+        source: 'api',
+        lowering: 'api_call',
+        apiMeta: { apiId: 'x', endpointId: `ep${String(i)}`, bindingId: 'core' },
+      }),
+    );
+  const build = (mcp: AgentToolSpec[], api?: AgentToolSpec[], connections?: AgentToolSpec[]) =>
+    buildAvailableTools(
+      makeAgent(),
+      'agent',
+      {},
+      undefined,
+      undefined,
+      api,
+      undefined,
+      mcp,
+      undefined,
+      undefined,
+      undefined,
+      connections,
+    );
+
+  it('starts a turn with a core MCP server offering 63 tools', () => {
+    const tools = build(mcpSpecs(63));
+    expect(63).toBeGreaterThan(MAX_TOTAL_TOOLS);
+    expect(tools.filter((t) => t.toolId.startsWith('mcp:qualia3d/'))).toHaveLength(63);
+  });
+
+  it('starts a turn with core MCP tools beside a full capped tier', () => {
+    const tools = build(mcpSpecs(63), apiSpecs(MAX_TOTAL_TOOLS));
+    expect(tools).toHaveLength(63 + MAX_TOTAL_TOOLS);
+  });
+
+  it('admits pinned connections against the capped tier only', () => {
+    const connection = apiSpecs(5).map((s) => ({
+      ...s,
+      toolId: s.toolId.replace('core', 'conn'),
+      apiMeta: { apiId: 'x', endpointId: s.toolId, bindingId: 'conn' },
+    }));
+    const tools = build(mcpSpecs(63), undefined, connection);
+    expect(tools.filter((t) => t.apiMeta?.bindingId === 'conn')).toHaveLength(5);
+  });
+
+  it('refuses a capped tier over the cap with the count offered and the cap in force', () => {
+    expect(() => build(mcpSpecs(63), apiSpecs(MAX_TOTAL_TOOLS + 1))).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)}`,
+    );
+  });
+});
+
 describe('capability bundles — what the Helmsman is offered', () => {
   const helmsmanSurface = (() => {
     const helmsman = CYBERNETIC_AGENTS.find((a) => a.flowId === 'cybernetic-helmsman');

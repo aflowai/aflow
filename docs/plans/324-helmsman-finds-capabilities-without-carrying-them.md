@@ -210,7 +210,7 @@ Rejected: offering every registry bundle to the Helmsman's settings. A toggle fo
 
 ## Budget, observability and evaluation
 
-Keep the existing independent caps of 50 pinned and 20 discovered tools until evidence justifies changing them. They are separate tiers, not a single 50-tool active maximum. Add a combined schema-token budget because a 2,820-token sandbox and a 99-token status operation are not interchangeable units.
+Keep the existing independent caps of 50 pinned and 20 discovered tools until evidence justifies changing them. They are separate tiers, not a single 50-tool active maximum. No provider limit or measurement backs the 50, so a core MCP server's tools no longer count against it. A host app with a full ops surface starts its agent's turn without narrowing the server's tool filter. Add a combined schema-token budget because a 2,820-token sandbox and a 99-token status operation are not interchangeable units.
 
 Show a settings estimate and a live session view separately: pinned schemas, promoted schemas, discovery awareness, skill awareness/contracts and recent results/history. The inspector's recorded `ToolSurface` is the authority for emitted tools. Label heuristic figures as estimates; token size is not monetary cost without model pricing and cache accounting.
 

@@ -337,37 +337,39 @@ export function buildAvailableTools(
   // operator a connection's tools rather than every turn in the space. Whole
   // connections are dropped, never part of one — half an API's endpoints is a
   // surface nobody chose.
-  const admittedConnections = admitConnectionsWithinCap(tools.length, connectionToolSpecs);
+  // A core MCP server's tools do not count against the cap. No provider limit
+  // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
+  // to reach its agent. The server's own `definition.toolFilter` is what
+  // narrows it, and only when the operator chooses to.
+  const mcpCount = mcpToolSpecs?.length ?? 0;
+  const admittedConnections = admitConnectionsWithinCap(
+    tools.length - mcpCount,
+    connectionToolSpecs,
+  );
   for (const spec of admittedConnections) tools.push(spec);
 
   const pinnedCount = tools.length;
-  if (pinnedCount > MAX_TOTAL_TOOLS) {
-    // Build a per-source breakdown so the operator-facing message points
-    // them at the actual culprit. The classifier (TOOL_BUDGET_EXCEEDED)
-    // turns the technical message below into a friendly UI string; the
-    // breakdown still surfaces in server logs.
-    const mcpCount = mcpToolSpecs?.length ?? 0;
+  const cappedCount = pinnedCount - mcpCount;
+  if (cappedCount > MAX_TOTAL_TOOLS) {
+    // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
+    // message, so the operator-facing refusal names them. The breakdown stays
+    // in the server log.
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
     const coreOpsCount = catalogConfig?.coreOperations?.length ?? 0;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
-      pinnedCount -
-      mcpCount -
-      apiCount -
-      appletCount -
-      connectionCount -
-      coreOpsCount -
-      coreAgentsCount;
+      cappedCount - apiCount - appletCount - connectionCount - coreOpsCount - coreAgentsCount;
     const breakdown =
-      `MCP=${String(mcpCount)}, API=${String(apiCount)}, applet=${String(appletCount)}, ` +
+      `API=${String(apiCount)}, applet=${String(appletCount)}, ` +
       `connections=${String(connectionCount)}, coreOps=${String(coreOpsCount)}, ` +
-      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}`;
+      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}, ` +
+      `uncappedMCP=${String(mcpCount)}`;
     const msg =
-      `Pinned tool count (${String(pinnedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
-      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / coreMcpServers ` +
-      `tools, or tighten binding.toolAccessPolicy.allow. (pinned_tool_cap_exceeded)`;
+      `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
+      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / pinned ` +
+      `connections. Core MCP server tools do not count. (pinned_tool_cap_exceeded)`;
     logOrchestratorError(`[buildAvailableTools] ${msg}`, new Error('pinned_tool_cap_exceeded'), {});
     throw new Error(msg);
   }
@@ -394,7 +396,8 @@ export function buildAvailableTools(
     // ops). That meant `currentVirtualCount >= 20` was already true
     // before the loop body ran, so every promoted MCP / API tool was
     // dropped on the floor before it could enter the agent's surface.
-    // MAX_TOTAL_TOOLS still bounds pinned tools separately above.
+    // MAX_TOTAL_TOOLS still bounds pinned tools other than core MCP
+    // server tools separately above.
     //
     // We use an explicit counter rather than `tools.filter(...)` because
     // the specs pushed inside this loop carry mixed `source` tags

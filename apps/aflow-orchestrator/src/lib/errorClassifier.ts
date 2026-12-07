@@ -116,13 +116,7 @@ export function classifyOrchestratorError(
   }
 
   if (raw.includes('pinned_tool_cap_exceeded') || raw.includes('exceeds MAX_TOTAL_TOOLS')) {
-    return result(
-      'TOOL_BUDGET_EXCEEDED',
-      'Too many tools are available to this agent. Narrow the tool access policy on the contributing connections (Integrations → MCP servers → Edit connection → Tool permissions → Allow only these tools), or remove some core operations.',
-      'configuration',
-      false,
-      raw,
-    );
+    return result('TOOL_BUDGET_EXCEEDED', toolBudgetMessage(raw), 'configuration', false, raw);
   }
 
   // ── Run state corrupt ──────────────────────────────────────────────────
@@ -209,6 +203,24 @@ export function classifyOrchestratorError(
     'internal',
     false,
     raw,
+  );
+}
+
+const TOOL_BUDGET_COUNTS = /Pinned tool count \((\d+)\) exceeds MAX_TOTAL_TOOLS=(\d+)/;
+
+/**
+ * The refusal names the count offered and the cap in force, read from the
+ * assembler's message, so an app can filter to a known number.
+ */
+function toolBudgetMessage(raw: string): string {
+  const counts = TOOL_BUDGET_COUNTS.exec(raw);
+  const remedy =
+    'Move core operations, delegated agents, API endpoints or pinned connections to on demand. ' +
+    'Core MCP server tools do not count against the cap.';
+  if (!counts) return `This agent is offered more pinned tools than the cap allows. ${remedy}`;
+  return (
+    `This agent is offered ${counts[1] ?? '?'} pinned tools, over the cap of ${counts[2] ?? '?'}. ` +
+    remedy
   );
 }
 

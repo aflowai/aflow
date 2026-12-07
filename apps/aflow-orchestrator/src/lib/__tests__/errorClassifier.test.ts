@@ -151,21 +151,22 @@ describe('classifyOrchestratorError', () => {
     expect(classified.retryable).toBe(true);
   });
 
-  it('classifies pinned_tool_cap_exceeded as a configuration error with operator-actionable guidance', () => {
+  it('classifies pinned_tool_cap_exceeded as a configuration error naming the count and the cap', () => {
     const err = new Error(
-      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [MCP=66, API=0, coreOps=4, coreAgents=2, graph=2]. ' +
-        'Reduce coreOperations / coreAgents / coreApis endpoints / coreMcpServers tools, ' +
-        'or tighten binding.toolAccessPolicy.allow. (pinned_tool_cap_exceeded)',
+      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [API=0, applet=0, connections=0, ' +
+        'coreOps=70, coreAgents=2, graph=2, uncappedMCP=63]. Reduce coreOperations / coreAgents / ' +
+        'coreApis endpoints / pinned connections. Core MCP server tools do not count. ' +
+        '(pinned_tool_cap_exceeded)',
     );
     const { classified, internalMessage } = classifyOrchestratorError(err);
     expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
     expect(classified.classification).toBe('configuration');
     expect(classified.retryable).toBe(false);
-    // Operator-facing message points them at the ACL editor explicitly.
-    expect(classified.message).toMatch(/Tool permissions/i);
-    expect(classified.message).toMatch(/Integrations/i);
+    expect(classified.message).toContain('offered 74 pinned tools');
+    expect(classified.message).toContain('cap of 50');
+    expect(classified.message).toMatch(/Core MCP server tools do not count/);
     // Per-source breakdown stays in the internal message for debugging.
-    expect(internalMessage).toContain('MCP=66');
+    expect(internalMessage).toContain('uncappedMCP=63');
   });
 
   // ── Unknown / fallback ───────────────────────────────────────────────────

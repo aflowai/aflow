@@ -240,7 +240,10 @@ The step's `config` is `AgentStepConfigSchema` (`packages/schemas/src/runtime/ag
 and promotes the binding's cached tools that pass `toolFilter.include`
 (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/turnToolSurface.ts:432-645`). A
 missing definition, binding or tool cache, or a disabled binding, throws, and the turn gets no tools
-(same file, `:515-586`).
+(same file, `:515-586`). A core MCP server's tools do not count against the 50-tool pinned cap
+(`MAX_PINNED_TOOLS`), so a server offering more than 50 tools starts a turn. The cap still bounds
+core operations, delegated agents, API endpoints and pinned connections. A turn over it fails with
+`TOOL_BUDGET_EXCEEDED`, and the message names the count offered and the cap.
 
 **Mode switch.** String values in the step config are resolved against the session's input
 variables on every turn
