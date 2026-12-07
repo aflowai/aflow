@@ -793,7 +793,8 @@ export const MemoryPutInputSchema = z.preprocess(
       .enum(['upsert', 'create', 'overwrite'])
       .default('upsert')
       .describe(
-        'upsert creates or updates; create fails if the path already exists; overwrite fails if it does not.',
+        'upsert creates or updates. create fails if the path already exists. overwrite fails if it does not. ' +
+          'A content.fromPath write that would change nothing fails in every mode.',
       ),
 
     docType: MemoryDocTypeSchema.default('text'),
@@ -808,8 +809,8 @@ export const MemoryPutInputSchema = z.preprocess(
           .optional()
           .describe(
             'Copy content from another memory path (including /run/outputs/... virtual paths). ' +
-              'Use to persist run output to long-term memory. ' +
-              'Example: fromPath: "/run/outputs/<toolCallId>/data" copies a step\'s output to this document.',
+              'Example: fromPath: "/run/outputs/<toolCallId>/data" copies the output of that tool call. ' +
+              'It never carries text you write. Send that as inlineText.',
           ),
       })
       .refine(
@@ -835,6 +836,22 @@ export const MemoryPutInputSchema = z.preprocess(
 );
 export type MemoryPutInput = z.infer<typeof MemoryPutInputSchema>;
 
+export const MemoryPutCopiedFromSchema = z
+  .object({
+    fromPath: z.string(),
+    sourceKind: z.enum(['run_output', 'memory_doc']),
+    sourceOperation: z
+      .string()
+      .optional()
+      .describe('For a run output: the operation whose call produced the copied content.'),
+    sourceToolCallId: z.string().optional(),
+    firstLine: z.string().describe('The first non-empty line of the copied content, cut short.'),
+  })
+  .describe(
+    'What content.fromPath resolved to. Compare firstLine with the content you meant to store.',
+  );
+export type MemoryPutCopiedFrom = z.infer<typeof MemoryPutCopiedFromSchema>;
+
 export const MemoryPutOutputSchema = z.object({
   id: z.string().uuid(),
   path: z.string(),
@@ -857,6 +874,7 @@ export const MemoryPutOutputSchema = z.object({
     .nonnegative()
     .optional()
     .describe('On create only: live links that already point at this new path.'),
+  copiedFrom: MemoryPutCopiedFromSchema.optional(),
 });
 export type MemoryPutOutput = z.infer<typeof MemoryPutOutputSchema>;
 
@@ -1228,6 +1246,9 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         'To save step output: content: {fromPath: "/run/outputs/<toolCallId>/data"} copies the output to memory. The toolCallId is shown in the step result.',
+        'fromPath copies the output of the call it names, never text you wrote. Send your own text as inlineText. The result reports what fromPath resolved to in copiedFrom.',
+        'A fromPath that resolves to empty content fails the write, and nothing is stored.',
+        'A fromPath write fails as MEMORY_UNCHANGED, naming the source, when the document already holds those bytes with the same metadata. Changing tags, summary, semanticType, mimeType, docType or indexing still writes.',
         'Memory is persistent storage (survives across runs). For within-run data piping, use inputPaths on compute.sandbox.exec.',
         'writeMode="create" fails if the path already exists',
         "The output reports ghost links — targets that don't exist yet. A ghost is not an error: write the target later or fix the path.",

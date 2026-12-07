@@ -2,7 +2,7 @@
 
 **Status:** design. Nothing is built. This round commissions no code.
 
-**Builds on:** Plan 328 D1 to D5 (the `aflow` relay, the step token, child steps, the surface, tools derived from a registry). Plan 328 is itself a design with nothing built. This document fills two of its open questions, `integrations` and write approvals (Plan 328 §6). It replaces one of its decisions: Plan 328 P2 refuses a relayed write that would ask for approval, and this design lets the write wait for the answer.
+**Builds on:** Plan 328 D1 to D5 (the `aflow` relay, the step token, child steps, the surface, tools derived from a registry). Plan 328 is itself a design with nothing built. This document fills two of its open questions, `integrations` and write approvals (Plan 328 §6). It proposes to replace one of its decisions: Plan 328 P2 refuses a relayed write that would ask for approval, and this design would let the write wait for the answer. The proposal awaits the operator's design read, and Plan 328's decisions stand until the operator approves it.
 
 **Reads with:** `docs/dev/integrations-and-capabilities.md` (grants, discovery, write-risk tiers), Plan 253 as `CLAUDE.md` states it (write approvals), Plan 320 D7 and D11 (the browser approval and the browser relay).
 
@@ -140,7 +140,7 @@ aflow:harness-bridge:call:<tenantId>:<harnessStepExecutionId>:<callId>
   updatedAt
 ```
 
-The orchestrator is its only writer. The host identity gains one read-only key family, `%R~aflow:harness-bridge:*`, on the precedent of `%R~aflow:write-approval:*` (`packages/server-runtime/src/bootstrap/redisAcl.ts:160-163`). This amends Plan 328 D2's "the ACL gains nothing" by one read-only pattern. The host can read an answer and cannot write one, so a stolen host credential cannot forge an answer for a harness.
+The orchestrator is its only writer. The host identity gains one read-only key family, `%R~aflow:harness-bridge:*`, on the precedent of `%R~aflow:write-approval:*` (`packages/server-runtime/src/bootstrap/redisAcl.ts:160-163`). This proposes to amend Plan 328 D2's "the ACL gains nothing" by one read-only pattern. The host can read an answer and cannot write one, so a stolen host credential cannot forge an answer for a harness.
 
 The wake is published on `aflow:pubsub:harness-bridge:<harnessStepExecutionId>`, inside the channel grant the host already holds (`redisAcl.ts:181-185`). The executor treats the wake as a hint and the record as the answer. It also re-reads the records of its pending calls every few seconds, so a lost wake delays an answer and never loses it.
 

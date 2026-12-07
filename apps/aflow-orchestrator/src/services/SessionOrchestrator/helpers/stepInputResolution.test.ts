@@ -157,6 +157,18 @@ describe('resolveStepInput merge behavior', () => {
     expect(result['path']).not.toBe('/test/poems/ozymandias.txt');
   });
 
+  it('dispatches memory.store.put inline content as sent, never as a fromPath reference', async () => {
+    const note = '# Desk note\nTrim NVDA before the close.';
+    for (const content of [{ inlineText: note }, note]) {
+      const ps = makePayloadStore({ path: '/notes/desk.md', writeMode: 'upsert', content });
+      const step = makeStepDef({}, 'memory.store.put' as StepDefinition['operation']);
+
+      const result = decodeInlineRef(await resolveStepInput(ps, step, 'inline:test'));
+
+      expect(result['content']).toEqual({ inlineText: note });
+    }
+  });
+
   it('strips a null the op schema rejects (LLM null-for-omitted tolerance)', async () => {
     const rawInput = { prompt: 'hello', model: null };
     const ps = makePayloadStore(rawInput);

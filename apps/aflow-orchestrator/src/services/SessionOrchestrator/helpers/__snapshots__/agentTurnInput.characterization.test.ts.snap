@@ -246,7 +246,7 @@ exports[`buildAgentTurnInput — tool surface assembly > caps discovered virtual
   "scope": {
     "pinnedMax": 50,
     "pinnedUsed": 2,
-    "schemaTokensUsed": 1507,
+    "schemaTokensUsed": 1530,
     "virtualMax": 20,
     "virtualUsed": 20,
   },
