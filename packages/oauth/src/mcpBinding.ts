@@ -9,6 +9,7 @@
  */
 import {
   extractUrlOrigin,
+  mcpLoopbackServerUrls,
   mcpPrivateNetworkDeploymentHosts,
   parseMcpPrivateNetworkAcknowledgment,
   processEditionDescriptor,
@@ -24,7 +25,8 @@ import type { McpDiscovery } from './tokenManager.js';
  * once per definition, and the API server for consent. The edition rule is
  * applied again at every read, so a record that predates a change to
  * `MCP_PRIVATE_NETWORK_HOSTS`, or arrived in a copied database, is refused
- * rather than honoured.
+ * rather than honoured. The local edition's loopback URLs come from
+ * `MCP_LOOPBACK_SERVER_URLS` in the same environment, never from a row.
  */
 export function mcpPrivateNetworkPolicy(
   storedRecord: unknown,
@@ -34,6 +36,7 @@ export function mcpPrivateNetworkPolicy(
     acknowledgment: parseMcpPrivateNetworkAcknowledgment(storedRecord),
     edition: processEditionDescriptor().edition,
     deploymentHosts: mcpPrivateNetworkDeploymentHosts(env),
+    operatorLoopbackUrls: mcpLoopbackServerUrls(env),
   });
 }
 

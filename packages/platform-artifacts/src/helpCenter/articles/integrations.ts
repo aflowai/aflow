@@ -113,7 +113,9 @@ When a sign-in is missing or has expired, a **Connect** or **Reconnect** card ap
 A server URL whose host resolves to an address outside the public internet is refused. The dialog and the card name the host and its range in words:
 
 - **Private network address** (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), and **shared address space** (100.64.0.0/10), which overlay VPNs use. A setting can lift these two ranges for a server.
-- **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). No setting reaches these. The same holds for current network, IETF protocol, benchmarking, multicast, reserved and broadcast addresses, IPv6 addresses and numeric addresses not written as a dotted quad.
+- **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). Only the local loopback grant below reaches a loopback address. No setting reaches the other ranges, current network, IETF protocol, benchmarking, multicast, reserved or broadcast addresses, IPv6 addresses or numeric addresses not written as a dotted quad.
+
+On a local install, a loopback server is reached only at a URL you list. On a desktop or local-machine install, add its exact server URL, such as \`http://127.0.0.1:4100/mcp\`, to \`MCP_LOOPBACK_SERVER_URLS\` in \`.env\`. On the appliance, list it in \`.env.local\`. The appliance executor reaches only a server bound inside the worker container's own network namespace. A server bound to host loopback is not reachable from the appliance executor. Separate URLs with commas, then restart the install. A credential may travel over http to the listed loopback server. A name such as \`localhost\` is still refused, so write the address. Another port, another path and any URL you did not list stay refused, whoever wrote the server URL. An agent can change a server URL, but it cannot change the list. An OAuth sign-in, a token request or a redirect to a loopback address stays refused, so a loopback server signs in with a bearer token or a header, not OAuth. The hosted edition refuses every loopback address.
 
 For a server on your private network, such as one behind a VPN:
 
@@ -139,7 +141,7 @@ What a listed host may reach:
 
 - A listed host may resolve to a private network address or a shared address space address. The install connects to whichever such address the name answers with.
 - A host not on the list stays refused on those ranges. That includes a host an agent writes into the server URL later.
-- Loopback, link-local and cloud metadata addresses stay refused for every host, listed or not. So do IPv6 addresses and numeric addresses not written as a dotted quad.
+- Loopback, link-local and cloud metadata addresses stay refused for every listed host. So do IPv6 addresses and numeric addresses not written as a dotted quad. A local install reaches a loopback address only at a server URL listed in \`MCP_LOOPBACK_SERVER_URLS\`.
 - Every request to a listed host goes over https. An http URL to a listed host is refused before its name is looked up.
 
 The risk is the DNS answer. Whoever controls a listed name's DNS record chooses which machine on your network it reaches. The https certificate is what proves that machine is the server named. List only hosts your organisation runs.

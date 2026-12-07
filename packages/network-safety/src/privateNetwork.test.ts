@@ -10,6 +10,7 @@ import {
   DnsBlockedError,
   SsrfBlockedError,
   describeRangeLabel,
+  pinOperatorLoopbackUrl,
   isCloudMetadataHostname,
   isPrivateIp,
   privateNetworkPolicyFor,
@@ -36,6 +37,14 @@ function localPolicy(hosts: string[]): PrivateNetworkPolicy {
     acknowledgment: { hosts },
     edition: 'community-local',
     deploymentHosts: [],
+  });
+}
+
+function hostedPolicy(hosts: string[]): PrivateNetworkPolicy {
+  return privateNetworkPolicyFor({
+    acknowledgment: { hosts },
+    edition: 'enterprise',
+    deploymentHosts: hosts,
   });
 }
 
@@ -204,7 +213,7 @@ describe('unlisted host', () => {
 });
 
 describe('privateNetworkPolicyFor', () => {
-  it('is the empty policy without an acknowledgment', () => {
+  it('lists no host without an acknowledgment, and carries loopback URLs only in the local edition', () => {
     for (const acknowledgment of [null, undefined, { hosts: [] }]) {
       expect(
         privateNetworkPolicyFor({
@@ -212,8 +221,53 @@ describe('privateNetworkPolicyFor', () => {
           edition: 'community-local',
           deploymentHosts: [HOST],
         }),
+      ).toMatchObject({
+        hosts: [],
+        withheld: [],
+        operatorLoopback: true,
+        operatorLoopbackUrls: [],
+        pinnedLoopbackUrl: null,
+      });
+      expect(
+        privateNetworkPolicyFor({
+          acknowledgment,
+          edition: 'enterprise',
+          deploymentHosts: [HOST],
+          operatorLoopbackUrls: ['http://127.0.0.1:4100/mcp'],
+        }),
       ).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
     }
+    expect(DEFAULT_PRIVATE_NETWORK_POLICY).toMatchObject({
+      operatorLoopback: false,
+      operatorLoopbackUrls: [],
+      pinnedLoopbackUrl: null,
+    });
+    expect(
+      privateNetworkPolicyFor({
+        acknowledgment: { hosts: [HOST] },
+        edition: 'enterprise',
+        deploymentHosts: [HOST],
+        operatorLoopbackUrls: ['http://127.0.0.1:4100/mcp'],
+      }),
+    ).toMatchObject({ operatorLoopback: false, operatorLoopbackUrls: [] });
+  });
+
+  it('keeps only loopback dotted quad URLs from the operator list, normalised', () => {
+    const policy = privateNetworkPolicyFor({
+      acknowledgment: null,
+      edition: 'community-local',
+      deploymentHosts: [],
+      operatorLoopbackUrls: [
+        ' http://127.0.0.1:4100/mcp#frag ',
+        'http://127.0.0.1:4100/mcp',
+        'http://localhost:4100/mcp',
+        'https://10.1.2.3/mcp',
+        'http://[::1]:4100/mcp',
+        'ftp://127.0.0.1/mcp',
+        'not a url',
+      ],
+    });
+    expect(policy.operatorLoopbackUrls).toEqual(['http://127.0.0.1:4100/mcp']);
   });
 
   it('takes the acknowledgment as set in the local edition', () => {
@@ -357,6 +411,176 @@ describe('the transports', () => {
     expect((await refusal(bound(`https://${HOST}/`, { redirect: 'follow' }))).kind).toBe(
       'invalid-url',
     );
+  });
+});
+
+describe('a loopback server', () => {
+  const LOOPBACK_URL = 'http://127.0.0.1:4100/mcp';
+  const OTHER_LISTED_URL = 'http://127.8.9.10:4200/other';
+  const LISTED = [LOOPBACK_URL, OTHER_LISTED_URL];
+
+  function localListing(urls: readonly string[], hosts: string[] = []): PrivateNetworkPolicy {
+    return privateNetworkPolicyFor({
+      acknowledgment: { hosts },
+      edition: 'community-local',
+      deploymentHosts: [],
+      operatorLoopbackUrls: urls,
+    });
+  }
+
+  const local = [localListing(LISTED), localListing(LISTED, [HOST])];
+  const unlisted = [localListing([]), localPolicy([HOST]), localListing([OTHER_LISTED_URL])];
+  const hosted = [
+    DEFAULT_PRIVATE_NETWORK_POLICY,
+    hostedPolicy([HOST]),
+    privateNetworkPolicyFor({
+      acknowledgment: { hosts: [HOST] },
+      edition: 'enterprise',
+      deploymentHosts: [HOST],
+      operatorLoopbackUrls: LISTED,
+    }),
+  ];
+
+  it('is reached at a URL the operator listed in the local edition, over http with a credential too', async () => {
+    for (const policy of local) {
+      for (const url of LISTED) {
+        const pinned = pinOperatorLoopbackUrl(policy, url);
+        expect(pinned.pinnedLoopbackUrl).toBe(url);
+        expect(pinned.hosts).toEqual(policy.hosts);
+        const ip = new URL(url).hostname;
+        await expect(validateUrl(url, [], pinned)).resolves.toMatchObject({
+          resolvedHost: { ip },
+        });
+        await expect(validateCredentialedUrl(url, pinned)).resolves.toMatchObject({
+          resolvedHost: { ip },
+        });
+      }
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('is never pinned in the local edition when the operator did not list the URL', async () => {
+    for (const policy of unlisted) {
+      const pinned = pinOperatorLoopbackUrl(policy, LOOPBACK_URL);
+      expect(pinned.pinnedLoopbackUrl).toBeNull();
+      const address = await refusal(validateUrl(LOOPBACK_URL, [], pinned));
+      expect(address).toMatchObject({
+        kind: 'private-ip',
+        rangeLabel: 'loopback',
+        remedy: 'list_loopback_server_url',
+      });
+      const credentialed = await refusal(validateCredentialedUrl(LOOPBACK_URL, pinned));
+      expect(credentialed).toMatchObject({
+        kind: 'private-ip',
+        rangeLabel: 'loopback',
+        remedy: 'list_loopback_server_url',
+      });
+      const host = await refusal(resolveAndValidateHost('127.0.0.1', pinned, 'http:'));
+      expect(host.rangeLabel).toBe('loopback');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('refuses a listed URL until it is pinned, so the list alone admits nothing', async () => {
+    for (const policy of local) {
+      const address = await refusal(validateUrl(LOOPBACK_URL, [], policy));
+      expect(address).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(address.message).toContain('cannot help because only a managed server connect');
+      const token = await refusal(validateCredentialedUrl(LOOPBACK_URL, policy));
+      expect(token).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(token.message).toContain('cannot help because only a managed server connect');
+      const other = pinOperatorLoopbackUrl(policy, OTHER_LISTED_URL);
+      const crossed = await refusal(validateUrl(LOOPBACK_URL, [], other));
+      expect(crossed.rangeLabel).toBe('loopback');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('admits only the pinned URL, so a discovery document, token endpoint or redirect stays refused', async () => {
+    const pinned = pinOperatorLoopbackUrl(localListing([LOOPBACK_URL]), LOOPBACK_URL);
+    for (const url of [
+      'http://127.0.0.1:4100/.well-known/oauth-protected-resource/mcp',
+      'http://127.0.0.1:4100/.well-known/oauth-authorization-server',
+      'http://127.0.0.1:4100/token',
+      'http://127.0.0.1:4100/mcp/elsewhere',
+      'http://127.0.0.1:4200/mcp',
+      'http://127.0.0.2:4100/mcp',
+      'https://127.0.0.1:4100/mcp',
+    ]) {
+      const address = await refusal(validateUrl(url, [], pinned));
+      expect(address.rangeLabel, url).toBe('loopback');
+      const credentialed = await refusal(validateCredentialedUrl(url, pinned));
+      expect(['invalid-protocol', 'private-ip'], url).toContain(credentialed.kind);
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('is refused in the hosted edition, which drops the list, so no URL is pinned', async () => {
+    for (const policy of hosted) {
+      const pinned = pinOperatorLoopbackUrl(policy, LOOPBACK_URL);
+      expect(pinned).toBe(policy);
+      expect(pinned.pinnedLoopbackUrl).toBeNull();
+      const address = await refusal(validateUrl(LOOPBACK_URL, [], pinned));
+      expect(address).toMatchObject({ kind: 'private-ip', rangeLabel: 'loopback', remedy: 'none' });
+      const credentialed = await refusal(validateCredentialedUrl(LOOPBACK_URL, pinned));
+      expect(credentialed.kind).toBe('invalid-protocol');
+      expect(credentialed.message).toContain('credentialed request requires https (got http:)');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('is refused by name in every edition, so a rebound name stays refused', async () => {
+    answers('127.0.0.1');
+    for (const policy of [...local, ...hosted]) {
+      for (const url of ['http://planner.example:4100/mcp', 'http://localhost:4100/mcp']) {
+        const pinned = pinOperatorLoopbackUrl(policy, url);
+        expect(pinned).toBe(policy);
+        const err = await refusal(validateUrl(url, [], pinned));
+        expect(err.rangeLabel).toBe('loopback');
+        const credentialed = await refusal(validateCredentialedUrl(url, pinned));
+        expect(credentialed.kind).toBe('invalid-protocol');
+      }
+    }
+  });
+
+  it('keeps the https rule for a credential to any other host in the local edition', async () => {
+    for (const url of [`http://${HOST}/mcp`, 'http://10.1.2.3/mcp', 'http://93.184.216.34/mcp']) {
+      const policy = pinOperatorLoopbackUrl(localPolicy([HOST, '10.1.2.3']), url);
+      const err = await refusal(validateCredentialedUrl(url, policy));
+      expect(err.kind, url).toBe('invalid-protocol');
+    }
+  });
+
+  it('is dialled at the pinned URL by the transport, and refused elsewhere on loopback', async () => {
+    const calls: Array<{ url: string; host: string | null; authorization: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(input),
+          host: headers.get('host'),
+          authorization: headers.get('authorization'),
+        });
+        return Promise.resolve(new Response('ok'));
+      }),
+    );
+    const init = { method: 'POST', headers: { Authorization: 'Bearer t' } };
+    const pinned = pinOperatorLoopbackUrl(localListing([LOOPBACK_URL]), LOOPBACK_URL);
+    await safeFetchFor(pinned)(LOOPBACK_URL, init);
+    expect(calls).toEqual([
+      { url: LOOPBACK_URL, host: '127.0.0.1:4100', authorization: 'Bearer t' },
+    ]);
+
+    const token = await refusal(safeFetchFor(pinned)('http://127.0.0.1:4100/token', init));
+    expect(token.rangeLabel).toBe('loopback');
+    const unpinned = await refusal(safeFetchFor(localListing([LOOPBACK_URL]))(LOOPBACK_URL, init));
+    expect(unpinned.rangeLabel).toBe('loopback');
+    const hostedRefusal = await refusal(
+      safeFetchFor(DEFAULT_PRIVATE_NETWORK_POLICY)(LOOPBACK_URL, init),
+    );
+    expect(hostedRefusal.rangeLabel).toBe('loopback');
+    expect(calls).toHaveLength(1);
   });
 });
 

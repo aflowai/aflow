@@ -1,6 +1,6 @@
 # Plan 336 — An MCP server on the operator's private network connects
 
-**Status:** P0 merged. P1 is built: D1, D2, D3, D5 and the D7 audit. Its unit cases in §5 pass, and the live connect its exit names has not been run. The operator's review deferred D4, so https stays required for every credentialed request in both editions. P2 is built: the D6 refusals reach the step message, the wait response, the card and the form, with the **Private network** form and section and the help article's refusal section. Its UI case in §5 passes as a unit test, and no live test has been run. P4 is written: the `connect-mcp-server` article's first-run section covers the five points §6 names. Its exit, the live case run by following the article, has not been run. P3 is not built.
+**Status:** P0 merged. P1 is built: D1, D2, D3, D5 and the D7 audit. Its live connect has not been run. D4 requires https except for an exact loopback server URL listed in the local edition's environment. P2 is built: D6 refusals reach the step message, wait response, card and form. Its UI case passes as a unit test, and no live test has been run. P4 is written. Its live case has not been run. P3 is not built.
 
 **Builds on:** Plan 185 (OAuth bindings, consent pause), Plan 253 (operator-owned settings carry a server-stamped principal), Plan 315 (the local edition's first run), Plan 323 D4 (`CREDENTIAL_EXTRA_BASE_URL_ORIGINS` admits a host on the network), Plan 325 (help articles).
 
@@ -64,16 +64,18 @@ The definition gains an operator-only record, the **private network acknowledgme
 - The hosts it covers. These are the `serverUrl` host at the time of setting, plus any token or authorization endpoint host the operator adds.
 - Who set it and when (D7).
 
-The record holds no plaintext field. D4 is deferred, so a listed host is reached over https only.
+The record holds no plaintext field. A host listed in it is reached over https only. D4 admits a separate local loopback URL grant.
 
 Hosts match exactly. Each entry is a hostname or a canonical dotted quad. There are no wildcards.
 
-For a listed host, `resolveAndValidateHost` admits an address labelled `private-rfc1918` or `shared-address-space`. Every other label stays refused for every host, listed or not:
+For a listed host, `resolveAndValidateHost` admits an address labelled `private-rfc1918` or `shared-address-space`. The acknowledgment does not lift these other labels:
 
 - `loopback`, `current-network` and `link-local`.
 - Cloud metadata, by address and by name.
 - `non-canonical-numeric`, `ipv6-literal` and `unrecognized-address-form`.
 - `ietf-protocol`, `benchmark`, `multicast`, `reserved` and `broadcast`.
+
+The local edition reaches one loopback case outside the acknowledgment. Its operator lists exact loopback server URLs in `MCP_LOOPBACK_SERVER_URLS`, in the process environment. `pinOperatorLoopbackUrl` pins a managed connect's `serverUrl` only when that list names it. Round 1 exposed server-supplied OAuth discovery, token and redirect URLs to the loopback grant. Round 2 exposed agent-written server URLs through `mcp.server.upsert`, bundle installs and connector updates. The grant therefore lives in the environment and pins the exact URL. A host-level acknowledgment would let an agent move the URL to another port. OAuth discovery, token and redirect paths never pin. The hosted edition drops the list.
 
 Shared address space (`100.64.0.0/10`) is included. Overlay VPNs such as Tailscale give corporate hosts addresses in that block. A corporate server reached that way is the same case as one on `10.x`. One address inside the block is a metadata endpoint on one cloud (`100.100.100.200`). P1 lists it as `cloud-metadata`, ahead of `shared-address-space`. P1 also moves `169.254.169.254/32` ahead of `link-local`, so the metadata label is reachable and D6 can name it (F2).
 
@@ -116,18 +118,18 @@ _Rejected:_
 - **A process-wide switch in `@aflow/network-safety`, read from the environment.** It would widen the API executor and the OpenAPI import in the same process, which D1 refuses.
 - **Extend the exception to API definitions now.** The case is MCP. API definitions can take the same argument in a later plan, once their write path separates the operator from the agent as D2 does here.
 
-### D4 — Deferred — https required; a plaintext acknowledgment is designed when a server that terminates no TLS is actually in front of an operator
+### D4 — Https is required except for an operator-listed local loopback server
 
-The operator's review deferred this decision. `validateCredentialedUrl` refuses `http:` for every credentialed request, in both editions and under every policy. A private network policy widens the addresses a listed host may resolve to. It never lifts the https rule.
+The private network acknowledgment widens the addresses a listed host may resolve to. It never lifts the https rule. The local edition separately permits credentials over http to an exact loopback server URL listed in `MCP_LOOPBACK_SERVER_URLS` and pinned for a managed connect. OAuth discovery, token and redirect paths never pin. The hosted edition permits no loopback grant.
 
-So nothing in this plan admits plaintext:
+The private network acknowledgment does not admit plaintext:
 
 - The record has no plaintext field (D2).
-- No label names a public answer for a listed host, and no remedy offers plaintext (D6).
+- No label names a public answer for a listed host, and its remedy does not offer plaintext (D6).
 - The audit records only setting and clearing hosts (D7).
 - The token exchanges keep their transport. `getClientCredentialsToken` and `postToTokenEndpoint` fetch by name over https (F10), and the certificate still defeats a rebind (F4).
 
-The reason for waiting is the risk the design would accept. Over http the bearer token, the OAuth access token or the client secret travels in the clear on the local network. Pinning (F5) makes the checked address the dialled one, but it does not authenticate the peer. A name that rebinds between two private addresses passes both the check and the pin. A host that takes over the address by ARP or DHCP spoofing receives the token, and an observer on the path reads it.
+The reason for deferring plaintext on private networks is the risk the design would accept. Over http the bearer token, the OAuth access token or the client secret travels in the clear on the local network. Pinning (F5) makes the checked address the dialled one, but it does not authenticate the peer. A name that rebinds between two private addresses passes both the check and the pin. A host that takes over the address by ARP or DHCP spoofing receives the token, and an observer on the path reads it.
 
 Most corporate MCP servers serve https. The design is written when an operator is in front of one that terminates no TLS. It then starts from the rules this section's first draft named: a second acknowledgment the operator sets after reading the risk, every credentialed http request through the pinned `safeFetch`, and a refusal of any public answer for a listed host.
 
@@ -159,9 +161,10 @@ _Rejected:_
 
 - `acknowledge_private_network`, for a `private-rfc1918` or `shared-address-space` host with no acknowledgment or not on the list.
 - `deployment_must_list_host`, for the hosted case in D5.
-- `none`, for every label D2 keeps refused. The message says that no setting reaches that address.
+- `list_loopback_server_url`, for an unlisted local managed server URL on a loopback dotted quad.
+- `none`, for other refused addresses and loopback URLs on paths that never pin. The message explains that listing cannot help those paths.
 
-A credentialed http request is refused as `invalid-protocol`. No setting lifts that refusal while D4 is deferred.
+A credentialed http request is refused as `invalid-protocol` except for the local loopback grant in D4.
 
 `DnsBlockedError` gets `kind: 'unresolvable'`, so the kind F6 declares is finally raised. Its remedy text says that this machine cannot resolve the name. It adds that the VPN or its DNS may not reach the service.
 
@@ -227,7 +230,7 @@ Each case fails if the change is wrong.
 - **Unlisted host.** An unlisted name answering `10.1.2.3` is refused as `private-rfc1918` under the same policy.
 - **Metadata name.** `metadata.google.internal` is refused by name under every policy. The write route refuses it as a listed host.
 - **Default argument.** The existing `index.test.ts` passes unchanged with no policy argument.
-- **Https.** `validateCredentialedUrl('http://…', policy)` to a listed host is refused as `invalid-protocol`, before any resolution. So is the http token exchange for client credentials and for `postToTokenEndpoint`.
+- **Https and loopback.** A credentialed http request to a private-network host is refused. An exact local loopback server URL listed in the environment passes when pinned for managed connect. OAuth discovery, token and redirect URLs never pin and stay refused, even when listed. The hosted edition refuses loopback.
 - **Agent-chosen destinations.** With a definition listing `mcp.corp.example`, the raw `mcp.tool.call` path and an API direct-URL call to the same host are both refused as `private-rfc1918`.
 - **Agent rewrite.** `mcp.server.upsert` with a `serverUrl` on another private host leaves that host refused. An upsert input carrying the acknowledgment leaves the stored record unchanged.
 - **Hosted.** Under `PHOENIX_EDITION=enterprise`, the route refuses an acknowledgment for a host missing from `MCP_PRIVATE_NETWORK_HOSTS`. An executor given a stored record for that host refuses with `deployment_must_list_host`.
@@ -240,7 +243,7 @@ Each case fails if the change is wrong.
 
 **P0 — This document and its index row.** _Exit:_ the operator approves or amends §3.
 
-**P1 — The policy argument and the definition's acknowledgment (D1, D2, D3, D5, and the D7 audit). Built.** D4 is deferred. It holds these parts:
+**P1 — The policy argument and the definition's acknowledgment (D1, D2, D3, D5, and the D7 audit). Built.** Plaintext on private networks remains deferred under D4. It holds these parts:
 
 - The `@aflow/network-safety` changes and their tests.
 - The record, its column and its one `PUT` route, with the edition rule and `MCP_PRIVATE_NETWORK_HOSTS`.
