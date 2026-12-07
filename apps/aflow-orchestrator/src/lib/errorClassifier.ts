@@ -253,10 +253,11 @@ function toolBudgetMessage(raw: string): string {
   const sizes = CORE_MCP_SCHEMA_SIZES.exec(raw);
   if (sizes) {
     return (
-      `This agent's core MCP server tools need about ${sizes[1] ?? '?'} schema tokens, ` +
+      `The core MCP server tools this agent holds need about ${sizes[1] ?? '?'} schema tokens, ` +
       `over the budget of ${sizes[2] ?? '?'}. ` +
       coreMcpNarrowingHint(sizes[3], sizes[4]) +
-      'Narrow the servers under Tool permissions, or list fewer servers in coreMcpServers.'
+      'Keep the everyday tools in the binding listed in coreMcpServers. ' +
+      'Move the rest to other enabled MCP bindings, which the agent searches and promotes on demand.'
     );
   }
   const counts = TOOL_BUDGET_COUNTS.exec(raw);

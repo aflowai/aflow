@@ -104,7 +104,7 @@ import { applyStepSucceeded } from './applyStepSucceeded.js';
 import { persistToolCallIdByStepExecutionMap } from '../helpers/resolveToolCallId.js';
 import { TOOL_SURFACE_VAR } from '../helpers/agentTurn.js';
 import { PINNED_CONNECTION_TOOLS_VAR } from '../helpers/pinnedConnectionTools.js';
-import { LOCAL_MCP_TOOLS_VAR } from '../helpers/turnToolSurface.js';
+import { resolveMcpCallTarget } from '../helpers/mcpCallTarget.js';
 import { normalizeDecisionForRole } from './decisionRoleNormalization.js';
 import {
   buildAppletActInput,
@@ -1560,71 +1560,15 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               parentStepExecutionId: result.stepExecutionId as StepExecutionId,
             });
           } else if (call.toolId.startsWith('mcp:') && onSurface) {
-            const mcpToolIdBody = call.toolId.slice('mcp:'.length);
-            const slashIdx = mcpToolIdBody.indexOf('/');
-            const toolName = slashIdx >= 0 ? mcpToolIdBody.slice(slashIdx + 1) : '';
-
-            let serverId = '';
-            let bindingId: string | undefined;
-            // Set when the server runs on the operator's machine, which decides
-            // which lane the call is lowered onto — the tool is otherwise the
-            // same tool, with the same name and the same schema.
-            let hostBindingId: string | undefined;
-            const cachedMcpGrantSpecs = currentRuntimeState.variables[
-              'ai.agent._grantMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpCoreSpecs = currentRuntimeState.variables[
-              'ai.agent._coreMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpDiscoveredSpecs = currentRuntimeState.variables[
-              'ai.agent._discoveredMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpPinnedConnectionSpecs = currentRuntimeState.variables[
-              PINNED_CONNECTION_TOOLS_VAR
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedLocalMcpSpecs = currentRuntimeState.variables[LOCAL_MCP_TOOLS_VAR] as
-              { ref?: { kind: string; value?: unknown } } | undefined;
-            const allCachedMcpSpecs = [
-              ...(cachedLocalMcpSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedLocalMcpSpecs.ref.value)
-                ? (cachedLocalMcpSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpGrantSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpGrantSpecs.ref.value)
-                ? (cachedMcpGrantSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpPinnedConnectionSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpPinnedConnectionSpecs.ref.value)
-                ? (cachedMcpPinnedConnectionSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpCoreSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpCoreSpecs.ref.value)
-                ? (cachedMcpCoreSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpDiscoveredSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpDiscoveredSpecs.ref.value)
-                ? (cachedMcpDiscoveredSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-            ];
-            const matchedMcpSpec = allCachedMcpSpecs.find((s) => s['toolId'] === call.toolId);
-            let bindingOpTaskOnly = false;
-            if (
-              matchedMcpSpec &&
-              typeof matchedMcpSpec['mcpMeta'] === 'object' &&
-              matchedMcpSpec['mcpMeta']
-            ) {
-              const meta = matchedMcpSpec['mcpMeta'] as Record<string, unknown>;
-              if (typeof meta['serverId'] === 'string') serverId = meta['serverId'];
-              if (typeof meta['bindingId'] === 'string') bindingId = meta['bindingId'];
-              if (typeof meta['hostBindingId'] === 'string') hostBindingId = meta['hostBindingId'];
-              const gov = matchedMcpSpec['governance'] as Record<string, unknown> | undefined;
-              if (gov?.['opTaskOnly'] === true) bindingOpTaskOnly = true;
-            }
-            if (!serverId) {
-              // Fallback: if no spec match (stale cache?), assume toolId prefix is serverId.
-              // The executor will still verify via its tenant-loaded binding store.
-              serverId = slashIdx >= 0 ? mcpToolIdBody.slice(0, slashIdx) : mcpToolIdBody;
-            }
+            // A host binding id sends the call to the operator's machine. The tool
+            // is otherwise the same tool, with the same name and the same schema.
+            const {
+              serverId,
+              toolName,
+              bindingId,
+              hostBindingId,
+              opTaskOnly: bindingOpTaskOnly,
+            } = resolveMcpCallTarget(call.toolId, currentRuntimeState.variables);
 
             const mcpStepId =
               `virtual_mcp_${stepIdSlug(serverId)}_${stepIdSlug(toolName)}_${crypto.randomUUID().slice(0, 8)}` as StepId;

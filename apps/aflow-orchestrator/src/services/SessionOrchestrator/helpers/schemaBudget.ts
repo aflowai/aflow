@@ -81,10 +81,11 @@ export function fitToolsToSchemaBudget(
 export const CORE_MCP_LARGEST_TOOLS_NAMED = 5;
 
 /**
- * Bound the core MCP server tier of an agent other than the Helmsman. The tier
+ * Bound the held core MCP tier of an agent other than the Helmsman. The tier
  * is not counted against the pinned tool cap, so its schema size is the only
- * ceiling on what it sends a provider. An overflow throws, because dropping
- * part of a server would hide a settings error. The error classifier reads the
+ * ceiling on what it holds. Tools promoted on demand from the space's other
+ * MCP bindings do not count here (Plan 324 D8). An overflow throws, because
+ * dropping part of a held set would hide a settings error. The error classifier reads the
  * measured size, the budget, the per-server breakdown and the largest tools
  * out of the message, so its two bracketed lists stay in step with
  * `toolBudgetMessage` in errorClassifier.ts. Both lists run largest first.
@@ -119,7 +120,8 @@ export function assertCoreMcpSchemaBudget(coreMcpToolSpecs: AgentToolSpec[]): vo
     `Core MCP server schemas (${String(total)} tokens) exceed ` +
     `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)} [${breakdown}] ` +
     `[largest: ${largest}]. ` +
-    'Narrow the servers under Tool permissions. (core_mcp_schema_budget_exceeded)';
+    'Hold fewer tools, and leave the rest in other enabled MCP bindings for on-demand promotion. ' +
+    '(core_mcp_schema_budget_exceeded)';
   getOrchestratorLogger().warn(`[buildAvailableTools] ${msg}`);
   throw new Error(msg);
 }

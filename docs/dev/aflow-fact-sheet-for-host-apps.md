@@ -247,17 +247,24 @@ core MCP tier may spend at most `MAX_CORE_MCP_SCHEMA_TOKENS` (32,000 estimated s
 `TOOL_BUDGET_EXCEEDED`. The message names the measured size and the budget. It also names the
 largest tools with their sizes, and the largest server where more than one contributes.
 
-> **Known limit.** A core MCP server whose full set exceeds that budget does not start a turn. The
-> planner's tool server is one. A `tools/list` over HTTP on 2026-12-07 measured 63 tools and
-> 136,808 bytes of definitions, about 34,000 tokens at 4 bytes per token. That is over the budget by
-> about 2,000, so the planner's agent fails its first turn with `TOOL_BUDGET_EXCEEDED`. The decided
-> end state replaces the budget with a discoverable-and-promotable design. A core MCP server
-> contributes a default set held on the turn, and the rest are discoverable and promoted on demand.
-> Until it lands, split the server into bindings: one for the everyday set, and others for groups
-> of tools a turn needs only in specific situations. List only the everyday binding in
-> `coreMcpServers`. A live run in space apt115 has proven this split. Six bindings sat at one URL,
-> and `coreMcpServers` named `qualia3d` alone. The turn carried 28 tools and 60.8 KB of
-> definitions, met no refusal, and finished in 21 s (Plan 324 D8).
+**Held and on demand.** An agent that lists `coreMcpServers` holds those servers' tools on every
+turn. The space's other enabled MCP bindings stay off the surface, and the agent reaches them on
+demand. While one is enabled, the turn carries `catalog.tool.search` and `catalog.tool.promote`, and
+its `DiscoverableTools` block names each binding with its tools and toolId form
+(`mcp:<bindingId>/<tool>`). A promoted tool is callable on the next turn
+(`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/onDemandMcp.ts`). The cap and the
+core MCP budget measure only the held set. An authored `discovery.integrations` or
+`discovery.allowedMcpServerIds` replaces this default.
+
+So split a large server into bindings at one URL, each with its own `toolFilter.include`. List the
+everyday binding in `coreMcpServers`, and leave the bindings for situational groups enabled. A live
+run in space apt115 has proven the held half. Six bindings sat at one URL, and `coreMcpServers` named
+`qualia3d` alone. The turn carried 28 tools and 60.8 KB of definitions, met no refusal, and finished
+in 21 s. A unit proof holds the on-demand half: the agent promotes `actDoor` from
+`qualia3d-interaction`, and its call resolves to that binding (Plan 324 Phase 8). No live run has
+proven that half yet. A held set over the budget still does not
+start a turn. The planner's full tool server is one: 63 tools and about 34,000 tokens, measured on
+2026-12-07.
 
 The Helmsman's core MCP tools are pinned and sit under `MAX_PINNED_SCHEMA_TOKENS`.
 The cap still bounds core operations, delegated agents, API endpoints, applet tools and authored

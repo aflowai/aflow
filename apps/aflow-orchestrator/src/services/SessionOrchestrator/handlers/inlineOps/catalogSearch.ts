@@ -506,10 +506,12 @@ export async function handleCatalogSearchInline(
             includeApis,
             includeMcp,
           );
-          const { tools, descriptors } = await readIntegrations(
-            context.tenantId,
-            spaceId,
-            integrationScopeFilter,
+          const read = await readIntegrations(context.tenantId, spaceId, integrationScopeFilter);
+          const { descriptors } = read;
+          // A held core MCP server's tools are on the surface already.
+          const held = new Set(discoveryScope?.heldMcpServerIds ?? []);
+          const tools = read.tools.filter(
+            (t) => !(t.sourceKind === 'mcp' && held.has(t.integrationId)),
           );
           const integrationNameByKey = new Map(
             descriptors.map((d) => [`${d.sourceKind}:${d.integrationId}`, d.name]),

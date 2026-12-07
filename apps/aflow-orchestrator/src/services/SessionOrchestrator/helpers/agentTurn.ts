@@ -79,6 +79,12 @@ import {
 } from './schemaBudget.js';
 import { encodeTaskInput } from '../../../lib/encodeTaskInput.js';
 import {
+  buildOnDemandMcpAwareness,
+  resolveOnDemandMcpBindings,
+  withOnDemandPromotion,
+  type OnDemandMcpBinding,
+} from './onDemandMcp.js';
+import {
   isCyberneticHelmsman,
   isHelmsmanDefinition,
   resolveSpaceContextRole,
@@ -977,6 +983,13 @@ export async function buildAgentTurnInput(
     }
   }
 
+  // The Helmsman already carries search and promote, under its own budgets.
+  const turnSpaceId = flowContextDetails?.space?.id ?? spaceContext?.space.id;
+  const onDemandMcp = isHelmsmanDefinition(agentDef.metadata)
+    ? []
+    : await resolveOnDemandMcpBindings(tenantId, turnSpaceId, runtimeState, resolvedDiscoveryScope);
+  if (catalogConfig && onDemandMcp.length > 0) catalogConfig = withOnDemandPromotion(catalogConfig);
+
   const virtualToolsVar = runtimeState.variables['ai.agent._virtualTools'] as
     { ref?: { kind: string; value?: unknown } } | undefined;
   const virtualToolsState = withPromotedToolsRevoked(
@@ -1019,7 +1032,7 @@ export async function buildAgentTurnInput(
     parsedMcpGrants,
     tenantId,
     runId,
-    spaceId: flowContextDetails?.space?.id ?? spaceContext?.space.id,
+    spaceId: turnSpaceId,
     pinnedConnections,
   });
 
@@ -1117,6 +1130,7 @@ export async function buildAgentTurnInput(
     runId,
     resolvedDiscoveryScope,
     grant ?? null,
+    onDemandMcp,
   );
 
   // Resolve context blocks from config
@@ -1765,6 +1779,11 @@ export interface DiscoveryScope {
   allowedAgents?: boolean;
   allowedMcpServerIds?: string[];
   mcpServers?: DiscoveryMcpScopeEntry[];
+  /**
+   * The agent's `coreMcpServers`. Their tools are held on every turn, so
+   * search leaves them out and the on-demand listing does not repeat them.
+   */
+  heldMcpServerIds?: string[];
   integrations?: {
     mode: 'none' | 'bound' | 'allowlist';
     sourceKinds?: Array<'api' | 'mcp'>;
@@ -1826,7 +1845,11 @@ export function resolveDiscoveryScope(
     }
   }
 
-  const hasIntegrations = discovery?.integrations !== undefined;
+  const heldMcpServerIds = [...new Set(catalogConfig.coreMcpServers ?? [])];
+  const integrations = discovery?.integrations
+    ? stripUndefinedIntegrationScope(discovery.integrations)
+    : onDemandMcpIntegrationScope(heldMcpServerIds, discovery, mcpGrants);
+  const hasIntegrations = integrations !== undefined;
 
   if (!hasStepTypes && !hasOpIds && mcpEntries.length === 0 && !hasIntegrations) return undefined;
 
@@ -1851,16 +1874,33 @@ export function resolveDiscoveryScope(
         : {}),
     ...(allowedMcpServerIds.length > 0 ? { allowedMcpServerIds } : {}),
     ...(mcpEntries.length > 0 ? { mcpServers: mcpEntries } : {}),
-    ...(discovery?.integrations
-      ? {
-          integrations: stripUndefinedIntegrationScope(discovery.integrations),
-        }
-      : {}),
+    ...(heldMcpServerIds.length > 0 ? { heldMcpServerIds } : {}),
+    ...(integrations ? { integrations } : {}),
     ...(discovery?.excludeOperationIds
       ? { excludeOperationIds: discovery.excludeOperationIds }
       : {}),
     ...(discovery?.excludeGroupIds ? { excludeGroupIds: discovery.excludeGroupIds } : {}),
   };
+}
+
+/**
+ * Plan 324 D8: an agent that holds core MCP servers can promote the tools of
+ * the space's other enabled MCP bindings on demand. A host app splits its
+ * server into an everyday binding it lists in `coreMcpServers` and bindings
+ * for situational groups of tools. The agent reaches those through
+ * catalog.tool.search and catalog.tool.promote. An authored
+ * `discovery.integrations` or `discovery.allowedMcpServerIds` stays the
+ * authority, and a task's MCP grant is never widened past what it names.
+ */
+function onDemandMcpIntegrationScope(
+  heldMcpServerIds: readonly string[],
+  discovery: CatalogConfig['discovery'],
+  mcpGrants: readonly ParsedMcpGrant[] | undefined,
+): NonNullable<DiscoveryScope['integrations']> | undefined {
+  if (heldMcpServerIds.length === 0) return undefined;
+  if (discovery?.allowedMcpServerIds !== undefined) return undefined;
+  if (mcpGrants && mcpGrants.length > 0) return undefined;
+  return { mode: 'bound', sourceKinds: ['mcp'] };
 }
 
 /**
@@ -1959,6 +1999,40 @@ function buildCatalogForAgent(
   runId: string,
   resolvedScope?: DiscoveryScope,
   grant: RunAccessGrant | null = null,
+  onDemandMcp: readonly OnDemandMcpBinding[] = [],
+): CatalogForAgent {
+  const platform = buildPlatformCatalogForAgent(
+    catalogConfigRaw,
+    runtimeState,
+    runId,
+    resolvedScope,
+    grant,
+  );
+  // An agent that holds core MCP servers is counted by what it can promote:
+  // its held servers are on the surface already.
+  if (!resolvedScope?.heldMcpServerIds?.length) return platform;
+  const onDemandMarkdown = buildOnDemandMcpAwareness(onDemandMcp);
+  const markdown =
+    [platform.markdown, onDemandMarkdown].filter((m) => m && m.length > 0).join('\n\n') ||
+    undefined;
+  const base = platform.summary ?? {
+    operationIds: [],
+    operationCount: 0,
+    apiBindingCount: 0,
+    mcpServerCount: 0,
+  };
+  const summary = { ...base, mcpServerCount: onDemandMcp.length };
+  const empty =
+    summary.operationCount === 0 && summary.apiBindingCount === 0 && summary.mcpServerCount === 0;
+  return { markdown, summary: empty ? undefined : summary };
+}
+
+function buildPlatformCatalogForAgent(
+  catalogConfigRaw: unknown,
+  runtimeState: NonNullable<SessionHotState['runtimeState']>,
+  runId: string,
+  resolvedScope: DiscoveryScope | undefined,
+  grant: RunAccessGrant | null,
 ): CatalogForAgent {
   if (!catalogConfigRaw || typeof catalogConfigRaw !== 'object')
     return { markdown: undefined, summary: undefined };
@@ -2012,8 +2086,16 @@ function buildCatalogForAgent(
       ? new Set(discoveryScope.excludeGroupIds)
       : undefined;
 
-  // Step 4: Filter to discoverable-minus-core remainder
+  // Step 4: Filter to discoverable-minus-core remainder. A scope naming no
+  // step type and no operation reaches no platform operation: search clamps
+  // it to none and promotion refuses each one. The catalog fetch reads an
+  // empty step-type list as every operation, so it cannot answer this.
+  const reachesNoOperation =
+    !opLevel &&
+    (discoveryScope.allowedOperationIds !== undefined ||
+      discoveryScope.allowedStepTypes.length === 0);
   const filteredOps = rawCatalog.operations.filter((op) => {
+    if (reachesNoOperation) return false;
     if (!wouldGrantAllowOperation(grant, op.operationId)) return false;
     if (opLevel && !opLevel.has(op.operationId)) return false;
     if (excludeOpSet.has(op.operationId)) return false;

@@ -47,6 +47,8 @@ const CORE_MCP_BUDGET_RULE =
   `An agent that lists this server in coreMcpServers takes its tools outside the ${String(MAX_PINNED_TOOLS)}-tool pinned cap. ` +
   `Agents other than the Helmsman hold them within a ${MAX_CORE_MCP_SCHEMA_TOKENS.toLocaleString('en-US')}-token core MCP schema budget. ` +
   `The Helmsman holds them within its ${MAX_PINNED_SCHEMA_TOKENS.toLocaleString('en-US')}-token pinned schema budget, shared with its other pinned tools. ` +
+  'While this server is enabled, an agent that holds another server in coreMcpServers can search its tools and promote them on demand. ' +
+  'Promoted tools do not count against the core MCP schema budget. ' +
   `The ~${String(MAX_PINNED_TOOLS)}-tool cap still bounds everything else. ` +
   `That includes a Runner's capability grant of this server and the local MCP servers of a connected machine. ` +
   'Pinned as a connection, this server is left on demand when it does not fit under the cap.';
