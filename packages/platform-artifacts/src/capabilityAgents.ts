@@ -8,15 +8,17 @@
  * Keep in sync with packages/ai-client/src/catalog.ts aliases.
  */
 const MODEL_ENUM = [
+  // Best agent reliability, in order. Anthropic models serve the harness lane
+  // only, never a direct agent call (directAgentModelDefaults.guard.test.ts).
+  'glm-flash', // everyday default
+  'grok', // stronger agent tier
   // Frontier — reliable tool calling + agentic workflows
   'flash', // the current Gemini flash tier
   'pro', // max Google intelligence
-  'sonnet', // best agent reliability
   'gpt', // OpenAI flagship
   // Cost-effective — still capable of reliable tool use
   'gpt-mini', // OpenAI cost tier
   'flash-lite', // Google cost tier
-  'haiku', // Anthropic cost tier
   // Budget — agentic-capable at lower cost
   'deepseek-flash', // 1M ctx, reasoning
   'mistral-pro', // EU-safe, strong function calling
@@ -78,7 +80,7 @@ function agentStateVariables(): StateVariable[] {
       typeSchema: { type: 'string', enum: [...MODEL_ENUM] },
       semanticType: 'text',
       inputRole: 'config',
-      defaultValue: 'haiku',
+      defaultValue: 'glm-flash',
       lifecycle: { isInput: true, isOutput: false, persistOnPause: true },
     },
   ];
@@ -226,7 +228,7 @@ Use \`expectedRevision\` on a patch for optimistic concurrency when other writer
 
 function buildWorkflowAgent(): CapabilityFlowDefinition {
   const stateVariables = agentStateVariables().map((v) =>
-    v.variableId === 'model' ? { ...v, defaultValue: 'sonnet' as const } : v,
+    v.variableId === 'model' ? { ...v, defaultValue: 'grok' as const } : v,
   );
   return {
     schemaVersion: 1,
