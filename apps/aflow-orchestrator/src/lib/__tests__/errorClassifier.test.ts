@@ -178,8 +178,9 @@ describe('classifyOrchestratorError', () => {
   it('classifies core_mcp_schema_budget_exceeded naming the measured size and the budget', () => {
     const err = new Error(
       'Core MCP server schemas (40123 tokens) exceed MAX_CORE_MCP_SCHEMA_TOKENS=32000 ' +
-        '[qualia3d=120 tools/40123 tokens]. Narrow the servers under Tool permissions. ' +
-        '(core_mcp_schema_budget_exceeded)',
+        '[qualia3d=120 tools/40123 tokens] ' +
+        '[largest: qualia3d/scene_export=2400 tokens, qualia3d/mesh_import=1900 tokens]. ' +
+        'Narrow the servers under Tool permissions. (core_mcp_schema_budget_exceeded)',
     );
     const { classified, internalMessage } = classifyOrchestratorError(err);
     expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
@@ -187,8 +188,29 @@ describe('classifyOrchestratorError', () => {
     expect(classified.retryable).toBe(false);
     expect(classified.message).toContain('about 40123 schema tokens');
     expect(classified.message).toContain('budget of 32000');
+    expect(classified.message).toContain(
+      'The largest tools are qualia3d/scene_export (2400 tokens), qualia3d/mesh_import (1900 tokens).',
+    );
+    // One server contributes, so the refusal names no largest server.
+    expect(classified.message).not.toContain('largest server');
     expect(classified.message).toMatch(/Tool permissions/);
     expect(internalMessage).toContain('qualia3d=120 tools');
+  });
+
+  it('names the largest server when more than one core MCP server contributes', () => {
+    const err = new Error(
+      'Core MCP server schemas (34000 tokens) exceed MAX_CORE_MCP_SCHEMA_TOKENS=32000 ' +
+        '[qualia3d=40 tools/24000 tokens, kaggle=23 tools/10000 tokens] ' +
+        '[largest: qualia3d/scene_export=2400 tokens, kaggle/search=1100 tokens]. ' +
+        'Narrow the servers under Tool permissions. (core_mcp_schema_budget_exceeded)',
+    );
+    const { classified } = classifyOrchestratorError(err);
+    expect(classified.message).toContain(
+      'The largest tools are qualia3d/scene_export (2400 tokens), kaggle/search (1100 tokens).',
+    );
+    expect(classified.message).toContain(
+      'The largest server is qualia3d, with 40 tools and 24000 tokens.',
+    );
   });
 
   // ── Unknown / fallback ───────────────────────────────────────────────────

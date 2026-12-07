@@ -77,16 +77,22 @@ export function fitToolsToSchemaBudget(
   });
 }
 
+/** How many of the largest core MCP tools a budget refusal names. */
+export const CORE_MCP_LARGEST_TOOLS_NAMED = 5;
+
 /**
  * Bound the core MCP server tier of an agent other than the Helmsman. The tier
  * is not counted against the pinned tool cap, so its schema size is the only
  * ceiling on what it sends a provider. An overflow throws, because dropping
  * part of a server would hide a settings error. The error classifier reads the
- * measured size and the budget out of the message.
+ * measured size, the budget, the per-server breakdown and the largest tools
+ * out of the message, so its two bracketed lists stay in step with
+ * `toolBudgetMessage` in errorClassifier.ts. Both lists run largest first.
  */
 export function assertCoreMcpSchemaBudget(coreMcpToolSpecs: AgentToolSpec[]): void {
   if (coreMcpToolSpecs.length === 0) return;
   const byServer = new Map<string, { tools: number; tokens: number }>();
+  const perTool: Array<{ name: string; tokens: number }> = [];
   let total = 0;
   for (const spec of coreMcpToolSpecs) {
     const tokens = estimateToolSchemaTokens(spec);
@@ -96,14 +102,23 @@ export function assertCoreMcpSchemaBudget(coreMcpToolSpecs: AgentToolSpec[]): vo
     entry.tools += 1;
     entry.tokens += tokens;
     byServer.set(serverId, entry);
+    const name = spec.mcpMeta ? `${spec.mcpMeta.serverId}/${spec.mcpMeta.toolName}` : spec.toolId;
+    perTool.push({ name, tokens });
   }
   if (total <= MAX_CORE_MCP_SCHEMA_TOKENS) return;
   const breakdown = [...byServer]
+    .sort(([, a], [, b]) => b.tokens - a.tokens)
     .map(([id, e]) => `${id}=${String(e.tools)} tools/${String(e.tokens)} tokens`)
+    .join(', ');
+  const largest = perTool
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, CORE_MCP_LARGEST_TOOLS_NAMED)
+    .map((t) => `${t.name}=${String(t.tokens)} tokens`)
     .join(', ');
   const msg =
     `Core MCP server schemas (${String(total)} tokens) exceed ` +
-    `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)} [${breakdown}]. ` +
+    `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)} [${breakdown}] ` +
+    `[largest: ${largest}]. ` +
     'Narrow the servers under Tool permissions. (core_mcp_schema_budget_exceeded)';
   getOrchestratorLogger().warn(`[buildAvailableTools] ${msg}`);
   throw new Error(msg);

@@ -31,6 +31,7 @@ import {
   PROMOTED_SCHEMA_TOKEN_MARGIN,
 } from '@aflow/schemas';
 import { CYBERNETIC_AGENTS } from '@aflow/platform-artifacts';
+import { classifyOrchestratorError } from '../../../lib/errorClassifier.js';
 import { effectiveOperationIdForSpec } from './toolAccess.js';
 import {
   buildAvailableTools,
@@ -912,6 +913,48 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
     expect(() => build(specs)).toThrow(
       `Core MCP server schemas (${String(measured)} tokens) exceed ` +
         `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)}`,
+    );
+  });
+
+  it('names the largest core MCP tools and their sizes in the operator-facing refusal', () => {
+    const specs = largeMcpSpecs(63);
+    const big = { ...makeMcpSpec('qualia3d', 'scene_export'), description: 'x '.repeat(4000) };
+    const bigger = { ...makeMcpSpec('qualia3d', 'mesh_import'), description: 'x '.repeat(6000) };
+    const all = [...specs, big, bigger];
+    let thrown: unknown;
+    try {
+      build(all);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const { classified } = classifyOrchestratorError(thrown as Error);
+    expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
+    const biggerTokens = estimateToolSchemaTokens(bigger);
+    const bigTokens = estimateToolSchemaTokens(big);
+    expect(classified.message).toContain(
+      `The largest tools are qualia3d/mesh_import (${String(biggerTokens)} tokens), ` +
+        `qualia3d/scene_export (${String(bigTokens)} tokens), `,
+    );
+    expect(classified.message).not.toContain('largest server');
+  });
+
+  it('names the largest core MCP server when more than one contributes', () => {
+    const qualia = largeMcpSpecs(50);
+    const kaggle = Array.from({ length: 13 }, (_, i) => ({
+      ...makeMcpSpec('kaggle', `k${String(i)}`),
+      description: 'x '.repeat(1200),
+    }));
+    const qualiaTokens = qualia.reduce((n, s) => n + estimateToolSchemaTokens(s), 0);
+    let thrown: unknown;
+    try {
+      build([...kaggle, ...qualia]);
+    } catch (err) {
+      thrown = err;
+    }
+    const { classified } = classifyOrchestratorError(thrown as Error);
+    expect(classified.message).toContain(
+      `The largest server is qualia3d, with 50 tools and ${String(qualiaTokens)} tokens.`,
     );
   });
 

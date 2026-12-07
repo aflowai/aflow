@@ -212,12 +212,42 @@ export function classifyOrchestratorError(
 
 const TOOL_BUDGET_COUNTS = /Pinned tool count \((\d+)\) exceeds MAX_TOTAL_TOOLS=(\d+)/;
 const CORE_MCP_SCHEMA_SIZES =
-  /Core MCP server schemas \((\d+) tokens\) exceed MAX_CORE_MCP_SCHEMA_TOKENS=(\d+)/;
+  /Core MCP server schemas \((\d+) tokens\) exceed MAX_CORE_MCP_SCHEMA_TOKENS=(\d+)(?: \[([^\]]*)\])?(?: \[largest: ([^\]]*)\])?/;
+const CORE_MCP_SERVER_ENTRY = /^(.+)=(\d+) tools\/(\d+) tokens$/;
+const CORE_MCP_TOOL_ENTRY = /^(.+)=(\d+) tokens$/;
+
+function listEntries(list: string | undefined, entry: RegExp): RegExpExecArray[] {
+  if (!list) return [];
+  return list
+    .split(', ')
+    .map((part) => entry.exec(part.trim()))
+    .filter((m): m is RegExpExecArray => m !== null);
+}
+
+/**
+ * Name what to narrow: the largest tools with their sizes and, where more than
+ * one server contributes, the largest server. The assembler lists both largest
+ * first.
+ */
+function coreMcpNarrowingHint(servers: string | undefined, largest: string | undefined): string {
+  const tools = listEntries(largest, CORE_MCP_TOOL_ENTRY).map(
+    (m) => `${m[1] ?? '?'} (${m[2] ?? '?'} tokens)`,
+  );
+  const serverEntries = listEntries(servers, CORE_MCP_SERVER_ENTRY);
+  let hint = '';
+  if (tools.length > 0) hint += `The largest tools are ${tools.join(', ')}. `;
+  const top = serverEntries[0];
+  if (serverEntries.length > 1 && top)
+    hint += `The largest server is ${top[1] ?? '?'}, with ${top[2] ?? '?'} tools and ${top[3] ?? '?'} tokens. `;
+  return hint;
+}
 
 /**
  * The refusal names the count offered and the cap in force, read from the
  * assembler's message, so an app can filter to a known number. A pinned
  * connection never causes it: the assembler leaves one past the cap on demand.
+ * The core MCP refusal also names the largest tools, and the largest server
+ * where several contribute, so the operator knows what to narrow.
  */
 function toolBudgetMessage(raw: string): string {
   const sizes = CORE_MCP_SCHEMA_SIZES.exec(raw);
@@ -225,6 +255,7 @@ function toolBudgetMessage(raw: string): string {
     return (
       `This agent's core MCP server tools need about ${sizes[1] ?? '?'} schema tokens, ` +
       `over the budget of ${sizes[2] ?? '?'}. ` +
+      coreMcpNarrowingHint(sizes[3], sizes[4]) +
       'Narrow the servers under Tool permissions, or list fewer servers in coreMcpServers.'
     );
   }
