@@ -19,6 +19,7 @@ import {
   RUN_OUTPUT_READ_OPERATION_ID,
   RISK_MODIFIERS,
   buildVirtualToolSpec,
+  mapMcpToolToToolSpec,
   getOperation,
   bundleForOperation,
   bundlesForSurface,
@@ -834,7 +835,15 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
         apiMeta: { apiId: 'x', endpointId: `ep${String(i)}`, bindingId: 'core' },
       }),
     );
-  const build = (mcp: AgentToolSpec[], api?: AgentToolSpec[], connections?: AgentToolSpec[]) =>
+  const idsOf = (specs: AgentToolSpec[]): Set<string> => new Set(specs.map((s) => s.toolId));
+  // `mcp` is the merged MCP list the turn surface hands over. `core` names the
+  // ones from coreMcpServers, and only those sit outside the cap.
+  const buildWith = (
+    mcp: AgentToolSpec[],
+    core: ReadonlySet<string>,
+    api?: AgentToolSpec[],
+    connections?: AgentToolSpec[],
+  ) =>
     buildAvailableTools(
       makeAgent(),
       'agent',
@@ -848,7 +857,23 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
       undefined,
       undefined,
       connections,
+      core,
     );
+  const build = (mcp: AgentToolSpec[], api?: AgentToolSpec[], connections?: AgentToolSpec[]) =>
+    buildWith(mcp, idsOf(mcp), api, connections);
+  const localSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) =>
+      mapMcpToolToToolSpec(
+        'sqlite',
+        'SQLite',
+        { name: `q${String(i)}`, description: 'x '.repeat(1200) },
+        false,
+        undefined,
+        'hb-1',
+      ),
+    );
+  const grantSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) => makeMcpSpec('grant-binding', `g${String(i)}`));
 
   it('starts a turn with a core MCP server offering 63 tools', () => {
     const tools = build(mcpSpecs(63));
@@ -896,6 +921,35 @@ describe('buildAvailableTools — core MCP servers are not capped', () => {
       MAX_CORE_MCP_SCHEMA_TOKENS,
     );
     expect(build(specs)).toHaveLength(10);
+  });
+
+  it("counts a connected machine's local MCP tools under the cap", () => {
+    const local = localSpecs(MAX_TOTAL_TOOLS + 1);
+    expect(() => buildWith(local, new Set())).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)}`,
+    );
+  });
+
+  it("counts a Runner grant's MCP tools under the cap", () => {
+    const grant = grantSpecs(MAX_TOTAL_TOOLS + 1);
+    expect(() => buildWith(grant, new Set())).toThrow('exceeds MAX_TOTAL_TOOLS');
+  });
+
+  it('exempts only the core MCP tier when local and core MCP tools share the merged list', () => {
+    const core = mcpSpecs(63);
+    const local = localSpecs(MAX_TOTAL_TOOLS);
+    expect(buildWith([...core, ...local], idsOf(core))).toHaveLength(63 + MAX_TOTAL_TOOLS);
+    expect(() => buildWith([...core, ...local, ...grantSpecs(1)], idsOf(core))).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS`,
+    );
+  });
+
+  it('leaves local MCP schemas out of the core MCP schema budget', () => {
+    const local = localSpecs(MAX_TOTAL_TOOLS);
+    expect(local.reduce((n, s) => n + estimateToolSchemaTokens(s), 0)).toBeGreaterThan(
+      MAX_CORE_MCP_SCHEMA_TOKENS,
+    );
+    expect(buildWith(local, new Set())).toHaveLength(MAX_TOTAL_TOOLS);
   });
 });
 

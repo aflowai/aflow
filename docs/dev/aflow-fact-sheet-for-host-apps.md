@@ -247,7 +247,9 @@ bounded instead. For an agent other than the Helmsman, the core MCP tier may spe
 A turn over that budget fails with `TOOL_BUDGET_EXCEEDED`, and the message names the measured size
 and the budget. The Helmsman's core MCP tools are pinned and sit under `MAX_PINNED_SCHEMA_TOKENS`.
 The cap still bounds core operations, delegated agents, API endpoints, applet tools and authored
-tool steps. A turn over it fails with `TOOL_BUDGET_EXCEEDED`, and the message names the count
+tool steps. It also bounds MCP tools that do not come from `coreMcpServers`: a Runner's
+capability-grant MCP tools and the local MCP servers of a machine whose folder the space connects.
+Their schemas do not count against the core MCP budget. A turn over the cap fails with `TOOL_BUDGET_EXCEEDED`, and the message names the count
 offered and the cap. A pinned connection that does not fit under the cap is dropped: it stays on
 demand and the turn runs without it.
 

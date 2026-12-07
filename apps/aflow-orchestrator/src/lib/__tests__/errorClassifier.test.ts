@@ -153,9 +153,10 @@ describe('classifyOrchestratorError', () => {
 
   it('classifies pinned_tool_cap_exceeded as a configuration error naming the count and the cap', () => {
     const err = new Error(
-      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [API=0, applet=0, connections=0, ' +
-        'coreOps=70, coreAgents=2, graph=2, uncappedMCP=63]. Reduce coreOperations / coreAgents / ' +
-        'coreApis endpoints / pinned connections. Core MCP server tools do not count. ' +
+      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [MCP=0, API=0, applet=0, connections=0, ' +
+        'coreOps=70, coreAgents=2, graph=2, uncappedCoreMCP=63]. Reduce coreOperations / coreAgents / ' +
+        'coreApis endpoints / applet tools / graph steps / granted or local MCP tools. Pinned ' +
+        'connections past the cap were left on demand. Core MCP server tools do not count. ' +
         '(pinned_tool_cap_exceeded)',
     );
     const { classified, internalMessage } = classifyOrchestratorError(err);
@@ -167,8 +168,11 @@ describe('classifyOrchestratorError', () => {
     expect(classified.message).toMatch(/Core MCP server tools do not count/);
     expect(classified.message).toMatch(/applet tools and authored tool steps count/);
     expect(classified.message).toMatch(/pinned connection past the cap is left on demand/);
+    expect(classified.message).toMatch(
+      /Runner's capability grant or from a connected machine's local servers count too/,
+    );
     // Per-source breakdown stays in the internal message for debugging.
-    expect(internalMessage).toContain('uncappedMCP=63');
+    expect(internalMessage).toContain('uncappedCoreMCP=63');
   });
 
   it('classifies core_mcp_schema_budget_exceeded naming the measured size and the budget', () => {

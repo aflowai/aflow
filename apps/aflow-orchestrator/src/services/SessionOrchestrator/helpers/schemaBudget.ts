@@ -84,11 +84,11 @@ export function fitToolsToSchemaBudget(
  * part of a server would hide a settings error. The error classifier reads the
  * measured size and the budget out of the message.
  */
-export function assertCoreMcpSchemaBudget(mcpToolSpecs: AgentToolSpec[] | undefined): void {
-  if (!mcpToolSpecs || mcpToolSpecs.length === 0) return;
+export function assertCoreMcpSchemaBudget(coreMcpToolSpecs: AgentToolSpec[]): void {
+  if (coreMcpToolSpecs.length === 0) return;
   const byServer = new Map<string, { tools: number; tokens: number }>();
   let total = 0;
-  for (const spec of mcpToolSpecs) {
+  for (const spec of coreMcpToolSpecs) {
     const tokens = estimateToolSchemaTokens(spec);
     total += tokens;
     const serverId = spec.mcpMeta?.serverId ?? spec.toolId;

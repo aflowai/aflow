@@ -23,7 +23,8 @@ export type AgentToolLowering = z.infer<typeof AgentToolLoweringSchema>;
 /**
  * Pinned/virtual cap pressure (pinned = MAX_TOTAL_TOOLS, virtual = MAX_VIRTUAL_TOOLS).
  * A core MCP server's tools are outside the pinned cap, so `pinnedUsed`
- * leaves them out and `coreMcpUsed` counts them.
+ * leaves them out and `coreMcpUsed` counts them. A Runner grant's MCP tools and
+ * a connected machine's local MCP tools stay in `pinnedUsed`.
  */
 export const ToolSurfaceScopeSchema = z.object({
   pinnedUsed: z.number().int().nonnegative(),

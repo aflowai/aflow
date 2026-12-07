@@ -224,6 +224,7 @@ export function buildAvailableTools(
   appletToolSpecs?: AgentToolSpec[],
   access?: ToolAccessContext,
   connectionToolSpecs?: AgentToolSpec[],
+  coreMcpToolIds?: ReadonlySet<string>,
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -345,41 +346,51 @@ export function buildAvailableTools(
   // A core MCP server's tools do not count against the cap. No provider limit
   // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
   // to reach its agent. Their schema size is bounded instead, by the Helmsman's
-  // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent.
-  const mcpCount = mcpToolSpecs?.length ?? 0;
+  // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent. Only
+  // the coreMcpServers tier is exempt. A Runner grant's MCP tools and a
+  // connected machine's local servers arrive in the same list and still count.
+  const coreMcpToolSpecs = (mcpToolSpecs ?? []).filter((s) => coreMcpToolIds?.has(s.toolId));
+  const coreMcpCount = coreMcpToolSpecs.length;
   const admittedConnections = admitConnectionsWithinCap(
-    tools.length - mcpCount,
+    tools.length - coreMcpCount,
     connectionToolSpecs,
   );
   for (const spec of admittedConnections) tools.push(spec);
 
   const pinnedCount = tools.length;
-  const cappedCount = pinnedCount - mcpCount;
+  const cappedCount = pinnedCount - coreMcpCount;
   if (cappedCount > MAX_TOTAL_TOOLS) {
     // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
     // message, so the operator-facing refusal names them. The breakdown stays
     // in the server log.
+    const mcpCount = (mcpToolSpecs?.length ?? 0) - coreMcpCount;
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
     const coreOpsCount = catalogConfig?.coreOperations?.length ?? 0;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
-      cappedCount - apiCount - appletCount - connectionCount - coreOpsCount - coreAgentsCount;
+      cappedCount -
+      mcpCount -
+      apiCount -
+      appletCount -
+      connectionCount -
+      coreOpsCount -
+      coreAgentsCount;
     const breakdown =
-      `API=${String(apiCount)}, applet=${String(appletCount)}, ` +
+      `MCP=${String(mcpCount)}, API=${String(apiCount)}, applet=${String(appletCount)}, ` +
       `connections=${String(connectionCount)}, coreOps=${String(coreOpsCount)}, ` +
       `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}, ` +
-      `uncappedMCP=${String(mcpCount)}`;
+      `uncappedCoreMCP=${String(coreMcpCount)}`;
     const msg =
       `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
       `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / applet tools / ` +
-      `graph steps. Pinned connections past the cap were left on demand. Core MCP server ` +
-      `tools do not count. (pinned_tool_cap_exceeded)`;
+      `graph steps / granted or local MCP tools. Pinned connections past the cap were left on ` +
+      `demand. Core MCP server tools do not count. (pinned_tool_cap_exceeded)`;
     logOrchestratorError(`[buildAvailableTools] ${msg}`, new Error('pinned_tool_cap_exceeded'), {});
     throw new Error(msg);
   }
-  if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(mcpToolSpecs);
+  if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(coreMcpToolSpecs);
 
   // 5. Session-discovered virtual tools (from ai.agent._virtualTools state var)
   if (virtualToolsState) {
@@ -1000,6 +1011,7 @@ export async function buildAgentTurnInput(
     discoveredMcpToolSpecs,
     appletToolSpecs,
     connectionToolSpecs,
+    coreMcpToolIds,
   } = await resolveTurnToolSurface({
     catalogConfig,
     runtimeState,
@@ -1024,6 +1036,7 @@ export async function buildAgentTurnInput(
     appletToolSpecs,
     { grant: grant ?? null },
     connectionToolSpecs,
+    coreMcpToolIds,
   );
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
@@ -1560,7 +1573,6 @@ export async function buildAgentTurnInput(
 
   // Cap pressure for the inspector, counted as the cap counts: promoted tools
   // carry provenance, and a core MCP server's tools sit outside the pinned cap.
-  const coreMcpToolIds = new Set((mergedMcpToolSpecs ?? []).map((t) => t.toolId));
   const virtualUsed = availableTools.filter((t) => t.discoveredAtTurn !== undefined).length;
   const coreMcpUsed = availableTools.filter(
     (t) => t.discoveredAtTurn === undefined && coreMcpToolIds.has(t.toolId),

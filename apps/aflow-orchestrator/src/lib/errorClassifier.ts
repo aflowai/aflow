@@ -231,6 +231,7 @@ function toolBudgetMessage(raw: string): string {
   const counts = TOOL_BUDGET_COUNTS.exec(raw);
   const remedy =
     'Core operations, delegated agents, API endpoints, applet tools and authored tool steps count against the cap. ' +
+    "MCP tools from a Runner's capability grant or from a connected machine's local servers count too. " +
     'Move some to on demand or remove them. ' +
     'A pinned connection past the cap is left on demand rather than failing the turn. ' +
     'Core MCP server tools do not count against the cap.';

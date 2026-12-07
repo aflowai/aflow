@@ -36,6 +36,12 @@ export interface TurnToolSurface {
   discoveredMcpToolSpecs: AgentToolSpec[] | undefined;
   appletToolSpecs: AgentToolSpec[] | undefined;
   connectionToolSpecs: AgentToolSpec[];
+  /**
+   * The toolIds in `mergedMcpToolSpecs` that come from the agent's
+   * coreMcpServers. Only these sit outside the pinned tool cap. A Runner
+   * grant's MCP tools and a connected machine's local servers still count.
+   */
+  coreMcpToolIds: ReadonlySet<string>;
 }
 
 export interface TurnToolSurfaceParams {
@@ -887,6 +893,7 @@ export async function resolveTurnToolSurface(
     discoveredMcpToolSpecs,
     appletToolSpecs,
     connectionToolSpecs,
+    coreMcpToolIds: new Set((coreMcpToolSpecs ?? []).map((t) => t.toolId)),
   };
 }
 
