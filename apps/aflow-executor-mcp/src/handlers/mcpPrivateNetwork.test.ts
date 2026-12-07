@@ -2,12 +2,16 @@
  * Plan 336 D1, D3 and D5 at the MCP executor. The space loader builds each
  * definition's policy from its stored acknowledgment, the edition and the
  * deployment list. The managed connect passes it. The raw `serverUrl` path,
- * which an agent chooses, keeps the default.
+ * which an agent chooses, keeps the default. Only the local edition's policy
+ * reaches a loopback server.
  *
- * Every address here is a canonical dotted quad, so no case resolves a name,
- * and a connect that would pass the guard is stopped by a stub before it dials.
+ * Every address here is a canonical dotted quad, so no case resolves a name.
+ * A connect that would pass the guard is stopped by a stub before it dials,
+ * except where a real loopback server answers it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ExecutorContext, StepResult } from '@aflow/executor-runtime';
 import { DEFAULT_PRIVATE_NETWORK_POLICY, type PrivateNetworkPolicy } from '@aflow/network-safety';
 
@@ -18,6 +22,7 @@ const state = vi.hoisted(() => ({
   edition: 'community-local' as 'community-local' | 'enterprise',
   serverUrl: 'https://10.1.2.3/mcp',
   privateNetworkJson: null as unknown,
+  authJson: { type: 'none' } as Record<string, unknown>,
 }));
 
 vi.mock('@aflow/schemas', async (importOriginal) => {
@@ -57,7 +62,7 @@ vi.mock('@aflow/database', async (importOriginal) => {
           name: 'Corp default',
           spaceId: SPACE,
           scopeJson: { tenantId: TENANT },
-          authJson: { type: 'none' },
+          authJson: state.authJson,
           connectionPolicyJson: {},
           subscribeListChanged: 0,
           samplingPolicy: 'off',
@@ -119,6 +124,7 @@ beforeEach(() => {
   state.edition = 'community-local';
   state.serverUrl = 'https://10.1.2.3/mcp';
   state.privateNetworkJson = RECORD;
+  state.authJson = { type: 'none' };
   delete process.env['MCP_PRIVATE_NETWORK_HOSTS'];
   handler = new McpHandler({ db: {} });
   acquire = vi.fn<Acquire>(async () => {
@@ -133,6 +139,12 @@ afterEach(async () => {
 });
 
 const test = () => handler.execute(context('mcp.binding.test', { bindingId: 'corp-default' }));
+
+/** The binding's credential as decrypted, so a case needs no encryption key. */
+function stubBearer(token: string): void {
+  (handler as unknown as { buildAuthHeaders: unknown }).buildAuthHeaders = () =>
+    Promise.resolve({ ok: true, headers: { Authorization: `Bearer ${token}` }, refreshed: false });
+}
 
 describe('the managed connect', () => {
   it('reaches a listed private host in the local edition, carrying the policy to the transport', async () => {
@@ -186,15 +198,15 @@ describe('the managed connect', () => {
   });
 
   it('says that no setting reaches a range the acknowledgment never lifts', async () => {
-    state.serverUrl = 'https://127.0.0.1/mcp';
-    state.privateNetworkJson = { ...RECORD, hosts: ['127.0.0.1'] };
+    state.serverUrl = 'https://169.254.10.10/mcp';
+    state.privateNetworkJson = { ...RECORD, hosts: ['169.254.10.10'] };
     const error = failure(await test());
     expect(error.details).toMatchObject({
-      range: 'loopback address (127.0.0.0/8)',
+      range: 'link-local address (169.254.0.0/16)',
       remedy: 'none',
     });
     expect(error.message).toContain(
-      '127.0.0.1 is on a loopback address (127.0.0.0/8). No setting reaches it.',
+      '169.254.10.10 is on a link-local address (169.254.0.0/16). No setting reaches it.',
     );
   });
 
@@ -241,6 +253,119 @@ describe('the hosted edition', () => {
     process.env['MCP_PRIVATE_NETWORK_HOSTS'] = '10.1.2.3';
     const error = failure(await test());
     expect(error.message).toContain('stub: the guard passed');
+  });
+
+  it('refuses a loopback server, and says no setting reaches it', async () => {
+    state.serverUrl = 'http://127.0.0.1:4100/mcp';
+    state.privateNetworkJson = null;
+    const error = failure(await test());
+    expect(error.details).toMatchObject({
+      range: 'loopback address (127.0.0.0/8)',
+      remedy: 'none',
+    });
+    expect(error.message).toContain(
+      '127.0.0.1 is on a loopback address (127.0.0.0/8). No setting reaches it.',
+    );
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bearer credential over http to a loopback server', async () => {
+    state.serverUrl = 'http://127.0.0.1:4100/mcp';
+    state.privateNetworkJson = null;
+    state.authJson = { type: 'bearer', credentialKey: 'planner-token' };
+    stubBearer('planner-token');
+    const error = failure(await test());
+    expect(error.details).toMatchObject({ kind: 'invalid-protocol', target: '127.0.0.1' });
+    expect(error.message).toContain('credentialed request requires https (got http:)');
+    expect(acquire).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The local edition reaches a loopback MCP server over http with a bearer
+ * token: an app beside Aflow binds one to 127.0.0.1 on purpose. A real MCP
+ * server answers in place of the socket, behind the global `fetch` the guard
+ * calls once it has passed a URL. So the connect, the transport's later
+ * requests and tools/list all run through the guard.
+ */
+describe('a loopback server in the local edition', () => {
+  const TOKEN = 'planner-token';
+  const PORT = 4100;
+  let dialled: Array<{ url: string; authorization: string | null }>;
+  let cacheUpdates: Array<{ pinnedOrigin: string; cachedTools: Array<{ name: string }> }>;
+
+  async function plannerServer(request: Request): Promise<Response> {
+    dialled.push({ url: request.url, authorization: request.headers.get('authorization') });
+    if (request.headers.get('authorization') !== `Bearer ${TOKEN}`) {
+      return new Response(null, { status: 401 });
+    }
+    const mcp = new McpServer({ name: 'planner', version: '1.0.0' });
+    mcp.registerTool('move_object', { description: 'Move an object in the plan' }, () => ({
+      content: [{ type: 'text', text: 'moved' }],
+    }));
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await mcp.connect(transport);
+    return transport.handleRequest(request);
+  }
+
+  beforeEach(() => {
+    dialled = [];
+    cacheUpdates = [];
+    vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) =>
+      plannerServer(new Request(input, init)),
+    );
+
+    state.serverUrl = `http://127.0.0.1:${String(PORT)}/mcp`;
+    state.privateNetworkJson = null;
+    state.authJson = { type: 'bearer', credentialKey: TOKEN };
+    stubBearer(TOKEN);
+    (handler as unknown as { acquire: unknown }).acquire = Object.getPrototypeOf(handler).acquire;
+    (handler as unknown as { writeBindingCacheUpdate: unknown }).writeBindingCacheUpdate = (
+      _tenantId: string,
+      _spaceId: string,
+      update: (typeof cacheUpdates)[number],
+    ) => {
+      cacheUpdates.push(update);
+      return Promise.resolve();
+    };
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('connects with the bearer token, lists the tools and pins the http origin', async () => {
+    const result = await test();
+    expect(result.status).toBe('SUCCEEDED');
+    expect(dialled.length).toBeGreaterThan(1);
+    for (const call of dialled) {
+      expect(call).toEqual({
+        url: `http://127.0.0.1:${String(PORT)}/mcp`,
+        authorization: `Bearer ${TOKEN}`,
+      });
+    }
+    expect(cacheUpdates).toHaveLength(1);
+    expect(cacheUpdates[0]?.pinnedOrigin).toBe(`http://127.0.0.1:${String(PORT)}`);
+    expect(cacheUpdates[0]?.cachedTools.map((tool) => tool.name)).toEqual(['move_object']);
+  });
+
+  it('still refuses a credential over http to a host that is not loopback', async () => {
+    state.serverUrl = 'http://10.1.2.3/mcp';
+    state.privateNetworkJson = RECORD;
+    const error = failure(await test());
+    expect(error.details).toMatchObject({ kind: 'invalid-protocol', target: '10.1.2.3' });
+    expect(dialled).toEqual([]);
+  });
+
+  it('refuses the same binding in the hosted edition before it dials', async () => {
+    state.edition = 'enterprise';
+    const error = failure(await test());
+    expect(error.details).toMatchObject({ kind: 'invalid-protocol', target: '127.0.0.1' });
+    expect(dialled).toEqual([]);
+    expect(cacheUpdates).toEqual([]);
   });
 });
 

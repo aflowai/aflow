@@ -4,7 +4,8 @@ This sheet answers ten questions a host application asks before it drives an Afl
 its own process. The first consumer was the qualia3d planner, which needs one real edit through an
 Aflow agent that calls the planner's own MCP server. Every answer names the file and line it is read
 from. Paths are relative to the root of this repository, and line numbers are those of the commit
-this sheet was written against, `eee15811`.
+this sheet was written against, `eee15811`. Where a later change moved an answer, the answer names
+the function instead of the line.
 
 Each answer carries one of three marks:
 
@@ -19,7 +20,7 @@ An answer the source does not show is marked GAP too.
 | #   | Question                                        | Mark    | Short answer                                                                                                     |
 | --- | ----------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
 | 1   | Start, base URL, authentication, session routes | WORKS   | `http://127.0.0.1:3000/v1`, `Authorization: Bearer phx_…`, the space in `X-Space-ID`. No dedicated sidecar mode. |
-| 2   | Register and bind an MCP server, loopback URL   | GAP     | Registration writes the row. Every connect refuses `127.0.0.0/8`, and a bearer credential also requires https.   |
+| 2   | Register and bind an MCP server, loopback URL   | PARTIAL | Local edition: `http://127.0.0.1:<port>/mcp` with a bearer token connects. The hosted edition refuses both.      |
 | 3   | Credential storage, one credential per session  | GAP     | One encrypted credential per binding per space. Nothing takes a credential per session.                          |
 | 4   | Agent definition from a host app                | PARTIAL | Inline or published `ai.agent.turn` steps carry instructions, tools and model. No per-chat mode switch.          |
 | 5   | Resolved tool list of a session                 | PARTIAL | `GET /v1/sessions/:id/chat-history` returns the last turn's `toolSurface`. Nothing reads it before a turn runs.  |
@@ -95,7 +96,8 @@ Rate limits are per user: 600 reads and 120 mutations a minute
 
 ## 2. Registering and binding an MCP server
 
-**Mark: GAP for the loopback URL.** Registering works. Calling a server at `127.0.0.1` does not.
+**Mark: WORKS for the loopback URL in the local edition, GAP in the hosted edition.** Registering
+works in both. Only the local edition calls a server at `127.0.0.1`.
 
 **Register.** `POST /v1/integrations/mcp/servers` upserts a definition into the request's space
 (`packages/server-runtime/src/routes/integrations/mcp-servers.ts:127-168`). The body is
@@ -125,32 +127,45 @@ runs as an operation through `POST /v1/sessions` with the `mcp-runner` platform 
 (`packages/platform-artifacts/src/capabilityAgents.ts:87-127`,
 `packages/platform-artifacts/src/rehearsal/httpRehearsalClient.ts:241-247`).
 
-**Loopback is refused.** Three checks stop a call to `http://127.0.0.1:<port>/mcp`:
+**Loopback depends on the edition.** Three checks run on a call to `http://127.0.0.1:<port>/mcp`:
 
 1. A managed connect that carries credential headers requires https before anything else
-   (`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:1140-1153`,
-   `packages/network-safety/src/index.ts:546-563`). A bearer binding carries credential headers.
-2. A connect without credentials still runs the address check
-   (`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:1152`). `127.0.0.0/8` is labelled
-   `loopback` (`packages/network-safety/src/index.ts:67`). A private network policy lifts only
-   `private-rfc1918` and `shared-address-space` (same file, `:210-213`, `:298-314`).
-3. The transport sends every later request through the same check
-   (`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:1171-1178`,
-   `packages/network-safety/src/index.ts:632-660`).
+   (`McpHandler.acquireManaged` in `apps/aflow-executor-mcp/src/handlers/mcpHandler.ts`,
+   `validateCredentialedUrl` in `packages/network-safety/src/index.ts`). A bearer binding carries
+   credential headers.
+2. A connect without credentials still runs the address check (`validateUrl`, then
+   `resolveAndValidateHost`, same file). `127.0.0.0/8` is labelled `loopback`.
+3. The transport sends every later request through the same check (`safeFetchFor`, same file).
+
+Each check reads the definition's private network policy, which `privateNetworkPolicyFor` builds
+from the process's edition (`packages/oauth/src/mcpBinding.ts`, `mcpPrivateNetworkPolicy`).
+
+- **Local edition.** The policy sets `loopback`. Its operator owns the machine and bound the server
+  to loopback on purpose. A URL whose host is a `127.0.0.0/8` dotted quad passes the address check,
+  and a credential may travel to it over http. Over http the transport dials the validated address,
+  so the token reaches only that address. A name that resolves to loopback, `localhost` included,
+  stays refused, and a credential to any other host still requires https.
+- **Hosted edition.** The policy never sets `loopback`. Every loopback address is refused, and a
+  credential requires https for every host.
+
+`yarn start` and the appliance run every service as `community-local`
+(`scripts/dev-local.ts:52`, `docker-compose.local.yml:50`).
 
 The operator's private network acknowledgment cannot list a loopback host. It refuses one as "a
 loopback, link-local, metadata or IPv6 address, which no setting reaches"
 (`packages/schemas/src/models/mcpPrivateNetwork.ts:39-49`,
-`packages/schemas/src/models/repoBinding.ts:155-167`). The raw `serverUrl` path of `mcp.tool.call`
-is disabled in production, and it runs through the same transport check
+`packages/schemas/src/models/repoBinding.ts:155-167`). The local edition reaches loopback without
+it. The raw `serverUrl` path of `mcp.tool.call` is disabled in production, and it runs through the
+same transport check under the default policy, which refuses loopback in both editions
 (`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:256-265`, `:280-286`, `:1177`).
 
 The host lane reaches MCP servers on the operator's machine, but only by spawning them over stdio
 for one operation (`apps/aflow-executor-host/src/localMcpClient.ts:1-13`, `:179`,
 `packages/schemas/src/operations/hostRegistrations.ts:240-300`). It does not dial an HTTP URL.
 
-> **GAP.** Aflow has no path that sends an MCP request to a loopback address, and no path that
-> sends an MCP credential over plain http.
+> **GAP in the hosted edition only.** The hosted edition has no path that sends an MCP request to
+> a loopback address, and no path that sends an MCP credential over plain http. The local edition
+> sends both to a `127.0.0.0/8` dotted quad.
 
 **How long a binding lives.** Until it is deleted. Neither schema has an expiry field
 (`packages/schemas/src/models/mcpServerDefinition.ts:38-77`, `:217-274`).
@@ -430,7 +445,7 @@ curl -s "$AFLOW/v1/spaces" -H "Authorization: Bearer $KEY"
 Sources: `packages/server-runtime/src/routes/api-keys.ts:16-107`,
 `packages/server-runtime/src/routes/spaceCrudRoutes.ts:163-176`.
 
-### Step 1. Register and bind the MCP server with a bearer token (GAP)
+### Step 1. Register and bind the MCP server with a bearer token (WORKS in the local edition)
 
 Store the token as a space credential. This works.
 
@@ -474,11 +489,12 @@ curl -s -X POST "$AFLOW/v1/integrations/mcp/bindings" \
 # 200 {"bindingId":"qualia3d","status":"ok"}
 ```
 
-**GAP.** Test the binding, which would pin its origin and fill its tool cache. The session runs,
-and its step fails with `Blocked: credentialed request requires https (got http:)`
-(`packages/network-safety/src/index.ts:546-563`,
-`apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:708-727`). With `auth.type: 'none'` it fails
-on the loopback address instead (`packages/network-safety/src/index.ts:67`, `:298-314`).
+Test the binding. This pins its origin, `http://127.0.0.1:<PORT>`, and fills its tool cache
+(`McpHandler.refreshBindingCache` in `apps/aflow-executor-mcp/src/handlers/mcpHandler.ts`). The
+local edition sends the bearer token over http to the loopback address (§2). The hosted edition
+fails the step with `Blocked: credentialed request requires https (got http:)`, and with
+`auth.type: 'none'` it fails on the loopback address instead (`validateCredentialedUrl` and
+`resolveAndValidateHost` in `packages/network-safety/src/index.ts`).
 
 ```bash
 curl -s -X POST "$AFLOW/v1/sessions?wait=30s" \
@@ -490,12 +506,15 @@ curl -s -X POST "$AFLOW/v1/sessions?wait=30s" \
     "input": { "input": {}, "config": { "operationId": "mcp.binding.test",
                                         "inputs": { "bindingId": "qualia3d" } } }
   }'
-# 201 {"sessionId":"…","status":"FAILED","error":{…},"traceId":"…", …}
+# Local edition:  201 {"sessionId":"…","status":"SUCCEEDED", …}
+#   The step output lists the server's tools and "pinnedOrigin":"http://127.0.0.1:<PORT>".
+# Hosted edition: 201 {"sessionId":"…","status":"FAILED","error":{…},"traceId":"…", …}
 ```
 
-**GAP.** Enable the binding. Without a pinned origin the route answers `400`
-(`packages/cybernetic-runtime/src/mcpIntegrationAdmin.ts:157-169`, `:433-435`,
-`packages/server-runtime/src/routes/integrations/mcp-bindings.ts:204-207`).
+Enable the binding. Once the test has pinned the origin, the route accepts it. Without a pinned
+origin the route answers `400` (`packages/cybernetic-runtime/src/mcpIntegrationAdmin.ts:157-169`,
+`:433-435`, `packages/server-runtime/src/routes/integrations/mcp-bindings.ts:204-207`), which is
+what the hosted edition answers here.
 
 ```bash
 curl -s -X POST "$AFLOW/v1/integrations/mcp/bindings" \
@@ -508,10 +527,11 @@ curl -s -X POST "$AFLOW/v1/integrations/mcp/bindings" \
     "auth": { "type": "bearer", "credentialKey": "qualia3d-mcp-token" },
     "enabled": true
   }'
-# 400 {"error":"Binding \"qualia3d\" has auth.type=\"bearer\" and cannot be enabled without a pinned origin. …"}
+# Local edition:  200 {"bindingId":"qualia3d","status":"ok"}
+# Hosted edition: 400 {"error":"Binding \"qualia3d\" has auth.type=\"bearer\" and cannot be enabled without a pinned origin. …"}
 ```
 
-### Step 2. Start a session of an agent that holds the tools, and send the message (GAP)
+### Step 2. Start a session of an agent that holds the tools, and send the message (WORKS in the local edition)
 
 The request is valid, and the session starts. The first message rides in the step's `prompt`
 (`apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/startRun.ts:250-273`).
@@ -542,8 +562,11 @@ curl -s -X POST "$AFLOW/v1/sessions" \
 #      "traceId":"…","next":{"kind":"watch_events","eventsUrl":"…"}}
 ```
 
-**GAP.** The first turn cannot build its tool surface. With the binding disabled it throws
-`core_mcp_binding_disabled`, and with an empty tool cache it throws `core_mcp_cache_unpopulated`
+The first turn builds its tool surface from the binding Step 1 enabled and the tool cache its test
+filled. The tools `include` names reach the model. Each call goes through the same connect as the
+test, so it carries the bearer token to the loopback address. In the hosted edition Step 1 leaves
+the binding disabled and its cache empty. The turn then throws `core_mcp_binding_disabled`, or
+`core_mcp_cache_unpopulated` with an empty tool cache
 (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/turnToolSurface.ts:569-586`).
 
 A later message goes through `resume`. This call works once a turn has paused for input.
@@ -609,6 +632,7 @@ Works today:
 
 - Starting the stack, minting an API key and calling `/v1` with it.
 - Registering an MCP definition and binding in a space, and storing its credential.
+- In the local edition, calling an MCP server at `http://127.0.0.1:<port>/mcp` with a bearer token.
 - Defining an agent inline or published, with instructions, model and an MCP tool set.
 - Starting, sending to, interrupting and cancelling a session over REST.
 - Reading events as JSON pages and over the WebSocket, with a cursor to reconnect from.
@@ -617,8 +641,8 @@ Works today:
 
 Gaps:
 
-1. **Loopback MCP server.** No path sends an MCP request to `127.0.0.0/8`, and no path sends an MCP
-   credential over http (§2).
+1. **Loopback MCP server in the hosted edition.** The hosted edition sends no MCP request to
+   `127.0.0.0/8`, and no MCP credential over http. The local edition sends both (§2).
 2. **Credential per session.** A binding has one space credential, and nothing takes one per chat (§3).
 3. **Mode switch per chat.** No field switches instructions or tools per chat or per message (§4).
 4. **Tool list before a turn.** The resolved tool list is readable only after a turn has run (§5).

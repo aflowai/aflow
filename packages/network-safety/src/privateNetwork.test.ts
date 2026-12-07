@@ -8,6 +8,7 @@ import { lookup } from 'node:dns/promises';
 import {
   DEFAULT_PRIVATE_NETWORK_POLICY,
   DnsBlockedError,
+  LOCAL_EDITION_PRIVATE_NETWORK_POLICY,
   SsrfBlockedError,
   describeRangeLabel,
   isCloudMetadataHostname,
@@ -36,6 +37,14 @@ function localPolicy(hosts: string[]): PrivateNetworkPolicy {
     acknowledgment: { hosts },
     edition: 'community-local',
     deploymentHosts: [],
+  });
+}
+
+function hostedPolicy(hosts: string[]): PrivateNetworkPolicy {
+  return privateNetworkPolicyFor({
+    acknowledgment: { hosts },
+    edition: 'enterprise',
+    deploymentHosts: hosts,
   });
 }
 
@@ -204,7 +213,7 @@ describe('unlisted host', () => {
 });
 
 describe('privateNetworkPolicyFor', () => {
-  it('is the empty policy without an acknowledgment', () => {
+  it('lists no host without an acknowledgment, and reaches loopback in the local edition only', () => {
     for (const acknowledgment of [null, undefined, { hosts: [] }]) {
       expect(
         privateNetworkPolicyFor({
@@ -212,8 +221,23 @@ describe('privateNetworkPolicyFor', () => {
           edition: 'community-local',
           deploymentHosts: [HOST],
         }),
+      ).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+      expect(
+        privateNetworkPolicyFor({
+          acknowledgment,
+          edition: 'enterprise',
+          deploymentHosts: [HOST],
+        }),
       ).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
     }
+    expect(LOCAL_EDITION_PRIVATE_NETWORK_POLICY).toMatchObject({
+      hosts: [],
+      withheld: [],
+      loopback: true,
+    });
+    expect(DEFAULT_PRIVATE_NETWORK_POLICY.loopback).toBe(false);
+    expect(localPolicy([HOST]).loopback).toBe(true);
+    expect(hostedPolicy([HOST]).loopback).toBe(false);
   });
 
   it('takes the acknowledgment as set in the local edition', () => {
@@ -357,6 +381,82 @@ describe('the transports', () => {
     expect((await refusal(bound(`https://${HOST}/`, { redirect: 'follow' }))).kind).toBe(
       'invalid-url',
     );
+  });
+});
+
+describe('a loopback server', () => {
+  const LOOPBACK_URL = 'http://127.0.0.1:4100/mcp';
+  const local = [LOCAL_EDITION_PRIVATE_NETWORK_POLICY, localPolicy([HOST])];
+  const hosted = [DEFAULT_PRIVATE_NETWORK_POLICY, hostedPolicy([HOST])];
+
+  it('is reached over http in the local edition, with a credential too', async () => {
+    for (const policy of local) {
+      for (const address of ['127.0.0.1', '127.8.9.10']) {
+        const url = `http://${address}:4100/mcp`;
+        await expect(validateUrl(url, [], policy)).resolves.toMatchObject({
+          resolvedHost: { ip: address },
+        });
+        await expect(validateCredentialedUrl(url, policy)).resolves.toMatchObject({
+          resolvedHost: { ip: address },
+        });
+      }
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('is refused in the hosted edition, by address and by the https rule', async () => {
+    for (const policy of hosted) {
+      const address = await refusal(validateUrl(LOOPBACK_URL, [], policy));
+      expect(address).toMatchObject({ kind: 'private-ip', rangeLabel: 'loopback', remedy: 'none' });
+      const credentialed = await refusal(validateCredentialedUrl(LOOPBACK_URL, policy));
+      expect(credentialed.kind).toBe('invalid-protocol');
+      expect(credentialed.message).toContain('credentialed request requires https (got http:)');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('is refused by name in every edition, so a rebound name stays refused', async () => {
+    answers('127.0.0.1');
+    for (const policy of [...local, ...hosted]) {
+      const err = await refusal(validateUrl('http://planner.example:4100/mcp', [], policy));
+      expect(err.rangeLabel).toBe('loopback');
+      const credentialed = await refusal(
+        validateCredentialedUrl('http://localhost:4100/mcp', policy),
+      );
+      expect(credentialed.kind).toBe('invalid-protocol');
+    }
+  });
+
+  it('keeps the https rule for a credential to any other host in the local edition', async () => {
+    for (const url of [`http://${HOST}/mcp`, 'http://10.1.2.3/mcp', 'http://93.184.216.34/mcp']) {
+      const err = await refusal(validateCredentialedUrl(url, localPolicy([HOST, '10.1.2.3'])));
+      expect(err.kind, url).toBe('invalid-protocol');
+    }
+  });
+
+  it('is dialled at the validated address by the local transport, and refused by the hosted one', async () => {
+    const calls: Array<{ url: string; host: string | null; authorization: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(input),
+          host: headers.get('host'),
+          authorization: headers.get('authorization'),
+        });
+        return Promise.resolve(new Response('ok'));
+      }),
+    );
+    const init = { method: 'POST', headers: { Authorization: 'Bearer t' } };
+    await safeFetchFor(LOCAL_EDITION_PRIVATE_NETWORK_POLICY)(LOOPBACK_URL, init);
+    expect(calls).toEqual([
+      { url: LOOPBACK_URL, host: '127.0.0.1:4100', authorization: 'Bearer t' },
+    ]);
+
+    const err = await refusal(safeFetchFor(DEFAULT_PRIVATE_NETWORK_POLICY)(LOOPBACK_URL, init));
+    expect(err.rangeLabel).toBe('loopback');
+    expect(calls).toHaveLength(1);
   });
 });
 

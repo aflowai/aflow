@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PRIVATE_NETWORK_POLICY,
+  LOCAL_EDITION_PRIVATE_NETWORK_POLICY,
   privateNetworkPolicyFor,
   type PrivateNetworkPolicy,
 } from '@aflow/network-safety';
@@ -270,7 +271,10 @@ describe('mcpPrivateNetworkPolicy', () => {
     ).toMatchObject({ hosts: ['10.1.2.3'], withheld: [] });
   });
 
-  it('reads no record, or one that does not parse, as the default', () => {
+  it("reads no record, or one that does not parse, as the edition's default", () => {
+    expect(mcpPrivateNetworkPolicy(null, {})).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+    expect(mcpPrivateNetworkPolicy({ hosts: 'x' }, {})).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+    state.edition = 'enterprise';
     expect(mcpPrivateNetworkPolicy(null, {})).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
     expect(mcpPrivateNetworkPolicy({ hosts: 'x' }, {})).toBe(DEFAULT_PRIVATE_NETWORK_POLICY);
   });

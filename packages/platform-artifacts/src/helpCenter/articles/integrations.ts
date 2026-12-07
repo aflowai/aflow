@@ -115,6 +115,8 @@ A server URL whose host resolves to an address outside the public internet is re
 - **Private network address** (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), and **shared address space** (100.64.0.0/10), which overlay VPNs use. A setting can lift these two ranges for a server.
 - **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). No setting reaches these. The same holds for current network, IETF protocol, benchmarking, multicast, reserved and broadcast addresses, IPv6 addresses and numeric addresses not written as a dotted quad.
 
+On a local install, a server URL that names a loopback address as a dotted quad, such as \`http://127.0.0.1:4100/mcp\`, is reached with no setting. You own the machine, so a server you bound to loopback is yours. Its credential may travel over http, because it never leaves the machine. A name such as \`localhost\` is still refused, so write the address. The hosted edition refuses every loopback address.
+
 For a server on your private network, such as one behind a VPN:
 
 1. Choose **Set as private network** under the refusal, or on the server's card. The card offers it until a list is set, whether or not the server has connected. The **Private network** form opens for that server.
@@ -139,7 +141,7 @@ What a listed host may reach:
 
 - A listed host may resolve to a private network address or a shared address space address. The install connects to whichever such address the name answers with.
 - A host not on the list stays refused on those ranges. That includes a host an agent writes into the server URL later.
-- Loopback, link-local and cloud metadata addresses stay refused for every host, listed or not. So do IPv6 addresses and numeric addresses not written as a dotted quad.
+- Loopback, link-local and cloud metadata addresses stay refused for every listed host. So do IPv6 addresses and numeric addresses not written as a dotted quad. A local install reaches a loopback address only when the server URL writes it as a dotted quad.
 - Every request to a listed host goes over https. An http URL to a listed host is refused before its name is looked up.
 
 The risk is the DNS answer. Whoever controls a listed name's DNS record chooses which machine on your network it reaches. The https certificate is what proves that machine is the server named. List only hosts your organisation runs.

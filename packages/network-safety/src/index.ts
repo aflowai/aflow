@@ -247,17 +247,36 @@ export interface PrivateNetworkPolicy {
   readonly hosts: readonly string[];
   /** Hosts acknowledged by the operator that the deployment does not list. */
   readonly withheld: readonly string[];
+  /**
+   * Whether a URL naming a `127.0.0.0/8` dotted quad is reached, over http and
+   * with credentials too. Only the local edition sets it.
+   */
+  readonly loopback: boolean;
 }
 
-function brandPolicy(hosts: readonly string[], withheld: readonly string[]): PrivateNetworkPolicy {
+function brandPolicy(
+  hosts: readonly string[],
+  withheld: readonly string[],
+  loopback: boolean,
+): PrivateNetworkPolicy {
   return Object.freeze({
     hosts: Object.freeze([...hosts]),
     withheld: Object.freeze([...withheld]),
+    loopback,
   }) as unknown as PrivateNetworkPolicy;
 }
 
 /** The empty policy. It refuses exactly what the guard refused before policies existed. */
-export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], []);
+export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], false);
+
+/**
+ * The local edition's policy without an acknowledgment: the default, with
+ * loopback reached. The local edition's operator owns the machine and bound a
+ * server to loopback on purpose, so a loopback URL is theirs. The hosted
+ * edition never builds it, because there loopback is the platform's own
+ * processes.
+ */
+export const LOCAL_EDITION_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], true);
 
 export type PrivateNetworkEdition = 'community-local' | 'enterprise';
 
@@ -273,18 +292,24 @@ export interface PrivateNetworkPolicyInput {
  * The one function that builds a policy. The local edition honours the
  * acknowledgment as set, because its operator runs the deployment. The hosted
  * edition honours a host only when the deployment also lists it, because there
- * a private address may be the platform's own network.
+ * a private address may be the platform's own network. Only the local edition
+ * reaches loopback, for the reason `LOCAL_EDITION_PRIVATE_NETWORK_POLICY` gives.
  */
 export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): PrivateNetworkPolicy {
   const acknowledged = [
     ...new Set((input.acknowledgment?.hosts ?? []).map(normalizeHostname)),
   ].filter((host) => host !== '' && !isCloudMetadataHostname(host));
+  if (input.edition === 'community-local') {
+    return acknowledged.length === 0
+      ? LOCAL_EDITION_PRIVATE_NETWORK_POLICY
+      : brandPolicy(acknowledged, [], true);
+  }
   if (acknowledged.length === 0) return DEFAULT_PRIVATE_NETWORK_POLICY;
-  if (input.edition === 'community-local') return brandPolicy(acknowledged, []);
   const listed = new Set(input.deploymentHosts.map(normalizeHostname));
   return brandPolicy(
     acknowledged.filter((host) => listed.has(host)),
     acknowledged.filter((host) => !listed.has(host)),
+    false,
   );
 }
 
@@ -379,6 +404,13 @@ export async function resolveAndValidateHost(
   // process and the resolver are guaranteed to read the same way.
   if (isIPv4(hostname)) {
     const check = isPrivateIp(hostname);
+    // The local edition reaches loopback (see LOCAL_EDITION_PRIVATE_NETWORK_POLICY):
+    // its operator owns the machine and bound the server there on purpose. Only
+    // a dotted quad, which no resolver reads again, so a name rebound to
+    // loopback stays refused in every edition.
+    if (check.label === 'loopback' && policy.loopback) {
+      return { hostname, ip: hostname, family: 4 };
+    }
     if (check.blocked) {
       const verdict = rangeRefusal(hostname, check.label, policy);
       if (verdict.admitted) return { hostname, ip: hostname, family: 4 };
@@ -539,21 +571,30 @@ export async function validateUrl(
  * validation defeats a rebind to another origin (the same split that has the
  * api executor pin http fetches to the resolved IP but fetch https by name).
  *
- * No policy lifts the https rule. A private network policy widens the
+ * A private network policy does not lift the https rule. It widens the
  * addresses a listed host may resolve to, and the certificate is still what
- * binds that name to the server receiving the secret.
+ * binds that name to the server receiving the secret. The one exception is the
+ * local edition's loopback dotted quad, below.
  */
 export async function validateCredentialedUrl(
   rawUrl: string,
   policy: PrivateNetworkPolicy = DEFAULT_PRIVATE_NETWORK_POLICY,
 ): Promise<ValidatedUrl> {
-  let protocol: string;
+  let parsed: URL;
   try {
-    protocol = new URL(rawUrl).protocol;
+    parsed = new URL(rawUrl);
   } catch {
     throw new SsrfBlockedError(`Invalid URL: ${rawUrl}`, rawUrl, { kind: 'invalid-url' });
   }
-  if (protocol !== 'https:') {
+  const protocol = parsed.protocol;
+  // The local edition sends a credential over http to a loopback dotted quad
+  // (see LOCAL_EDITION_PRIVATE_NETWORK_POLICY). Its operator owns the machine
+  // and bound the server there on purpose. The secret never leaves the
+  // machine, and a dotted quad has no name to rebind, so TLS protects nothing
+  // here. The hosted edition's policy never sets `loopback`.
+  const localLoopback =
+    protocol === 'http:' && policy.loopback && isPrivateIp(parsed.hostname).label === 'loopback';
+  if (protocol !== 'https:' && !localLoopback) {
     throw new SsrfBlockedError(
       `Blocked: credentialed request requires https (got ${protocol})`,
       rawUrl,
