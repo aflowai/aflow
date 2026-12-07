@@ -264,6 +264,7 @@ export interface PrivateNetworkPolicy {
    * `pinOperatorLoopbackUrl`, or `null`. `privateNetworkPolicyFor` never sets it.
    */
   readonly pinnedLoopbackUrl: string | null;
+  readonly managedServerUrl: string | null;
 }
 
 function brandPolicy(
@@ -271,6 +272,7 @@ function brandPolicy(
   withheld: readonly string[],
   operatorLoopbackUrls: readonly string[] | null,
   pinnedLoopbackUrl: string | null = null,
+  managedServerUrl: string | null = null,
 ): PrivateNetworkPolicy {
   return Object.freeze({
     hosts: Object.freeze([...hosts]),
@@ -278,6 +280,7 @@ function brandPolicy(
     operatorLoopback: operatorLoopbackUrls !== null,
     operatorLoopbackUrls: Object.freeze([...(operatorLoopbackUrls ?? [])]),
     pinnedLoopbackUrl,
+    managedServerUrl,
   }) as unknown as PrivateNetworkPolicy;
 }
 
@@ -331,7 +334,8 @@ export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): Priva
  * The policy for one managed connect to `serverUrl`. When the operator listed
  * that exact loopback URL (`operatorLoopbackUrls`, local edition only), the
  * result pins it. `validateUrl` then admits that URL alone, over http and with
- * a credential too. Any other URL gets the policy back unchanged.
+ * a credential too. An unlisted loopback URL is recorded only to select the
+ * managed connect's refusal remedy, and grants no reach.
  *
  * Who wrote `serverUrl` decides nothing. An agent can write a definition's
  * URL, so the grant is the operator's list, which no agent write reaches. A
@@ -348,8 +352,9 @@ export function pinOperatorLoopbackUrl(
   serverUrl: string,
 ): PrivateNetworkPolicy {
   const url = loopbackUrlOf(serverUrl);
-  if (url === null || !policy.operatorLoopbackUrls.includes(url)) return policy;
-  return brandPolicy(policy.hosts, policy.withheld, policy.operatorLoopbackUrls, url);
+  if (!policy.operatorLoopback || url === null) return policy;
+  const pinned = policy.operatorLoopbackUrls.includes(url) ? url : null;
+  return brandPolicy(policy.hosts, policy.withheld, policy.operatorLoopbackUrls, pinned, url);
 }
 
 /** The URL without its fragment, when its host is a loopback dotted quad over http or https. */
@@ -388,8 +393,9 @@ function rangeRefusal(
   hostname: string,
   label: string | undefined,
   policy: PrivateNetworkPolicy,
+  managedConnect: boolean,
 ): { admitted: boolean; remedy: PrivateNetworkRemedy } {
-  if (label === 'loopback' && policy.operatorLoopback && isIPv4(hostname)) {
+  if (label === 'loopback' && managedConnect && policy.operatorLoopback && isIPv4(hostname)) {
     return { admitted: false, remedy: 'list_loopback_server_url' };
   }
   if (label === undefined || !LIFTABLE_RANGE_LABELS.has(label)) {
@@ -438,6 +444,7 @@ export async function resolveAndValidateHost(
   hostname: string,
   policy: PrivateNetworkPolicy = DEFAULT_PRIVATE_NETWORK_POLICY,
   protocol?: string,
+  managedConnect = false,
 ): Promise<ResolvedHost> {
   if (protocol !== 'https:' && policy.hosts.includes(normalizeHostname(hostname))) {
     throw new SsrfBlockedError(
@@ -477,11 +484,14 @@ export async function resolveAndValidateHost(
   if (isIPv4(hostname)) {
     const check = isPrivateIp(hostname);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect);
       if (verdict.admitted) return { hostname, ip: hostname, family: 4 };
       throw new SsrfBlockedError(
         `Blocked: IP ${hostname} is in a private/reserved range (${check.label ?? 'unknown'})` +
-          remedySentence(hostname, verdict.remedy),
+          remedySentence(hostname, verdict.remedy) +
+          (check.label === 'loopback' && policy.operatorLoopback && !managedConnect
+            ? ' Listing this URL in MCP_LOOPBACK_SERVER_URLS cannot help because only a managed server connect can pin a loopback URL.'
+            : ''),
         hostname,
         {
           kind: 'private-ip',
@@ -505,7 +515,7 @@ export async function resolveAndValidateHost(
     const result = await lookup(hostname, { family: 4 });
     const check = isPrivateIp(result.address);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect);
       if (verdict.admitted) {
         return { hostname, ip: result.address, family: result.family as 4 | 6 };
       }
@@ -629,7 +639,12 @@ export async function validateUrl(
     };
   }
 
-  const resolvedHost = await resolveAndValidateHost(parsed.hostname, policy, parsed.protocol);
+  const resolvedHost = await resolveAndValidateHost(
+    parsed.hostname,
+    policy,
+    parsed.protocol,
+    policy.managedServerUrl !== null && loopbackUrlOf(parsed.href) === policy.managedServerUrl,
+  );
   return { url: parsed, resolvedHost };
 }
 

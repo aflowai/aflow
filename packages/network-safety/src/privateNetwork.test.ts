@@ -462,7 +462,6 @@ describe('a loopback server', () => {
   it('is never pinned in the local edition when the operator did not list the URL', async () => {
     for (const policy of unlisted) {
       const pinned = pinOperatorLoopbackUrl(policy, LOOPBACK_URL);
-      expect(pinned).toBe(policy);
       expect(pinned.pinnedLoopbackUrl).toBeNull();
       const address = await refusal(validateUrl(LOOPBACK_URL, [], pinned));
       expect(address).toMatchObject({
@@ -485,7 +484,11 @@ describe('a loopback server', () => {
   it('refuses a listed URL until it is pinned, so the list alone admits nothing', async () => {
     for (const policy of local) {
       const address = await refusal(validateUrl(LOOPBACK_URL, [], policy));
-      expect(address.rangeLabel).toBe('loopback');
+      expect(address).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(address.message).toContain('cannot help because only a managed server connect');
+      const token = await refusal(validateCredentialedUrl(LOOPBACK_URL, policy));
+      expect(token).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(token.message).toContain('cannot help because only a managed server connect');
       const other = pinOperatorLoopbackUrl(policy, OTHER_LISTED_URL);
       const crossed = await refusal(validateUrl(LOOPBACK_URL, [], other));
       expect(crossed.rangeLabel).toBe('loopback');
