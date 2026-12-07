@@ -19,16 +19,19 @@ import {
   RUN_OUTPUT_READ_OPERATION_ID,
   RISK_MODIFIERS,
   buildVirtualToolSpec,
+  mapMcpToolToToolSpec,
   getOperation,
   bundleForOperation,
   bundlesForSurface,
   applyBundlePlacements,
   estimateToolSchemaTokens,
   MAX_CAPABILITY_SCHEMA_TOKENS,
+  MAX_CORE_MCP_SCHEMA_TOKENS,
   MAX_PINNED_SCHEMA_TOKENS,
   PROMOTED_SCHEMA_TOKEN_MARGIN,
 } from '@aflow/schemas';
 import { CYBERNETIC_AGENTS } from '@aflow/platform-artifacts';
+import { classifyOrchestratorError } from '../../../lib/errorClassifier.js';
 import { effectiveOperationIdForSpec } from './toolAccess.js';
 import {
   buildAvailableTools,
@@ -814,6 +817,239 @@ describe('capability bundles — the pinned connection cap', () => {
       ...specsFor('linear', 8),
     ]);
     expect(24 + admitted.length).toBeLessThanOrEqual(MAX_TOTAL_TOOLS);
+  });
+});
+
+describe('buildAvailableTools — core MCP servers are not capped', () => {
+  const mcpSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) => makeMcpSpec('qualia3d', `op${String(i)}`));
+  const apiSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) =>
+      buildVirtualToolSpec({
+        operationId: `api:core/ep${String(i)}`,
+        stepType: 'api',
+        name: `ep${String(i)}`,
+        description: 'endpoint',
+        inputSchema: { type: 'object' },
+        source: 'api',
+        lowering: 'api_call',
+        apiMeta: { apiId: 'x', endpointId: `ep${String(i)}`, bindingId: 'core' },
+      }),
+    );
+  const idsOf = (specs: AgentToolSpec[]): Set<string> => new Set(specs.map((s) => s.toolId));
+  // `mcp` is the merged MCP list the turn surface hands over. `core` names the
+  // ones from coreMcpServers, and only those sit outside the cap.
+  const buildWith = (
+    mcp: AgentToolSpec[],
+    core: ReadonlySet<string>,
+    api?: AgentToolSpec[],
+    connections?: AgentToolSpec[],
+  ) =>
+    buildAvailableTools(
+      makeAgent(),
+      'agent',
+      {},
+      undefined,
+      undefined,
+      api,
+      undefined,
+      mcp,
+      undefined,
+      undefined,
+      undefined,
+      connections,
+      core,
+    );
+  const build = (mcp: AgentToolSpec[], api?: AgentToolSpec[], connections?: AgentToolSpec[]) =>
+    buildWith(mcp, idsOf(mcp), api, connections);
+  const localSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) =>
+      mapMcpToolToToolSpec(
+        'sqlite',
+        'SQLite',
+        { name: `q${String(i)}`, description: 'x '.repeat(1200) },
+        false,
+        undefined,
+        'hb-1',
+      ),
+    );
+  const grantSpecs = (count: number): AgentToolSpec[] =>
+    Array.from({ length: count }, (_, i) => makeMcpSpec('grant-binding', `g${String(i)}`));
+
+  it('starts a turn with a core MCP server offering 63 tools', () => {
+    const tools = build(mcpSpecs(63));
+    expect(63).toBeGreaterThan(MAX_TOTAL_TOOLS);
+    expect(tools.filter((t) => t.toolId.startsWith('mcp:qualia3d/'))).toHaveLength(63);
+  });
+
+  it('starts a turn with core MCP tools beside a full capped tier', () => {
+    const tools = build(mcpSpecs(63), apiSpecs(MAX_TOTAL_TOOLS));
+    expect(tools).toHaveLength(63 + MAX_TOTAL_TOOLS);
+  });
+
+  it('admits pinned connections against the capped tier only', () => {
+    const connection = apiSpecs(5).map((s) => ({
+      ...s,
+      toolId: s.toolId.replace('core', 'conn'),
+      apiMeta: { apiId: 'x', endpointId: s.toolId, bindingId: 'conn' },
+    }));
+    const tools = build(mcpSpecs(63), undefined, connection);
+    expect(tools.filter((t) => t.apiMeta?.bindingId === 'conn')).toHaveLength(5);
+  });
+
+  it('refuses a capped tier over the cap with the count offered and the cap in force', () => {
+    expect(() => build(mcpSpecs(63), apiSpecs(MAX_TOTAL_TOOLS + 1))).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)}`,
+    );
+  });
+
+  const largeMcpSpecs = (count: number): AgentToolSpec[] =>
+    mcpSpecs(count).map((s) => ({ ...s, description: 'x '.repeat(1200) }));
+
+  it('refuses a core MCP tier over its schema budget, naming the measured size and the budget', () => {
+    const specs = largeMcpSpecs(63);
+    const measured = specs.reduce((n, s) => n + estimateToolSchemaTokens(s), 0);
+    expect(measured).toBeGreaterThan(MAX_CORE_MCP_SCHEMA_TOKENS);
+    expect(() => build(specs)).toThrow(
+      `Core MCP server schemas (${String(measured)} tokens) exceed ` +
+        `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)}`,
+    );
+  });
+
+  it('names the largest core MCP tools and their sizes in the operator-facing refusal', () => {
+    const specs = largeMcpSpecs(63);
+    const big = { ...makeMcpSpec('qualia3d', 'scene_export'), description: 'x '.repeat(4000) };
+    const bigger = { ...makeMcpSpec('qualia3d', 'mesh_import'), description: 'x '.repeat(6000) };
+    const all = [...specs, big, bigger];
+    let thrown: unknown;
+    try {
+      build(all);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const { classified } = classifyOrchestratorError(thrown as Error);
+    expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
+    const biggerTokens = estimateToolSchemaTokens(bigger);
+    const bigTokens = estimateToolSchemaTokens(big);
+    expect(classified.message).toContain(
+      `The largest tools are qualia3d/mesh_import (${String(biggerTokens)} tokens), ` +
+        `qualia3d/scene_export (${String(bigTokens)} tokens), `,
+    );
+    expect(classified.message).not.toContain('largest server');
+  });
+
+  it('names the largest core MCP server when more than one contributes', () => {
+    const qualia = largeMcpSpecs(50);
+    const kaggle = Array.from({ length: 13 }, (_, i) => ({
+      ...makeMcpSpec('kaggle', `k${String(i)}`),
+      description: 'x '.repeat(1200),
+    }));
+    const qualiaTokens = qualia.reduce((n, s) => n + estimateToolSchemaTokens(s), 0);
+    let thrown: unknown;
+    try {
+      build([...kaggle, ...qualia]);
+    } catch (err) {
+      thrown = err;
+    }
+    const { classified } = classifyOrchestratorError(thrown as Error);
+    expect(classified.message).toContain(
+      `The largest server is qualia3d, with 50 tools and ${String(qualiaTokens)} tokens.`,
+    );
+  });
+
+  it('starts a turn with a core MCP tier inside its schema budget', () => {
+    const specs = largeMcpSpecs(10);
+    expect(specs.reduce((n, s) => n + estimateToolSchemaTokens(s), 0)).toBeLessThan(
+      MAX_CORE_MCP_SCHEMA_TOKENS,
+    );
+    expect(build(specs)).toHaveLength(10);
+  });
+
+  it("counts a connected machine's local MCP tools under the cap", () => {
+    const local = localSpecs(MAX_TOTAL_TOOLS + 1);
+    expect(() => buildWith(local, new Set())).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)}`,
+    );
+  });
+
+  it("counts a Runner grant's MCP tools under the cap", () => {
+    const grant = grantSpecs(MAX_TOTAL_TOOLS + 1);
+    expect(() => buildWith(grant, new Set())).toThrow('exceeds MAX_TOTAL_TOOLS');
+  });
+
+  it('exempts only the core MCP tier when local and core MCP tools share the merged list', () => {
+    const core = mcpSpecs(63);
+    const local = localSpecs(MAX_TOTAL_TOOLS);
+    expect(buildWith([...core, ...local], idsOf(core))).toHaveLength(63 + MAX_TOTAL_TOOLS);
+    expect(() => buildWith([...core, ...local, ...grantSpecs(1)], idsOf(core))).toThrow(
+      `Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS`,
+    );
+  });
+
+  describe('the search and promote tools added for on-demand MCP bindings', () => {
+    const onDemand = ['catalog.tool.search', 'catalog.tool.promote'];
+    const buildFull = (exempt: ReadonlySet<string> | undefined) => {
+      const core = mcpSpecs(26);
+      return buildAvailableTools(
+        makeAgent(),
+        'agent',
+        { coreOperations: onDemand },
+        undefined,
+        undefined,
+        apiSpecs(MAX_TOTAL_TOOLS),
+        undefined,
+        core,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        idsOf(core),
+        exempt,
+      );
+    };
+
+    it('start a turn beside a full capped tier', () => {
+      const tools = buildFull(new Set(onDemand));
+      expect(tools).toHaveLength(26 + MAX_TOTAL_TOOLS + 2);
+      expect(tools.map((t) => t.toolId)).toEqual(expect.arrayContaining(onDemand));
+    });
+
+    it('count against the cap when the author listed them', () => {
+      expect(() => buildFull(undefined)).toThrow(
+        `Pinned tool count (${String(MAX_TOTAL_TOOLS + 2)}) exceeds MAX_TOTAL_TOOLS`,
+      );
+    });
+
+    it('do not exempt a capped tool over the cap', () => {
+      const core = mcpSpecs(26);
+      expect(() =>
+        buildAvailableTools(
+          makeAgent(),
+          'agent',
+          { coreOperations: onDemand },
+          undefined,
+          undefined,
+          apiSpecs(MAX_TOTAL_TOOLS + 1),
+          undefined,
+          core,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          idsOf(core),
+          new Set(onDemand),
+        ),
+      ).toThrow(`Pinned tool count (${String(MAX_TOTAL_TOOLS + 1)}) exceeds MAX_TOTAL_TOOLS`);
+    });
+  });
+
+  it('leaves local MCP schemas out of the core MCP schema budget', () => {
+    const local = localSpecs(MAX_TOTAL_TOOLS);
+    expect(local.reduce((n, s) => n + estimateToolSchemaTokens(s), 0)).toBeGreaterThan(
+      MAX_CORE_MCP_SCHEMA_TOKENS,
+    );
+    expect(buildWith(local, new Set())).toHaveLength(MAX_TOTAL_TOOLS);
   });
 });
 

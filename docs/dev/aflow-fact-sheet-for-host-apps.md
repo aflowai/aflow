@@ -240,7 +240,41 @@ The step's `config` is `AgentStepConfigSchema` (`packages/schemas/src/runtime/ag
 and promotes the binding's cached tools that pass `toolFilter.include`
 (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/turnToolSurface.ts:432-645`). A
 missing definition, binding or tool cache, or a disabled binding, throws, and the turn gets no tools
-(same file, `:515-586`).
+(same file, `:515-586`). A core MCP server's tools do not count against the 50-tool pinned cap
+(`MAX_PINNED_TOOLS`). Their schemas are bounded instead. For an agent other than the Helmsman, the
+core MCP tier may spend at most `MAX_CORE_MCP_SCHEMA_TOKENS` (32,000 estimated schema tokens,
+`packages/schemas/src/cybernetic/skillDiscovery.ts`). A turn over that budget fails with
+`TOOL_BUDGET_EXCEEDED`. The message names the measured size and the budget. It also names the
+largest tools with their sizes, and the largest server where more than one contributes.
+
+**Held and on demand.** An agent that lists `coreMcpServers` holds those servers' tools on every
+turn. The space's other enabled MCP bindings stay off the surface, and the agent reaches them on
+demand. While one is enabled, the turn carries `catalog.tool.search` and `catalog.tool.promote`, and
+its `DiscoverableTools` block names each binding with its tools and toolId form
+(`mcp:<bindingId>/<tool>`). A promoted tool is callable on the next turn
+(`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/onDemandMcp.ts`). When the agent's
+author did not list those two tools, they reach MCP tools alone: no agent, API tool or platform
+operation. The cap and the core MCP budget measure only the held set, and the two added tools sit
+outside the cap beside it. An authored `discovery.integrations` or
+`discovery.allowedMcpServerIds` replaces this default.
+
+So split a large server into bindings at one URL, each with its own `toolFilter.include`. List the
+everyday binding in `coreMcpServers`, and leave the bindings for situational groups enabled. A live
+run in space apt115 has proven the held half. Six bindings sat at one URL, and `coreMcpServers` named
+`qualia3d` alone. The turn carried 28 tools and 60.8 KB of definitions, met no refusal, and finished
+in 21 s. A unit proof holds the on-demand half: the agent promotes `actDoor` from
+`qualia3d-interaction`, and its call resolves to that binding (Plan 324 Phase 8). No live run has
+proven that half yet. A held set over the budget still does not
+start a turn. The planner's full tool server is one: 63 tools and about 34,000 tokens, measured on
+2026-12-07.
+
+The Helmsman's core MCP tools are pinned and sit under `MAX_PINNED_SCHEMA_TOKENS`.
+The cap still bounds core operations, delegated agents, API endpoints, applet tools and authored
+tool steps. It also bounds MCP tools that do not come from `coreMcpServers`: a Runner's
+capability-grant MCP tools and the local MCP servers of a machine whose folder the space connects.
+Their schemas do not count against the core MCP budget. A turn over the cap fails with `TOOL_BUDGET_EXCEEDED`, and the message names the count
+offered and the cap. A pinned connection that does not fit under the cap is dropped: it stays on
+demand and the turn runs without it.
 
 **Mode switch.** String values in the step config are resolved against the session's input
 variables on every turn
@@ -671,3 +705,4 @@ Gaps:
 8. **Ending a session.** No route ends a chat other than cancel (§7).
 9. **SSE for an existing session.** No SSE stream attaches to a session or resumes from a position (§7).
 10. **Per-message context.** No resume field carries host context, and nothing marks it untrusted (§10).
+11. **A core MCP server over its schema budget.** A full set over 32,000 estimated tokens does not start a turn. The planner's 63-tool server measures about 34,000 (§4).

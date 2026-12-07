@@ -16,7 +16,12 @@ import {
   Text,
   Tooltip,
 } from '@aflow/design-system';
-import { MCP_SET_PRIVATE_NETWORK_LABEL } from '@aflow/schemas';
+import {
+  MAX_CORE_MCP_SCHEMA_TOKENS,
+  MAX_PINNED_SCHEMA_TOKENS,
+  MAX_PINNED_TOOLS,
+  MCP_SET_PRIVATE_NETWORK_LABEL,
+} from '@aflow/schemas';
 import { ChipList, DetailRow, DetailsSection, formatJson } from '../integrations-api/helpers.js';
 import { getMcpReadiness } from './mcpReadiness.js';
 import { McpPrivateNetworkSection, McpTestFailure } from './McpPrivateNetworkSection.js';
@@ -30,12 +35,23 @@ import type {
 } from './use-mcp-integrations.js';
 
 /**
- * Above this threshold the agent's pinned tool budget (MAX_TOTAL_TOOLS=50
- * in the orchestrator) is likely to blow when combined with core ops /
- * API endpoints. The badge flips to a warning + the card surfaces a hint
- * pointing the operator at the integration's Tool permissions.
+ * Above this threshold a server pinned as a connection is unlikely to fit
+ * under MAX_PINNED_TOOLS beside core ops and API endpoints, and one listed in
+ * coreMcpServers spends a large share of its schema budget. The badge flips to
+ * a warning that points the operator at the integration's Tool permissions.
  */
 const MANY_TOOLS_WARN = 30;
+
+/** One text for the badge tooltip and the inline warning, so the two cannot disagree. */
+const CORE_MCP_BUDGET_RULE =
+  `An agent that lists this server in coreMcpServers takes its tools outside the ${String(MAX_PINNED_TOOLS)}-tool pinned cap. ` +
+  `Agents other than the Helmsman hold them within a ${MAX_CORE_MCP_SCHEMA_TOKENS.toLocaleString('en-US')}-token core MCP schema budget. ` +
+  `The Helmsman holds them within its ${MAX_PINNED_SCHEMA_TOKENS.toLocaleString('en-US')}-token pinned schema budget, shared with its other pinned tools. ` +
+  'While this server is enabled, an agent that holds another server in coreMcpServers can search its tools and promote them on demand. ' +
+  'Promoted tools do not count against the core MCP schema budget. ' +
+  `The ~${String(MAX_PINNED_TOOLS)}-tool cap still bounds everything else. ` +
+  `That includes a Runner's capability grant of this server and the local MCP servers of a connected machine. ` +
+  'Pinned as a connection, this server is left on demand when it does not fit under the cap.';
 
 function ReadinessBadge({ status }: { status: McpReadiness }) {
   switch (status) {
@@ -168,7 +184,7 @@ export function McpIntegrationCard({
       : filterReducedSurface
         ? `Agent sees ${String(effectiveCount)} of ${String(cachedCount)} tools — narrowed by the Tool permissions filter.`
         : overBudget
-          ? `This server exposes ${String(cachedCount)} tools — agents are capped at ~50 total. Narrow under Tool permissions.`
+          ? `This server exposes ${String(effectiveCount)} tools. ${CORE_MCP_BUDGET_RULE} Narrow it under Tool permissions to keep it small.`
           : `${String(effectiveCount)} tool${effectiveCount === 1 ? '' : 's'} available to the agent.`;
 
   const toolBadgeVariant: 'danger' | 'warning' | 'success' | 'info' | 'neutral' = notPickedYet
@@ -413,8 +429,8 @@ export function McpIntegrationCard({
               orchestrator's per-agent tool cap. */}
           {!filterNarrowedToZero && !notPickedYet && overBudget && (
             <Text size="xs" tone="warning">
-              {String(effectiveCount)} tools available to the agent. Agents are capped at ~50 total
-              tools — edit this integration's <strong>Tool permissions</strong> to narrow further.
+              {`${String(effectiveCount)} tools available to the agent. ${CORE_MCP_BUDGET_RULE} `}
+              Edit this integration&apos;s <strong>Tool permissions</strong> to narrow further.
             </Text>
           )}
         </Column>

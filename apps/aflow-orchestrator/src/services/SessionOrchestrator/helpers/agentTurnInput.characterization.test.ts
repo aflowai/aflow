@@ -73,7 +73,8 @@ vi.mock('./pinnedConnectionTools.js', async (orig) => ({
 }));
 
 const { buildAgentTurnInput, MAX_VIRTUAL_TOOLS } = await import('./agentTurn.js');
-const { buildVirtualToolSpec } = await import('@aflow/schemas');
+const { buildVirtualToolSpec, mapMcpToolToToolSpec } = await import('@aflow/schemas');
+const { LOCAL_MCP_TOOLS_VAR } = await import('./turnToolSurface.js');
 
 beforeEach(() => {
   sources.appletSpecs = undefined;
@@ -600,6 +601,90 @@ describe('buildAgentTurnInput — every tool source reaches the surface', () => 
     const with_ = await renderTurn();
     expect(toolIds(without)).not.toContain(pinned.toolId);
     expect(toolIds(with_)).toContain(pinned.toolId);
+  });
+
+  it('reports core MCP server tools in coreMcpUsed, outside pinnedUsed', async () => {
+    sources.connectionSpecs = [mcpSpec('always-on-srv', 'ping')];
+    const turn = await renderTurn({
+      config: {
+        catalog: {
+          coreOperations: ['memory.store.put'],
+          coreMcpServers: ['kaggle'],
+        } as CatalogConfig,
+      },
+      flowContextDetails: { space: { id: 'space-1', name: 'Fixture Space' } },
+      variables: {
+        'ai.agent._coreMcpToolSpecs': cachedSpecs([
+          mcpSpec('kaggle', 'search_competitions'),
+          mcpSpec('kaggle', 'download_dataset'),
+          mcpSpec('kaggle', 'list_kernels'),
+        ]),
+      },
+    });
+
+    const ids = toolIds(turn);
+    expect(ids).toContain('mcp:kaggle/search_competitions');
+    expect(ids).toContain('mcp:always-on-srv/ping');
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope['coreMcpUsed']).toBe(3);
+    expect(scope['virtualUsed']).toBe(0);
+    // The pinned connection is an MCP tool too, but not a core MCP server's,
+    // so it stays in the capped figure.
+    expect(scope['pinnedUsed']).toBe(turn.tools.length - 3);
+  });
+
+  it("counts a connected folder's local MCP tools in pinnedUsed, not coreMcpUsed", async () => {
+    const local = [
+      mapMcpToolToToolSpec('sqlite', 'SQLite', { name: 'query' }, false, undefined, 'hb-1'),
+      mapMcpToolToToolSpec('sqlite', 'SQLite', { name: 'schema' }, false, undefined, 'hb-1'),
+    ];
+    const turn = await renderTurn({
+      config: {
+        catalog: {
+          coreOperations: ['memory.store.put'],
+          coreMcpServers: ['kaggle'],
+        } as CatalogConfig,
+      },
+      flowContextDetails: { space: { id: 'space-1', name: 'Fixture Space' } },
+      variables: {
+        'ai.agent._coreMcpToolSpecs': cachedSpecs([
+          mcpSpec('kaggle', 'search_competitions'),
+          mcpSpec('kaggle', 'download_dataset'),
+          mcpSpec('kaggle', 'list_kernels'),
+        ]),
+        [LOCAL_MCP_TOOLS_VAR]: cachedSpecs(local),
+      },
+    });
+
+    const ids = toolIds(turn);
+    expect(ids).toContain('mcp:host-hb-1-sqlite/query');
+    expect(ids).toContain('mcp:kaggle/search_competitions');
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope['coreMcpUsed']).toBe(3);
+    expect(scope['pinnedUsed']).toBe(turn.tools.length - 3);
+  });
+
+  it('omits coreMcpUsed when only a connected folder offers MCP tools', async () => {
+    const turn = await renderTurn({
+      flowContextDetails: { space: { id: 'space-1', name: 'Fixture Space' } },
+      variables: {
+        [LOCAL_MCP_TOOLS_VAR]: cachedSpecs([
+          mapMcpToolToToolSpec('sqlite', 'SQLite', { name: 'query' }, false, undefined, 'hb-1'),
+        ]),
+      },
+    });
+    expect(toolIds(turn)).toContain('mcp:host-hb-1-sqlite/query');
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope).not.toHaveProperty('coreMcpUsed');
+    expect(scope['pinnedUsed']).toBe(turn.tools.length);
+  });
+
+  it('omits coreMcpUsed when the agent lists no core MCP server', async () => {
+    sources.connectionSpecs = [mcpSpec('always-on-srv', 'ping')];
+    const turn = await renderTurn();
+    const scope = (turn.toolSurfaceContext as { scope: Record<string, unknown> }).scope;
+    expect(scope).not.toHaveProperty('coreMcpUsed');
+    expect(scope['pinnedUsed']).toBe(turn.tools.length);
   });
 
   it('orders the surface by source, API before MCP', async () => {

@@ -15,6 +15,7 @@ import {
   getAvailableGroups,
   getOperation,
   buildGroupId,
+  buildOperationId,
   computeSegmentCoverage,
   isOperationComposed,
   isStepTypeComposed,
@@ -272,6 +273,8 @@ export function matchAgentCandidates(
 export const AGENT_REFERENCE_GUIDANCE =
   "Agents found here are the space's own, listed for their id: schedule one with agent.schedule.create, target { kind: 'custom-agent', agentId } as given, and read its definition with agent.manage.get { agentId }. They are not promotable tools for this agent.";
 
+const CATALOG_SEARCH_OP = buildOperationId('catalog', 'tool', 'search');
+
 export async function handleCatalogSearchInline(
   redis: Redis,
   payloadStore: PayloadStore,
@@ -399,10 +402,15 @@ export async function handleCatalogSearchInline(
         }
       }
 
+      // A search tool the turn added only to reach on-demand MCP bindings finds
+      // MCP tools alone. The authored scope belongs to a search tool the
+      // author listed.
+      const mcpOnly = discoveryScope?.mcpOnlyOperationIds?.includes(CATALOG_SEARCH_OP) === true;
+
       // Clamp operation results against the agent's discovery scope. Absent
       // scope fails closed (mirrors checkPlatformOpScope): search must never
       // surface what promotion would reject.
-      let results = rawResults;
+      let results = mcpOnly ? [] : rawResults;
       if (discoveryScope) {
         // Present (even empty) op-level list = sole authority: `[]` (discovery
         // off) surfaces nothing, matching the promote gate; it must not fall
@@ -456,7 +464,7 @@ export async function handleCatalogSearchInline(
       // agent that may not delegate (allowedAgents=false) still finds the
       // space's own agents, for their id: scheduling or reading one is not
       // delegating to it, and without the id it cannot be scheduled at all.
-      const agentSearchAllowed = includeAgents && discoveryScope !== undefined;
+      const agentSearchAllowed = includeAgents && !mcpOnly && discoveryScope !== undefined;
       const mayDelegate = discoveryScope?.allowedAgents !== false;
       if (queryStr && agentSearchAllowed) {
         try {
@@ -498,18 +506,21 @@ export async function handleCatalogSearchInline(
       }
 
       let integrationResults: IntegrationToolSearchResult[] = [];
-      if (queryStr && (includeApis || includeMcp)) {
+      const searchApis = includeApis && !mcpOnly;
+      if (queryStr && (searchApis || includeMcp)) {
         try {
           const spaceId = requireSpaceId(context);
           const integrationScopeFilter = buildIntegrationScopeFilter(
             discoveryScope,
-            includeApis,
+            searchApis,
             includeMcp,
           );
-          const { tools, descriptors } = await readIntegrations(
-            context.tenantId,
-            spaceId,
-            integrationScopeFilter,
+          const read = await readIntegrations(context.tenantId, spaceId, integrationScopeFilter);
+          const { descriptors } = read;
+          // A held core MCP server's tools are on the surface already.
+          const held = new Set(discoveryScope?.heldMcpServerIds ?? []);
+          const tools = read.tools.filter(
+            (t) => !(t.sourceKind === 'mcp' && held.has(t.integrationId)),
           );
           const integrationNameByKey = new Map(
             descriptors.map((d) => [`${d.sourceKind}:${d.integrationId}`, d.name]),

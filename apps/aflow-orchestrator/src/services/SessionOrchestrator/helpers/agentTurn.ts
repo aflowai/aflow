@@ -71,8 +71,19 @@ import { readInlineVar } from './runtimeState.js';
 import { loopVarKeys } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
-import { fitToolsToSchemaBudget, measureSchemaBudget, SCHEMA_BUDGET_VAR } from './schemaBudget.js';
+import {
+  assertCoreMcpSchemaBudget,
+  fitToolsToSchemaBudget,
+  measureSchemaBudget,
+  SCHEMA_BUDGET_VAR,
+} from './schemaBudget.js';
 import { encodeTaskInput } from '../../../lib/encodeTaskInput.js';
+import {
+  buildOnDemandMcpAwareness,
+  resolveOnDemandMcpBindings,
+  withOnDemandPromotion,
+  type OnDemandMcpBinding,
+} from './onDemandMcp.js';
 import {
   isCyberneticHelmsman,
   isHelmsmanDefinition,
@@ -219,6 +230,8 @@ export function buildAvailableTools(
   appletToolSpecs?: AgentToolSpec[],
   access?: ToolAccessContext,
   connectionToolSpecs?: AgentToolSpec[],
+  coreMcpToolIds?: ReadonlySet<string>,
+  onDemandOperationIds?: ReadonlySet<string>,
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -337,23 +350,40 @@ export function buildAvailableTools(
   // operator a connection's tools rather than every turn in the space. Whole
   // connections are dropped, never part of one — half an API's endpoints is a
   // surface nobody chose.
-  const admittedConnections = admitConnectionsWithinCap(tools.length, connectionToolSpecs);
+  // A core MCP server's tools do not count against the cap. No provider limit
+  // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
+  // to reach its agent. Their schema size is bounded instead, by the Helmsman's
+  // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent. Only
+  // the coreMcpServers tier is exempt, with the search and promote tools the
+  // turn added only to reach the space's other MCP bindings. A Runner grant's
+  // MCP tools and a connected machine's local servers arrive in the same list
+  // and still count.
+  const coreMcpToolSpecs = (mcpToolSpecs ?? []).filter((s) => coreMcpToolIds?.has(s.toolId));
+  const coreMcpCount = coreMcpToolSpecs.length;
+  const onDemandOpCount = onDemandOperationIds
+    ? tools.filter((t) => t.source === 'core' && onDemandOperationIds.has(t.toolId)).length
+    : 0;
+  const uncappedCount = coreMcpCount + onDemandOpCount;
+  const admittedConnections = admitConnectionsWithinCap(
+    tools.length - uncappedCount,
+    connectionToolSpecs,
+  );
   for (const spec of admittedConnections) tools.push(spec);
 
   const pinnedCount = tools.length;
-  if (pinnedCount > MAX_TOTAL_TOOLS) {
-    // Build a per-source breakdown so the operator-facing message points
-    // them at the actual culprit. The classifier (TOOL_BUDGET_EXCEEDED)
-    // turns the technical message below into a friendly UI string; the
-    // breakdown still surfaces in server logs.
-    const mcpCount = mcpToolSpecs?.length ?? 0;
+  const cappedCount = pinnedCount - uncappedCount;
+  if (cappedCount > MAX_TOTAL_TOOLS) {
+    // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
+    // message, so the operator-facing refusal names them. The breakdown stays
+    // in the server log.
+    const mcpCount = (mcpToolSpecs?.length ?? 0) - coreMcpCount;
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
-    const coreOpsCount = catalogConfig?.coreOperations?.length ?? 0;
+    const coreOpsCount = (catalogConfig?.coreOperations?.length ?? 0) - onDemandOpCount;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
-      pinnedCount -
+      cappedCount -
       mcpCount -
       apiCount -
       appletCount -
@@ -363,14 +393,17 @@ export function buildAvailableTools(
     const breakdown =
       `MCP=${String(mcpCount)}, API=${String(apiCount)}, applet=${String(appletCount)}, ` +
       `connections=${String(connectionCount)}, coreOps=${String(coreOpsCount)}, ` +
-      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}`;
+      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}, ` +
+      `uncappedCoreMCP=${String(coreMcpCount)}, uncappedOnDemand=${String(onDemandOpCount)}`;
     const msg =
-      `Pinned tool count (${String(pinnedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
-      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / coreMcpServers ` +
-      `tools, or tighten binding.toolAccessPolicy.allow. (pinned_tool_cap_exceeded)`;
+      `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
+      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / applet tools / ` +
+      `graph steps / granted or local MCP tools. Pinned connections past the cap were left on ` +
+      `demand. Core MCP server tools do not count. (pinned_tool_cap_exceeded)`;
     logOrchestratorError(`[buildAvailableTools] ${msg}`, new Error('pinned_tool_cap_exceeded'), {});
     throw new Error(msg);
   }
+  if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(coreMcpToolSpecs);
 
   // 5. Session-discovered virtual tools (from ai.agent._virtualTools state var)
   if (virtualToolsState) {
@@ -394,7 +427,8 @@ export function buildAvailableTools(
     // ops). That meant `currentVirtualCount >= 20` was already true
     // before the loop body ran, so every promoted MCP / API tool was
     // dropped on the floor before it could enter the agent's surface.
-    // MAX_TOTAL_TOOLS still bounds pinned tools separately above.
+    // MAX_TOTAL_TOOLS still bounds pinned tools other than core MCP
+    // server tools separately above.
     //
     // We use an explicit counter rather than `tools.filter(...)` because
     // the specs pushed inside this loop carry mixed `source` tags
@@ -945,15 +979,30 @@ export async function buildAgentTurnInput(
   let resolvedDiscoveryScope: DiscoveryScope | undefined;
   if (catalogConfig) {
     resolvedDiscoveryScope = resolveDiscoveryScope(catalogConfig, parsedMcpGrants, promotableOps);
-    if (resolvedDiscoveryScope) {
-      runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-      // Also write per-step scope for future multi-agent-step support
-      runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-    }
+  }
+
+  // The Helmsman already carries search and promote, under its own budgets.
+  const turnSpaceId = flowContextDetails?.space?.id ?? spaceContext?.space.id;
+  const onDemandMcp = isHelmsmanDefinition(agentDef.metadata)
+    ? []
+    : await resolveOnDemandMcpBindings(tenantId, turnSpaceId, runtimeState, resolvedDiscoveryScope);
+  let onDemandOperationIds: ReadonlySet<string> = new Set();
+  if (catalogConfig && resolvedDiscoveryScope && onDemandMcp.length > 0) {
+    const onDemand = withOnDemandPromotion(catalogConfig);
+    catalogConfig = onDemand.catalogConfig;
+    onDemandOperationIds = new Set(onDemand.added);
+    if (onDemand.added.length > 0)
+      resolvedDiscoveryScope = { ...resolvedDiscoveryScope, mcpOnlyOperationIds: onDemand.added };
+  }
+
+  if (resolvedDiscoveryScope) {
+    runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
+    // Also write per-step scope for future multi-agent-step support
+    runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
   }
 
   const virtualToolsVar = runtimeState.variables['ai.agent._virtualTools'] as
@@ -990,6 +1039,7 @@ export async function buildAgentTurnInput(
     discoveredMcpToolSpecs,
     appletToolSpecs,
     connectionToolSpecs,
+    coreMcpToolIds,
   } = await resolveTurnToolSurface({
     catalogConfig,
     runtimeState,
@@ -997,7 +1047,7 @@ export async function buildAgentTurnInput(
     parsedMcpGrants,
     tenantId,
     runId,
-    spaceId: flowContextDetails?.space?.id ?? spaceContext?.space.id,
+    spaceId: turnSpaceId,
     pinnedConnections,
   });
 
@@ -1014,6 +1064,8 @@ export async function buildAgentTurnInput(
     appletToolSpecs,
     { grant: grant ?? null },
     connectionToolSpecs,
+    coreMcpToolIds,
+    onDemandOperationIds,
   );
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
@@ -1094,6 +1146,7 @@ export async function buildAgentTurnInput(
     runId,
     resolvedDiscoveryScope,
     grant ?? null,
+    onDemandMcp,
   );
 
   // Resolve context blocks from config
@@ -1548,11 +1601,18 @@ export async function buildAgentTurnInput(
 
   applySubmitOutputToolSchema(availableTools, finalOutputSchema);
 
-  // Cap pressure for the inspector: promoted (virtual) tools carry provenance;
-  // everything else counts against the pinned budget.
+  // Cap pressure for the inspector, counted as the cap counts: promoted tools
+  // carry provenance, and the core MCP tier sits outside the pinned cap: a
+  // core MCP server's tools and the search and promote tools added for it.
   const virtualUsed = availableTools.filter((t) => t.discoveredAtTurn !== undefined).length;
+  const coreMcpUsed = availableTools.filter(
+    (t) =>
+      t.discoveredAtTurn === undefined &&
+      (coreMcpToolIds.has(t.toolId) || (t.source === 'core' && onDemandOperationIds.has(t.toolId))),
+  ).length;
   const toolScope: ToolSurfaceScope = {
-    pinnedUsed: availableTools.length - virtualUsed,
+    pinnedUsed: availableTools.length - virtualUsed - coreMcpUsed,
+    ...(coreMcpUsed > 0 ? { coreMcpUsed } : {}),
     schemaTokensUsed: availableTools.reduce((n, tool) => n + estimateToolSchemaTokens(tool), 0),
     ...(isHelmsmanDefinition(agentDef.metadata)
       ? { schemaTokensMax: MAX_CAPABILITY_SCHEMA_TOKENS }
@@ -1738,6 +1798,18 @@ export interface DiscoveryScope {
   allowedAgents?: boolean;
   allowedMcpServerIds?: string[];
   mcpServers?: DiscoveryMcpScopeEntry[];
+  /**
+   * The agent's `coreMcpServers`. Their tools are held on every turn, so
+   * search leaves them out and the on-demand listing does not repeat them.
+   */
+  heldMcpServerIds?: string[];
+  /**
+   * Catalog tools the turn gained only to reach on-demand MCP bindings, which
+   * the agent did not author. Each reaches MCP tools and nothing else: the
+   * authored agent and platform-operation scope belongs to the tools the
+   * author listed.
+   */
+  mcpOnlyOperationIds?: string[];
   integrations?: {
     mode: 'none' | 'bound' | 'allowlist';
     sourceKinds?: Array<'api' | 'mcp'>;
@@ -1799,7 +1871,11 @@ export function resolveDiscoveryScope(
     }
   }
 
-  const hasIntegrations = discovery?.integrations !== undefined;
+  const heldMcpServerIds = [...new Set(catalogConfig.coreMcpServers ?? [])];
+  const integrations = discovery?.integrations
+    ? stripUndefinedIntegrationScope(discovery.integrations)
+    : onDemandMcpIntegrationScope(heldMcpServerIds, discovery, mcpGrants);
+  const hasIntegrations = integrations !== undefined;
 
   if (!hasStepTypes && !hasOpIds && mcpEntries.length === 0 && !hasIntegrations) return undefined;
 
@@ -1824,16 +1900,33 @@ export function resolveDiscoveryScope(
         : {}),
     ...(allowedMcpServerIds.length > 0 ? { allowedMcpServerIds } : {}),
     ...(mcpEntries.length > 0 ? { mcpServers: mcpEntries } : {}),
-    ...(discovery?.integrations
-      ? {
-          integrations: stripUndefinedIntegrationScope(discovery.integrations),
-        }
-      : {}),
+    ...(heldMcpServerIds.length > 0 ? { heldMcpServerIds } : {}),
+    ...(integrations ? { integrations } : {}),
     ...(discovery?.excludeOperationIds
       ? { excludeOperationIds: discovery.excludeOperationIds }
       : {}),
     ...(discovery?.excludeGroupIds ? { excludeGroupIds: discovery.excludeGroupIds } : {}),
   };
+}
+
+/**
+ * Plan 324 D8: an agent that holds core MCP servers can promote the tools of
+ * the space's other enabled MCP bindings on demand. A host app splits its
+ * server into an everyday binding it lists in `coreMcpServers` and bindings
+ * for situational groups of tools. The agent reaches those through
+ * catalog.tool.search and catalog.tool.promote. An authored
+ * `discovery.integrations` or `discovery.allowedMcpServerIds` stays the
+ * authority, and a task's MCP grant is never widened past what it names.
+ */
+function onDemandMcpIntegrationScope(
+  heldMcpServerIds: readonly string[],
+  discovery: CatalogConfig['discovery'],
+  mcpGrants: readonly ParsedMcpGrant[] | undefined,
+): NonNullable<DiscoveryScope['integrations']> | undefined {
+  if (heldMcpServerIds.length === 0) return undefined;
+  if (discovery?.allowedMcpServerIds !== undefined) return undefined;
+  if (mcpGrants && mcpGrants.length > 0) return undefined;
+  return { mode: 'bound', sourceKinds: ['mcp'] };
 }
 
 /**
@@ -1932,6 +2025,40 @@ function buildCatalogForAgent(
   runId: string,
   resolvedScope?: DiscoveryScope,
   grant: RunAccessGrant | null = null,
+  onDemandMcp: readonly OnDemandMcpBinding[] = [],
+): CatalogForAgent {
+  const platform = buildPlatformCatalogForAgent(
+    catalogConfigRaw,
+    runtimeState,
+    runId,
+    resolvedScope,
+    grant,
+  );
+  // An agent that holds core MCP servers is counted by what it can promote:
+  // its held servers are on the surface already.
+  if (!resolvedScope?.heldMcpServerIds?.length) return platform;
+  const onDemandMarkdown = buildOnDemandMcpAwareness(onDemandMcp);
+  const markdown =
+    [platform.markdown, onDemandMarkdown].filter((m) => m && m.length > 0).join('\n\n') ||
+    undefined;
+  const base = platform.summary ?? {
+    operationIds: [],
+    operationCount: 0,
+    apiBindingCount: 0,
+    mcpServerCount: 0,
+  };
+  const summary = { ...base, mcpServerCount: onDemandMcp.length };
+  const empty =
+    summary.operationCount === 0 && summary.apiBindingCount === 0 && summary.mcpServerCount === 0;
+  return { markdown, summary: empty ? undefined : summary };
+}
+
+function buildPlatformCatalogForAgent(
+  catalogConfigRaw: unknown,
+  runtimeState: NonNullable<SessionHotState['runtimeState']>,
+  runId: string,
+  resolvedScope: DiscoveryScope | undefined,
+  grant: RunAccessGrant | null,
 ): CatalogForAgent {
   if (!catalogConfigRaw || typeof catalogConfigRaw !== 'object')
     return { markdown: undefined, summary: undefined };
@@ -1985,8 +2112,16 @@ function buildCatalogForAgent(
       ? new Set(discoveryScope.excludeGroupIds)
       : undefined;
 
-  // Step 4: Filter to discoverable-minus-core remainder
+  // Step 4: Filter to discoverable-minus-core remainder. A scope naming no
+  // step type and no operation reaches no platform operation: search clamps
+  // it to none and promotion refuses each one. The catalog fetch reads an
+  // empty step-type list as every operation, so it cannot answer this.
+  const reachesNoOperation =
+    !opLevel &&
+    (discoveryScope.allowedOperationIds !== undefined ||
+      discoveryScope.allowedStepTypes.length === 0);
   const filteredOps = rawCatalog.operations.filter((op) => {
+    if (reachesNoOperation) return false;
     if (!wouldGrantAllowOperation(grant, op.operationId)) return false;
     if (opLevel && !opLevel.has(op.operationId)) return false;
     if (excludeOpSet.has(op.operationId)) return false;

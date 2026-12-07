@@ -151,21 +151,73 @@ describe('classifyOrchestratorError', () => {
     expect(classified.retryable).toBe(true);
   });
 
-  it('classifies pinned_tool_cap_exceeded as a configuration error with operator-actionable guidance', () => {
+  it('classifies pinned_tool_cap_exceeded as a configuration error naming the count and the cap', () => {
     const err = new Error(
-      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [MCP=66, API=0, coreOps=4, coreAgents=2, graph=2]. ' +
-        'Reduce coreOperations / coreAgents / coreApis endpoints / coreMcpServers tools, ' +
-        'or tighten binding.toolAccessPolicy.allow. (pinned_tool_cap_exceeded)',
+      'Pinned tool count (74) exceeds MAX_TOTAL_TOOLS=50 [MCP=0, API=0, applet=0, connections=0, ' +
+        'coreOps=70, coreAgents=2, graph=2, uncappedCoreMCP=63]. Reduce coreOperations / coreAgents / ' +
+        'coreApis endpoints / applet tools / graph steps / granted or local MCP tools. Pinned ' +
+        'connections past the cap were left on demand. Core MCP server tools do not count. ' +
+        '(pinned_tool_cap_exceeded)',
     );
     const { classified, internalMessage } = classifyOrchestratorError(err);
     expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
     expect(classified.classification).toBe('configuration');
     expect(classified.retryable).toBe(false);
-    // Operator-facing message points them at the ACL editor explicitly.
-    expect(classified.message).toMatch(/Tool permissions/i);
-    expect(classified.message).toMatch(/Integrations/i);
+    expect(classified.message).toContain('offered 74 pinned tools');
+    expect(classified.message).toContain('cap of 50');
+    expect(classified.message).toMatch(/Core MCP server tools do not count/);
+    expect(classified.message).toMatch(/applet tools and authored tool steps count/);
+    expect(classified.message).toMatch(/pinned connection past the cap is left on demand/);
+    expect(classified.message).toMatch(
+      /Runner's capability grant or from a connected machine's local servers count too/,
+    );
     // Per-source breakdown stays in the internal message for debugging.
-    expect(internalMessage).toContain('MCP=66');
+    expect(internalMessage).toContain('uncappedCoreMCP=63');
+  });
+
+  it('classifies core_mcp_schema_budget_exceeded naming the measured size and the budget', () => {
+    const err = new Error(
+      'Core MCP server schemas (40123 tokens) exceed MAX_CORE_MCP_SCHEMA_TOKENS=32000 ' +
+        '[qualia3d=120 tools/40123 tokens] ' +
+        '[largest: qualia3d/scene_export=2400 tokens, qualia3d/mesh_import=1900 tokens]. ' +
+        'Hold fewer tools, and leave the rest in other enabled MCP bindings for on-demand promotion. ' +
+        '(core_mcp_schema_budget_exceeded)',
+    );
+    const { classified, internalMessage } = classifyOrchestratorError(err);
+    expect(classified.code).toBe('TOOL_BUDGET_EXCEEDED');
+    expect(classified.classification).toBe('configuration');
+    expect(classified.retryable).toBe(false);
+    expect(classified.message).toContain('about 40123 schema tokens');
+    expect(classified.message).toContain('budget of 32000');
+    expect(classified.message).toContain(
+      'The largest tools are qualia3d/scene_export (2400 tokens), qualia3d/mesh_import (1900 tokens).',
+    );
+    // One server contributes, so the refusal names no largest server.
+    expect(classified.message).not.toContain('largest server');
+    expect(classified.message).toContain(
+      'Keep the everyday tools in the binding listed in coreMcpServers.',
+    );
+    expect(classified.message).toMatch(
+      /other enabled MCP bindings, which the agent searches and promotes on demand/,
+    );
+    expect(internalMessage).toContain('qualia3d=120 tools');
+  });
+
+  it('names the largest server when more than one core MCP server contributes', () => {
+    const err = new Error(
+      'Core MCP server schemas (34000 tokens) exceed MAX_CORE_MCP_SCHEMA_TOKENS=32000 ' +
+        '[qualia3d=40 tools/24000 tokens, kaggle=23 tools/10000 tokens] ' +
+        '[largest: qualia3d/scene_export=2400 tokens, kaggle/search=1100 tokens]. ' +
+        'Hold fewer tools, and leave the rest in other enabled MCP bindings for on-demand promotion. ' +
+        '(core_mcp_schema_budget_exceeded)',
+    );
+    const { classified } = classifyOrchestratorError(err);
+    expect(classified.message).toContain(
+      'The largest tools are qualia3d/scene_export (2400 tokens), kaggle/search (1100 tokens).',
+    );
+    expect(classified.message).toContain(
+      'The largest server is qualia3d, with 40 tools and 24000 tokens.',
+    );
   });
 
   // ── Unknown / fallback ───────────────────────────────────────────────────

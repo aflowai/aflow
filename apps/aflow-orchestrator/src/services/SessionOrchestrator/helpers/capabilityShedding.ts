@@ -25,7 +25,8 @@ import type { VirtualToolEntry } from './agentTurn.js';
  * on overflow rather than trimming, taking the turn with it. The number is the
  * one the settings surfaces quote and the write guard refuses against, so it
  * has a single owner; the assembler's name for it survives because the thrown
- * message carries it and the error classifier matches on that.
+ * message carries it and the error classifier matches on that. A core MCP
+ * server's tools are not counted against it.
  */
 export const MAX_TOTAL_TOOLS = MAX_PINNED_TOOLS;
 

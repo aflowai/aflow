@@ -671,6 +671,12 @@ export function withGuaranteedReadOps<T extends ShedableCatalogConfig>(
  * placement made the cap something an operator can ask to exceed: the settings
  * panel quotes it, the write guard refuses against it, and the assembler throws
  * past it. A second copy would let those three disagree.
+ *
+ * No provider limit or measurement backs the number, so it bounds only what a
+ * settings panel or platform config pins. A core MCP server's tools do not
+ * count against it: a host app's full ops surface reaches its agent, bounded
+ * by schema size (`MAX_CORE_MCP_SCHEMA_TOKENS`, or the Helmsman's pinned
+ * budget) rather than by count.
  */
 export const MAX_PINNED_TOOLS = 50;
 
