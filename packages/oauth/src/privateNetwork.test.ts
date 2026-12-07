@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PRIVATE_NETWORK_POLICY,
   LOCAL_EDITION_PRIVATE_NETWORK_POLICY,
+  forOperatorAuthoredUrl,
   privateNetworkPolicyFor,
   type PrivateNetworkPolicy,
 } from '@aflow/network-safety';
@@ -245,6 +246,106 @@ describe('the policy carried on McpDiscovery', () => {
     await expect(consent(DEFAULT_PRIVATE_NETWORK_POLICY)).rejects.toMatchObject({
       rangeLabel: 'private-rfc1918',
     });
+    expect(dialled).toEqual([]);
+  });
+});
+
+/**
+ * In the local edition only the binding's own serverUrl reaches loopback, and
+ * only once `forOperatorAuthoredUrl` pins it for the connect. Discovery and
+ * token calls read the definition's policy, so a loopback URL a server
+ * supplies stays refused.
+ */
+describe('a loopback server in the local edition', () => {
+  const LOOPBACK_SERVER = 'http://127.0.0.1:4100/mcp';
+  const loopbackDocuments: Record<string, unknown> = {
+    'http://127.0.0.1:4100/.well-known/oauth-protected-resource/mcp': {
+      resource: LOOPBACK_SERVER,
+      authorization_servers: ['http://127.0.0.1:4100'],
+    },
+    'http://127.0.0.1:4100/.well-known/oauth-authorization-server': {
+      issuer: 'http://127.0.0.1:4100',
+      authorization_endpoint: 'http://127.0.0.1:4100/authorize',
+      token_endpoint: 'http://127.0.0.1:4100/token',
+    },
+    'http://127.0.0.1:4100/token': { access_token: 'tok', token_type: 'Bearer' },
+  };
+
+  beforeEach(() => {
+    Object.assign(documents, loopbackDocuments);
+  });
+
+  afterEach(() => {
+    for (const url of Object.keys(loopbackDocuments)) delete documents[url];
+  });
+
+  it('refuses discovery and the token call under the definition policy', async () => {
+    const policy = mcpPrivateNetworkPolicy(null, {});
+    expect(policy).toBe(LOCAL_EDITION_PRIVATE_NETWORK_POLICY);
+    await expect(discoverPRM(LOOPBACK_SERVER, { privateNetwork: policy })).rejects.toMatchObject({
+      rangeLabel: 'loopback',
+    });
+    await expect(
+      discoverAsMetadata('http://127.0.0.1:4100', { privateNetwork: policy }),
+    ).rejects.toMatchObject({ rangeLabel: 'loopback' });
+    await expect(
+      postToTokenEndpoint({
+        tokenEndpoint: 'http://127.0.0.1:4100/token',
+        body: new URLSearchParams({ grant_type: 'authorization_code', code: 'c' }),
+        clientId: 'client-1',
+        failureCode: 'oauth_token_exchange_failed',
+        missingTokenCode: 'oauth_token_response_missing_access_token',
+        privateNetwork: policy,
+      }),
+    ).rejects.toMatchObject({ kind: 'invalid-protocol' });
+    expect(dialled).toEqual([]);
+  });
+
+  it('refuses discovery even under the policy pinned to the serverUrl', async () => {
+    const pinned = forOperatorAuthoredUrl(mcpPrivateNetworkPolicy(null, {}), LOOPBACK_SERVER);
+    expect(pinned.authoredLoopbackUrl).toBe(LOOPBACK_SERVER);
+    await expect(discoverPRM(LOOPBACK_SERVER, { privateNetwork: pinned })).rejects.toMatchObject({
+      rangeLabel: 'loopback',
+    });
+    await expect(
+      discoverAsMetadata('http://127.0.0.1:4100', { privateNetwork: pinned }),
+    ).rejects.toMatchObject({ rangeLabel: 'loopback' });
+    expect(dialled).toEqual([]);
+  });
+
+  it('refuses consent discovery for a binding at a loopback serverUrl', async () => {
+    const binding = {
+      bindingId: 'planner',
+      serverId: 'planner',
+      auth: { type: 'oauth2_pkce' },
+      clientScope: 'platform',
+      ownerScope: 'space',
+    } as unknown as McpServerBinding;
+    const definition = { serverId: 'planner', serverUrl: LOOPBACK_SERVER } as McpServerDefinition;
+    const descriptor = buildMcpOAuthDescriptor(
+      binding,
+      definition,
+      mcpPrivateNetworkPolicy(null, {}),
+    );
+    await expect(
+      startConsent({
+        tenantId: 'a0000000-0000-0000-0000-000000000001',
+        spaceId: '3c950000-0000-4000-8000-0000000000f1',
+        target: {
+          integrationKind: 'mcp',
+          resourceKey: 'planner',
+          bindingId: 'planner',
+          ownerScope: 'space',
+          ownerId: '3c950000-0000-4000-8000-0000000000f1',
+          clientScope: 'platform',
+          issuerKey: descriptor.issuerKey,
+          platformClientId: 'https://aflow.example/cimd',
+        },
+        discovery: descriptor.discovery,
+        redirectUri: 'http://127.0.0.1:3000/v1/oauth/callback',
+        db: {},
+      }),
+    ).rejects.toMatchObject({ rangeLabel: 'loopback' });
     expect(dialled).toEqual([]);
   });
 });

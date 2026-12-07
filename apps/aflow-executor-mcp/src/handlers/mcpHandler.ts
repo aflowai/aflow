@@ -41,6 +41,7 @@ import {
 } from '@aflow/database';
 import {
   validateUrl,
+  forOperatorAuthoredUrl,
   safeFetchFor,
   DEFAULT_PRIVATE_NETWORK_POLICY,
   type PrivateNetworkPolicy,
@@ -1131,10 +1132,13 @@ export class McpHandler implements StepHandler {
   /**
    * Managed-path connect: the serverUrl is space-authored, so SSRF-check it
    * before the handshake; when the binding's credentials ride the connect
-   * headers, require https so they never travel cleartext. The local
-   * edition's policy also reaches a loopback dotted quad, over http with
-   * credentials too: its operator owns the machine and bound the server
-   * there on purpose. The hosted edition's policy refuses both. The raw
+   * headers, require https so they never travel cleartext. In the local
+   * edition `forOperatorAuthoredUrl` pins the definition's own serverUrl when
+   * it is a loopback dotted quad, so that one URL is reached over http with
+   * credentials too. Its operator owns the machine and bound the server there
+   * on purpose. The pinned policy goes to this connect and its transport
+   * only. OAuth discovery and token calls read the unpinned policy, so a URL a
+   * server supplies never reaches loopback. The hosted edition pins nothing. The raw
    * (dev-only, disabled in production) path connects via `acquire` directly.
    * The guard names the definition, whose private network policy (Plan 336
    * D3) the checks and the transport run under. The tenant guard runs first,
@@ -1148,7 +1152,10 @@ export class McpHandler implements StepHandler {
     ctx?: ExecutorContext,
   ): Promise<PoolEntry> {
     assertTenantPolicyPermitsConnect(this.stores, serverUrl, guard);
-    const privateNetwork = privateNetworkPolicyOf(this.stores, guard);
+    const privateNetwork = forOperatorAuthoredUrl(
+      privateNetworkPolicyOf(this.stores, guard),
+      serverUrl,
+    );
     if (Object.keys(headers).length > 0) {
       await validateCredentialedUrl(serverUrl, privateNetwork);
     } else {

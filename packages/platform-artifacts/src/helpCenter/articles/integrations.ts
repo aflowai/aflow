@@ -115,7 +115,7 @@ A server URL whose host resolves to an address outside the public internet is re
 - **Private network address** (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), and **shared address space** (100.64.0.0/10), which overlay VPNs use. A setting can lift these two ranges for a server.
 - **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). No setting reaches these. The same holds for current network, IETF protocol, benchmarking, multicast, reserved and broadcast addresses, IPv6 addresses and numeric addresses not written as a dotted quad.
 
-On a local install, a server URL that names a loopback address as a dotted quad, such as \`http://127.0.0.1:4100/mcp\`, is reached with no setting. You own the machine, so a server you bound to loopback is yours. Its credential may travel over http, because it never leaves the machine. A name such as \`localhost\` is still refused, so write the address. The hosted edition refuses every loopback address.
+On a local install, a server URL that names a loopback address as a dotted quad, such as \`http://127.0.0.1:4100/mcp\`, is reached with no setting. You own the machine, so a server you bound to loopback is yours. Its credential may travel over http, because it never leaves the machine. A name such as \`localhost\` is still refused, so write the address. Only the server URL you wrote is reached this way. An OAuth sign-in, a token request or a redirect to a loopback address stays refused, so a loopback server signs in with a bearer token or a header, not OAuth. The hosted edition refuses every loopback address.
 
 For a server on your private network, such as one behind a VPN:
 

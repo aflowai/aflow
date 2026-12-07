@@ -140,13 +140,17 @@ runs as an operation through `POST /v1/sessions` with the `mcp-runner` platform 
 Each check reads the definition's private network policy, which `privateNetworkPolicyFor` builds
 from the process's edition (`packages/oauth/src/mcpBinding.ts`, `mcpPrivateNetworkPolicy`).
 
-- **Local edition.** The policy sets `loopback`. Its operator owns the machine and bound the server
-  to loopback on purpose. A URL whose host is a `127.0.0.0/8` dotted quad passes the address check,
-  and a credential may travel to it over http. Over http the transport dials the validated address,
-  so the token reaches only that address. A name that resolves to loopback, `localhost` included,
-  stays refused, and a credential to any other host still requires https.
-- **Hosted edition.** The policy never sets `loopback`. Every loopback address is refused, and a
-  credential requires https for every host.
+- **Local edition.** The policy sets `operatorLoopback`, which admits nothing on its own. The
+  managed connect passes it through `forOperatorAuthoredUrl` with the definition's own
+  `serverUrl`. When that URL's host is a `127.0.0.0/8` dotted quad, the result pins that exact URL.
+  Its operator owns the machine and bound the server to loopback on purpose. The pinned URL passes
+  the address check, and a credential may travel to it over http. Over http the transport dials the
+  validated address, so the token reaches only that address. Any other loopback URL stays refused:
+  another path or port, a redirect, an OAuth discovery document and a token endpoint. OAuth calls
+  read the unpinned policy. A name that resolves to loopback, `localhost` included, stays refused,
+  and a credential to any other host still requires https.
+- **Hosted edition.** The policy never sets `operatorLoopback`, so nothing is pinned. Every loopback
+  address is refused, and a credential requires https for every host.
 
 `yarn start` and the appliance run every service as `community-local`
 (`scripts/dev-local.ts:52`, `docker-compose.local.yml:50`).
@@ -642,7 +646,8 @@ Works today:
 Gaps:
 
 1. **Loopback MCP server in the hosted edition.** The hosted edition sends no MCP request to
-   `127.0.0.0/8`, and no MCP credential over http. The local edition sends both (§2).
+   `127.0.0.0/8`, and no MCP credential over http. The local edition sends both to the binding's
+   own server URL only, so OAuth against a loopback server is refused in both editions (§2).
 2. **Credential per session.** A binding has one space credential, and nothing takes one per chat (§3).
 3. **Mode switch per chat.** No field switches instructions or tools per chat or per message (§4).
 4. **Tool list before a turn.** The resolved tool list is readable only after a turn has run (§5).

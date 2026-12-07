@@ -2,8 +2,8 @@
  * Plan 336 D1, D3 and D5 at the MCP executor. The space loader builds each
  * definition's policy from its stored acknowledgment, the edition and the
  * deployment list. The managed connect passes it. The raw `serverUrl` path,
- * which an agent chooses, keeps the default. Only the local edition's policy
- * reaches a loopback server.
+ * which an agent chooses, keeps the default. Only the local edition pins a
+ * binding's loopback serverUrl, and only that URL is reached on loopback.
  *
  * Every address here is a canonical dotted quad, so no case resolves a name.
  * A connect that would pass the guard is stopped by a stub before it dials,
@@ -350,6 +350,20 @@ describe('a loopback server in the local edition', () => {
     expect(cacheUpdates).toHaveLength(1);
     expect(cacheUpdates[0]?.pinnedOrigin).toBe(`http://127.0.0.1:${String(PORT)}`);
     expect(cacheUpdates[0]?.cachedTools.map((tool) => tool.name)).toEqual(['move_object']);
+  });
+
+  it('refuses a redirect the server supplies, even to its own origin', async () => {
+    const elsewhere = `http://127.0.0.1:${String(PORT)}/elsewhere`;
+    vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      dialled.push({ url: request.url, authorization: request.headers.get('authorization') });
+      if (request.url === elsewhere) return plannerServer(request);
+      return Promise.resolve(new Response(null, { status: 307, headers: { location: elsewhere } }));
+    });
+    const error = failure(await test());
+    expect(error.details).toMatchObject({ kind: 'private-ip', rangeLabel: 'loopback' });
+    expect(dialled.map((call) => call.url)).not.toContain(elsewhere);
+    expect(cacheUpdates).toEqual([]);
   });
 
   it('still refuses a credential over http to a host that is not loopback', async () => {
