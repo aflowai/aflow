@@ -34,6 +34,32 @@ describe('memory write surface schemas (Plan 249 P2)', () => {
     expect(out.incomingLinkCount).toBe(3);
   });
 
+  it('put input keeps inline content inline — no coercion produces a fromPath', () => {
+    for (const content of ['a note', { inlineText: 'a note' }, { note: 'a note' }]) {
+      const parsed = MemoryPutInputSchema.parse({ path: '/notes/x.md', content });
+      expect(parsed.content.fromPath).toBeUndefined();
+    }
+  });
+
+  it('put output carries what content.fromPath resolved to', () => {
+    const out = MemoryPutOutputSchema.parse({
+      id: '00000000-0000-0000-0000-0000000000aa',
+      path: '/notes/x.md',
+      version: 1,
+      contentHash: 'h',
+      sizeBytes: 5,
+      embeddingStatus: 'pending',
+      copiedFrom: {
+        fromPath: '/run/outputs/call_1',
+        sourceKind: 'run_output',
+        sourceOperation: 'catalog.tool.search',
+        sourceToolCallId: 'call_1',
+        firstLine: '{"results":[]}',
+      },
+    });
+    expect(out.copiedFrom?.sourceOperation).toBe('catalog.tool.search');
+  });
+
   it('put output stays valid without the new blocks (structural/json writes)', () => {
     const out = MemoryPutOutputSchema.parse({
       id: '00000000-0000-0000-0000-0000000000aa',

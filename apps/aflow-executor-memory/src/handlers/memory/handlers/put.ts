@@ -2,9 +2,15 @@ import type { ExecutorContext, StepResult } from '@aflow/executor-runtime';
 import { successWithData, failureWithError } from '@aflow/executor-runtime';
 import { validationError, internalError } from '@aflow/executor-runtime';
 import type { MemoryDocRepository, MemoryDirRepository } from '@aflow/database';
-import type { MemoryPutInput } from '@aflow/schemas';
+import type { MemoryPutCopiedFrom, MemoryPutInput } from '@aflow/schemas';
 import { resolveMemoryPath, MemoryPathError } from '@aflow/memory-paths';
-import { writeMemoryDoc, runOrigin, MemoryWriteDeniedError } from '@aflow/memory-store';
+import type { PathResolveResult } from '@aflow/memory-paths';
+import {
+  writeMemoryDoc,
+  runOrigin,
+  MemoryWriteDeniedError,
+  computeContentHash,
+} from '@aflow/memory-store';
 import type { MemoryHandlerDeps } from './types.js';
 import { buildResolveContext } from './resolveContext.js';
 
@@ -24,6 +30,7 @@ export async function handlePut(
   }
 
   let text: string;
+  let copiedFrom: MemoryPutCopiedFrom | undefined;
 
   if (input.content.inlineText !== undefined) {
     text = input.content.inlineText;
@@ -51,7 +58,30 @@ export async function handlePut(
           },
         },
       };
-      const resolved = await resolveMemoryPath(input.content.fromPath, resolveCtxWithRepo);
+      const fromPath = input.content.fromPath;
+      const resolved = await resolveMemoryPath(fromPath, resolveCtxWithRepo);
+      copiedFrom = describeCopiedFrom(fromPath, resolved);
+      if (resolved.content.trim() === '') {
+        return await failureWithError(
+          ctx,
+          validationError(
+            `content.fromPath "${fromPath}" resolved to ${describeSource(copiedFrom)}, which is empty. ` +
+              'Nothing was written. Send the text you mean to store as content.inlineText.',
+          ),
+        );
+      }
+      const existing = await repo.getByPath(input.path, spaceId);
+      if (existing !== null && existing.contentHash === computeContentHash(resolved.content)) {
+        return await failureWithError(
+          ctx,
+          validationError(
+            `MEMORY_UNCHANGED: ${existing.path} already holds exactly this content. ` +
+              `content.fromPath "${fromPath}" resolved to ${describeSource(copiedFrom)}, ` +
+              `first line: ${JSON.stringify(copiedFrom.firstLine)}. ` +
+              'Writing it again changes nothing. If this is not the content you meant, send your text as content.inlineText.',
+          ),
+        );
+      }
       text = resolved.content;
     } catch (err) {
       if (err instanceof MemoryPathError) {
@@ -137,6 +167,39 @@ export async function handlePut(
   if (derivationReport?.incomingLinkCount !== undefined) {
     output['incomingLinkCount'] = derivationReport.incomingLinkCount;
   }
+  if (copiedFrom) output['copiedFrom'] = copiedFrom;
 
   return await successWithData(ctx, output);
+}
+
+const FIRST_LINE_MAX_CHARS = 160;
+
+function firstNonEmptyLine(text: string): string {
+  const line = text.split('\n').find((l) => l.trim() !== '') ?? '';
+  const trimmed = line.trim();
+  return trimmed.length > FIRST_LINE_MAX_CHARS
+    ? `${trimmed.slice(0, FIRST_LINE_MAX_CHARS)}…`
+    : trimmed;
+}
+
+// A fromPath copies whatever the path names. The model cannot see that its
+// path names the wrong source unless the result says which source it was.
+function describeCopiedFrom(fromPath: string, resolved: PathResolveResult): MemoryPutCopiedFrom {
+  return {
+    fromPath,
+    sourceKind: resolved.sourceType === 'runOutput' ? 'run_output' : 'memory_doc',
+    ...(resolved.sourceOperation !== undefined
+      ? { sourceOperation: resolved.sourceOperation }
+      : {}),
+    ...(resolved.sourceToolCallId !== undefined
+      ? { sourceToolCallId: resolved.sourceToolCallId }
+      : {}),
+    firstLine: firstNonEmptyLine(resolved.content),
+  };
+}
+
+function describeSource(copiedFrom: MemoryPutCopiedFrom): string {
+  if (copiedFrom.sourceKind === 'memory_doc') return `the memory document ${copiedFrom.fromPath}`;
+  const op = copiedFrom.sourceOperation ?? 'unknown';
+  return `the output of tool call ${copiedFrom.sourceToolCallId ?? '?'} (${op})`;
 }
