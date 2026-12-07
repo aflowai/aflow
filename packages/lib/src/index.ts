@@ -22,7 +22,7 @@ export * from './shutdown.js';
 // Version-pinned keys (e.g. 'flash-lite-3.5') are available for flows that
 // need deterministic model selection.
 export const DEFAULT_AI_MODELS = {
-  text: 'haiku',
+  text: 'glm-flash',
   image: 'flash-image',
   video: 'veo',
   embedding: 'text-embedding-3-small',

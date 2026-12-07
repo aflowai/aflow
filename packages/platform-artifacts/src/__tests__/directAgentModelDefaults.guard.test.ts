@@ -6,12 +6,19 @@
  *
  * The guard reads every default a direct agent call takes from the platform:
  * the model state variable of each capability agent flow, the model list
- * those flows offer, and every model field `EntityDirectivesSchema` fills in.
+ * those flows offer, every model field `EntityDirectivesSchema` fills in, the
+ * `ai.agent.turn` default (`DEFAULT_AI_MODELS.text` and the step config that
+ * applies it), and the model the `ai.agent.turn` catalog example names.
  * A model is Anthropic when the catalog resolves its ref to that provider.
  */
 import { describe, expect, it } from 'vitest';
-import { createDefaultModelCatalog } from '@aflow/ai-client';
-import { DEFAULT_CYBERNETIC_MODEL, EntityDirectivesSchema } from '@aflow/schemas';
+import { DEFAULT_AI_MODELS, createDefaultModelCatalog } from '@aflow/ai-client';
+import {
+  AgentStepConfigSchema,
+  DEFAULT_CYBERNETIC_MODEL,
+  EntityDirectivesSchema,
+  getOperation,
+} from '@aflow/schemas';
 
 import {
   CAPABILITY_FLOWS,
@@ -21,6 +28,9 @@ import {
 
 const CAPABILITY_AGENTS_FILE = 'packages/platform-artifacts/src/capabilityAgents.ts';
 const DIRECTIVES_FILE = 'packages/schemas/src/cybernetic/directives.ts';
+const LIB_FILE = 'packages/lib/src/index.ts';
+const AGENT_TURN_FILE = 'packages/schemas/src/runtime/agentTurn.ts';
+const AI_OPERATIONS_FILE = 'packages/schemas/src/operations/ai.ts';
 
 interface ModelDefault {
   file: string;
@@ -85,8 +95,22 @@ function directiveModelDefaults(value: unknown, path: readonly string[] = []): M
   );
 }
 
+function agentTurnExampleModel(): ModelDefault[] {
+  const example: unknown = getOperation('ai.agent.turn')?.usage.minimalExampleInput['model'];
+  return typeof example === 'string'
+    ? [{ file: AI_OPERATIONS_FILE, name: 'ai.agent.turn example model', modelRef: example }]
+    : [];
+}
+
 const DIRECT_AGENT_DEFAULTS: ModelDefault[] = [
   ...flowModelDefaults([...CAPABILITY_FLOWS, ML_PREDICTION_AGENT]),
+  { file: LIB_FILE, name: 'DEFAULT_AI_MODELS.text', modelRef: DEFAULT_AI_MODELS.text },
+  {
+    file: AGENT_TURN_FILE,
+    name: 'AgentStepConfigSchema model default',
+    modelRef: AgentStepConfigSchema.parse({}).model,
+  },
+  ...agentTurnExampleModel(),
   { file: DIRECTIVES_FILE, name: 'DEFAULT_CYBERNETIC_MODEL', modelRef: DEFAULT_CYBERNETIC_MODEL },
   ...directiveModelDefaults(
     EntityDirectivesSchema.parse({ version: 1, responsibility: 'Run the space.' }),
@@ -104,6 +128,9 @@ describe('direct agent model defaults', () => {
       expect.arrayContaining([
         'workflow-agent model defaultValue',
         'ml-prediction-agent model defaultValue',
+        'DEFAULT_AI_MODELS.text',
+        'AgentStepConfigSchema model default',
+        'ai.agent.turn example model',
         'modelDefaults.default',
         'learningPolicy.coachFactsEnrichment.model',
       ]),
@@ -124,6 +151,9 @@ describe('direct agent model defaults', () => {
     expect(modelRefOf('ml-prediction-agent model defaultValue')).toBe('glm-flash');
     expect(modelRefOf('workflow-agent model defaultValue')).toBe('grok');
     expect(modelRefOf('learningPolicy.coachFactsEnrichment.model')).toBe('glm-flash');
+    expect(modelRefOf('DEFAULT_AI_MODELS.text')).toBe('glm-flash');
+    expect(modelRefOf('AgentStepConfigSchema model default')).toBe('glm-flash');
+    expect(modelRefOf('ai.agent.turn example model')).toBe('glm-flash');
     const ordering = DIRECT_AGENT_DEFAULTS.filter(
       (entry) => entry.name === 'workflow-agent model enum (MODEL_ENUM)',
     ).map((entry) => entry.modelRef);
@@ -142,8 +172,10 @@ describe('direct agent model defaults', () => {
         name: 'workflow-agent model defaultValue',
         modelRef: 'sonnet',
       },
+      { file: LIB_FILE, name: 'DEFAULT_AI_MODELS.text', modelRef: 'haiku' },
     ]);
-    expect(violations).toHaveLength(2);
+    expect(violations).toHaveLength(3);
+    expect(violations[2]).toContain(`${LIB_FILE}: DEFAULT_AI_MODELS.text`);
     expect(violations[0]).toContain(
       `${DIRECTIVES_FILE}: learningPolicy.coachFactsEnrichment.model`,
     );
