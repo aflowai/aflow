@@ -8,6 +8,7 @@ import {
   FlowScheduleSchema,
 } from './schedule.js';
 import { SCHEDULE_RENEWAL_WINDOW } from './renewal.js';
+import { WakeOperationRegistrations } from './wake.js';
 
 // ============================================================================
 // Guardrail constants
@@ -743,4 +744,5 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     inputZod: SnoozeInputSchema,
     outputZod: SnoozeOutputSchema,
   },
+  ...WakeOperationRegistrations,
 ];

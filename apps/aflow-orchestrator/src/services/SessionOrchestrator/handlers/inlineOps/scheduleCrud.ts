@@ -21,6 +21,8 @@ import {
   agentTargetKey,
   targetToColumns,
   PersistentAgentTargetSchema,
+  WAKE_OPERATION_ID,
+  CANCEL_WAKE_OPERATION_ID,
   type AflowError,
   type FlowSchedule,
   type PersistentAgentTarget,
@@ -36,6 +38,7 @@ import { handleRenew } from './scheduleRenewHandler.js';
 import { scheduleConfigProblem } from './scheduleTargetConfig.js';
 import { getCronMinIntervalSeconds } from './scheduleCron.js';
 import { handleUpdate } from './scheduleUpdateHandler.js';
+import { handleWakeArm, handleWakeCancel } from './scheduleWake.js';
 import { tenantScheduleRecordStore, type ScheduleRecordStore } from './scheduleRecordStore.js';
 import {
   claimScheduleCreate,
@@ -73,6 +76,12 @@ export async function handleScheduleCrudInline(args: InlineHandlerArgs): Promise
         break;
       case 'agent.schedule.delete':
         await handleDelete(args, input, startTime);
+        break;
+      case WAKE_OPERATION_ID:
+        await handleWakeArm(args, input, startTime);
+        break;
+      case CANCEL_WAKE_OPERATION_ID:
+        await handleWakeCancel(args, input, startTime);
         break;
       default:
         await emitStepError(

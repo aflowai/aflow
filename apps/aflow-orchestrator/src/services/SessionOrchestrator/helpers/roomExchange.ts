@@ -8,6 +8,7 @@ import {
   SCHEDULE_NOTICE_ACTOR_ID,
   type TenantId,
   WAIT_OUTCOME_ACTOR_ID,
+  WAKE_ACTOR_ID,
 } from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 
@@ -80,11 +81,12 @@ export async function readRoomExchange(
 
 /**
  * The platform's authors of messages a conversation is woken to read: a
- * wait's outcome, and a schedule's end notice. A message from either that a
- * turn did not read wakes the conversation when the turn rests.
+ * wait's outcome, its own wake, and a schedule's end notice. A message from
+ * any of them that a turn did not read wakes the conversation when the turn rests.
  */
 const WAKING_AUTHORS: ReadonlySet<string> = new Set([
   WAIT_OUTCOME_ACTOR_ID,
+  WAKE_ACTOR_ID,
   SCHEDULE_NOTICE_ACTOR_ID,
 ]);
 

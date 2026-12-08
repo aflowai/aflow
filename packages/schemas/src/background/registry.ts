@@ -751,7 +751,7 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
     service: 'orchestrator',
     ownerDomain: 'cybernetic',
     purpose:
-      'Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait.',
+      'Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait. A conversation’s own wake (agent.schedule.wake) is a wait whose window is its due time, and arrives with the input it was armed with.',
     invariant:
       'A declared wait ends exactly once: by its event, or by its window closing with no event. A wait that catches up on an event already recorded is woken at once by its own declaration.',
     criticality: 'feature',
@@ -774,6 +774,7 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
     sites: [
       'apps/aflow-orchestrator/src/services/waits/waitDelivery.ts',
       'packages/cybernetic-runtime/src/waits.ts',
+      'packages/cybernetic-runtime/src/wakes.ts',
       'packages/redis/src/waits.ts',
       'packages/redis/src/entityEvents.ts',
     ],

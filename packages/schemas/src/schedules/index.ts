@@ -5,3 +5,4 @@ export * from './cronUtils.js';
 export * from './renewal.js';
 export * from './endNotice.js';
 export * from './chatScheduleNews.js';
+export * from './wake.js';

@@ -39,11 +39,20 @@ The **Workbench** beside the chat lists, under **Schedules**, the upcoming sched
 - **Pause** stops a schedule from firing; **Resume** starts it again.
 - **Delete** removes a schedule or a webhook and cannot be undone.
 
-Archiving a space pauses all its schedules and webhooks, and restoring it leaves them paused until you resume them.`,
+Archiving a space pauses all its schedules and webhooks, and restoring it leaves them paused until you resume them.
+
+## A conversation that wakes itself later
+
+An agent can also wake its own conversation later, for example "check the position again in 30 minutes" or "at 18:00". It writes what its next turn should read. When the time comes, that text appears in the chat as a message from **Wake**, and the agent answers it as it answers you. A wake is not a schedule. It is not listed under Triggers or in the Workbench, and it arrives once. It reaches only a conversation that is still open: a conversation that has ended is not woken. Ask the agent to cancel a wake it has set.`,
     editions: ['enterprise', 'community-local'],
     anchors: {
       routes: ['s/[space]/triggers', 's/[space]/chat'],
-      operations: ['agent.schedule.create', 'agent.schedule.update', 'api.webhook.upsert'],
+      operations: [
+        'agent.schedule.create',
+        'agent.schedule.update',
+        'agent.schedule.wake',
+        'api.webhook.upsert',
+      ],
     },
     related: ['what-is-a-skill', 'sessions-and-runs', 'run-failed-or-paused', 'what-is-a-space'],
     keywords: [
@@ -57,6 +66,8 @@ Archiving a space pauses all its schedules and webhooks, and restoring it leaves
       'automation',
       'pause schedule',
       'unattended',
+      'wake',
+      'check again later',
     ],
   },
 ];
