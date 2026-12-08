@@ -707,7 +707,7 @@ function buildCyberneticHelmsman(): CapabilityFlowDefinition {
       },
       {
         // Plan 331 D1: the resident's schedule hands each wake its own id, so
-        // the wake renews it before its firing cap.
+        // the wake renews it before a firing ceiling where one is set.
         variableId: PLAN_RESIDENT_SCHEDULE_VARIABLE,
         name: 'Resident Schedule',
         typeSchema: { type: 'string', format: 'uuid' },

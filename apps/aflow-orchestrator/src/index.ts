@@ -56,6 +56,7 @@ import { randomUUID } from 'node:crypto';
 import { createShardManager } from './services/ShardManager.js';
 import { createShardAcquisitionHook } from './services/RecoveryService.js';
 import { ScheduleEvaluator } from './services/ScheduleEvaluator.js';
+import { createScheduleEndNotifier } from './services/scheduleEndNotice.js';
 import { startDelegationDrainLoop } from './services/SessionOrchestrator/handlers/delegationPendingDrain.js';
 import { sweepDelegationSupervision } from './services/SessionOrchestrator/handlers/delegationSupervisionSweep.js';
 import { createStreamRetentionTask } from './services/streamRetention.js';
@@ -341,6 +342,7 @@ async function main(): Promise<void> {
     sqlClient,
     db,
     instanceId: CONSUMER_NAME,
+    notifyEnding: createScheduleEndNotifier(harnessDeps),
   });
 
   const projectionRuntime = controlPlane.resolve('orchestrator.projection');

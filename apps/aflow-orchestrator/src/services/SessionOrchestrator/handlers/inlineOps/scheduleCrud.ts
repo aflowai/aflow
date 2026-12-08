@@ -13,7 +13,8 @@ import {
   isValidTimezone,
   isScheduleRenewalDue,
   scheduleFiringsLeft,
-  MAX_FIRINGS_CAP,
+  EVENT_SCHEDULE_MAX_FIRINGS,
+  eventScheduleCeilingRefusal,
   ONE_SHOT_MAX_HORIZON_DAYS,
   MIN_CRON_INTERVAL_SECONDS,
   errorContext,
@@ -318,11 +319,18 @@ async function handleCreate(
   let maxFirings = input['maxFirings'] as number | undefined;
   if (kind === 'one_shot') {
     maxFirings = 1; // Always 1 for one-shot
-  } else {
-    // cron / on_completion: a firing-count backstop. Absent → the safe cap;
-    // over the cap → clamped. expiresAt is the independent time bound.
-    if (maxFirings === undefined) maxFirings = MAX_FIRINGS_CAP;
-    if (maxFirings > MAX_FIRINGS_CAP) maxFirings = MAX_FIRINGS_CAP;
+  } else if (kind === 'on_completion') {
+    if (maxFirings === undefined) maxFirings = EVENT_SCHEDULE_MAX_FIRINGS;
+    if (maxFirings > EVENT_SCHEDULE_MAX_FIRINGS) {
+      await emitStepError(
+        args,
+        'SCHEDULE_INVALID_MAX_FIRINGS',
+        eventScheduleCeilingRefusal(maxFirings),
+        startTime,
+        'validation',
+      );
+      return;
+    }
   }
 
   // --- Compute next_fire_at ---
@@ -509,7 +517,7 @@ async function handleCreate(
         sourceStatus: sourceStatus ?? null,
         inputTemplate: scheduleInput,
         status: 'active',
-        maxFirings: (maxFirings as number | undefined) ?? null,
+        maxFirings: maxFirings ?? null,
         firingCount: 0,
         nextFireAt,
         expiresAt,

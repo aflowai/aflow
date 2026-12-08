@@ -47,18 +47,21 @@ function describeSkip(skip: OccurrenceSkip): {
   };
 }
 
-/** Move the schedule past one occurrence without firing it, guarded as the advance is. */
+/**
+ * Move the schedule past one occurrence without firing it, guarded as the
+ * advance is. Returns whether the guard held and the row moved.
+ */
 export async function skipScheduleOccurrence(
   sql: Pick<postgres.Sql, 'unsafe'>,
   schedule: SkippedSchedule,
   skip: OccurrenceSkip,
-): Promise<void> {
+): Promise<boolean> {
   const nextFireAt =
     schedule.cron_expression !== null
       ? getNextCronFireTime(schedule.cron_expression, schedule.timezone)
       : null;
   const { detailKey, detail, why } = describeSkip(skip);
-  await sql.unsafe(
+  const rows = await sql.unsafe<Array<{ id: string }>>(
     `UPDATE "${schedule.tenant_schema}".agent_schedules
         SET next_fire_at = $1::timestamptz,
             metadata = jsonb_set(
@@ -74,7 +77,8 @@ export async function skipScheduleOccurrence(
       WHERE id = $3::uuid
         AND firing_count = $4::int
         AND status = $5
-        AND next_fire_at IS NOT DISTINCT FROM $6::timestamptz`,
+        AND next_fire_at IS NOT DISTINCT FROM $6::timestamptz
+    RETURNING id`,
     [
       nextFireAt,
       detail,
@@ -88,4 +92,5 @@ export async function skipScheduleOccurrence(
     `[ScheduleEvaluator] Skipped an occurrence of "${schedule.name}": ${why}`,
     { scheduleId: schedule.id, tenantId: schedule.tenant_id },
   );
+  return rows.length > 0;
 }

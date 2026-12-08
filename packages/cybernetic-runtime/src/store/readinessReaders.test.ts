@@ -349,7 +349,7 @@ describe('item 5 — the shepherd schedule', () => {
       schedule: {
         agentId: SHEPHERD,
         cronExpression: '0 * * * *',
-        maxFirings: 50,
+        maxFirings: null,
         inputTemplate: { input: 'tend', config: { scheduleId: { $schedule: 'id' } } },
       },
     });

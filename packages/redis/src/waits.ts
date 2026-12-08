@@ -318,7 +318,8 @@ export async function readSubjectWaits(redis: Redis, ref: SubjectRef): Promise<W
  * Marks a conversation that has declared a wait, so a turn that comes to rest
  * reads the room for an unread outcome only there. Every outcome is posted
  * inside the longest window from its declaration, plus the time its delivery
- * takes, and a delivery that posts one sets the mark again.
+ * takes, and a delivery that posts one sets the mark again. A schedule's end
+ * notice sets it too, so a turn resting after the notice landed is woken for it.
  */
 export function WAIT_SESSION_MARK_KEY(tenantId: string, sessionId: string): string {
   return `waits:session:${tenantId}:${sessionId}`;
@@ -326,7 +327,7 @@ export function WAIT_SESSION_MARK_KEY(tenantId: string, sessionId: string): stri
 
 const WAIT_SESSION_MARK_TTL_SECONDS = WAIT_WINDOW_MAX_SECONDS + 3600;
 
-/** Mark a conversation as one a wait outcome may reach. */
+/** Mark a conversation as one a wait outcome or a schedule's end notice may reach. */
 export async function markSessionDeclaredWait(
   redis: Redis,
   tenantId: string,

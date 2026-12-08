@@ -12,6 +12,7 @@ import {
 import { validateCronExpression, getNextCronFireTime, isValidTimezone } from '@aflow/schemas';
 import {
   CreateScheduleBodySchema,
+  createdScheduleMaxFirings,
   ListSchedulesQuerySchema,
   UpdateScheduleBodySchema,
 } from './schemas.js';
@@ -142,8 +143,7 @@ export function registerScheduleRoutes(fastify: FastifyInstance): void {
         nextFireAt = new Date(body.scheduledAt);
       }
 
-      // Auto-set maxFirings for one_shot
-      const maxFirings = body.kind === 'one_shot' && !body.maxFirings ? 1 : body.maxFirings;
+      const maxFirings = createdScheduleMaxFirings(body);
 
       const db = getDatabase();
       const tenantCtx = createTenantContext(tenant.tenantId);
@@ -231,7 +231,7 @@ export function registerScheduleRoutes(fastify: FastifyInstance): void {
             sourceStatus: body.sourceStatus ?? null,
             inputTemplate: body.inputTemplate,
             status: 'active',
-            maxFirings: maxFirings ?? null,
+            maxFirings,
             firingCount: 0,
             nextFireAt,
             expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,

@@ -3,4 +3,5 @@ export * from './operations.js';
 export * from './inputResolution.js';
 export * from './cronUtils.js';
 export * from './renewal.js';
+export * from './endNotice.js';
 export * from './chatScheduleNews.js';
