@@ -5,6 +5,7 @@ import {
   RoomMessageMetadataSchema,
   type RoomExchangeEntry,
   type RoomSpeaker,
+  SCHEDULE_NOTICE_ACTOR_ID,
   type TenantId,
   WAIT_OUTCOME_ACTOR_ID,
 } from '@aflow/schemas';
@@ -78,8 +79,18 @@ export async function readRoomExchange(
 }
 
 /**
- * Whether the room holds a wait's outcome the turn that ran on
- * `turnInputRef` did not read.
+ * The platform's authors of messages a conversation is woken to read: a
+ * wait's outcome, and a schedule's end notice. A message from either that a
+ * turn did not read wakes the conversation when the turn rests.
+ */
+const WAKING_AUTHORS: ReadonlySet<string> = new Set([
+  WAIT_OUTCOME_ACTOR_ID,
+  SCHEDULE_NOTICE_ACTOR_ID,
+]);
+
+/**
+ * Whether the room holds a wait's outcome or a schedule's end notice the turn
+ * that ran on `turnInputRef` did not read.
  *
  * Every turn is handed the recent window of the room, so what a turn read is
  * what its input carried: an outcome in the window now and not in that input
@@ -94,7 +105,7 @@ export async function hasUnreadWaitOutcomes(
   turnInputRef: string | undefined,
 ): Promise<boolean> {
   const { entries } = await readRoomExchange(db, tenantId, sessionId);
-  const outcomes = entries.filter((entry) => entry.actorUserId === WAIT_OUTCOME_ACTOR_ID);
+  const outcomes = entries.filter((entry) => WAKING_AUTHORS.has(entry.actorUserId));
   if (outcomes.length === 0) return false;
   const read = new Set<number>();
   if (turnInputRef !== undefined) {

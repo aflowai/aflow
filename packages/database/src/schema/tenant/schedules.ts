@@ -48,6 +48,8 @@ export const agentSchedules = pgTable('agent_schedules', {
   nextFireAt: timestamp('next_fire_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   lastError: text('last_error'),
+  /** The end (firing ceiling or expiry) the owner's conversation was last told of. */
+  endNoticeKey: text('end_notice_key'),
 
   // --- Provenance ---
   createdBy: text('created_by'),

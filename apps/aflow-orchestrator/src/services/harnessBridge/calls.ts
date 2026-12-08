@@ -245,6 +245,10 @@ export function createHandleHarnessBridgeCall(bindings: SessionOrchestratorBindi
     // or the harness would wait on a call nobody answers.
     try {
       const count = await countHarnessBridgeCall(redis, call.tenantId, call.harnessStepExecutionId);
+      if (count === null) {
+        log.warn('[harnessBridge] A forwarded call arrived as its harness step ended', context);
+        return;
+      }
       if (count > BRIDGE_MAX_CALLS_PER_RUN) {
         await refuse(
           bridgeRefusal(

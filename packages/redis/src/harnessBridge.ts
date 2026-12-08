@@ -147,17 +147,31 @@ export function harnessBridgeTokenMatches(binding: HarnessBridgeBinding, token: 
   return presented.length === held.length && timingSafeEqual(presented, held);
 }
 
-/** Counts one call against the step's budget and returns the count including it. */
+/**
+ * Increments only a binding that still holds its token: the step's end can
+ * delete it between the caller's token check and this count, and a bare
+ * HINCRBY would then leave a binding key holding a count and no TTL.
+ */
+const COUNT_CALL = `
+if redis.call('HEXISTS', KEYS[1], 'tokenHash') == 0 then
+  return -1
+end
+return redis.call('HINCRBY', KEYS[1], 'callCount', 1)
+`;
+
+/**
+ * Counts one call against the step's budget and returns the count including
+ * it. Null when the bridge has ended, so nothing was counted.
+ */
 export async function countHarnessBridgeCall(
   redis: Redis,
   tenantId: string,
   harnessStepExecutionId: string,
-): Promise<number> {
-  return await redis.hincrby(
-    harnessBridgeBindingKey(tenantId, harnessStepExecutionId),
-    'callCount',
-    1,
+): Promise<number | null> {
+  const count = Number(
+    await redis.eval(COUNT_CALL, 1, harnessBridgeBindingKey(tenantId, harnessStepExecutionId)),
   );
+  return count < 0 ? null : count;
 }
 
 /** What the orchestrator keeps of one call beside its record. */

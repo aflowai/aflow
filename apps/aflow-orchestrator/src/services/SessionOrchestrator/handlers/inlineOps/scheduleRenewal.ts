@@ -8,6 +8,7 @@ import {
   type NewAgentScheduleRow,
 } from '@aflow/database';
 import {
+  endNoticeKeyForSuccessor,
   getNextCronFireTime,
   isScheduleRenewalDue,
   type FlowSchedule,
@@ -160,6 +161,7 @@ export async function renewSchedule(
     nextFireAt: next ? new Date(next) : null,
     expiresAt: predecessor.expiresAt,
     lastError: null,
+    endNoticeKey: endNoticeKeyForSuccessor(predecessor.endNoticeKey),
     createdBy: predecessor.createdBy,
     createdBySessionId: predecessor.createdBySessionId,
     metadata: predecessor.metadata,

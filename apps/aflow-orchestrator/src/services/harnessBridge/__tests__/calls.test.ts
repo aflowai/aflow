@@ -371,6 +371,17 @@ describe('a bridged read', () => {
     });
   });
 
+  it('counts nothing on a bridge that ends after its token is checked', async () => {
+    payloadStore.retrieve.mockImplementationOnce(async () => {
+      await endHarnessStepBridge(redis, { tenantId: TENANT, harnessStepExecutionId: HARNESS });
+      return {};
+    });
+    await createHandleHarnessBridgeCall(bindings())(call());
+    expect(scheduled).toHaveLength(0);
+    expect(await redis.exists(harnessBridgeBindingKey(TENANT, HARNESS))).toBe(0);
+    expect(await record()).toBeNull();
+  });
+
   it('answers an internal failure rather than leave the harness waiting', async () => {
     await createHandleHarnessBridgeCall(
       bindings(() => Promise.reject(new Error('the shard moved'))),

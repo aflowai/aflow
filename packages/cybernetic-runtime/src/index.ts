@@ -13,6 +13,7 @@ export * from './attentionList.js';
 export * from './runsByInput.js';
 export * from './dryRunSession.js';
 export {
+  CONVERSATION_ENDED_STATUSES,
   endsConversationOwnership,
   isActingConversation,
   isLiveConversation,

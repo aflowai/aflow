@@ -30,7 +30,8 @@ import {
 } from '@aflow/database';
 
 import { StreamKeys, resolveBackgroundTaskRuntime, type TenantId } from '@aflow/schemas';
-import { ScheduleEvaluator, advanceScheduleInTx } from '../ScheduleEvaluator.js';
+import { ScheduleEvaluator } from '../ScheduleEvaluator.js';
+import { advanceScheduleInTx } from '../scheduleAdvance.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
 const SOURCE_TENANT = 'a0000000-0000-0000-0000-000000000001' as TenantId;

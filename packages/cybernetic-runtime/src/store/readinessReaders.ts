@@ -24,7 +24,6 @@ import {
   HOST_LANE_FOLDER_REFUSAL,
   HOST_LANE_HARNESS_REFUSAL,
   HOST_LANE_PAIRING_REFUSAL,
-  MAX_FIRINGS_CAP,
   READINESS_EXTERNAL_TEXT_MAX,
   SHEPHERD_SCHEDULE_CRON_DEFAULT,
   SHEPHERD_SLUG,
@@ -733,7 +732,7 @@ export function readShepherdSchedule(facts: ReadinessFacts): Task<'shepherd_sche
   const offer = (from?: ReadinessSchedule): ShepherdScheduleInput => ({
     agentId: shepherd.id,
     cronExpression: from?.cronExpression ?? SHEPHERD_SCHEDULE_CRON_DEFAULT,
-    maxFirings: from === undefined ? MAX_FIRINGS_CAP : from.maxFirings,
+    maxFirings: from === undefined ? null : from.maxFirings,
     inputTemplate: from?.renews ? from.inputTemplate : SHEPHERD_RENEWAL_INPUT,
   });
   // Any live schedule of the shepherd counts, whether or not its input renews
@@ -792,8 +791,8 @@ export function readShepherdSchedule(facts: ReadinessFacts): Task<'shepherd_sche
     schedule: offer(),
     state: 'needs_setup',
     description:
-      `Arm the shepherd schedule: it starts the Local PR Shepherd on ${SHEPHERD_SCHEDULE_CRON_DEFAULT}, ` +
-      `at most ${String(MAX_FIRINGS_CAP)} times before it renews itself. Nothing is scheduled until you arm it.`,
+      `Arm the shepherd schedule: it starts the Local PR Shepherd on ${SHEPHERD_SCHEDULE_CRON_DEFAULT} ` +
+      'until you pause or delete it under Triggers. Nothing is scheduled until you arm it.',
   };
 }
 

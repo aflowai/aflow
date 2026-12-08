@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FlowScheduleCreateInputSchema, MAX_FIRINGS_CAP } from './operations.js';
+import { EVENT_SCHEDULE_MAX_FIRINGS, FlowScheduleCreateInputSchema } from './operations.js';
 import { toJsonSchemaSync } from '../utils/jsonSchema.js';
 
 const cronBase = {
@@ -12,10 +12,10 @@ const cronBase = {
 };
 
 describe('FlowScheduleCreateInputSchema — maxFirings', () => {
-  it('a cron schedule without maxFirings validates and defaults to the cap (no fumble)', () => {
+  it('a cron schedule without maxFirings validates and gets no firing ceiling', () => {
     const parsed = FlowScheduleCreateInputSchema.safeParse(cronBase);
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data.maxFirings).toBe(MAX_FIRINGS_CAP);
+    if (parsed.success) expect(parsed.data.maxFirings).toBeUndefined();
   });
 
   it('an explicit maxFirings is preserved', () => {
@@ -24,12 +24,31 @@ describe('FlowScheduleCreateInputSchema — maxFirings', () => {
     if (parsed.success) expect(parsed.data.maxFirings).toBe(10);
   });
 
-  it('maxFirings over the cap is still rejected', () => {
-    const parsed = FlowScheduleCreateInputSchema.safeParse({
-      ...cronBase,
-      maxFirings: MAX_FIRINGS_CAP + 1,
+  it('a ceiling far above the old fifty is accepted', () => {
+    const parsed = FlowScheduleCreateInputSchema.safeParse({ ...cronBase, maxFirings: 5000 });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.maxFirings).toBe(5000);
+  });
+
+  it('an onFlowComplete schedule may name at most the event ceiling', () => {
+    const eventBase = {
+      name: 'after-each-run',
+      action: 'start_run',
+      target: 'self',
+      onFlowComplete: { target: 'self' },
+      input: { input: 'again' },
+    };
+    const within = FlowScheduleCreateInputSchema.safeParse({
+      ...eventBase,
+      maxFirings: EVENT_SCHEDULE_MAX_FIRINGS,
     });
-    expect(parsed.success).toBe(false);
+    expect(within.success).toBe(true);
+    const above = FlowScheduleCreateInputSchema.safeParse({ ...eventBase, maxFirings: 100000 });
+    expect(above.success).toBe(false);
+    if (!above.success) {
+      expect(above.error.issues[0]?.path).toEqual(['maxFirings']);
+      expect(above.error.issues[0]?.message).toContain('only this ceiling stops it');
+    }
   });
 
   it('a one-shot without maxFirings validates (the handler forces 1 at runtime)', () => {

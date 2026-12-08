@@ -19,7 +19,9 @@
 import type { Redis } from 'ioredis';
 import { isResidentHeartbeat, residentOccurrenceDue } from './residentDueCheck.js';
 import { shepherdSweepWanted } from './pullRequestEvents/sweep.js';
+import { noticeEndingSoon, type ScheduleEndingNotifier } from './scheduleEnding.js';
 import { skipScheduleOccurrence, type OccurrenceSkip } from './scheduleSkip.js';
+import { advanceScheduleInTx, dueGuard, nextFireState, occurrenceKey } from './scheduleAdvance.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../lib/orchestratorLogger.js';
 import {
   undeclaredConfigProblem,
@@ -40,7 +42,6 @@ import type {
 } from '@aflow/schemas';
 import {
   agentTargetKey,
-  getNextCronFireTime,
   isPlanResidentSchedule,
   backgroundTaskControlPlane,
   resolveInputTemplate,
@@ -113,6 +114,11 @@ export interface ScheduleEvaluatorConfig {
   instanceId?: string;
   /** Override the registry's mode, for tests. Production resolves it. */
   mode?: BackgroundTaskMode;
+  /**
+   * Tells a schedule's owner conversation that the schedule ends soon. Absent,
+   * no notice is sent.
+   */
+  notifyEnding?: ScheduleEndingNotifier;
 }
 
 /** What an `on_completion` schedule matches on, and what its inputs can read. */
@@ -135,7 +141,7 @@ export interface CompletionScheduleRecorder {
   recordForTerminalRun(run: TerminalRunFacts): Promise<number>;
 }
 
-interface DueScheduleRow {
+export interface DueScheduleRow {
   id: string;
   tenant_schema: string;
   tenant_id: string;
@@ -171,6 +177,10 @@ interface DueScheduleRow {
   creator_user_id: string | null;
   creator_tenant_role: string | null;
   creator_space_role: string | null;
+  /** The conversation that armed it; absent where an operator created it through the API. */
+  created_by_session_id?: string | null;
+  /** The end its owner's conversation was last told of. */
+  end_notice_key?: string | null;
 }
 
 type DispatchItem = ScheduleDispatchItem;
@@ -185,25 +195,9 @@ const SCHEDULE_COLUMNS = `
   input_template,
   status, max_firings, firing_count,
   last_session_id, expires_at,
-  creator_user_id, creator_tenant_role, creator_space_role
+  creator_user_id, creator_tenant_role, creator_space_role,
+  created_by_session_id::text AS created_by_session_id, end_notice_key
 `;
-
-/** What the advance writes, derived from the schedule's own limits. */
-function nextFireState(
-  schedule: DueScheduleRow,
-  newFiringCount: number,
-): { nextFireAt: string | null; status: string } {
-  let nextFireAt: string | null = null;
-  if (schedule.kind === 'cron' && schedule.cron_expression) {
-    nextFireAt = getNextCronFireTime(schedule.cron_expression, schedule.timezone);
-  }
-  const expired =
-    schedule.kind === 'one_shot' ||
-    (schedule.max_firings !== null && newFiringCount >= schedule.max_firings) ||
-    (schedule.expires_at !== null && new Date(schedule.expires_at) <= new Date());
-  if (expired) return { nextFireAt: null, status: 'expired' };
-  return { nextFireAt, status: 'active' };
-}
 
 export class ScheduleEvaluator {
   private readonly redis: Redis;
@@ -216,9 +210,17 @@ export class ScheduleEvaluator {
   private readonly resolvedMode: () => BackgroundTaskMode;
   private readonly recorderMode: () => BackgroundTaskMode;
   private readonly dueLeaseMs: number;
+  private readonly noticeEnding: (schedule: DueScheduleRow, firedCount: number) => Promise<void>;
+  /** End notices started off the terminal projection path, awaited on stop. */
+  private readonly noticesInFlight = new Set<Promise<void>>();
 
   constructor(config: ScheduleEvaluatorConfig) {
     this.redis = config.redis;
+    const notifyEnding = config.notifyEnding;
+    this.noticeEnding = notifyEnding
+      ? (schedule, firedCount) =>
+          noticeEndingSoon(this.sqlClient, notifyEnding, schedule, firedCount)
+      : () => Promise.resolve();
     this.sqlClient = config.sqlClient;
     this.db = config.db;
     this.instanceId = config.instanceId ?? randomUUID();
@@ -271,6 +273,7 @@ export class ScheduleEvaluator {
 
   async stop(): Promise<void> {
     await Promise.all([this.due.stop(), this.dispatch.stop()]);
+    await Promise.allSettled([...this.noticesInFlight]);
     getOrchestratorLogger().debug('[ScheduleEvaluator] Stopped');
   }
 
@@ -573,27 +576,51 @@ export class ScheduleEvaluator {
 
     const { nextFireAt, status } = nextFireState(schedule, newFiringCount);
 
-    return this.sqlClient.begin(async (tx) => {
-      const firedCount = await advanceScheduleInTx(
+    const firedCount = await this.sqlClient.begin(async (tx) => {
+      const count = await advanceScheduleInTx(
         tx,
         schedule,
         { nextFireAt, status },
         dueGuard(schedule),
       );
-      if (firedCount === null) return false;
-      const key = occurrenceKey(schedule.id, firedCount);
+      if (count === null) return null;
+      const key = occurrenceKey(schedule.id, count);
       await insertScheduleDispatch(tx, {
         idempotencyKey: key,
         tenantId: schedule.tenant_id,
         scheduleId: schedule.id,
-        dispatch: buildDispatchItem(schedule, firedCount, key, resolvedInput),
+        dispatch: buildDispatchItem(schedule, count, key, resolvedInput),
       });
-      return true;
+      return count;
     });
+    if (firedCount === null) return false;
+    await this.noticeEnding(schedule, firedCount);
+    return true;
   }
 
+  private noticeEndingDetached(schedule: DueScheduleRow, firedCount: number): void {
+    const delivery = this.noticeEnding(schedule, firedCount)
+      .catch((err: unknown) => {
+        logOrchestratorError('[ScheduleEvaluator] schedule end notice failed', err, {
+          scheduleId: schedule.id,
+          tenantId: schedule.tenant_id,
+        });
+      })
+      .finally(() => {
+        this.noticesInFlight.delete(delivery);
+      });
+    this.noticesInFlight.add(delivery);
+  }
+
+  /**
+   * A gate can skip every occurrence up to a schedule's expiresAt, so a skip
+   * is told of a near end as a firing is. A skip spends no firing, so the
+   * end is judged at the schedule's own count.
+   */
   private async skipOccurrence(schedule: DueScheduleRow, skip: OccurrenceSkip): Promise<void> {
-    await skipScheduleOccurrence(this.sqlClient, schedule, skip);
+    if (await skipScheduleOccurrence(this.sqlClient, schedule, skip)) {
+      await this.noticeEnding(schedule, schedule.firing_count);
+    }
   }
 
   /** Advance past an occurrence that will never be dispatched, recording why. */
@@ -603,9 +630,10 @@ export class ScheduleEvaluator {
     errorMsg: string,
   ): Promise<void> {
     const { nextFireAt, status } = nextFireState(schedule, newFiringCount);
-    await this.sqlClient.begin(async (tx) => {
-      await advanceScheduleInTx(tx, schedule, { nextFireAt, status, errorMsg }, dueGuard(schedule));
-    });
+    const advancedCount = await this.sqlClient.begin((tx) =>
+      advanceScheduleInTx(tx, schedule, { nextFireAt, status, errorMsg }, dueGuard(schedule)),
+    );
+    if (advancedCount !== null) await this.noticeEnding(schedule, advancedCount);
   }
 
   // ============================================================================
@@ -1055,6 +1083,7 @@ export class ScheduleEvaluator {
       ...(run.outputRef !== undefined ? { output: run.outputRef } : {}),
     };
 
+    const fired: Array<{ schedule: DueScheduleRow; firedCount: number }> = [];
     const recorded = await this.sqlClient.begin(async (tx) => {
       // Guarded on the row still holding the terminal status this call fires
       // for: the terminal upsert and this claim are separate transactions, and
@@ -1129,6 +1158,7 @@ export class ScheduleEvaluator {
           scheduleId: schedule.id,
           dispatch: buildDispatchItem(schedule, firedCount, key, input),
         });
+        fired.push({ schedule, firedCount });
         count++;
       }
 
@@ -1149,6 +1179,13 @@ export class ScheduleEvaluator {
       return count;
     });
     if (recorded === null) return 0;
+    // Started, not awaited: a delivery reads Redis, posts into a room and may
+    // rehydrate and wake a conversation, and the projection worker applying
+    // this run's terminal state must not wait on that. The delivery never
+    // throws and gives its claim back on a failure, so the next firing retries.
+    for (const { schedule, firedCount } of fired) {
+      this.noticeEndingDetached(schedule, firedCount);
+    }
 
     const woke = await this.answerResidentWakeEnd(run);
     if (recorded > 0 || woke) {
@@ -1323,113 +1360,6 @@ function buildDispatchItem(
     creatorTenantRole: schedule.creator_tenant_role,
     creatorSpaceRole: schedule.creator_space_role,
   };
-}
-
-/** Names one firing of one schedule. The count comes from the advance itself. */
-function occurrenceKey(scheduleId: string, firedCount: number): string {
-  return `schedule:${scheduleId}:${String(firedCount)}`;
-}
-
-/** The row state a due-driven advance was computed from. */
-function dueGuard(schedule: DueScheduleRow): {
-  firingCount: number;
-  status: string;
-  nextFireAtText: string | null;
-} {
-  return {
-    firingCount: schedule.firing_count,
-    status: schedule.status,
-    nextFireAtText: schedule.next_fire_at_text,
-  };
-}
-
-/**
- * Advance the schedule past one occurrence, returning the count that names it.
- *
- * `expect` guards the row against the state the caller read. `firing_count` is
- * the version: it is only ever written as `+ 1` by this statement, is never
- * reset, and is what names the occurrence — so the guard and the occurrence
- * identity are the same fact, and a second instance working from the same read
- * loses instead of minting a second occurrence for one due time. `status` and
- * `next_fire_at` are in the predicate for the operator: a pause or a reschedule
- * landing between the read and the advance must win, not be overwritten.
- *
- * Returns null when the row moved, which is not an error — the occurrence
- * belongs to whoever moved it.
- *
- * Callers that fire from an event rather than a due time pass no `expect`: two
- * of them legitimately read the same count and must both fire, which is why the
- * increment is computed inside the statement rather than by the caller.
- */
-export async function advanceScheduleInTx(
-  tx: postgres.TransactionSql,
-  schedule: DueScheduleRow,
-  args: { nextFireAt: string | null; status: string; errorMsg?: string },
-  expect?: { firingCount: number; status: string; nextFireAtText: string | null },
-): Promise<number | null> {
-  // Without an expected count — the on_completion case, where two source runs
-  // legitimately read the same one and must both fire — the row still has to be
-  // eligible. The caller's status is computed from a read that may be minutes
-  // old, so an operator pausing in that window would otherwise be overwritten
-  // back to active, and a `max_firings` reached concurrently would be passed.
-  const guard = expect
-    ? ` AND firing_count = $5::int
-        AND status = $6
-        AND next_fire_at IS NOT DISTINCT FROM $7::timestamptz`
-    : ` AND status = 'active'
-        AND (max_firings IS NULL OR firing_count < max_firings)`;
-  // The terminal flip is derived from the post-increment count inside the
-  // statement, never taken from the caller: two concurrent advances both pass
-  // the guard one increment apart, and the later writer's caller-computed
-  // status is stale — writing its 'active' back would leave an exhausted
-  // schedule eligible forever.
-  const rows = await tx.unsafe<Array<{ firing_count: number }>>(
-    `UPDATE "${schedule.tenant_schema}".agent_schedules
-        SET firing_count = firing_count + 1,
-            last_fired_at = NOW(),
-            next_fire_at = CASE
-              WHEN max_firings IS NOT NULL AND firing_count + 1 >= max_firings THEN NULL
-              ELSE $1::timestamptz END,
-            status = CASE
-              WHEN max_firings IS NOT NULL AND firing_count + 1 >= max_firings THEN 'expired'
-              ELSE $2 END,
-            last_error = $3,
-            updated_at = NOW()
-      WHERE id = $4::uuid${guard}
-    RETURNING firing_count`,
-    expect
-      ? [
-          args.nextFireAt,
-          args.status,
-          args.errorMsg ?? null,
-          schedule.id,
-          expect.firingCount,
-          expect.status,
-          expect.nextFireAtText,
-        ]
-      : [args.nextFireAt, args.status, args.errorMsg ?? null, schedule.id],
-  );
-  const next = rows[0]?.firing_count;
-  if (next === undefined) {
-    if (!expect) {
-      // A miss here is a concurrent change — an operator pause, a delete, or a
-      // sibling advance that exhausted the count — none of which makes this
-      // occurrence fireable, and none of which may fail the caller: its
-      // transaction also carries the completion marker and every sibling
-      // schedule's occurrence. The one state that cannot resolve itself is a
-      // row a stale writer left exhausted but still active; retire it so it
-      // stops being selected.
-      await tx.unsafe(
-        `UPDATE "${schedule.tenant_schema}".agent_schedules
-            SET status = 'expired', next_fire_at = NULL, updated_at = NOW()
-          WHERE id = $1::uuid AND status = 'active'
-            AND max_firings IS NOT NULL AND firing_count >= max_firings`,
-        [schedule.id],
-      );
-    }
-    return null;
-  }
-  return next;
 }
 
 /**
