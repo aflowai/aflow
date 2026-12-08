@@ -23,6 +23,7 @@ import type { SessionOrchestratorBindings } from './lifecycle/context.js';
 import { createRecoverOrphanedSessions } from './scheduling/recovery.js';
 import { createScheduleStep } from './scheduling/scheduleStep.js';
 import { createApplyResult } from './scheduling/applyResult.js';
+import { createHandleHarnessBridgeCall } from '../harnessBridge/calls.js';
 import { createProcessDueTimers } from './scheduling/timers.js';
 import type { GuardrailGate } from '../GuardrailGate/index.js';
 import type { ManifestService } from '../ManifestService.js';
@@ -132,5 +133,6 @@ export function createSessionOrchestrator(deps: {
     retryRun,
     processDueTimers,
     recoverOrphanedSessions,
+    handleHarnessBridgeCall: createHandleHarnessBridgeCall(orchestratorBindings),
   };
 }

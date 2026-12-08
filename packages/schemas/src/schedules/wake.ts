@@ -162,9 +162,10 @@ export const WakeOperationRegistrations: OperationRegistration[] = [
     name: 'Cancel Wake',
     actionLabel: 'Cancelling a wake…',
     semanticDescription:
-      'Cancel the wake this conversation holds under a key, so it never arrives. A key holding no wake fails: nothing changed.',
+      'Cancel the wake this conversation holds under a key, so it never arrives. A key holding no wake fails: nothing changed. ' +
+      'A second cancel of one key fails for that reason.',
     tags: ['schedule', 'wake'],
-    idempotency: 'idempotent',
+    idempotency: 'non_idempotent',
     mutates: true,
     accessMode: 'write',
     usage: {

@@ -100,11 +100,18 @@ end
 return {1, old or ''}
 `;
 
-/** Empty the slot only where it still holds this wake. */
-const CLEAR_SLOT_SCRIPT = `
+/**
+ * Give the slot back what it held before this wake, only where it still holds
+ * this wake: the wake it replaced, or nothing.
+ */
+const RESTORE_SLOT_SCRIPT = `
 local held = redis.call('HGET', KEYS[1], ARGV[1])
 if held and string.sub(held, 1, #ARGV[2] + 1) == ARGV[2] .. ' ' then
-  redis.call('HDEL', KEYS[1], ARGV[1])
+  if ARGV[3] == '' then
+    redis.call('HDEL', KEYS[1], ARGV[1])
+  else
+    redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+  end
   return 1
 end
 return 0
@@ -137,7 +144,8 @@ export interface ArmWakeInput {
 /**
  * Arm a wake for a conversation. The slot is swapped before the wake is
  * registered, so a delivery of the wake it replaces finds it gone. That
- * wake's window is then cancelled, so it is not even claimed.
+ * wake's window is then cancelled, so it is not even claimed. Where the
+ * registration throws, the slot gets back the wake it held.
  */
 export async function armWake(
   redis: Redis,
@@ -172,12 +180,21 @@ export async function armWake(
     String(MAX_ARMED_WAKES_PER_CONVERSATION),
   );
   if (!Array.isArray(swapped) || Number(swapped[0]) !== 1) return { refused: 'too_many_wakes' };
-  const previous = parseSlotValue(swapped[1]);
+  const previousValue = typeof swapped[1] === 'string' ? swapped[1] : '';
+  const previous = parseSlotValue(previousValue);
 
   try {
     await registerWait(redis, registration);
   } catch (err) {
-    await redis.eval(CLEAR_SLOT_SCRIPT, 1, slotsKey, input.key, registration.waitId);
+    // The replaced wake's window is not cancelled yet, so back in its slot it still arrives.
+    await redis.eval(
+      RESTORE_SLOT_SCRIPT,
+      1,
+      slotsKey,
+      input.key,
+      registration.waitId,
+      previousValue,
+    );
     throw err;
   }
   if (previous === null) return { armed: armedOf(registration) };

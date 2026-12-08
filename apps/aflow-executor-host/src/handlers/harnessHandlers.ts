@@ -16,9 +16,8 @@
  * agent runs moves only those (Plan 315 F56). Nothing is committed, and the
  * clone is removed once its changes have been collected.
  */
-import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 
 import AjvModule from 'ajv';
 import type { z } from 'zod';
@@ -67,7 +66,6 @@ import type { BrowserDriver } from '../browser/driver.js';
 import { BrowserDriverError } from '../browser/errors.js';
 import {
   browserLogText,
-  EPHEMERAL_PROFILE_SCRATCH_PREFIX,
   openHarnessBrowser,
   type HarnessBrowser,
 } from '../browser/harnessBrowser.js';
@@ -95,11 +93,19 @@ import {
   requireProfile,
   supportsContinuation,
   takesTurnBudget,
-  type HarnessMcpServer,
+  type HarnessMcpConfig,
   type HarnessProfile,
 } from '../harnessProfiles.js';
 import {
-  allSessions,
+  bridgeProfileRefusal,
+  bridgeRefusal,
+  closeBridgeWithLog,
+  openJobBridge,
+  type HarnessBridge,
+  type HarnessBridgeService,
+} from '../bridge/harnessBridge.js';
+import { turnMcpConfigs } from '../relay/relayPipes.js';
+import {
   claimSession,
   discardScratch,
   expiredSessions,
@@ -119,12 +125,10 @@ import { createChatterStripper } from '../egressRefusals.js';
 import { addHarnessUsage, createHarnessEventReader, type HarnessUsage } from '../harnessEvents.js';
 import type { HarnessStreamError } from '../harnessEvents.js';
 import * as harnessExit from '../harnessExit.js';
-import { isRealDirectory } from '../checkoutDependencies.js';
 import {
   borrowedReads,
   checkApplies,
   checkoutAt,
-  checkoutOfGitDir,
   collectChanges,
   currentHead,
   DIFF_CEILING_BYTES,
@@ -141,9 +145,7 @@ import {
   type Checkout,
   type PreparedWorktree,
 } from '../worktree.js';
-import { PUBLICATION_SCRATCH_PREFIX } from '../branchCommit.js';
-import { CHECK_SCRATCH_PREFIX } from '../commitCheck.js';
-import { isMarkedScratch, makeAgentScratch, makeScratch } from '../executorScratch.js';
+import { makeAgentScratch, makeScratch } from '../executorScratch.js';
 import { checkoutWidening } from '../sandboxPolicy.js';
 import { removeInputsFile, taskWithInputs, writeInputsFile } from '../harnessInputs.js';
 import {
@@ -163,17 +165,6 @@ import { browserRefusal, previewRefusal, previewUnavailableLine } from './harnes
  * change to the operator's folder.
  */
 const RESULT_RELATIVE_PATH = `${RUN_SCRATCH_DIR}/result.json`;
-/**
- * The directories under the temp root this executor adds checkouts in — a
- * harness run's scratch, a publication's and a check's. Nothing else named
- * `aflow-` there is known to be its own.
- */
-const CHECKOUT_SCRATCH_PREFIXES = [
-  HARNESS_SCRATCH_PREFIX,
-  PUBLICATION_SCRATCH_PREFIX,
-  CHECK_SCRATCH_PREFIX,
-  EPHEMERAL_PROFILE_SCRATCH_PREFIX,
-] as const;
 /** A result is an answer, not a dataset; past this it is a mistake, not a big one. */
 const RESULT_CAP_BYTES = 1_000_000;
 interface ResultValidator {
@@ -546,7 +537,7 @@ export function harnessTurnArgv(
   task: string,
   conversation: string | undefined,
   continued: boolean,
-  mcp?: HarnessMcpServer,
+  mcp?: HarnessMcpConfig,
 ): string[] {
   return buildHarnessArgv(
     profile,
@@ -577,6 +568,7 @@ async function runHarness(
   ctx: ExecutorContext,
   policyPath: string,
   browserService: HarnessBrowserService | undefined,
+  bridgeService: HarnessBridgeService | undefined,
 ): Promise<StepResult> {
   const raw = await ctx.readPayload(ctx.job.inputRef);
   const parsed = HostHarnessRunInputSchema.safeParse(raw);
@@ -584,6 +576,10 @@ async function runHarness(
     return await failureWithError(ctx, validationError(harnessRunInputRefusal(parsed.error)));
   }
   const input = parsed.data;
+  const bridgeRefused = bridgeRefusal(input, ctx.job, bridgeService !== undefined);
+  if (bridgeRefused !== undefined) {
+    return await failureWithError(ctx, validationError(bridgeRefused));
+  }
 
   let expected: { schema: Record<string, unknown>; validate: ResultValidator } | undefined;
   if (input.outputSchema !== undefined) {
@@ -612,6 +608,7 @@ async function runHarness(
   let secrets: string[] = [];
   let claimed: HarnessSession | undefined;
   let browser: HarnessBrowser | undefined;
+  let bridge: HarnessBridge | undefined;
   let previewClaim: PreviewPortClaim | undefined;
   let preview: StartedPreview | undefined;
   let previewLog: PayloadRef | undefined;
@@ -675,6 +672,10 @@ async function runHarness(
       else if (refusal !== undefined) return await failureWithError(ctx, validationError(refusal));
       else if (binding.preview !== undefined)
         declaredPreview = resolveFolderPreview(binding.preview);
+    }
+    const bridgeProfileRefused = bridgeProfileRefusal(profile, ctx.job);
+    if (bridgeProfileRefused !== undefined) {
+      return await failureWithError(ctx, validationError(bridgeProfileRefused));
     }
     const readiness = sandboxReadiness();
     if (!readiness.ready) {
@@ -959,6 +960,16 @@ async function runHarness(
         startedAt,
       });
     }
+    // The step token stays in this process and is never written down.
+    bridge = await openJobBridge(ctx.job, bridgeService, ctx.readPayload, {
+      tenantId: ctx.tenantId,
+      sessionId: ctx.runId,
+      harnessStepExecutionId: ctx.stepExecutionId,
+      scratchDir: agentScratch,
+      onActivity,
+      startedAt,
+    });
+    const mcpConfigs = turnMcpConfigs(agentScratch);
     if (input.maxTurns !== undefined && !takesTurnBudget(profile)) {
       onActivity({
         kind: 'status',
@@ -988,6 +999,9 @@ async function runHarness(
       // half a request, in them, and the next turn's relay numbers its calls
       // from 1 again.
       const browserTurn = await browser?.openTurn();
+      const bridgeTurn = await bridge?.openTurn();
+      // One configuration names every server the run has: a harness loads one.
+      const mcp = await mcpConfigs.write([browserTurn?.mcp, bridgeTurn?.mcp]);
       try {
         return await withSeededConfig(
           profile,
@@ -1001,7 +1015,7 @@ async function runHarness(
                 task,
                 conversation,
                 continued && conversation !== undefined,
-                browserTurn?.mcp,
+                mcp,
               ),
               cwd: worktree.workDir,
               // The sandbox's proxy names the host it refused only when asked to, and
@@ -1077,6 +1091,8 @@ async function runHarness(
           }
         }
         await browserTurn?.close();
+        await bridgeTurn?.close();
+        await mcpConfigs.remove(mcp);
       }
     };
 
@@ -1171,6 +1187,7 @@ async function runHarness(
       const records = browser.records();
       if (records.length > 0) browserLog = await ctx.writePayload('logs', browserLogText(records));
     }
+    const bridgeLogRef = await closeBridgeWithLog(bridge, ctx.writePayload);
     // Stopped once the harness is done with it, so its log runs to its stop.
     // A kind of its own: `logs` is the browser log's path for this step.
     if (preview !== undefined) {
@@ -1307,6 +1324,7 @@ async function runHarness(
       stdout: spoken ?? result.stdout,
       ...(activityRef !== undefined ? { activityRef } : {}),
       ...(browserLog !== undefined ? { browserLog } : {}),
+      ...(bridgeLogRef !== undefined ? { bridgeLogRef } : {}),
       ...(previewLog !== undefined ? { previewLog } : {}),
       ...(preview !== undefined ? { previewUrl: preview.previewUrl } : {}),
       ...(previewUnavailable !== undefined
@@ -1385,6 +1403,7 @@ async function runHarness(
     return await failure(ctx, error, secrets, previewLog !== undefined ? { previewLog } : {});
   } finally {
     await browser?.close();
+    await bridge?.close();
     // Before either checkout goes: it runs in the snapshot, which borrows the
     // run's checkout's objects.
     await preview?.stop();
@@ -1403,6 +1422,7 @@ export const HARNESS_RUN_OPERATION = buildOperationId('host', 'harness', 'run');
 export function createHostHarnessHandler(
   policyPath: string,
   browser?: HarnessBrowserService,
+  bridge?: HarnessBridgeService,
 ): {
   handles: ReadonlySet<string>;
   execute: (ctx: ExecutorContext) => Promise<StepResult>;
@@ -1410,80 +1430,8 @@ export function createHostHarnessHandler(
   return {
     handles: new Set([HARNESS_RUN_OPERATION]),
     execute: async (ctx: ExecutorContext): Promise<StepResult> =>
-      await runHarness(ctx, policyPath, browser),
+      await runHarness(ctx, policyPath, browser, bridge),
   };
-}
-
-export interface OrphanedCheckouts {
-  /** Clones removed from the scratch directories below. */
-  readonly checkouts: number;
-  /** Scratch directories removed from the temp root. */
-  readonly scratchDirs: number;
-}
-
-/**
- * Take away the checkouts no session owns.
- *
- * Sessions live in this executor's memory, so a restart forgets every one of
- * them while their scratch, and the clone in it, stays in the temp root with
- * nothing left that would ever expire it. Run at boot, before any job, when
- * every checkout this lane made is one of those.
- *
- * What is swept is marked scratch and nothing else: each directory under the
- * temp root named the way this executor names its scratch, owned by no session
- * and carrying the marker `makeScratch` leaves, whole. Whatever a run left in
- * it is the executor's, a clone killed before its checkout was detached
- * included, so what decides is the directory and never the shape of a checkout
- * in it. A directory without the marker is left, whatever it holds, and no
- * connected folder is read or written. Inside one, only a real directory is
- * treated as a checkout; a link is removed with the scratch and nothing it
- * leads to is walked.
- */
-export async function removeOrphanedCheckouts(
-  tempRoot: string = tmpdir(),
-): Promise<OrphanedCheckouts> {
-  const owned = new Set(allSessions().map((session) => basename(session.scratchDir)));
-  const unowned = (name: string): boolean =>
-    CHECKOUT_SCRATCH_PREFIXES.some((prefix) => name.startsWith(prefix)) && !owned.has(name);
-
-  let checkouts = 0;
-  let scratchDirs = 0;
-  for (const name of await readdir(tempRoot).catch(() => [] as string[])) {
-    if (!unowned(name)) continue;
-    const scratchDir = join(tempRoot, name);
-    if (!(await isRealDirectory(scratchDir)) || !(await isMarkedScratch(scratchDir))) continue;
-    for (const checkout of await checkoutsIn(scratchDir)) {
-      await removeWorktree(checkout);
-      checkouts += 1;
-    }
-    await discardScratch({ scratchDir });
-    scratchDirs += 1;
-  }
-  return { checkouts, scratchDirs };
-}
-
-/**
- * The checkouts in a scratch directory, made whole or in part: a directory
- * holding a `.git` of any kind, and one whose git directory alone was made.
- * Only a real directory counts, as the entry and as the checkout it names: the
- * sweep decides nothing by a scratch's shape, and a link standing in a
- * checkout's place would lead the removal into whatever the link points at.
- */
-async function checkoutsIn(scratchDir: string): Promise<string[]> {
-  const found = new Set<string>();
-  for (const entry of await readdir(scratchDir).catch(() => [] as string[])) {
-    const path = join(scratchDir, entry);
-    if (!(await isRealDirectory(path))) continue;
-    if ((await lstat(join(path, '.git')).catch(() => undefined)) !== undefined) {
-      found.add(path);
-      continue;
-    }
-    const checkout = checkoutOfGitDir(path);
-    if (checkout === undefined) continue;
-    const info = await lstat(checkout).catch(() => undefined);
-    if (info === undefined || info.isDirectory()) found.add(checkout);
-  }
-  return [...found];
 }
 
 /**

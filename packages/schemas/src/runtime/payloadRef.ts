@@ -100,6 +100,10 @@ export const PayloadKindSchema = z.enum([
   // deterministic per (step, attempt, kind): one kind for both would keep only
   // whichever was written last.
   'preview_log',
+  // Every call a harness made through its bridge. Distinct from 'logs', which
+  // the same step keeps its browser log under: one kind for both would keep
+  // only whichever was written last.
+  'bridge_log',
   // One simulated call's world mutations. Distinct from the step's own output
   // because the payload path is deterministic per (step, attempt, kind): the
   // delta and the response the agent sees would otherwise be one object, and

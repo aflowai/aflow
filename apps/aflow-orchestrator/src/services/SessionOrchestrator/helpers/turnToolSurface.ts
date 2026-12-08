@@ -297,7 +297,8 @@ export async function resolveTurnToolSurface(
     } else {
       try {
         if (spaceId) {
-          const { mapGrantedEndpointsToToolSpecs } = await import('./apiToolMapper.js');
+          const { apiBindingReadyInSpace, mapGrantedEndpointsToToolSpecs } =
+            await import('./apiToolMapper.js');
           const { getDatabase, withTenantSchema, createTenantContext, apiDefinitions } =
             await import('@aflow/database');
           const { inArray, eq, and } = await import('drizzle-orm');
@@ -352,20 +353,7 @@ export async function resolveTurnToolSurface(
           // Check binding scope: spaceId match or tenant-wide.
           // flowId-scoped bindings are rare and checked at executor time.
           const readyBindings = new Set(
-            bindingRows
-              .filter((b) => {
-                if (b.enabled !== 1) return false;
-                const scope = b.scopeJson as Record<string, unknown> | null;
-                const scopeFlow = scope?.['flowId'] as string | undefined;
-                const scopeSpace = scope?.['spaceId'] as string | undefined;
-                // flowId-scoped bindings: checked at executor time (we don't
-                // have the resolved flowId here). Allow if no space scope conflict.
-                if (scopeFlow) return true; // let executor do the precise check
-                if (scopeSpace && spaceId && scopeSpace === spaceId) return true;
-                if (!scopeSpace && !scopeFlow) return true; // tenant-wide
-                return false;
-              })
-              .map((b) => b.bindingId),
+            bindingRows.filter((b) => apiBindingReadyInSpace(b, spaceId)).map((b) => b.bindingId),
           );
 
           grantApiToolSpecs = [];

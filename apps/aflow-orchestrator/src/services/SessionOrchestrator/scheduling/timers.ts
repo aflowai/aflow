@@ -45,6 +45,7 @@ import { createLeasedWorkConsumer } from '@aflow/lib';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
 import { gateSessionStepInDryRun, orchestratorMayHoldInDryRun } from '../handlers/dryRunHold.js';
 import { processWorkflowCorrelatedTimer } from './workflowTimerDispatch.js';
+import { reopenHarnessBridgeForRetry } from '../../harnessBridge/retry.js';
 import { wakeSessionForRunWakeups } from '../../cybernetic/harness/sessionWakeup.js';
 import {
   dispatchOrWaitOnExecutor,
@@ -819,6 +820,42 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           // carries, so the timer is left for redelivery.
           if (timerRunStateReadError !== undefined) throw timerRunStateReadError;
 
+          const bridgeRetry = await reopenHarnessBridgeForRetry(
+            { db, redis, payloadStore: deps.payloadStore },
+            timer,
+            timerRunState,
+          );
+          if (bridgeRetry.kind === 'refused') {
+            const refusal = {
+              code: 'GRANT_DENIED',
+              message: bridgeRetry.reason,
+              classification: 'permission' as const,
+              retryable: false,
+              timestamp: new Date().toISOString(),
+            };
+            await bindings.applyResult({
+              result: {
+                messageVersion: 1,
+                tenantId: timer.tenantId,
+                sessionId: timer.sessionId,
+                stepExecutionId: timer.stepExecutionId,
+                stepId: timer.stepId,
+                stepType: timer.stepType,
+                operationId: timer.operationId,
+                attempt: timer.attempt,
+                idempotencyKey,
+                status: 'FAILED',
+                errorRef: `inline:${Buffer.from(JSON.stringify(refusal)).toString('base64')}`,
+                error: refusal,
+                traceId: timer.traceId,
+                finishedAtMs: Date.now(),
+              },
+              messageId: `synthetic:grant-denied:${timer.stepExecutionId}:${String(timer.attempt)}`,
+            });
+            await settle(timer);
+            return;
+          }
+
           const job: StepJobMessage = {
             messageVersion: 1,
             tenantId: timer.tenantId,
@@ -837,6 +874,7 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             ...(timerRunState?.activatedByPerson !== undefined
               ? { activatedByPerson: timerRunState.activatedByPerson }
               : {}),
+            ...(bridgeRetry.kind === 'open' ? { bridge: bridgeRetry.bridge } : {}),
           };
           await dispatchOrWaitOnExecutor(redis, job);
         } catch (error) {

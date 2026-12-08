@@ -1,5 +1,8 @@
 import type { Redis } from 'ioredis';
 import {
+  HARNESS_BRIDGE_CALL_MESSAGE_KIND,
+  HarnessBridgeCallMessageSchema,
+  type HarnessBridgeCallMessage,
   StepResultMessageSchema,
   ControlMessageSchema,
   StreamKeys,
@@ -35,6 +38,38 @@ function buildShardStreamSet(
     streamMap.set(keyFn(shardId), shardId);
   }
   return { streamKeys: [...streamMap.keys()], streamMap };
+}
+
+/**
+ * One entry of a shard's results stream. Executors put step results there,
+ * and the host executor also puts the calls a harness makes through its bridge
+ * (Gap A §3.4), a second message kind on the same road. A bridge call that
+ * does not parse is returned as `unreadable` so the consumer can acknowledge
+ * and drop it: the host writes these lines, and one left pending would be read
+ * again on every drain.
+ */
+export type ShardResultEntry =
+  | { readonly id: string; readonly shardId: number; readonly result: StepResultMessage }
+  | { readonly id: string; readonly shardId: number; readonly bridgeCall: HarnessBridgeCallMessage }
+  | { readonly id: string; readonly shardId: number; readonly unreadable: string };
+
+function parseResultEntry(
+  id: string,
+  shardId: number,
+  streamKey: string,
+  fields: Record<string, string>,
+): ShardResultEntry | null {
+  const raw = deserializeMessage(fields);
+  if (raw['kind'] === HARNESS_BRIDGE_CALL_MESSAGE_KIND) {
+    const call = HarnessBridgeCallMessageSchema.safeParse(raw);
+    return call.success
+      ? { id, shardId, bridgeCall: call.data }
+      : { id, shardId, unreadable: call.error.message.slice(0, 500) };
+  }
+  const parsed = StepResultMessageSchema.safeParse(raw);
+  if (parsed.success) return { id, shardId, result: parsed.data };
+  console.error(`Invalid result message in shard stream ${streamKey}:`, parsed.error);
+  return null;
 }
 
 export function buildResultStreamSet(shardIds: readonly number[]): ShardStreamSet {
@@ -258,7 +293,7 @@ export async function readShardPendingStepResults(
   consumerName: string,
   streams: ShardStreamSet,
   options: { count?: number } = {},
-): Promise<Array<{ id: string; shardId: number; result: StepResultMessage }>> {
+): Promise<ShardResultEntry[]> {
   const { streamKeys, streamMap } = streams;
 
   const entries = await readFromShardStreams(
@@ -269,18 +304,12 @@ export async function readShardPendingStepResults(
     { count: options.count ?? 50, cursor: '0' },
   );
 
-  const results: Array<{ id: string; shardId: number; result: StepResultMessage }> = [];
+  const results: ShardResultEntry[] = [];
   for (const { id, streamKey, fields } of entries) {
     const shardId = streamMap.get(streamKey);
     if (shardId === undefined) continue;
-
-    const raw = deserializeMessage(fields);
-    const parsed = StepResultMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      results.push({ id, shardId, result: parsed.data });
-    } else {
-      console.error(`Invalid pending result message in shard stream ${streamKey}:`, parsed.error);
-    }
+    const entry = parseResultEntry(id, shardId, streamKey, fields);
+    if (entry !== null) results.push(entry);
   }
 
   return results;
@@ -309,7 +338,7 @@ export async function readShardStepResults(
   consumerName: string,
   streams: ShardStreamSet,
   options: { count?: number; blockMs?: number } = {},
-): Promise<Array<{ id: string; shardId: number; result: StepResultMessage }>> {
+): Promise<ShardResultEntry[]> {
   const { streamKeys, streamMap } = streams;
 
   const entries = await readFromShardStreams(
@@ -320,18 +349,12 @@ export async function readShardStepResults(
     options,
   );
 
-  const results: Array<{ id: string; shardId: number; result: StepResultMessage }> = [];
+  const results: ShardResultEntry[] = [];
   for (const { id, streamKey, fields } of entries) {
     const shardId = streamMap.get(streamKey);
     if (shardId === undefined) continue;
-
-    const raw = deserializeMessage(fields);
-    const parsed = StepResultMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      results.push({ id, shardId, result: parsed.data });
-    } else {
-      console.error(`Invalid result message in shard stream ${streamKey}:`, parsed.error);
-    }
+    const entry = parseResultEntry(id, shardId, streamKey, fields);
+    if (entry !== null) results.push(entry);
   }
 
   return results;

@@ -230,6 +230,16 @@ describe('a wake that does not fire', () => {
     expect(mockQueueMessage).not.toHaveBeenCalled();
   });
 
+  it('fails a second cancel of the same key', async () => {
+    await arm({ delaySeconds: 600, input: 'once' });
+    await handleWakeCancel(argsFor(CANCEL_WAKE_OPERATION_ID), { key: 'next' }, 0);
+    expect(mockError).not.toHaveBeenCalled();
+
+    await handleWakeCancel(argsFor(CANCEL_WAKE_OPERATION_ID), { key: 'next' }, 0);
+
+    expect(mockError.mock.calls[0]?.[1]).toBe('WAKE_NOT_ARMED');
+  });
+
   it('fails a cancel of a key that holds no wake', async () => {
     await handleWakeCancel(argsFor(CANCEL_WAKE_OPERATION_ID), { key: 'fills' }, 0);
 

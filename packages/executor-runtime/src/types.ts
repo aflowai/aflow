@@ -76,6 +76,7 @@ export type ExecutorPayloadKind =
   | 'patch'
   | 'logs'
   | 'preview_log'
+  | 'bridge_log'
   | 'screenshot';
 
 // ============================================================================

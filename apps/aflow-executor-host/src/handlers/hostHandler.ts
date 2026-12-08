@@ -4,6 +4,7 @@
  * rather than a dispatch one — and it stays a real boundary, because a file-only binding must
  * never reach the half that spawns things.
  */
+import type { HarnessBridgeService } from '../bridge/harnessBridge.js';
 import type { StepHandler, ExecutorContext, StepResult } from '@aflow/executor-runtime';
 import { failureWithError, validationError } from '@aflow/executor-runtime';
 
@@ -22,10 +23,11 @@ export function createHostHandler(
   policyPath: string,
   pushApprovals: PushApprovalReader,
   browser?: HarnessBrowserService,
+  bridge?: HarnessBridgeService,
 ): StepHandler {
   const files = createHostFileHandler(policyPath);
   const processes = createHostProcessHandler(policyPath, pushApprovals);
-  const harnesses = createHostHarnessHandler(policyPath, browser);
+  const harnesses = createHostHarnessHandler(policyPath, browser, bridge);
   const patches = createHostPatchHandler(policyPath);
   const mcpServers = createHostMcpHandler(policyPath);
   const bindings = createHostBindingHandler(policyPath, { servesBrowser: browser !== undefined });
