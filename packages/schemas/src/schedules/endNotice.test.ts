@@ -3,6 +3,7 @@ import {
   describeScheduleEnding,
   endNoticeKeyForSuccessor,
   SCHEDULE_CAP_NOTICE_FIRINGS,
+  SCHEDULE_EVENT_EXPIRY_NOTICE_MS,
   scheduleEndingSoon,
 } from './endNotice.js';
 import { EVENT_SCHEDULE_MAX_FIRINGS } from './operations.js';
@@ -18,6 +19,19 @@ function hourlyIntraday(overrides: Record<string, unknown> = {}) {
     firingCount: 0,
     expiresAt: '2027-01-03T12:00:00Z' as string | null,
     cron: '10 15-20 * * 1-5',
+    timezone: 'UTC',
+    ...overrides,
+  };
+}
+
+function onFlowComplete(overrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'on_completion' as const,
+    status: 'active' as const,
+    maxFirings: EVENT_SCHEDULE_MAX_FIRINGS as number | null,
+    firingCount: 0,
+    expiresAt: null as string | null,
+    cron: null,
     timezone: 'UTC',
     ...overrides,
   };
@@ -86,6 +100,33 @@ describe('an end its owner did not choose is found before it comes', () => {
     expect(endNoticeKeyForSuccessor(null)).toBeNull();
   });
 
+  it(`an onFlowComplete expiresAt within ${String(SCHEDULE_EVENT_EXPIRY_NOTICE_MS / 86_400_000)} days is ending`, () => {
+    const ending = scheduleEndingSoon(onFlowComplete({ expiresAt: '2026-12-06T12:00:00Z' }), NOW);
+    expect(ending).toEqual({
+      reason: 'expires_at',
+      firingsLeft: null,
+      key: 'expires_at:2026-12-06T12:00:00.000Z',
+    });
+  });
+
+  it('an onFlowComplete schedule with no expiresAt, or a far one, is not told of an expiry', () => {
+    expect(scheduleEndingSoon(onFlowComplete(), NOW)).toBeNull();
+    expect(
+      scheduleEndingSoon(onFlowComplete({ expiresAt: '2027-01-03T12:00:00Z' }), NOW),
+    ).toBeNull();
+    expect(
+      scheduleEndingSoon(onFlowComplete({ expiresAt: '2026-12-04T11:00:00Z' }), NOW),
+    ).toBeNull();
+  });
+
+  it('a near onFlowComplete ceiling is told before a near expiresAt', () => {
+    const ending = scheduleEndingSoon(
+      onFlowComplete({ firingCount: 48, expiresAt: '2026-12-06T12:00:00Z' }),
+      NOW,
+    );
+    expect(ending).toEqual({ reason: 'firing_cap', firingsLeft: 2, key: 'firing_cap:50' });
+  });
+
   it('a paused or one-shot schedule is not told', () => {
     const near = { maxFirings: 50, firingCount: 48 };
     expect(scheduleEndingSoon(hourlyIntraday({ ...near, status: 'paused' }), NOW)).toBeNull();
@@ -143,5 +184,16 @@ describe('the notice names the call that keeps the schedule firing', () => {
     expect(body).toContain('has no firing left');
     expect(body).toContain('expiresAt');
     expect(body).toContain('does not extend this end');
+  });
+
+  it('an onFlowComplete expiry is moved with expiresAt, and no firing count is named', () => {
+    const body = describeScheduleEnding(
+      { ...schedule, kind: 'on_completion' },
+      { reason: 'expires_at', firingsLeft: null, key: 'expires_at:2026-12-04T17:30:00.000Z' },
+    );
+    expect(body).toContain('ends soon');
+    expect(body).not.toMatch(/\d+ firings?|no firing left/);
+    expect(body).toContain('expiresAt }');
+    expect(body).toContain('no renewal reaches it');
   });
 });

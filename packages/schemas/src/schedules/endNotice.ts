@@ -21,6 +21,14 @@ export const SCHEDULE_CAP_NOTICE_FIRINGS = 2;
 export const SCHEDULE_EXPIRY_NOTICE_FIRINGS = SCHEDULE_RENEWAL_WINDOW;
 
 /**
+ * How long before its expiresAt a schedule with no cron is told of the
+ * expiry. An onFlowComplete schedule fires on its source's runs, so its
+ * firings before the expiry cannot be counted. It is told at its first firing
+ * inside this window instead.
+ */
+export const SCHEDULE_EVENT_EXPIRY_NOTICE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
  * The end notice a successor starts with. An expiry its predecessor's
  * conversation was told of is the successor's expiry too, so it is not told
  * again. A ceiling is the successor's own, counted again from zero.
@@ -38,8 +46,11 @@ type EndingFacts = Pick<
 export interface ScheduleEnding {
   /** `firing_cap`: maxFirings is reached. `expires_at`: expiresAt passes. */
   reason: 'firing_cap' | 'expires_at';
-  /** Firings left before the end. */
-  firingsLeft: number;
+  /**
+   * Firings left before the end. Null where they cannot be counted: an
+   * onFlowComplete schedule's firings before its expiresAt come from events.
+   */
+  firingsLeft: number | null;
   /** The end's identity. A changed maxFirings or expiresAt is another end, told again. */
   key: string;
 }
@@ -71,7 +82,8 @@ function firingsBeforeExpiry(
 /**
  * Whether an active schedule ends soon for a reason other than its owner
  * cancelling it: within {@link SCHEDULE_CAP_NOTICE_FIRINGS} firings of its
- * maxFirings, or {@link SCHEDULE_EXPIRY_NOTICE_FIRINGS} of its expiresAt. A
+ * maxFirings, or {@link SCHEDULE_EXPIRY_NOTICE_FIRINGS} of its expiresAt. An
+ * onFlowComplete schedule's expiresAt is judged by time instead. A
  * schedule with no maxFirings never ends by firing count, and a one-shot
  * fires once by definition, so neither is told of a firing cap. Where both
  * ends are near, the earlier is the one reported.
@@ -92,34 +104,41 @@ export function scheduleEndingSoon(
     });
   }
 
-  if (
-    schedule.kind === 'cron' &&
-    schedule.cron !== null &&
-    schedule.cron !== undefined &&
-    schedule.expiresAt !== null &&
-    schedule.expiresAt !== undefined
-  ) {
-    const expiresAt = new Date(schedule.expiresAt);
-    if (expiresAt > now) {
-      const before = firingsBeforeExpiry(
-        schedule.cron,
-        schedule.timezone,
-        expiresAt,
-        now,
-        SCHEDULE_EXPIRY_NOTICE_FIRINGS,
-      );
-      if (before <= SCHEDULE_EXPIRY_NOTICE_FIRINGS) {
-        endings.push({
-          reason: 'expires_at',
-          firingsLeft: before,
-          key: `expires_at:${expiresAt.toISOString()}`,
-        });
-      }
-    }
-  }
+  const expiry = expiryEnding(schedule, now);
+  if (expiry !== null) endings.push(expiry);
 
-  endings.sort((a, b) => a.firingsLeft - b.firingsLeft);
+  // A counted end sorts before one whose firings cannot be counted.
+  endings.sort((a, b) => (a.firingsLeft ?? Infinity) - (b.firingsLeft ?? Infinity));
   return endings[0] ?? null;
+}
+
+/**
+ * The expiresAt end of a schedule of any kind that carries one. A cron
+ * schedule counts its firings before the expiry. An onFlowComplete schedule
+ * fires on events, so it is judged by time, within
+ * {@link SCHEDULE_EVENT_EXPIRY_NOTICE_MS} of the expiry.
+ */
+function expiryEnding(schedule: EndingFacts, now: Date): ScheduleEnding | null {
+  if (schedule.expiresAt === null || schedule.expiresAt === undefined) return null;
+  const expiresAt = new Date(schedule.expiresAt);
+  if (expiresAt <= now) return null;
+  const key = `expires_at:${expiresAt.toISOString()}`;
+  if (schedule.kind === 'cron') {
+    if (schedule.cron === null || schedule.cron === undefined) return null;
+    const before = firingsBeforeExpiry(
+      schedule.cron,
+      schedule.timezone,
+      expiresAt,
+      now,
+      SCHEDULE_EXPIRY_NOTICE_FIRINGS,
+    );
+    return before <= SCHEDULE_EXPIRY_NOTICE_FIRINGS
+      ? { reason: 'expires_at', firingsLeft: before, key }
+      : null;
+  }
+  return expiresAt.getTime() - now.getTime() <= SCHEDULE_EVENT_EXPIRY_NOTICE_MS
+    ? { reason: 'expires_at', firingsLeft: null, key }
+    : null;
 }
 
 /**
@@ -152,7 +171,11 @@ export function describeScheduleEnding(
 ): string {
   const head =
     `Schedule "${schedule.name}" (${schedule.id}) ` +
-    (ending.firingsLeft === 0 ? 'has no firing left' : `ends in ${firings(ending.firingsLeft)}`);
+    (ending.firingsLeft === null
+      ? 'ends soon'
+      : ending.firingsLeft === 0
+        ? 'has no firing left'
+        : `ends in ${firings(ending.firingsLeft)}`);
   if (ending.reason === 'firing_cap' && schedule.kind === 'on_completion') {
     const ceiling = String(EVENT_SCHEDULE_MAX_FIRINGS);
     const raise =
@@ -175,9 +198,14 @@ export function describeScheduleEnding(
       'If the end is intended, nothing needs doing.'
     );
   }
+  const renewal =
+    schedule.kind === 'on_completion'
+      ? 'It is an onFlowComplete schedule, and no renewal reaches it. '
+      : 'A renewal keeps the expiresAt, so it does not extend this end. ';
   return (
     `${head}: its expiresAt of ${String(schedule.expiresAt)} passes. ` +
     `To keep it firing, move expiresAt later with agent.schedule.update { scheduleId: "${schedule.id}", expiresAt }. ` +
-    'A renewal keeps the expiresAt, so it does not extend this end. If the end is intended, nothing needs doing.'
+    renewal +
+    'If the end is intended, nothing needs doing.'
   );
 }

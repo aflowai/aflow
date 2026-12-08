@@ -275,6 +275,66 @@ describe('an end its owner did not choose is told to the owner conversation befo
   });
 });
 
+describe('an onFlowComplete schedule near its expiresAt', () => {
+  function completionRow(expiresAt: Date | null) {
+    return cronRow({
+      kind: 'on_completion',
+      cron_expression: null,
+      next_fire_at_text: null,
+      expires_at: expiresAt,
+      source_kind: 'custom-agent',
+      source_agent_id: SOURCE_AGENT,
+      source_status: 'any_terminal',
+    });
+  }
+
+  async function fireOnce(): Promise<void> {
+    const recorder = new ScheduleEvaluator({
+      redis: new RedisMock() as unknown as RedisType,
+      sqlClient: sqlClient(),
+      db: {} as never,
+      mode: 'enabled',
+      notifyEnding: (notice) => {
+        notices.push(notice);
+        return Promise.resolve('delivered');
+      },
+    });
+    expect(
+      await recorder.recordForTerminalRun({
+        tenantId: TENANT,
+        runId: SOURCE_RUN,
+        spaceId: SPACE,
+        target: { kind: 'custom-agent', agentId: SOURCE_AGENT } as never,
+        status: 'COMPLETED',
+      }),
+    ).toBe(1);
+    await recorder.stop();
+  }
+
+  it('tells the conversation that armed it before the expiresAt ends it', async () => {
+    table.maxFirings = 50;
+    const expiresAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    completionRows = [completionRow(expiresAt)];
+    await fireOnce();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      kind: 'on_completion',
+      sessionId: OWNER_SESSION,
+      expiresAt: expiresAt.toISOString(),
+      ending: { reason: 'expires_at', firingsLeft: null },
+    });
+    expect(table.endNoticeKey).toBe(`expires_at:${expiresAt.toISOString()}`);
+  });
+
+  it('tells nothing where it has no expiresAt', async () => {
+    table.maxFirings = 50;
+    completionRows = [completionRow(null)];
+    await fireOnce();
+    expect(notices).toEqual([]);
+    expect(table.endNoticeKey).toBeNull();
+  });
+});
+
 describe('an onFlowComplete schedule near its ceiling', () => {
   it('records the firing without waiting for the end notice, and stop awaits the delivery', async () => {
     table.maxFirings = 50;
