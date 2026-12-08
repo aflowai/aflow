@@ -89,7 +89,7 @@ A wake acts on decisions until the board answers only `wait`, or the wake's budg
 
 **P0 — This document and its index entry.**
 
-- _Remaining._ Review and merge.
+- _Delivered._ PR #200, squash-merged 2026-10-26 17:10Z, with its row in `docs/plans/README.md`.
 
 _Exit:_ the document is merged and `docs/plans/README.md` lists it.
 

@@ -114,7 +114,7 @@ _Rejected:_ exporting Full Circle's directives as the template. They name `aflow
 
 **P0 — This document and its index entry.**
 
-- _Remaining._ Review and merge.
+- _Delivered._ PR #190, squash-merged 2026-10-24 21:00Z, with its row in `docs/plans/README.md`.
 
 _Exit:_ the document is merged and `docs/plans/README.md` lists it.
 
