@@ -31,7 +31,7 @@ import { backgroundTaskControlPlane } from '@aflow/schemas';
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { consumeEmbeddingBudget, estimateEmbeddingTokens } from '@aflow/redis';
-import type { MemoryEmbeddingResolver } from '@aflow/credential-resolver';
+import type { EmbeddingCallOutcome, MemoryEmbeddingResolver } from '@aflow/credential-resolver';
 import { publishMemoryDocEmbedJob } from '@aflow/redis';
 import type { MemoryDocEmbedJob, SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
 import { splitForTokenSafety } from '@aflow/memory-store';
@@ -352,6 +352,24 @@ export class MemoryDocEmbedder {
     return staleDocs.length;
   }
 
+  /** A recovery retry that cannot be marked must not fail the embed that observed it. */
+  private async reportOutcome(
+    space: { tenantId: string; spaceId: string },
+    modelId: string,
+    outcome: EmbeddingCallOutcome,
+  ): Promise<void> {
+    try {
+      await this.deps.embedding.reportOutcome(space, modelId, outcome);
+    } catch (error) {
+      console.warn('[MemoryDocEmbedder] Could not record the provider outcome', {
+        ...space,
+        modelId,
+        outcome,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async processJob(messageId: string, job: MemoryDocEmbedJob): Promise<void> {
     const startTime = Date.now();
     const logCtx = {
@@ -400,13 +418,11 @@ export class MemoryDocEmbedder {
       }
 
       const space = { tenantId: job.tenantId, spaceId: job.spaceId };
-      let embedding = await this.deps.embedding.resolve(space);
-      // Pin before embedding, then embed with whatever the space holds: two
-      // jobs choosing defaults at once must not index with different models.
-      if (embedding.state === 'ready' && !embedding.pinned) {
-        await this.deps.embedding.pin(space, embedding.model.id);
-        embedding = await this.deps.embedding.resolve(space);
-      }
+      // Resolving records the model as the space's index model before any
+      // vector is written, and the settle below keeps a vector only while the
+      // space still holds that model, so two jobs that resolve differently
+      // never leave a mixed index.
+      const embedding = await this.deps.embedding.resolve(space);
       if (embedding.state === 'unconfigured') {
         await repo.settleDocEmbedding(job.docId, 'unconfigured');
         await ackMemoryDocEmbedJob(this.deps.redis, messageId);
@@ -459,13 +475,20 @@ export class MemoryDocEmbedder {
         }
       }
 
-      const embeddingResponse = await embedding.client.generateEmbedding({
-        model: model.id,
-        input: textsToEmbed,
-        tenantId: job.tenantId,
-        runId: job.docId as SessionId,
-        stepExecutionId: job.docVersionId as StepExecutionId,
-      });
+      let embeddingResponse: Awaited<ReturnType<typeof embedding.client.generateEmbedding>>;
+      try {
+        embeddingResponse = await embedding.client.generateEmbedding({
+          model: model.id,
+          input: textsToEmbed,
+          tenantId: job.tenantId,
+          runId: job.docId as SessionId,
+          stepExecutionId: job.docVersionId as StepExecutionId,
+        });
+      } catch (providerError) {
+        await this.reportOutcome(space, model.id, 'provider_failed');
+        throw providerError;
+      }
+      await this.reportOutcome(space, model.id, 'succeeded');
 
       if (embeddingResponse.embeddings.length !== textsToEmbed.length) {
         throw new Error(

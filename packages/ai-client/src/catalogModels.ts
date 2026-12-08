@@ -285,6 +285,22 @@ export const builtInModels: ModelDefinition[] = [
     traits: { speed: 4, cost: 2, outputType: 'embedding' },
     embeddingDimensions: 1536,
   },
+  {
+    // Qwen3 Embedding is Matryoshka-trained, so the client's `dimensions`
+    // request truncates it to 1536 and it shares the indexed embedding_1536
+    // column. The embedder refuses a vector of any other width.
+    id: 'accounts/fireworks/models/qwen3-embedding-8b',
+    provider: 'fireworks',
+    displayName: 'Qwen3 Embedding 8B (Fireworks)',
+    description: 'Fireworks-hosted embedding model for semantic search, served at 1536 dimensions',
+    contextWindow: 8192,
+    maxOutputTokens: 0,
+    capabilities: embeddingCapabilities,
+    pricing: { promptPer1M: 0.1, completionPer1M: 0, embeddingPer1M: 0.1, currency: 'USD' },
+    traits: { speed: 5, cost: 1, outputType: 'embedding' },
+    embeddingDimensions: 1536,
+    aliases: ['qwen-embedding'],
+  },
 
   // ============================================================================
   // Decision Models

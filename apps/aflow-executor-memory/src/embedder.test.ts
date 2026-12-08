@@ -41,7 +41,7 @@ function embedder(resolved: SpaceEmbedding) {
   const embedding: MemoryEmbeddingResolver = {
     resolve: vi.fn().mockResolvedValue(resolved),
     choices: vi.fn(),
-    pin: vi.fn().mockResolvedValue(undefined),
+    reportOutcome: vi.fn().mockResolvedValue(undefined),
     embeddingModel: vi.fn(),
   };
   return {
@@ -80,7 +80,7 @@ describe('a document in a space with no embedding provider', () => {
     const { worker } = embedder({
       state: 'unconfigured',
       model: null,
-      pinned: false,
+      chosen: false,
       reason: 'no key',
     });
     await worker.processJob('m-1', job);
@@ -95,7 +95,7 @@ describe('a document in a space that can embed', () => {
     const { worker } = embedder({
       state: 'ready',
       model: gemini,
-      pinned: true,
+      chosen: true,
       funding: 'space',
       client: client(1536),
     });
@@ -112,34 +112,42 @@ describe('a document in a space that can embed', () => {
     });
   });
 
-  it('pins a default before embedding, and embeds with the model the space then holds', async () => {
-    const generate = client(1536);
+  it('resolves the space once and reports that the provider answered', async () => {
     const { worker, embedding } = embedder({
       state: 'ready',
       model: gemini,
-      pinned: false,
+      chosen: false,
+      funding: 'space',
+      client: client(1536),
+    });
+    await worker.processJob('m-1', job);
+    expect(embedding.resolve).toHaveBeenCalledTimes(1);
+    expect(embedding.reportOutcome).toHaveBeenCalledWith(
+      { tenantId: job.tenantId, spaceId: job.spaceId },
+      'gemini-embedding-001',
+      'succeeded',
+    );
+  });
+
+  it('reports a provider failure and fails the document with its words', async () => {
+    const generate = client(1536);
+    vi.mocked(generate.generateEmbedding).mockRejectedValue(new Error('insufficient_quota'));
+    const { worker, embedding } = embedder({
+      state: 'ready',
+      model: gemini,
+      chosen: false,
       funding: 'space',
       client: generate,
     });
-    const order: string[] = [];
-    vi.mocked(embedding.pin).mockImplementation(() => {
-      order.push('pin');
-      return Promise.resolve();
-    });
-    vi.mocked(generate.generateEmbedding).mockImplementation(() => {
-      order.push('embed');
-      return Promise.resolve({
-        embeddings: [new Array<number>(1536).fill(0.1)],
-        dimensions: 1536,
-      } as never);
-    });
     await worker.processJob('m-1', job);
-    expect(embedding.pin).toHaveBeenCalledWith(
+    expect(embedding.reportOutcome).toHaveBeenCalledWith(
       { tenantId: job.tenantId, spaceId: job.spaceId },
       'gemini-embedding-001',
+      'provider_failed',
     );
-    expect(order).toEqual(['pin', 'embed']);
-    expect(embedding.resolve).toHaveBeenCalledTimes(2);
+    expect(repo.settleDocEmbedding).toHaveBeenLastCalledWith(job.docId, 'failed', {
+      error: 'insufficient_quota',
+    });
   });
 
   it('skips a document that is no longer pending, spending nothing', async () => {
@@ -148,7 +156,7 @@ describe('a document in a space that can embed', () => {
     const { worker } = embedder({
       state: 'ready',
       model: gemini,
-      pinned: true,
+      chosen: true,
       funding: 'space',
       client: generate,
     });
@@ -161,7 +169,7 @@ describe('a document in a space that can embed', () => {
     const { worker } = embedder({
       state: 'ready',
       model: gemini,
-      pinned: true,
+      chosen: true,
       funding: 'space',
       client: client(1536),
     });
@@ -176,7 +184,7 @@ describe('a document in a space that can embed', () => {
     const { worker } = embedder({
       state: 'ready',
       model: gemini,
-      pinned: true,
+      chosen: true,
       funding: 'space',
       client: client(3072),
     });

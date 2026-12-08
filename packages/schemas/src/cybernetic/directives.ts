@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_AI_MODELS } from '@aflow/lib';
 import { IntegrationDiscoveryAllowEntrySchema } from '../runtime/agentTurn.js';
 
 // ============================================================================
@@ -45,6 +46,9 @@ export type DirectiveResourceBudget = z.infer<typeof DirectiveResourceBudgetSche
 
 /** Platform default when a cybernetic space has no model configured. */
 export const DEFAULT_CYBERNETIC_MODEL = 'glm-flash';
+
+/** The funded embedding model a space's memory uses when it chose none. */
+export const DEFAULT_EMBEDDING_MODEL: string = DEFAULT_AI_MODELS.embedding;
 
 /** Clerk assignment mode: resolve the curated economical model for the space default's provider. */
 export const CLERK_AUTO = 'auto' as const;
@@ -98,9 +102,24 @@ export const DirectiveModelDefaultsSchema = z.object({
    * first decision model whose provider the space holds a key for.
    */
   decision: z.string().min(1).max(64).optional(),
+  /**
+   * The model the space's memory embeds with. It does not inherit `default`
+   * either — a chat model writes no vectors — so unset means the funded
+   * default (`DEFAULT_AI_MODELS.embedding`), then any embedding model whose
+   * provider the space holds a key for. Changing it re-indexes the space's
+   * memory on the next read of the space's embedding.
+   */
+  embedding: z.string().min(1).max(64).optional(),
 });
 
 export type DirectiveModelDefaults = z.infer<typeof DirectiveModelDefaultsSchema>;
+
+/**
+ * Roles in `modelDefaults` that name no agent model. The tenant's agent-model
+ * allowlist chooses chat models for the cybernetic roles, so it neither
+ * permits, refuses nor substitutes these.
+ */
+export const NON_AGENT_MODEL_ROLES: ReadonlySet<string> = new Set(['embedding']);
 
 /**
  * Resolve the model to use for a given cybernetic role.

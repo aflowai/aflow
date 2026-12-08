@@ -16,6 +16,10 @@ import {
 } from '@aflow/database';
 import { bumpSpaceContextGen } from '@aflow/redis';
 import {
+  createMemoryEmbeddingResolver,
+  type MemoryEmbeddingResolver,
+} from '@aflow/credential-resolver';
+import {
   SpaceRulesSchema,
   SpaceComputePolicySchema,
   SpaceCodePolicySchema,
@@ -48,6 +52,9 @@ import { diffDirectiveKeys } from '../services/directiveDiff.js';
 export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
   app.addHook('preHandler', app.authenticate);
+  let embeddingResolver: MemoryEmbeddingResolver | undefined;
+  const memoryEmbedding = (): MemoryEmbeddingResolver =>
+    (embeddingResolver ??= createMemoryEmbeddingResolver(fastify.appContext.db!));
   app.post(
     '/',
     {
@@ -693,6 +700,14 @@ export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      const embeddingRef = request.body.directives?.modelDefaults.embedding;
+      if (embeddingRef !== undefined && !memoryEmbedding().embeddingModel(embeddingRef)) {
+        return reply.status(400).send({
+          error: 'EMBEDDING_MODEL_NOT_OFFERED',
+          message: `"${embeddingRef}" is not an embedding model memory can store. Choose one the catalog lists with the embedding capability, or leave it unset for the funded default.`,
+        });
+      }
+
       if (request.body.directives) {
         const allowedModels = await allowedAgentModelRefs(
           db,
@@ -895,6 +910,22 @@ export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
           fastify.log.warn(
             { spaceId },
             'Failed to invalidate cached SpaceContext; sessions will pick up changes after the 1h TTL',
+          );
+        }
+      }
+
+      // A changed embedding model re-indexes as it resolves. Resolving here
+      // starts it with the save, not with the space's next search or embed.
+      const priorEmbedding = (
+        priorDirectives?.['modelDefaults'] as { embedding?: string } | undefined
+      )?.embedding;
+      if (request.body.directives && priorEmbedding !== embeddingRef) {
+        try {
+          await memoryEmbedding().resolve({ tenantId: tenant.tenantId, spaceId });
+        } catch (err) {
+          fastify.log.warn(
+            { err, spaceId },
+            'Could not start the memory re-index after an embedding model change; the next resolve starts it',
           );
         }
       }

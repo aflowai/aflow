@@ -220,6 +220,13 @@ function requiredScalar(value: unknown): string {
 
 import { canonicalizePath, targetsAppletReservedSubtree } from './memoryPaths.js';
 import { TASK_DRAFT_PREFIX, isReservedScratchPath } from './reservedPaths.js';
+import {
+  fullTextQuery,
+  snippetAround,
+  substringNeedles,
+  type LexicalMatch,
+} from './lexicalTerms.js';
+export type { LexicalMatch } from './lexicalTerms.js';
 
 export {
   canonicalizePath,
@@ -299,7 +306,10 @@ export interface MemoryDocRepository {
    * caller re-orders by its own neighbor ranking.
    */
   listByPaths(paths: string[], options: MemoryDocQueryOptions): Promise<MemoryDocQueryResult[]>;
-  grep(options: MemoryDocQueryOptions & { query: string }): Promise<MemoryDocGrepResult[]>;
+  /** Substring search. `anyTerm` matches any of the query's words, ranked by how many. */
+  grep(
+    options: MemoryDocQueryOptions & { query: string; match?: LexicalMatch },
+  ): Promise<MemoryDocGrepResult[]>;
   put(params: MemoryDocPutParams): Promise<MemoryDocPutResult>;
   getVersion(docId: string, version: number): Promise<MemoryDocVersion | null>;
   getLatestVersion(docId: string): Promise<MemoryDocVersion | null>;
@@ -316,13 +326,17 @@ export interface MemoryDocRepository {
 
   insertChunks(chunks: MemoryChunkInsert[]): Promise<void>;
   deleteChunksForDoc(docId: string): Promise<void>;
-  searchFts(options: MemoryDocQueryOptions & { query: string }): Promise<MemorySearchHit[]>;
+  /** Full-text search over chunks. `anyTerm` ORs the query's words (see `fullTextQuery`). */
+  searchFts(
+    options: MemoryDocQueryOptions & { query: string; match?: LexicalMatch },
+  ): Promise<MemorySearchHit[]>;
   searchVector(
     options: MemoryDocQueryOptions & { queryEmbedding: QueryEmbedding },
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * Falls back to whichever backend(s) are available.
+   * Falls back to whichever backend(s) are available. Without a query vector
+   * its FTS leg matches any of the query's words.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -689,14 +703,20 @@ export function createMemoryDocRepository(
     async grep(options) {
       const limit = options.limit ?? 50;
       const query = options.query;
+      const needles = substringNeedles(query, options.match);
+      if (needles.length === 0) return [];
 
       return run(async (tx) => {
         const conditions = buildScopeConditions(options);
-        const searchPattern = `%${query}%`;
-
-        conditions.push(
-          sql`(${memoryDocs.inlineContent} ILIKE ${searchPattern} OR ${memoryDocs.summary} ILIKE ${searchPattern})`,
-        );
+        const matches = needles.map((needle) => {
+          const pattern = `%${needle}%`;
+          return sql`(${memoryDocs.inlineContent} ILIKE ${pattern} OR ${memoryDocs.summary} ILIKE ${pattern})`;
+        });
+        conditions.push(sql`(${sql.join(matches, sql` OR `)})`);
+        const matchedTerms = sql<number>`(${sql.join(
+          matches.map((m) => sql`(CASE WHEN ${m} THEN 1 ELSE 0 END)`),
+          sql` + `,
+        )})::int`;
 
         const rows = await tx
           .select({
@@ -712,30 +732,19 @@ export function createMemoryDocRepository(
             userId: memoryDocs.userId,
             agentId: memoryDocs.agentId,
             sessionId: memoryDocs.sessionId,
+            matchedTerms,
           })
           .from(memoryDocs)
           .where(and(...conditions))
-          .orderBy(memoryDocs.updatedAt)
-          .limit(limit * 2);
+          .orderBy(
+            ...(options.match === 'anyTerm'
+              ? [desc(matchedTerms), desc(memoryDocs.updatedAt)]
+              : [memoryDocs.updatedAt]),
+          )
+          .limit(limit);
 
-        return rows.slice(0, limit).map((row) => {
+        return rows.map((row) => {
           const text = row.inlineContent ?? '';
-          const lowerQuery = query.toLowerCase();
-          const lowerText = text.toLowerCase();
-          const matchIdx = lowerText.indexOf(lowerQuery);
-
-          let snippet: string;
-          if (matchIdx >= 0) {
-            const start = Math.max(0, matchIdx - 60);
-            const end = Math.min(text.length, matchIdx + query.length + 60);
-            snippet =
-              (start > 0 ? '...' : '') +
-              text.substring(start, end) +
-              (end < text.length ? '...' : '');
-          } else {
-            snippet = text.substring(0, 200);
-          }
-
           return {
             id: row.id,
             path: row.path,
@@ -744,8 +753,13 @@ export function createMemoryDocRepository(
             sizeBytes: row.sizeBytes,
             updatedAt: row.updatedAt,
             tags: row.tags,
-            snippet: snippet.substring(0, 500),
-            score: matchIdx >= 0 ? 1.0 : 0.5,
+            snippet: snippetAround(text, needles).substring(0, 500),
+            score:
+              options.match === 'anyTerm'
+                ? row.matchedTerms / needles.length
+                : text.toLowerCase().includes(query.toLowerCase())
+                  ? 1.0
+                  : 0.5,
             spaceId: row.spaceId,
             userId: row.userId,
             agentId: row.agentId,
@@ -1106,6 +1120,8 @@ export function createMemoryDocRepository(
     async searchFts(options) {
       const limit = options.limit ?? 20;
       const query = options.query;
+      const tsQuery = fullTextQuery(query, options.match);
+      if (!tsQuery) return [];
 
       return run(async (tx) => {
         const conditions = buildScopeConditions(options);
@@ -1129,12 +1145,12 @@ export function createMemoryDocRepository(
             c.chunk_index,
             c.start_offset,
             c.end_offset,
-            ts_rank_cd(c.chunk_tsv, websearch_to_tsquery('english', ${query})) AS rank,
-            ts_headline('english', c.text, websearch_to_tsquery('english', ${query}),
+            ts_rank_cd(c.chunk_tsv, ${tsQuery}) AS rank,
+            ts_headline('english', c.text, ${tsQuery},
               'MaxWords=40, MinWords=10, StartSel=**, StopSel=**') AS snippet
           FROM ${memoryDocs}
           JOIN ${memoryChunks} c ON c.doc_id = ${memoryDocs.id}
-          WHERE c.chunk_tsv @@ websearch_to_tsquery('english', ${query})
+          WHERE c.chunk_tsv @@ ${tsQuery}
             AND ${and(...conditions)}
           ORDER BY rank DESC
           LIMIT ${limit}
@@ -1237,7 +1253,12 @@ export function createMemoryDocRepository(
               limit: limit * 2,
             })
           : Promise.resolve([]),
-        this.searchFts({ ...options, query: options.query, limit: limit * 2 }),
+        this.searchFts({
+          ...options,
+          query: options.query,
+          limit: limit * 2,
+          match: options.queryEmbedding ? 'phrase' : 'anyTerm',
+        }),
       ]);
 
       const vectorResults = vectorHits.status === 'fulfilled' ? vectorHits.value : [];
@@ -1308,12 +1329,17 @@ export function createMemoryDocRepository(
         );
       }
       assertAllowedEmbedColumn(col);
+      // A chunk holds one vector. Re-embedding at another width clears the
+      // column the previous model wrote, so no stale vector outlives its model.
+      const cleared = [...ALLOWED_EMBED_COLUMNS]
+        .filter((other) => other !== col)
+        .map((other) => sql`, ${sql.raw(other)} = NULL`);
       return run(async (tx) => {
         await tx.execute(sql`
           UPDATE ${memoryChunks}
           SET ${sql.raw(col)} = ${vectorStr}::vector,
               embedding_model = ${model},
-              dims = ${dims}
+              dims = ${dims}${sql.join(cleared, sql``)}
           WHERE id = ${chunkId}::uuid
         `);
       });

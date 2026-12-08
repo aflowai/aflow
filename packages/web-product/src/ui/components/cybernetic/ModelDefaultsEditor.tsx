@@ -21,13 +21,16 @@ import type { ModelOption } from '../../hooks/useChatModelOptions.js';
 import type { ClerkReadiness, LocalFit } from '../../hooks/useSpaceLlmReadiness.js';
 
 export type ModelRole =
-  'default' | 'helmsman' | 'runner' | 'coach' | 'judge' | 'clerk' | 'decision';
+  'default' | 'helmsman' | 'runner' | 'coach' | 'judge' | 'clerk' | 'decision' | 'embedding';
 
-/** The roles that take a reasoning effort. A decision model writes no text and takes none. */
-export type ReasoningRole = Exclude<ModelRole, 'decision'>;
+/**
+ * The roles that take a reasoning effort. A decision model and an embedding
+ * model write no text and take none.
+ */
+export type ReasoningRole = Exclude<ModelRole, 'decision' | 'embedding'>;
 
 /** The roles that answer to the space default. Clerk resolves its own. */
-type InheritingRole = Exclude<ModelRole, 'default' | 'clerk' | 'decision'>;
+type InheritingRole = Exclude<ModelRole, 'default' | 'clerk' | 'decision' | 'embedding'>;
 
 const EFFORT_LABELS: Record<DirectiveReasoningEffort, string> = {
   off: 'Off (suppress reasoning)',
@@ -111,6 +114,8 @@ interface ModelDefaultsEditorProps {
   clerkModelOptions?: ModelOption[];
   /** Decision models for the decision-step row. Omit to hide the row. */
   decisionModelOptions?: ModelOption[];
+  /** Embedding models for the memory row. Omit to hide the row. */
+  embeddingModelOptions?: ModelOption[];
   /** What the Clerk currently resolves to, for the `Auto` row's subtitle. */
   clerkReadiness?: ClerkReadiness | null;
   /** Whether this space summarizes its conversations. Omit to hide the control. */
@@ -184,6 +189,7 @@ export function ModelDefaultsEditor({
   modelOptions,
   clerkModelOptions,
   decisionModelOptions,
+  embeddingModelOptions,
   clerkReadiness,
   conversationSummaries,
   onConversationSummariesChange,
@@ -476,6 +482,47 @@ export function ModelDefaultsEditor({
       </Field>
     );
 
+  const embeddingStored = modelDefaults.embedding;
+  const embeddingMissingProvider =
+    embeddingStored && missingProviderForRef ? missingProviderForRef(embeddingStored) : null;
+  const embeddingRow =
+    embeddingModelOptions === undefined ? null : (
+      <Field>
+        <Label style={labelStyle}>Memory embeddings</Label>
+        <Select
+          value={
+            embeddingStored === undefined
+              ? ''
+              : (embeddingModelOptions.find(
+                  (o) => o.id === embeddingStored || o.aliases.includes(embeddingStored),
+                )?.ref ?? embeddingStored)
+          }
+          disabled={disabled}
+          onChange={(e) => {
+            onModelChange('embedding', e.target.value || undefined);
+          }}
+        >
+          <option value="">Auto · funded default, then any provider with a key</option>
+          {embeddingModelOptions.map((opt) => (
+            <option key={opt.id} value={opt.ref}>
+              {opt.displayName}
+              {opt.aliases.length > 0 ? ` (${opt.aliases[0]})` : ''}
+            </option>
+          ))}
+        </Select>
+        {embeddingMissingProvider ? (
+          <HelperText>
+            No key for this model&rsquo;s provider reaches the space, so memory search stays
+            keyword-only until one does.
+          </HelperText>
+        ) : null}
+        <HelperText>
+          Searches memory by meaning. Changing it embeds every document again by itself, and keyword
+          search answers meanwhile.
+        </HelperText>
+      </Field>
+    );
+
   if (compact) {
     return (
       <Column gap="sm">
@@ -518,6 +565,7 @@ export function ModelDefaultsEditor({
       ))}
       {clerkRow}
       {decisionRow}
+      {embeddingRow}
     </>
   );
 }

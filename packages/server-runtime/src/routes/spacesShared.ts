@@ -25,7 +25,7 @@ import {
   allowedModelIds,
   canonicalModelId,
   isModelIdAllowed,
-  isRoleModeNotRef,
+  isAgentModelAssignment,
 } from '../lib/agentModelPolicy.js';
 
 export const ErrorSchema = z.object({ error: z.string(), message: z.string() });
@@ -51,7 +51,7 @@ export function offListAgentModelRefs(
   if (!defaults) return [];
   const offList = new Set<string>();
   for (const [role, value] of Object.entries(defaults)) {
-    if (typeof value !== 'string' || isRoleModeNotRef(role, value)) continue;
+    if (typeof value !== 'string' || !isAgentModelAssignment(role, value)) continue;
     if (!isModelIdAllowed(value, roleAllowed(role, policy))) offList.add(value);
   }
   return [...offList];
@@ -150,7 +150,7 @@ export function introducedOffListModels(
   if (!proposed) return [];
   const introduced: string[] = [];
   for (const [role, ref] of Object.entries(proposed)) {
-    if (typeof ref !== 'string' || isRoleModeNotRef(role, ref)) continue;
+    if (typeof ref !== 'string' || !isAgentModelAssignment(role, ref)) continue;
     if (isModelIdAllowed(ref, roleAllowed(role, policy))) continue;
     const priorForRole = stored?.[role];
     const unchanged =

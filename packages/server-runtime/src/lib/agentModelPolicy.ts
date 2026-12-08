@@ -14,6 +14,7 @@ import {
   CLERK_AUTO,
   CLERK_SPACE_DEFAULT,
   DEFAULT_CYBERNETIC_MODEL,
+  NON_AGENT_MODEL_ROLES,
   effectiveAgentModelRefs,
   type EditionId,
 } from '@aflow/schemas';
@@ -98,6 +99,16 @@ export function isRoleModeNotRef(role: string, value: string): boolean {
   return role === 'clerk' && (value === CLERK_AUTO || value === CLERK_SPACE_DEFAULT);
 }
 
+/**
+ * Whether the agent-model allowlist governs this role's value. A mode assigns
+ * no model, and an embedding model is no agent model: substituting a chat
+ * model for an embedding ref would leave memory naming a model that writes no
+ * vectors.
+ */
+export function isAgentModelAssignment(role: string, value: string): boolean {
+  return !isRoleModeNotRef(role, value) && !NON_AGENT_MODEL_ROLES.has(role);
+}
+
 export function withTenantDefaultModels<
   T extends { modelDefaults?: Record<string, string | undefined> },
 >(directives: T, allowed: ReadonlySet<string>, chosenRoles: ReadonlySet<string>): T {
@@ -108,7 +119,7 @@ export function withTenantDefaultModels<
   let changed = false;
   const next: Record<string, string | undefined> = { ...defaults };
   for (const [role, ref] of Object.entries(defaults)) {
-    if (ref === undefined || isRoleModeNotRef(role, ref)) continue;
+    if (ref === undefined || !isAgentModelAssignment(role, ref)) continue;
     if (isModelIdAllowed(ref, allowed)) continue;
     // The caller named this one. Substituting would hand them a space running
     // a model they did not pick; the gate refuses it instead.

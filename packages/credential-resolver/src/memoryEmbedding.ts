@@ -2,14 +2,22 @@
  * The one path to a memory embedding client (Plan 315 D12).
  *
  * A space has one embedding model, so every vector it stores shares a
- * geometry and search compares like with like. The model's key comes from the
- * space's chain — space, then tenant, then the space owner's personal keys.
- * Indexing runs with no one signed in, so the owner stands in for the user:
- * on the local edition that is the only person there is, and in a shared
- * space it is whoever answers for it. The deployment's own key pays only
- * off the local edition, and this is the only file that reads it.
+ * geometry and search compares like with like. The model is a setting beside
+ * the space's chat models (`modelDefaults.embedding`); unset, it is the funded
+ * default, then any embedding model whose provider the space holds a key for.
+ * The model's key comes from the space's chain — space, then tenant, then the
+ * space owner's personal keys. Indexing runs with no one signed in, so the
+ * owner stands in for the user: on the local edition that is the only person
+ * there is, and in a shared space it is whoever answers for it. The
+ * deployment's own key pays only off the local edition, and this is the only
+ * file that reads it.
+ *
+ * `spaces.memory_embedding_model` is not the setting. It records the model
+ * the space's index was built with, and a resolve that lands on another model
+ * re-indexes the space, so a changed setting, a new key or a changed default
+ * re-embeds memory without anyone asking.
  */
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
 import {
   createAIClient,
   createDefaultModelCatalog,
@@ -21,16 +29,19 @@ import {
 import {
   type Database,
   EMBEDDING_COLUMNS,
+  createMemoryDocRepository,
   createTenantContext,
   spaces,
   withTenantSchema,
 } from '@aflow/database';
 import {
+  DEFAULT_EMBEDDING_MODEL,
   EditionIdSchema,
   getProviderDefinition,
   resolveRoleModel,
   type EmbeddingModelChoice,
   type EntityDirectives,
+  type MemoryEmbeddingStatus,
 } from '@aflow/schemas';
 import { ByokAiClientFactory, type ByokClientContext } from './byokAiClient.js';
 import { CredentialResolver } from './resolver.js';
@@ -53,37 +64,69 @@ export type SpaceEmbedding =
   | {
       state: 'ready';
       model: EmbeddingModel;
-      pinned: boolean;
+      /** The space chose this model in `modelDefaults.embedding`. */
+      chosen: boolean;
       funding: 'space' | 'platform';
       client: AIClient;
     }
   | {
       state: 'unconfigured';
       model: EmbeddingModel | null;
-      pinned: boolean;
+      chosen: boolean;
       reason: string;
     };
 
+/** How one call to the space's embedding model went. */
+export type EmbeddingCallOutcome = 'succeeded' | 'provider_failed';
+
 export interface MemoryEmbeddingResolver {
+  /**
+   * The space's embedding model and a client for it. When the space resolves
+   * to a model its index was not built with, this re-indexes the space before
+   * it returns: every document embedded, failed or waiting for a provider is
+   * marked to embed again with the new model.
+   */
   resolve(ctx: SpaceEmbeddingContext): Promise<SpaceEmbedding>;
   /** Every embedding model the catalog offers, and whether this space can use it. */
   choices(ctx: SpaceEmbeddingContext): Promise<EmbeddingModelChoice[]>;
-  /** Hold `modelId` as the space's model if it holds none yet. */
-  pin(ctx: SpaceEmbeddingContext, modelId: string): Promise<void>;
+  /**
+   * Report a call to the space's model. The first success this process sees
+   * for a space and model, and the first after a provider failure, marks the
+   * space's failed documents to embed again: the provider has recovered.
+   */
+  reportOutcome(
+    ctx: SpaceEmbeddingContext,
+    modelId: string,
+    outcome: EmbeddingCallOutcome,
+  ): Promise<void>;
   /** The catalog entry for a model ref, or null if it is no embedding model memory can store. */
   embeddingModel(modelRef: string): EmbeddingModel | null;
 }
 
-/** Where a space's embedding choice is kept. */
+/** Where a space's embedding setting and index model are kept. */
 export interface EmbeddingSpaceStore {
   read(ctx: SpaceEmbeddingContext): Promise<{
-    memoryEmbeddingModel: string | null;
+    /** The model the space's index was built with, or null before its first. */
+    indexModel: string | null;
     directives: EntityDirectives | null;
     ownerId: string | null;
   }>;
-  /** Hold `modelId` as the space's model if it holds none yet. */
-  pin(ctx: SpaceEmbeddingContext, modelId: string): Promise<void>;
+  /**
+   * Record `modelId` as the model the space's index is built with. Where it
+   * was another, mark every document `REINDEX_FROM` holds pending and return
+   * how many. Null when the index already held `modelId`, so two processes
+   * that see one change re-index once.
+   */
+  adopt(ctx: SpaceEmbeddingContext, modelId: string): Promise<number | null>;
+  /** Mark the space's failed documents pending; returns how many. */
+  retryFailed(ctx: SpaceEmbeddingContext): Promise<number>;
 }
+
+/** Everything an embedding of the previous model could have left behind. */
+export const REINDEX_FROM: readonly MemoryEmbeddingStatus[] = ['indexed', 'failed', 'unconfigured'];
+
+/** Spaces whose recovery state one process remembers before forgetting the oldest. */
+const RECOVERY_MEMORY = 10_000;
 
 export interface MemoryEmbeddingResolverOptions {
   factory?: Pick<ByokAiClientFactory, 'canResolveModel' | 'getClientForModel'>;
@@ -106,6 +149,7 @@ const PLATFORM_KEYS: Record<string, (env: NodeJS.ProcessEnv) => ProviderConfig |
         }
       : null,
   google: (env) => (env['GEMINI_API_KEY'] ? { apiKey: env['GEMINI_API_KEY'] } : null),
+  fireworks: (env) => (env['FIREWORKS_API_KEY'] ? { apiKey: env['FIREWORKS_API_KEY'] } : null),
   openrouter: (env) => (env['OPENROUTER_API_KEY'] ? { apiKey: env['OPENROUTER_API_KEY'] } : null),
 };
 
@@ -181,23 +225,82 @@ export function createMemoryEmbeddingResolver(
     return client ? { client, funding: 'platform' } : null;
   }
 
-  /** One model per provider, the chat model's provider first. */
+  /**
+   * The funded default first, then one model per provider with the chat
+   * model's provider ahead of the rest.
+   */
   function defaultCandidates(directives: EntityDirectives | null): EmbeddingModel[] {
+    const funded = embeddingModel(DEFAULT_EMBEDDING_MODEL);
     const chatProvider = inferProviderForModelRef(
       resolveRoleModel(directives?.modelDefaults, 'helmsman'),
     );
     const firstPerProvider = new Map<string, EmbeddingModel>();
+    if (funded) firstPerProvider.set(funded.definition.provider, funded);
     for (const model of offered) {
       if (!firstPerProvider.has(model.definition.provider)) {
         firstPerProvider.set(model.definition.provider, model);
       }
     }
-    const candidates = [...firstPerProvider.values()];
+    const rest = [...firstPerProvider.values()].filter((m) => m !== funded);
     return [
-      ...candidates.filter((m) => m.definition.provider === chatProvider),
-      ...candidates.filter((m) => m.definition.provider !== chatProvider),
+      ...(funded ? [funded] : []),
+      ...rest.filter((m) => m.definition.provider === chatProvider),
+      ...rest.filter((m) => m.definition.provider !== chatProvider),
     ];
   }
+
+  async function resolveSetting(
+    chosenRef: string | undefined,
+    directives: EntityDirectives | null,
+    chain: ByokClientContext,
+  ): Promise<SpaceEmbedding> {
+    if (chosenRef) {
+      const model = embeddingModel(chosenRef);
+      if (!model) {
+        return {
+          state: 'unconfigured',
+          model: null,
+          chosen: true,
+          reason: `This space's embedding model "${chosenRef}" is no longer offered. Choose another under Settings → Agent → Models & reasoning.`,
+        };
+      }
+      const resolved = await clientFor(model, chain);
+      if (!resolved) {
+        const name = providerName(model.definition.provider);
+        return {
+          state: 'unconfigured',
+          model,
+          chosen: true,
+          reason: `This space embeds with ${model.definition.displayName}, and no ${name} key is available to it. Add a ${name} key in Settings → Credentials, or choose another embedding model under Settings → Agent → Models & reasoning.`,
+        };
+      }
+      return { state: 'ready', model, chosen: true, ...resolved };
+    }
+
+    const candidates = defaultCandidates(directives);
+    for (const model of candidates) {
+      if (await factory.canResolveModel(model.id, chain)) {
+        const { client } = await factory.getClientForModel(model.id, chain);
+        return { state: 'ready', model, chosen: false, funding: 'space', client };
+      }
+    }
+    for (const model of candidates) {
+      const client = platformClient(model.definition.provider);
+      if (client) return { state: 'ready', model, chosen: false, funding: 'platform', client };
+    }
+
+    const providers = [...new Set(candidates.map((m) => providerName(m.definition.provider)))];
+    return {
+      state: 'unconfigured',
+      model: null,
+      chosen: false,
+      reason: `No provider with an embedding model has a key this space can use, so memory search is keyword-only. Add a key for ${providers.join(' or ')} in Settings → Credentials. A personal key counts when it belongs to the space's owner.`,
+    };
+  }
+
+  // True once a space's model has answered in this process, false after a
+  // provider failure. Absent and false both mean the next success retries.
+  const providerAnswered = new Map<string, boolean>();
 
   return {
     embeddingModel,
@@ -205,49 +308,36 @@ export function createMemoryEmbeddingResolver(
     async resolve(ctx) {
       const space = await spaceStore.read(ctx);
       const chain = credentialChain(ctx, space.ownerId);
-
-      if (space.memoryEmbeddingModel) {
-        const model = embeddingModel(space.memoryEmbeddingModel);
-        if (!model) {
-          return {
-            state: 'unconfigured',
-            model: null,
-            pinned: true,
-            reason: `This space's embedding model "${space.memoryEmbeddingModel}" is no longer offered. Choose another in Settings → Memory.`,
-          };
-        }
-        const resolved = await clientFor(model, chain);
-        if (!resolved) {
-          const name = providerName(model.definition.provider);
-          return {
-            state: 'unconfigured',
-            model,
-            pinned: true,
-            reason: `This space embeds with ${model.definition.displayName}, and no ${name} key is available to it. Add a ${name} key in Settings → Credentials, or choose another model in Settings → Memory.`,
-          };
-        }
-        return { state: 'ready', model, pinned: true, ...resolved };
+      const embedding = await resolveSetting(
+        space.directives?.modelDefaults.embedding,
+        space.directives,
+        chain,
+      );
+      if (embedding.state === 'ready' && embedding.model.id !== space.indexModel) {
+        await spaceStore.adopt(ctx, embedding.model.id);
       }
+      return embedding;
+    },
 
-      const candidates = defaultCandidates(space.directives);
-      for (const model of candidates) {
-        if (await factory.canResolveModel(model.id, chain)) {
-          const { client } = await factory.getClientForModel(model.id, chain);
-          return { state: 'ready', model, pinned: false, funding: 'space', client };
+    async reportOutcome(ctx, modelId, outcome) {
+      const key = `${ctx.tenantId}:${ctx.spaceId}:${modelId}`;
+      const remember = (answered: boolean) => {
+        providerAnswered.delete(key);
+        if (providerAnswered.size >= RECOVERY_MEMORY) {
+          const oldest = providerAnswered.keys().next().value;
+          if (oldest !== undefined) providerAnswered.delete(oldest);
         }
-      }
-      for (const model of candidates) {
-        const client = platformClient(model.definition.provider);
-        if (client) return { state: 'ready', model, pinned: false, funding: 'platform', client };
-      }
-
-      const providers = [...new Set(candidates.map((m) => providerName(m.definition.provider)))];
-      return {
-        state: 'unconfigured',
-        model: null,
-        pinned: false,
-        reason: `No provider with an embedding model has a key this space can use, so memory search is keyword-only. Add a key for ${providers.join(' or ')} in Settings → Credentials; a personal key counts when it belongs to the space's owner.`,
+        providerAnswered.set(key, answered);
       };
+      if (outcome === 'provider_failed') {
+        remember(false);
+        return;
+      }
+      if (providerAnswered.get(key) === true) return;
+      // Remembered only once the retry is marked, so a failed write retries
+      // on the next success instead of being lost.
+      await spaceStore.retryFailed(ctx);
+      remember(true);
     },
 
     async choices(ctx) {
@@ -272,10 +362,6 @@ export function createMemoryEmbeddingResolver(
         }),
       );
     },
-
-    async pin(ctx, modelId) {
-      await spaceStore.pin(ctx, modelId);
-    },
   };
 }
 
@@ -287,7 +373,7 @@ function dbEmbeddingSpaceStore(db: Database): EmbeddingSpaceStore {
       const rows = await withTenantSchema(db, tenantContext(ctx), async (tx) =>
         tx
           .select({
-            memoryEmbeddingModel: spaces.memoryEmbeddingModel,
+            indexModel: spaces.memoryEmbeddingModel,
             directives: spaces.directives,
             ownerId: spaces.ownerId,
           })
@@ -295,15 +381,32 @@ function dbEmbeddingSpaceStore(db: Database): EmbeddingSpaceStore {
           .where(eq(spaces.id, ctx.spaceId))
           .limit(1),
       );
-      return rows[0] ?? { memoryEmbeddingModel: null, directives: null, ownerId: null };
+      return rows[0] ?? { indexModel: null, directives: null, ownerId: null };
     },
-    async pin(ctx, modelId) {
-      await withTenantSchema(db, tenantContext(ctx), async (tx) => {
-        await tx
+    async adopt(ctx, modelId) {
+      const tenant = tenantContext(ctx);
+      return withTenantSchema(db, tenant, async (tx) => {
+        const changed = await tx
           .update(spaces)
           .set({ memoryEmbeddingModel: modelId })
-          .where(and(eq(spaces.id, ctx.spaceId), isNull(spaces.memoryEmbeddingModel)));
+          .where(
+            and(
+              eq(spaces.id, ctx.spaceId),
+              or(isNull(spaces.memoryEmbeddingModel), ne(spaces.memoryEmbeddingModel, modelId)),
+            ),
+          )
+          .returning({ id: spaces.id });
+        if (changed.length === 0) return null;
+        return createMemoryDocRepository(tx, tenant, {
+          inTransaction: true,
+        }).markDocsPendingForEmbedding({ spaceId: ctx.spaceId }, REINDEX_FROM);
       });
+    },
+    async retryFailed(ctx) {
+      return createMemoryDocRepository(db, tenantContext(ctx)).markDocsPendingForEmbedding(
+        { spaceId: ctx.spaceId },
+        ['failed'],
+      );
     },
   };
 }

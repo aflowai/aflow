@@ -26,6 +26,9 @@ export {
 } from './providerConfig.js';
 export {
   createMemoryEmbeddingResolver,
+  REINDEX_FROM,
+  type EmbeddingCallOutcome,
+  type EmbeddingSpaceStore,
   type EmbeddingModel,
   type MemoryEmbeddingResolver,
   type MemoryEmbeddingResolverOptions,
