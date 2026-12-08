@@ -354,7 +354,7 @@ export const DirectiveLearningPolicySchema = z.object({
     .object({
       enabled: z.boolean().default(false),
       /** Model alias / id forwarded to `@aflow/ai-client`. */
-      model: z.string().min(1).max(64).default('haiku'),
+      model: z.string().min(1).max(64).default('glm-flash'),
       /**
        * Per-review hard cap on enrichment cost. The handler emits a
        * static pre-flight estimate; reviews where the estimate exceeds
