@@ -217,6 +217,7 @@ export * from './workflowRunProgress.js';
 export * from './runEvents.js';
 export * from './entityEvents.js';
 export * from './waits.js';
+export * from './wakes.js';
 
 // Phase 3 — attention cache
 export * from './attentionCache.js';

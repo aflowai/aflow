@@ -228,6 +228,9 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'agent.schedule.create',
   'agent.schedule.update',
   'agent.schedule.delete',
+  // this conversation's own wake: a time, and an input for the turn it starts.
+  'agent.schedule.wake',
+  'agent.schedule.cancel_wake',
   // golden datasets — read coverage, relay "that was wrong" runs into draft
   // cases the operator ratifies. Writes stay operator-only (Plan 269 D7).
   'eval.dataset.get',
