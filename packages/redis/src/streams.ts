@@ -81,7 +81,7 @@ export {
   type StartRunIdempotencyClaim,
 } from './streams/control.js';
 
-export { addStepResult } from './streams/results.js';
+export { addStepResult, addHarnessBridgeCall } from './streams/results.js';
 
 export {
   armRetentionCandidate,
@@ -110,6 +110,7 @@ export {
   ackShardControlMessage,
   readShardStepResults,
   readShardPendingStepResults,
+  type ShardResultEntry,
   ackShardStepResult,
   batchAckShardStepResults,
   buildResultStreamSet,

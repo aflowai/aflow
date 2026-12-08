@@ -125,7 +125,12 @@ describe('a harness widening stays a widening', () => {
     // outside the harness's boundary and opens to its browser alone; the
     // harness's policy is unchanged (harnessPreviewRun.test.ts). `requiredHosts` names hosts the task cannot
     // do without, compared after the run with the hosts the boundary refused;
-    // it can only fail a run, never admit a host.
+    // it can only fail a run, never admit a host. `capabilities` names bound
+    // API endpoints the harness may call through its `aflow` server; each call
+    // is forwarded through pipes in the scratch it could already write and
+    // becomes a step the platform schedules and gates, no credential reaches
+    // the machine, and its compiled policy is byte-identical to a run without
+    // one (harnessBridgeRun.test.ts).
     const fields = [...harnessInput.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
     expect(fields).toEqual([
       'bindingId',
@@ -144,6 +149,7 @@ describe('a harness widening stays a widening', () => {
       'browser',
       'preview',
       'requiredHosts',
+      'capabilities',
     ]);
   });
 
@@ -203,8 +209,9 @@ describe('one spawn path', () => {
     // setup command rather than in a job, and service.ts drives `launchctl` to
     // install the launch agent that keeps this executor running — also a setup
     // command, and the operator's own login session rather than any workload.
-    // browser/harnessBrowser.ts runs `mkfifo` for a harness browser's pipe
-    // pair, which Node has no call for; it runs nothing else. keepAwake.ts
+    // relay/relayPipes.ts runs `mkfifo` for the pipe pair of each MCP server
+    // a harness is handed — its browser and its aflow bridge alike — which
+    // Node has no call for; it runs nothing else. keepAwake.ts
     // starts the `caffeinate` or `systemd-inhibit` that holds the machine awake
     // while a step runs, a system call by another name that reads and runs no
     // workload. machine.ts asks Metal (through `swift`) or `nvidia-smi` how much
@@ -215,7 +222,6 @@ describe('one spawn path', () => {
     // a runtime confined to a job's sandbox could not serve the machine.
     // Named rather than matched, so a new unconfined spawn is argued for here.
     expect(importers).toEqual([
-      'browser/harnessBrowser.ts',
       'credentialFetch.ts',
       'folderPicker.ts',
       'harnessDiscovery.ts',
@@ -223,6 +229,7 @@ describe('one spawn path', () => {
       'localRuntimeStart.ts',
       'machine.ts',
       'orphans.ts',
+      'relay/relayPipes.ts',
       'runtimes.ts',
       'sandboxedRun.ts',
       'service.ts',

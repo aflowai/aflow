@@ -86,25 +86,13 @@ import {
   resolveCompletionSuccessor,
 } from './completionResultContract.js';
 
-/**
- * A step id carrying a name this platform did not choose.
- *
- * `StepId` is lowercase letters, digits, `_` and `-`. A tool's name comes from
- * whoever wrote the server — camel case, a space, a slash are all ordinary
- * there — so interpolating it produces an id the schema rejects, and the
- * agent's call cannot be scheduled at all. Replacing only dots covered the
- * names that happened to be seen first.
- */
-function stepIdSlug(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-}
-
 export { resolveCompletionSuccessor } from './completionResultContract.js';
 import { applyStepSucceeded } from './applyStepSucceeded.js';
 import { persistToolCallIdByStepExecutionMap } from '../helpers/resolveToolCallId.js';
 import { TOOL_SURFACE_VAR } from '../helpers/agentTurn.js';
 import { PINNED_CONNECTION_TOOLS_VAR } from '../helpers/pinnedConnectionTools.js';
 import { resolveMcpCallTarget } from '../helpers/mcpCallTarget.js';
+import { lowerIntegrationToolCall } from '../helpers/lowerIntegrationToolCall.js';
 import { normalizeDecisionForRole } from './decisionRoleNormalization.js';
 import {
   buildAppletActInput,
@@ -1501,43 +1489,22 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               if (gov?.['opTaskOnly'] === true) bindingOpTaskOnly = true;
             }
 
-            const apiCallInputData = {
-              apiId,
-              endpointId,
-              ...(bindingId ? { bindingId } : {}),
-              params: argsData,
-            };
-            const apiCallInputRef = `inline:${Buffer.from(JSON.stringify(apiCallInputData)).toString('base64')}`;
-
-            // stepIds must match StepIdSchema (^[a-z][a-z0-9_-]*$). Endpoint ids
-            // can be dotted (`charges.create`) OR camelCase (github
-            // `getPullRequest`), so lowercase + collapse any non-alphanumeric run
-            // to `_` — a bare `.replace(/\./g, '_')` left camelCase uppercase in
-            // the id and the child step failed to enqueue.
-            const syntheticStepId =
-              `virtual_api_${stepIdSlug(apiId)}_${stepIdSlug(endpointId)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
-            const syntheticApiCallDef: StepDefinition = {
-              stepId: syntheticStepId,
-              stepType: 'api',
-              operation: 'api.http.call' as OperationId,
-              name: `↪ API ${apiId}.${endpointId}${bindingId ? ` (${bindingId})` : ''}`,
-              config: {},
-              tags: [
-                'dynamic',
-                'virtual_api_tool',
-                `parent:${agentStepDef.stepId}`,
-                `_toolId:${call.toolId}`,
-                `_toolCallId:${compactCallId}`,
-                `_apiId:${apiId}`,
-                `_endpointId:${endpointId}`,
-                ...(bindingId ? [`_bindingId:${bindingId}`] : []),
-                ...(bindingOpTaskOnly ? ['_opTaskOnly'] : []),
-              ],
-              optional: false,
-              outputOptions: { displayToUser: true },
-              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-            };
+            const { stepDef: syntheticApiCallDef, inputRef: apiCallInputRef } =
+              lowerIntegrationToolCall({
+                kind: 'api',
+                toolId: call.toolId,
+                parentStepId: agentStepDef.stepId,
+                loweredBy: 'virtual',
+                markerTags: ['virtual_api_tool'],
+                callTags: [`_toolCallId:${compactCallId}`],
+                next: [{ stepId: agentStepDef.stepId, priority: 50 }],
+                apiId,
+                endpointId,
+                ...(bindingId ? { bindingId } : {}),
+                opTaskOnly: bindingOpTaskOnly,
+                params: argsData,
+              });
+            const syntheticStepId = syntheticApiCallDef.stepId;
 
             agentDef.steps.push(syntheticApiCallDef);
 
@@ -1570,55 +1537,23 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               opTaskOnly: bindingOpTaskOnly,
             } = resolveMcpCallTarget(call.toolId, currentRuntimeState.variables);
 
-            const mcpStepId =
-              `virtual_mcp_${stepIdSlug(serverId)}_${stepIdSlug(toolName)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
-
-            // A server on the operator's machine is reached by the host lane,
-            // which is where the process, its sandbox and its binding live. The
-            // tool the model called is the same either way; only the step that
-            // carries it out differs, so this is the one place that branches.
-            const isLocal = hostBindingId !== undefined;
-
-            const mcpCallInputData = isLocal
-              ? {
-                  bindingId: hostBindingId,
-                  serverId,
-                  toolName,
-                  arguments: argsData,
-                }
-              : {
-                  serverId,
-                  toolName,
-                  ...(bindingId ? { bindingId } : {}),
-                  arguments: argsData,
-                };
-            const mcpCallInputRef = `inline:${Buffer.from(JSON.stringify(mcpCallInputData)).toString('base64')}`;
-
-            const syntheticMcpStep: StepDefinition = {
-              stepId: mcpStepId,
-              stepType: isLocal ? 'host' : 'mcp',
-              operation: (isLocal ? 'host.mcp.call' : 'mcp.tool.call') as OperationId,
-              name: isLocal
-                ? `↪ ${serverId}.${toolName} (this computer)`
-                : `↪ MCP ${serverId}.${toolName}${bindingId ? ` (${bindingId})` : ''}`,
-              config: {},
-              tags: [
-                'dynamic',
-                'virtual_mcp_tool',
-                `parent:${agentStepDef.stepId}`,
-                `_toolId:${call.toolId}`,
-                `_toolCallId:${compactCallId}`,
-                `_serverId:${serverId}`,
-                `_toolName:${toolName}`,
-                ...(bindingId ? [`_bindingId:${bindingId}`] : []),
-                ...(hostBindingId ? [`_hostBindingId:${hostBindingId}`] : []),
-                ...(bindingOpTaskOnly ? ['_opTaskOnly'] : []),
-              ],
-              optional: false,
-              outputOptions: { displayToUser: true },
-              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-            };
+            const { stepDef: syntheticMcpStep, inputRef: mcpCallInputRef } =
+              lowerIntegrationToolCall({
+                kind: 'mcp',
+                toolId: call.toolId,
+                parentStepId: agentStepDef.stepId,
+                loweredBy: 'virtual',
+                markerTags: ['virtual_mcp_tool'],
+                callTags: [`_toolCallId:${compactCallId}`],
+                next: [{ stepId: agentStepDef.stepId, priority: 50 }],
+                serverId,
+                toolName,
+                ...(bindingId ? { bindingId } : {}),
+                ...(hostBindingId ? { hostBindingId } : {}),
+                opTaskOnly: bindingOpTaskOnly,
+                args: argsData,
+              });
+            const mcpStepId = syntheticMcpStep.stepId;
 
             agentDef.steps.push(syntheticMcpStep);
 

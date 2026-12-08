@@ -27,6 +27,8 @@ export * from './compute.js';
 export * from './host.js';
 export * from './hostFolderPreview.js';
 export * from './hostHarnessRunEnd.js';
+export * from './hostHarnessBrowser.js';
+export * from './hostHarnessBridge.js';
 export * from './hostPushMerge.js';
 export * from './hostFilePatchOutput.js';
 export * from './hostCommitCheck.js';

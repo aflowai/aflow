@@ -1,5 +1,11 @@
 import type { Redis } from 'ioredis';
-import { StepResultMessageSchema, StreamKeys, type StepResultMessage } from '@aflow/schemas';
+import {
+  HarnessBridgeCallMessageSchema,
+  type HarnessBridgeCallMessage,
+  StepResultMessageSchema,
+  StreamKeys,
+  type StepResultMessage,
+} from '@aflow/schemas';
 import { shardFor } from '../shard.js';
 import { serializeMessage } from './serialization.js';
 import { armRetentionCandidate, firstReplyString } from './retention.js';
@@ -24,6 +30,26 @@ export async function addStepResult(redis: Redis, result: StepResultMessage): Pr
   const messageId = firstReplyString(await pipeline.exec());
   if (messageId === null) {
     throw new Error('Failed to add result to stream');
+  }
+  return messageId;
+}
+
+/**
+ * Forward a call a harness made through its bridge (Gap A §3.4). It travels on
+ * the results stream of the shard its session routes to, the road the host
+ * executor already writes its step results on, as a message kind of its own.
+ */
+export async function addHarnessBridgeCall(
+  redis: Redis,
+  call: HarnessBridgeCallMessage,
+): Promise<string> {
+  const validated = HarnessBridgeCallMessageSchema.parse(call);
+  const streamKey = StreamKeys.shardResultsStream(shardFor(validated.sessionId));
+  const pipeline = redis.pipeline().xadd(streamKey, '*', ...serializeMessage(validated));
+  armRetentionCandidate(pipeline, streamKey);
+  const messageId = firstReplyString(await pipeline.exec());
+  if (messageId === null) {
+    throw new Error('Failed to add a harness bridge call to the results stream');
   }
   return messageId;
 }

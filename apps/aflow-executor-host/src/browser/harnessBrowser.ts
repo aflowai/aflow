@@ -2,8 +2,9 @@
  * A harness run's browser, from the executor's side (Plan 320 D11).
  *
  * The run's scratch directory gets the relay script and its tool list, and
- * each turn of the harness gets a pair of named pipes of its own and an MCP
- * configuration naming them. The harness starts the relay inside its sandbox;
+ * each turn of the harness gets a pair of named pipes of its own, made by the
+ * relay transport (`relay/relayPipes.ts`), which the turn's one MCP
+ * configuration names. The harness starts the relay inside its sandbox;
  * the relay passes each tool call down the request pipe, and this module
  * performs it through `performBrowserOperation` — the function a browser step
  * runs — so posture, rules, egress proxy, page ownership, bounds and refusals
@@ -21,14 +22,9 @@
  * A turn performs a few calls at once and the rest wait; a request line past
  * its cap closes that turn's pipes, and the feed says why.
  */
-import { execFile } from 'node:child_process';
-import { constants, openSync } from 'node:fs';
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
-import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { validationError } from '@aflow/executor-runtime';
 import {
@@ -60,6 +56,17 @@ import {
 import type { BrowserDriver } from './driver.js';
 import type { RunScope } from './driverTypes.js';
 import type { HarnessMcpServer } from '../harnessProfiles.js';
+import {
+  MAX_CALLS_IN_FLIGHT_PER_TURN,
+  MAX_CALLS_WAITING_PER_TURN,
+  MAX_REQUEST_LINE_BYTES,
+  openRelayPipePair,
+  readBoundedLines,
+  RELAY_SOURCE,
+  relayArgs as relayArgsFor,
+  relayServer,
+  type RelayPipePair,
+} from '../relay/relayPipes.js';
 import { BrowserDriverError } from './errors.js';
 import type { HarnessReach } from './harnessReach.js';
 
@@ -70,18 +77,15 @@ export const EPHEMERAL_PROFILE_SCRATCH_PREFIX = 'aflow-browser-';
 /** The name the harness knows the server by; its tools reach it as `mcp__browser__<tool>`. */
 export const HARNESS_BROWSER_SERVER = 'browser';
 
-const RELAY_SOURCE = fileURLToPath(new URL('./harnessRelay.mjs', import.meta.url));
+/** What the relay calls itself, and what a call answers once the run has ended. */
+const RELAY_SERVER_NAME = 'aflow-browser';
+const RELAY_ENDED_TEXT =
+  'The browser is no longer available: the harness run it belonged to has ended, or its ' +
+  'executor stopped.';
 /** How long the end of a run waits for calls still in flight before it closes the pages under them. */
 const IN_FLIGHT_GRACE_MS = 5_000;
-/** Calls one turn may have performing at once; the host executor is shared, so the rest wait their turn. */
-export const MAX_CALLS_IN_FLIGHT_PER_TURN = 4;
-/** Calls one turn may have waiting behind those; one past it is answered at once and not kept. */
-export const MAX_CALLS_WAITING_PER_TURN = 4 * MAX_CALLS_IN_FLIGHT_PER_TURN;
-/**
- * The longest request line a turn's relay may send. Typed text and evaluated
- * expressions are the large arguments, and none comes near this.
- */
-export const MAX_REQUEST_LINE_BYTES = 1024 * 1024;
+export { MAX_CALLS_IN_FLIGHT_PER_TURN, MAX_CALLS_WAITING_PER_TURN };
+export { MAX_REQUEST_LINE_BYTES };
 
 export const HarnessBrowserEvaluateInputSchema = z.object({
   pageId: BrowserPageIdSchema,
@@ -213,13 +217,13 @@ export interface HarnessBrowserOptions {
   readonly inFlightGraceMs?: number;
 }
 
-/** One harness turn's way to the run's browser: a pipe pair of its own and the configuration naming it. */
+/** One harness turn's way to the run's browser: a pipe pair of its own. */
 export interface HarnessBrowserTurn {
-  /** The MCP configuration file the harness is handed through its profile's `mcpArgs`. */
-  readonly mcpConfigPath: string;
-  /** Where the turn's relay finds its pipes and tool list; what the configuration names. */
+  /** The directory holding the turn's pipes, removed when the turn ends. */
+  readonly turnDir: string;
+  /** Where the turn's relay finds its pipes and tool list. */
   readonly relayArgs: readonly string[];
-  /** The server that configuration declares, for a harness handed it inline. */
+  /** The server the turn's MCP configuration names. */
   readonly mcp: HarnessMcpServer;
   /**
    * Closes and removes the turn's pipes. A call still in flight is performed and
@@ -236,8 +240,6 @@ export interface HarnessBrowser {
   /** Ends the browser and removes everything written for it. Safe to call twice. */
   close(): Promise<void>;
 }
-
-const makeFifo = promisify(execFile);
 
 function originOf(address: unknown): string | undefined {
   if (typeof address !== 'string') return undefined;
@@ -493,29 +495,28 @@ export async function openHarnessBrowser(options: HarnessBrowserOptions): Promis
     const turnDir = join(dir, `turn-${String(turnCount)}`);
     const requestPath = join(turnDir, 'request.pipe');
     const responsePath = join(turnDir, 'response.pipe');
-    const mcpConfigPath = join(turnDir, 'mcp.json');
-    const relayArgs = [relayPath, toolsPath, requestPath, responsePath];
+    const relayArgs = relayArgsFor({
+      relayPath,
+      toolsPath,
+      requestPath,
+      responsePath,
+      serverName: RELAY_SERVER_NAME,
+      endedText: RELAY_ENDED_TEXT,
+    });
 
-    let requests: Socket | undefined;
-    let responses: Socket | undefined;
+    let pipes: RelayPipePair | undefined;
     let ended = false;
     const waiting: Array<{ readonly id: number; readonly call: Call }> = [];
     const turn: HarnessBrowserTurn = {
-      mcpConfigPath,
+      turnDir,
       relayArgs,
-      mcp: {
-        name: HARNESS_BROWSER_SERVER,
-        command: process.execPath,
-        args: relayArgs,
-        configPath: mcpConfigPath,
-      },
+      mcp: relayServer(HARNESS_BROWSER_SERVER, relayArgs),
       close: async () => {
         if (ended) return;
         ended = true;
         turns.delete(turn);
         for (const { call } of waiting.splice(0)) abandon(call);
-        requests?.destroy();
-        responses?.destroy();
+        pipes?.destroy();
         await rm(turnDir, { recursive: true, force: true });
       },
     };
@@ -523,31 +524,12 @@ export async function openHarnessBrowser(options: HarnessBrowserOptions): Promis
 
     try {
       await mkdir(turnDir, { mode: 0o700 });
-      await writeFile(
-        mcpConfigPath,
-        JSON.stringify({
-          mcpServers: {
-            [HARNESS_BROWSER_SERVER]: { type: 'stdio', command: process.execPath, args: relayArgs },
-          },
-        }),
-      );
-      await makeFifo('mkfifo', ['-m', '600', requestPath, responsePath]);
-      // Opened for reading and writing both, so neither open waits for the
-      // relay and the request pipe never reads as ended while the turn lasts.
-      requests = new Socket({
-        fd: openSync(requestPath, constants.O_RDWR | constants.O_NONBLOCK),
-        readable: true,
-        writable: false,
-      });
-      responses = new Socket({
-        fd: openSync(responsePath, constants.O_RDWR | constants.O_NONBLOCK),
-        readable: false,
-        writable: true,
-      });
+      pipes = await openRelayPipePair(requestPath, responsePath);
     } catch (error) {
       await turn.close();
       throw error;
     }
+    const { requests, responses } = pipes;
     const replies = responses;
 
     const answer = (id: number, result: McpCallResult): void => {
@@ -621,44 +603,20 @@ export async function openHarnessBrowser(options: HarnessBrowserOptions): Promis
       startWaiting();
     };
 
-    // The request pipe is writable from inside the sandbox, so what arrives on
-    // it is bounded here rather than trusted to be the relay's.
-    let partial: Buffer[] = [];
-    let partialBytes = 0;
-    const overflow = (): void => {
-      partial = [];
-      options.onActivity({
-        kind: 'status',
-        at: Math.max(0, now() - options.startedAt),
-        text:
-          `The browser closed for this turn: a request to it ran past ` +
-          `${String(MAX_REQUEST_LINE_BYTES)} bytes without ending.`,
-      });
-      void turn.close();
-    };
-    requests.on('data', (chunk: Buffer) => {
-      let rest = chunk;
-      while (!ended) {
-        const newline = rest.indexOf(0x0a);
-        const segment = newline === -1 ? rest : rest.subarray(0, newline);
-        if (partialBytes + segment.length > MAX_REQUEST_LINE_BYTES) {
-          overflow();
-          return;
-        }
-        if (newline === -1) {
-          partial.push(segment);
-          partialBytes += segment.length;
-          return;
-        }
-        const line = Buffer.concat([...partial, segment]).toString('utf8');
-        partial = [];
-        partialBytes = 0;
-        rest = rest.subarray(newline + 1);
-        serve(line);
-      }
+    readBoundedLines(requests, {
+      ended: () => ended,
+      onLine: serve,
+      onOverflow: () => {
+        options.onActivity({
+          kind: 'status',
+          at: Math.max(0, now() - options.startedAt),
+          text:
+            `The browser closed for this turn: a request to it ran past ` +
+            `${String(MAX_REQUEST_LINE_BYTES)} bytes without ending.`,
+        });
+        void turn.close();
+      },
     });
-    requests.on('error', () => undefined);
-    replies.on('error', () => undefined);
     return turn;
   };
 

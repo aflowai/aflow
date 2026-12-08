@@ -6,7 +6,6 @@ import {
   type IdempotencyKey,
   type AflowError,
   errorContext,
-  getOperation,
   type GrantEnforcementResult,
   SNOOZE_OPERATION_ID,
   resolveSnoozeDelayMs,
@@ -39,7 +38,7 @@ import { serializeOverlay, readInlineVar } from '../helpers/runtimeState.js';
 import { persistAgentTurnToolSurface } from '../helpers/persistToolSurface.js';
 import { resolveConfigRecursive } from '../helpers/configResolution.js';
 import { resolveConfigRecursiveWithReport } from '../helpers/configResolution.js';
-import { decideHarnessBrowserGating, decideStepGating } from '../../gates/decideStepGating.js';
+import { decideHarnessBrowserGating, decideStepGrant } from '../../gates/decideStepGating.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import { describeEnqueueFailure, enqueueFailureResultError } from '../../../lib/enqueueFailure.js';
 import { dispatchOrWaitOnExecutor } from './executorWait.js';
@@ -59,6 +58,13 @@ import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from './relayWorkflowTaskActivity.js';
 import { extractStepDetail } from './stepDetail.js';
 import { preferredHarnessFor } from '../../hostHarnessPreference.js';
+import {
+  decideHarnessBridgeGating,
+  HOST_HARNESS_RUN_OPERATION_ID,
+} from '../../gates/harnessBridgeGating.js';
+import { loadBridgeSurfaceInputs } from '../../harnessBridge/loadInputs.js';
+import { openHarnessBridgeAtDispatch } from '../../harnessBridge/dispatch.js';
+import type { HarnessBridgeJob, HarnessBridgeSurface } from '@aflow/schemas';
 
 const STATE_REF = /^\$\{state\.([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
@@ -139,6 +145,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
       return stepExecutionId;
     }
 
+    let bridgeSurface: HarnessBridgeSurface | undefined;
     let grant = await getRunAccessGrant(redis, context.tenantId, context.runId);
     {
       const renewalSource = resolveGrantRenewalSource(grant, runState);
@@ -173,31 +180,18 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         }
       }
 
-      const opDesc = getOperation(stepDef.operation);
-      const opMutates = opDesc?.mutates ?? false;
-      const opPrivileged = opDesc?.privileged ?? false;
-      const opCapabilityGroupId =
-        opDesc?.capabilityGroupId ?? stepDef.operation.split('.').slice(0, -1).join('.');
-      const opAccessMode = opDesc?.accessMode ?? (opMutates ? 'write' : 'read');
-      const opRiskModifiers = opDesc?.riskModifiers ?? [];
-
-      const grantResult: GrantEnforcementResult = decideStepGating({
+      const grantResult: GrantEnforcementResult = decideStepGrant(
         stepDef,
-        opDesc,
         grant,
-        opMutates,
-        opPrivileged,
-        opCapabilityGroupId,
-        opAccessMode,
-        opRiskModifiers,
-        allSteps: context.agentDefinition.steps,
-      });
+        context.agentDefinition.steps,
+      );
 
       // The appliance's half of a host binding. The machine checks its own half
       // on every operation; this is the one that could otherwise never refuse,
       // which is why deleting a binding row revoked nothing.
       let bindingRefusal: string | undefined;
       let harnessBrowserResult: GrantEnforcementResult = { allowed: true };
+      let harnessBridgeRefusal: string | undefined;
       if (stepDef.stepType === 'host') {
         try {
           const { getDatabase, withTenantSchema, createTenantContext } =
@@ -225,6 +219,26 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
               }),
           );
           if (!outcome.allowed) bindingRefusal = outcome.reason;
+          // Judged once, here, before any checkout: the run's integration
+          // grants become the surface its bridge is held to (Gap A §3.2).
+          try {
+            const bridgeDecision = await decideHarnessBridgeGating({
+              stepDef,
+              grant,
+              resolvedInput,
+              spaceId: context.spaceId ?? runState?.spaceId,
+              runtimeState,
+              allSteps: context.agentDefinition.steps,
+              loadInputs: async (spaceId, apiIds, bindingIds) =>
+                await loadBridgeSurfaceInputs(context.tenantId, spaceId, apiIds, bindingIds),
+            });
+            if (!bridgeDecision.allowed) harnessBridgeRefusal = bridgeDecision.reason;
+            else if (bridgeDecision.surface !== null) bridgeSurface = bridgeDecision.surface;
+          } catch (bridgeErr) {
+            harnessBridgeRefusal =
+              'host.harness.run with `capabilities` could not be judged, so it was refused: ' +
+              (bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr));
+          }
         } catch (err) {
           // A gate that cannot answer must not become a way through. The host
           // lane is the one place where failing open would hand out access to
@@ -239,7 +253,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         ? grantResult.reason
         : !harnessBrowserResult.allowed
           ? harnessBrowserResult.reason
-          : undefined;
+          : harnessBridgeRefusal;
       if (grantRefusal !== undefined || bindingRefusal !== undefined) {
         // Denied → fail just this step via a synthetic result. Never park the
         // run: this point is reached before any step state exists, so a pause
@@ -293,7 +307,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
           context.tenantId,
           context.runId,
           stepState,
-          { currentStepId: stepId, currentStepExecutionId: stepExecutionId, status: 'RUNNING' },
+          params.bridgeChild
+            ? {}
+            : { currentStepId: stepId, currentStepExecutionId: stepExecutionId, status: 'RUNNING' },
           stepEvent,
         );
 
@@ -560,11 +576,13 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         : {}),
     };
 
-    const runUpdates: Partial<SessionHotState> = {
-      currentStepId: stepId,
-      currentStepExecutionId: stepExecutionId,
-      status: 'RUNNING',
-    };
+    const runUpdates: Partial<SessionHotState> = params.bridgeChild
+      ? {}
+      : {
+          currentStepId: stepId,
+          currentStepExecutionId: stepExecutionId,
+          status: 'RUNNING',
+        };
 
     const stepEvent: SessionEvent = {
       eventId: generateEventId(),
@@ -587,6 +605,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
     }
     if (stepDef.tags.includes('virtual_tool')) {
       stepEvent.metadata!['dispatchWrapper'] = true;
+    }
+    if (params.bridgeChild && params.parentStepExecutionId) {
+      stepEvent.metadata!['parentStepExecutionId'] = params.parentStepExecutionId;
     }
 
     const schedRecoveryEvents = await buildStepScheduledRecoveryEvent(
@@ -744,11 +765,31 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         inputRef: resolvedInputRef,
         traceId: context.traceId,
         dueAtMs: now + delayMs,
+        ...(stepDef.operation === HOST_HARNESS_RUN_OPERATION_ID
+          ? { harnessStepTags: [...stepDef.tags] }
+          : {}),
       });
     } else {
       let failure: AflowError | undefined;
       let thrown: unknown;
       try {
+        // Opened as the step is dispatched, and not before: the token lives
+        // from here until the step's terminal transition revokes it.
+        let bridge: HarnessBridgeJob | undefined;
+        const bridgeSpaceId = context.spaceId ?? runState?.spaceId;
+        if (bridgeSurface !== undefined && bridgeSpaceId !== undefined) {
+          bridge = await openHarnessBridgeAtDispatch(
+            { redis, payloadStore },
+            {
+              tenantId: context.tenantId,
+              sessionId: context.runId,
+              spaceId: bridgeSpaceId,
+              harnessStepExecutionId: stepExecutionId,
+              harnessStepId: stepId,
+              surface: bridgeSurface,
+            },
+          );
+        }
         const preferredHarness = await preferredHarnessFor(
           db,
           context.tenantId,
@@ -773,6 +814,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
           spaceId: context.spaceId ?? runState?.spaceId,
           ...(callerModel !== undefined ? { callerModel } : {}),
           ...(preferredHarness !== undefined ? { preferredHarness } : {}),
+          ...(bridge !== undefined ? { bridge } : {}),
           ...(runState?.activatedByPerson !== undefined
             ? { activatedByPerson: runState.activatedByPerson }
             : {}),

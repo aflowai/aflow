@@ -15,6 +15,7 @@ import type {
   SimulationRunInput,
   StepImage,
   RunTrigger,
+  HarnessBridgeCallMessage,
 } from '@aflow/schemas';
 
 // ============================================================================
@@ -80,6 +81,13 @@ export interface ScheduleStepParams {
   attempt?: number;
   delayMs?: number;
   lastToolResults?: ToolResultSummary[];
+  /**
+   * A call a harness made through its bridge. Its harness step is still
+   * running, so scheduling the child leaves the session's current step where
+   * it is: cancellation, stall handling and recovery read the current step,
+   * and it has to stay the harness step for them to reach it.
+   */
+  bridgeChild?: true;
 }
 
 export interface ApplyResultParams {
@@ -193,4 +201,10 @@ export interface SessionOrchestrator {
    * Should be called once at startup, after shard recovery is complete.
    */
   recoverOrphanedSessions(): Promise<{ paused: number; failed: number; rearmed: number }>;
+
+  /**
+   * A call a harness made through its bridge, forwarded on the results stream:
+   * verified, then scheduled as a child step or refused.
+   */
+  handleHarnessBridgeCall(call: HarnessBridgeCallMessage): Promise<void>;
 }

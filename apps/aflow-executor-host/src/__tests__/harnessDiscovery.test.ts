@@ -10,12 +10,15 @@ import {
   buildSessionArgs,
   HarnessProfileError,
   HarnessProfileSchema,
-  type HarnessMcpServer,
+  type HarnessMcpConfig,
 } from '../harnessProfiles.js';
 
 /** A server as a browser turn hands it over, at a configuration path. */
-function mcpAt(configPath: string): HarnessMcpServer {
-  return { name: 'browser', command: '/usr/bin/node', args: ['relay.mjs'], configPath };
+function mcpAt(configPath: string): HarnessMcpConfig {
+  return {
+    servers: [{ name: 'browser', command: '/usr/bin/node', args: ['relay.mjs'] }],
+    configPath,
+  };
 }
 
 // Discovery finds only what is installed, so a machine with no harness would
@@ -340,9 +343,13 @@ describe('the Codex profile', () => {
   it('hands it the browser as one inline server, since it takes no configuration file', async () => {
     const profile = codexProfile(await discoverCodex());
     const argv = buildHarnessArgv(profile, 'the task', [], undefined, undefined, {
-      name: 'browser',
-      command: '/opt/node "22"/bin/node',
-      args: ['/s/relay.mjs', 'C:\\pipes'],
+      servers: [
+        {
+          name: 'browser',
+          command: '/opt/node "22"/bin/node',
+          args: ['/s/relay.mjs', 'C:\\pipes'],
+        },
+      ],
       configPath: '/s/mcp.json',
     });
     const at = argv.indexOf('-c');
