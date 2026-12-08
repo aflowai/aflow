@@ -23,6 +23,7 @@ import { ErrorClassificationSchema } from './errors.js';
 import { SimulationRunInputSchema } from '../simulation/runContext.js';
 import { SimulatedFulfillmentReportSchema } from '../simulation/fulfillmentReport.js';
 import { DryRunHeldWriteSchema } from './dryRun.js';
+import { HarnessBridgeJobSchema } from './harnessBridge.js';
 
 // ============================================================================
 // Stream Keys (Constants)
@@ -85,6 +86,13 @@ export const StreamKeys = {
   /** Pub/Sub channel for session events (non-durable, best-effort wakeup) */
   pubsubChannel: (tenantId: string, sessionId: string) =>
     `aflow:pubsub:session:${tenantId}:${sessionId}` as const,
+
+  /**
+   * Wakes the host executor holding a harness step's bridged calls when one of
+   * their records changes. A hint only: the record is the answer.
+   */
+  harnessBridgeWakeChannel: (harnessStepExecutionId: string) =>
+    `aflow:pubsub:harness-bridge:${harnessStepExecutionId}` as const,
 
   /** Pub/Sub channel for API catalog invalidation (definition/binding/credential mutations) */
   apiCatalogInvalidateChannel: (tenantId: string) =>
@@ -609,6 +617,14 @@ export const StepJobMessageSchema = z
      * `sessionId`, and on a run no conversation started.
      */
     startingConversationId: SessionIdSchema.optional(),
+
+    /**
+     * The harness integration bridge of a `host.harness.run` step: the
+     * manifest of the tools its run was granted and the step token its
+     * executor presents on each forwarded call. Set by the orchestrator at
+     * dispatch, only on a harness step whose run was granted integrations.
+     */
+    bridge: HarnessBridgeJobSchema.optional(),
 
     /**
      * Where this step sits in the sequence its agent decided on. Present only

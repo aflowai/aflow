@@ -475,4 +475,36 @@ describe('ResultConsumer', () => {
     queue.seal();
     await consumer.stop();
   });
+
+  // ── A harness's bridged call, the second message kind on the road ──────
+
+  it('routes a bridged call to its handler and drops one it cannot read, acking both', async () => {
+    const queue = createResultQueue();
+    mockRead = queue.read;
+    const handled: unknown[] = [];
+    const applied: string[] = [];
+    const { deps } = buildDeps({ readFn: queue.read });
+    deps.executionService.applyResult = async ({ messageId }: { messageId: string }) => {
+      applied.push(messageId);
+      await Promise.resolve();
+    };
+    deps.executionService.handleHarnessBridgeCall = async (call: unknown) => {
+      handled.push(call);
+      await Promise.resolve();
+    };
+
+    const consumer = createResultConsumer(deps, baseConfig);
+    consumer.start();
+    const call = { sessionId: 'run-H', tenantId: 't-1', callId: 'hbc_readaccount1' };
+    queue.feed(
+      { id: 'C1', shardId: 0, bridgeCall: call } as never,
+      { id: 'U1', shardId: 0, unreadable: 'callId: Invalid' } as never,
+    );
+
+    await vi.waitFor(() => expect(handled).toEqual([call]), { timeout: 3_000 });
+    await vi.waitFor(() => expect(ackIds.sort()).toEqual(['C1', 'U1']), { timeout: 3_000 });
+    expect(applied).toEqual([]);
+    queue.seal();
+    await consumer.stop();
+  });
 });

@@ -200,11 +200,19 @@ export function mcpPlaceholder(profile: Pick<HarnessProfile, 'mcpFormat'>): stri
   return profile.mcpFormat === 'codex-toml' ? MCP_SERVERS_PLACEHOLDER : MCP_CONFIG_PLACEHOLDER;
 }
 
-/** An MCP server a run hands its harness: the file naming it, and what that file says. */
+/** One stdio MCP server a run hands its harness. */
 export interface HarnessMcpServer {
   readonly name: string;
   readonly command: string;
   readonly args: readonly string[];
+}
+
+/**
+ * What one turn hands its harness: every server the run has — the browser,
+ * the `aflow` bridge — and the one configuration file naming them all.
+ */
+export interface HarnessMcpConfig {
+  readonly servers: readonly HarnessMcpServer[];
   readonly configPath: string;
 }
 
@@ -333,11 +341,29 @@ export function assertTakesMcpConfig(profile: HarnessProfile): void {
   );
 }
 
-function buildMcpArgs(profile: HarnessProfile, mcp: HarnessMcpServer | undefined): string[] {
-  if (mcp === undefined) return [];
+function buildMcpArgs(profile: HarnessProfile, mcp: HarnessMcpConfig | undefined): string[] {
+  if (mcp === undefined || mcp.servers.length === 0) return [];
   assertTakesMcpConfig(profile);
-  const value = profile.mcpFormat === 'codex-toml' ? codexMcpOverride(mcp) : mcp.configPath;
-  return fillTemplate(profile, profile.mcpArgs, 'mcpArgs', mcpPlaceholder(profile), value);
+  // A configuration file names every server at once. An inline override
+  // declares one, so each server gets its own.
+  if (profile.mcpFormat !== 'codex-toml') {
+    return fillTemplate(
+      profile,
+      profile.mcpArgs,
+      'mcpArgs',
+      mcpPlaceholder(profile),
+      mcp.configPath,
+    );
+  }
+  return mcp.servers.flatMap((server) =>
+    fillTemplate(
+      profile,
+      profile.mcpArgs,
+      'mcpArgs',
+      mcpPlaceholder(profile),
+      codexMcpOverride(server),
+    ),
+  );
 }
 
 /**
@@ -350,7 +376,7 @@ export function buildHarnessArgv(
   sessionArgs: string[] = [],
   maxTurns?: number,
   model?: string,
-  mcp?: HarnessMcpServer,
+  mcp?: HarnessMcpConfig,
 ): string[] {
   // Filled before anything else so a profile that cannot take the task at all
   // says so, rather than reporting a dial the run could simply drop.

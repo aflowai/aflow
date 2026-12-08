@@ -80,6 +80,11 @@ import {
   isDelegationUpsertFailure,
 } from './enqueueDelegationCompletion.js';
 import { simulatedFulfillmentEventMeta } from '../../simulatedStepMarking.js';
+import {
+  applyBridgeCallBlocked,
+  applyBridgeCallSucceeded,
+  bridgeChildOf,
+} from '../../harnessBridge/calls.js';
 
 function eventId(): string {
   return crypto.randomUUID();
@@ -142,6 +147,10 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
 
   const stepUsage: StepUsageBreakdown | undefined = result.usage ?? undefined;
 
+  // A harness's bridged call (Plan 328 D3) answers its harness, so a
+  // guardrail block below answers it too and leaves the session running.
+  const bridge = bridgeChildOf(stepDef);
+
   // ── Guardrail: on_tool_output ────────────────────────────────────────────
   if (guardrailGate && result.outputRef) {
     const gr = await guardrailGate.check('on_tool_output', result.outputRef, {
@@ -154,7 +163,18 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
     if (!gr.passed) {
       if (gr.action === 'block') {
         const { GuardrailBlockedError } = await import('../../GuardrailGate/index.js');
-        throw new GuardrailBlockedError(gr.violations);
+        const blocked = new GuardrailBlockedError(gr.violations);
+        if (bridge !== null) {
+          await applyBridgeCallBlocked(
+            { redis },
+            result,
+            bridge,
+            stepDef?.name ?? result.stepId,
+            blocked.message,
+          );
+          return;
+        }
+        throw blocked;
       }
       if (gr.action === 'redact' && gr.redactedPayload !== undefined) {
         // Replace the output with the redacted version
@@ -169,6 +189,19 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         result.outputRef = redactedRef;
       }
     }
+  }
+
+  // ── A harness's bridged call (Plan 328 D3) ───────────────────────────────
+  // Its result answers the harness through the call's record. It resumes no
+  // agent turn, does not wake the harness step, and never ends the flow.
+  if (bridge !== null) {
+    await applyBridgeCallSucceeded(
+      { redis },
+      { ...result, outputRef: result.outputRef },
+      bridge,
+      stepDef?.name ?? result.stepId,
+    );
+    return;
   }
 
   // ── Determine if flow is terminal ─────────────────────────────────────────

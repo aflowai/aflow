@@ -61,6 +61,13 @@ import { resolveMatchedToolCallIdForToolFailure } from '../helpers/resolveToolCa
 import { simulatedFulfillmentEventMeta } from '../../simulatedStepMarking.js';
 import { resolveOAuthConsentBlockedOn } from './oauthConsentPause.js';
 import { resolveWriteApprovalBlockedOn } from './writeApprovalPause.js';
+import {
+  applyBridgeCallFailed,
+  applyBridgeCallPaused,
+  bridgeChildOf,
+  endHarnessStepBridge,
+} from '../../harnessBridge/calls.js';
+import { HOST_HARNESS_RUN_OPERATION_ID } from '../../gates/harnessBridgeGating.js';
 
 export function createApplyResult(bindings: SessionOrchestratorBindings) {
   const { deps, harnessDeps, failRunWithCleanup } = bindings;
@@ -80,6 +87,27 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     }
     // From here on, sessionId is guaranteed present.
     const sessionId = result.sessionId;
+
+    // A harness step's terminal transition ends its bridge (Plan 328 D2): the
+    // token is revoked with its binding. Ahead of every early exit below, so a
+    // late result on a cancelled or corrupt run still ends it.
+    if (
+      result.operationId === HOST_HARNESS_RUN_OPERATION_ID &&
+      (result.status === 'SUCCEEDED' || result.status === 'FAILED')
+    ) {
+      try {
+        await endHarnessStepBridge(redis, {
+          tenantId: result.tenantId,
+          harnessStepExecutionId: result.stepExecutionId,
+        });
+      } catch (endErr) {
+        logOrchestratorError("[applyResult] Could not end a harness step's bridge", endErr, {
+          tenantId: result.tenantId,
+          sessionId,
+          stepExecutionId: result.stepExecutionId,
+        });
+      }
+    }
 
     if (await isSessionCorrupt(redis, result.tenantId, result.sessionId)) {
       console.warn(
@@ -262,6 +290,19 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           onSuccess: { next: [] },
           onFailure: { next: [] },
         };
+        // A harness's bridged call pauses neither itself nor its session: the
+        // session's running step is the harness. It answers its harness.
+        const pausedBridge = bridgeChildOf(stepDef);
+        if (pausedBridge !== null) {
+          await applyBridgeCallPaused(
+            { redis },
+            { ...result, sessionId },
+            pausedBridge,
+            stepDef.name ?? stepDef.stepId,
+          );
+          return;
+        }
+
         // For PAUSED results, prefer deriving required variables from the step definition
         // (especially for user.interaction.ask) so the UI can resume by variableId.
         const pauseRequiredVars: Array<{
@@ -553,6 +594,19 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
             traceId: result.traceId,
             dueAtMs: now + calculateRetryDelay(retryPolicy, result.attempt),
           });
+          return;
+        }
+
+        // A harness's bridged call answers its harness, never an agent turn,
+        // and its failure never fails the run (Plan 328 D3).
+        const failedBridge = bridgeChildOf(stepDef);
+        if (failedBridge !== null) {
+          await applyBridgeCallFailed(
+            { redis },
+            { ...result, sessionId },
+            failedBridge,
+            stepDef.name ?? stepDef.stepId,
+          );
           return;
         }
 

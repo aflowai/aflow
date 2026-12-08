@@ -1,6 +1,6 @@
 # Harness integration bridge (Gap A)
 
-**Status:** design. Nothing is built. This round commissions no code.
+**Status:** design, partly built. Slice 1, the read call on the session path, is built. §13 says what it holds and where it departs from the text. The write-approval wait (§5), MCP integrations, operations, the workflow path and Codex stay unbuilt.
 
 **Builds on:** Plan 328 D1 to D5 (the `aflow` relay, the step token, child steps, the surface, tools derived from a registry). Plan 328 is itself a design with nothing built. This document fills two of its open questions, `integrations` and write approvals (Plan 328 §6). It proposes to replace one of its decisions: Plan 328 P2 refuses a relayed write that would ask for approval, and this design would let the write wait for the answer. The proposal awaits the operator's design read, and Plan 328's decisions stand until the operator approves it.
 
@@ -673,6 +673,28 @@ Nothing in the first ship. A Trading Joe task that runs as a harness is a bundle
 - **The tier of `post_orders`.** The design keeps whatever tier an endpoint has. Trading Joe's order endpoints declare none, so they run as `low`. Whether a broker order should declare `high` is the connector's decision under Plan 253, not this design's.
 - **Operations beside integrations.** Plan 328 D4 and D7 decide `operations`. This design shares their mechanism and adds nothing to their surface rules.
 - **Answer size.** A call record holds an `outputRef`, not the output. The executor reads the payload and hands it to the harness whole. A response larger than the harness's MCP result limit may need the paging that `memory.run_output.get` offers agents (Plan 342).
+
+## 13. Build notes
+
+### Slice 1: the read call
+
+Slice 1 builds Plan 328 D1 to D5 for integration grants, on the session path, for endpoints that only read.
+
+- **Transport.** `apps/aflow-executor-host/src/relay/relayPipes.ts` makes each server's pipe pair, bounds what the sandbox writes, and writes the one MCP configuration a turn hands its harness. The browser and the bridge both use it, and the one-spawn-path guard names it. `harnessRelay.mjs` takes the server's name and its ended text as arguments.
+- **Host lane.** `bridge/harnessBridge.ts` serves the `aflow` server. `bridge/bridgeService.ts` sends each call on the shard's results stream and reads its record. The host identity reads `aflow:harness-bridge:*` and cannot write it.
+- **Orchestrator.** `gates/harnessBridgeGating.ts` and `harnessBridge/surface.ts` judge the grant before any checkout, with the five rules of §3.2. `harnessBridge/dispatch.ts` mints the token, records the surface and stores the manifest. `harnessBridge/calls.ts` verifies a call, lowers it through `lowerIntegrationToolCall`, and writes the call record from the child's end. The harness step's end deletes the binding and every record.
+- **Guard.** `harnessBridge/__tests__/surface.test.ts` holds the manifest equal to what `mapGrantedEndpointsToToolSpecs` and `deriveEndpointToolSchema` produce for the grant.
+- **No secret leaves the platform.** `harnessBridgeRun.test.ts` has a stand-in harness copy all it can see into the checkout and its output. The test holds that neither the token nor the binding's credential reaches the checkout, the patch, the captured output, the feed or the bridge log.
+
+Where slice 1 departs from the text:
+
+- **The surface carries only endpoints that read.** An endpoint reads when `effectiveWriteRiskTier` gives `read`, which the write gate never holds. A grant naming any other endpoint refuses the run before checkout. `allTools` takes the endpoints that read. The sentence about an operator's approval (§3.3) is not written, because no tool on the surface can ask.
+- **`BRIDGE_CALL_HOLD_MS` is configurable.** The host executor reads `AFLOW_BRIDGE_CALL_HOLD_MS`, from 1 to 120 seconds. Unset or out of range, it holds 30 seconds. That stays well below a minute until P0 measures each profile's MCP tool timeout. `aflow_call_wait` takes at most the hold window in seconds.
+- **A paused child fails its call.** The surface cannot raise a write approval, so a pause is an ask such as an OAuth consent. The child fails `BRIDGE_NEEDS_OPERATOR_SETUP`, and the session is never parked. The §5 wait replaces this branch for the asks it routes.
+- **No pending-call rules yet.** The repeat rule and `BRIDGE_MAX_OPEN_ASKS_PER_RUN` (§3.6) guard the approval wait, and slice 2 adds them. A pending answer is `running` or `unknown`.
+- **Refused on the machine.** A workflow task's harness that names `capabilities` reaches the machine without a bridge, and the host refuses it before checkout. A profile whose MCP format is `codex-toml` is refused the same way.
+
+The call record keeps every status of §3.5, `awaiting_operator` and `asked` included, so slice 2 adds the wait without changing the record. Dispatch and the call handler are written for it too. Slice 2 adds the asks index, the Action Center source, the decision control message, and a pause branch that parks the child.
 
 ## Appendix: existing code this design touches
 

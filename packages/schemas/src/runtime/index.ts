@@ -22,6 +22,7 @@ export * from './apiEvents.js';
 export * from './runTrigger.js';
 export * from './streamMessages.js';
 export * from './harnessActivity.js';
+export * from './harnessBridge.js';
 export * from './runtimeState.js';
 export * from './aiHistory.js';
 export * from './aiPrompt.js';
