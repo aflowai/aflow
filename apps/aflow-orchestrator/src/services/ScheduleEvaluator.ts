@@ -612,8 +612,15 @@ export class ScheduleEvaluator {
     return true;
   }
 
+  /**
+   * A gate can skip every occurrence up to a schedule's expiresAt, so a skip
+   * is told of a near end as a firing is. A skip spends no firing, so the
+   * end is judged at the schedule's own count.
+   */
   private async skipOccurrence(schedule: DueScheduleRow, skip: OccurrenceSkip): Promise<void> {
-    await skipScheduleOccurrence(this.sqlClient, schedule, skip);
+    if (await skipScheduleOccurrence(this.sqlClient, schedule, skip)) {
+      await this.noticeEnding(schedule, schedule.firing_count);
+    }
   }
 
   /** Advance past an occurrence that will never be dispatched, recording why. */

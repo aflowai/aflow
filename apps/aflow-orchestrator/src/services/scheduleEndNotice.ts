@@ -6,8 +6,13 @@
  * only how the words reach the conversation.
  */
 import { getSessionStateSafe, markSessionDeclaredWait } from '@aflow/redis';
-import { rehydratePausedRunIfAbsent } from '@aflow/cybernetic-runtime';
-import { describeScheduleEnding, SCHEDULE_NOTICE_ACTOR_ID, type TenantId } from '@aflow/schemas';
+import { CONVERSATION_ENDED_STATUSES, rehydratePausedRunIfAbsent } from '@aflow/cybernetic-runtime';
+import {
+  describeScheduleEnding,
+  SCHEDULE_NOTICE_ACTOR_ID,
+  type SessionStatus,
+  type TenantId,
+} from '@aflow/schemas';
 import { queueMessageForNextTurn } from './SessionOrchestrator/helpers/queuedMessage.js';
 import { wakeSessionForRunWakeups } from './cybernetic/harness/sessionWakeup.js';
 import type { HarnessDeps } from './cybernetic/harness/types.js';
@@ -17,8 +22,14 @@ import type {
   ScheduleEndingNotifier,
 } from './scheduleEnding.js';
 
-/** A conversation in one of these can no longer act on what it is told. */
-const ENDED_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'CANCELLED', 'CANCELLING']);
+/**
+ * A conversation in one of these can no longer act on what it is told. A
+ * cancelling conversation is ending, so it is told nothing either.
+ */
+const ENDED_STATUSES: ReadonlySet<string> = new Set<SessionStatus>([
+  ...CONVERSATION_ENDED_STATUSES,
+  'CANCELLING',
+]);
 
 /**
  * Post one schedule's end notice into its owner's room and wake the room.

@@ -4,11 +4,16 @@
  * ceiling or an expiresAt will end tells the conversation that armed it
  * before it ends, once per end.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import type postgres from 'postgres';
 import type { ScheduleEndingNotice } from '../scheduleEnding.js';
+
+let sweepWanted = true;
+vi.mock('../pullRequestEvents/sweep.js', () => ({
+  shepherdSweepWanted: () => Promise.resolve(sweepWanted),
+}));
 
 const { ScheduleEvaluator } = await import('../ScheduleEvaluator.js');
 
@@ -25,10 +30,15 @@ interface Table {
 
 let table: Table;
 let advances: Array<{ query: string; params: unknown[] }>;
+let skips: number;
 let notices: ScheduleEndingNotice[];
 
 function sqlClient(): postgres.Sql {
   const unsafe = (query: string, params: unknown[] = []) => {
+    if (query.includes('SET next_fire_at') && query.includes('RETURNING id')) {
+      skips += 1;
+      return Promise.resolve([{ id: SCHEDULE }]);
+    }
     if (query.includes('RETURNING firing_count')) {
       advances.push({ query, params });
       table.firingCount += 1;
@@ -111,7 +121,9 @@ function evaluator(): EvaluatorSeams {
 beforeEach(() => {
   table = { firingCount: 0, maxFirings: null, endNoticeKey: null };
   advances = [];
+  skips = 0;
   notices = [];
+  sweepWanted = true;
 });
 
 describe('a schedule with no maxFirings', () => {
@@ -161,6 +173,37 @@ describe('an end its owner did not choose is told to the owner conversation befo
     expect(notices[0]?.ending.reason).toBe('expires_at');
     expect(notices[0]?.ending.firingsLeft).toBeLessThanOrEqual(2);
     expect(notices[0]?.expiresAt).toBe(expiresAt.toISOString());
+  });
+
+  it('an expiresAt reached through skipped occurrences is told once, and spends no firing', async () => {
+    sweepWanted = false;
+    table.firingCount = 7;
+    const evaluate = evaluator();
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    for (let occurrence = 0; occurrence < 3; occurrence++) {
+      expect(
+        await evaluate.recordOccurrence(
+          cronRow({ cron_expression: '0 * * * *', expires_at: expiresAt }),
+        ),
+      ).toBe(false);
+    }
+    expect(skips).toBe(3);
+    expect(advances).toEqual([]);
+    expect(table.firingCount).toBe(7);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      sessionId: OWNER_SESSION,
+      expiresAt: expiresAt.toISOString(),
+      ending: { reason: 'expires_at', key: `expires_at:${expiresAt.toISOString()}` },
+    });
+  });
+
+  it('a skipped occurrence far from any end tells nothing', async () => {
+    sweepWanted = false;
+    await evaluator().recordOccurrence(cronRow());
+    expect(skips).toBe(1);
+    expect(notices).toEqual([]);
+    expect(table.endNoticeKey).toBeNull();
   });
 
   it('a ceiling inside the renewal window is not told while renewal can still take it', async () => {

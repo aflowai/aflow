@@ -1,6 +1,7 @@
 /**
- * Whether a schedule that just fired ends soon for a reason other than its
- * owner cancelling it, and the claim that tells its owner conversation once.
+ * Whether a schedule that just fired, or skipped an occurrence, ends soon for
+ * a reason other than its owner cancelling it, and the claim that tells its
+ * owner conversation once.
  */
 import type postgres from 'postgres';
 import { scheduleEndingSoon, type ScheduleEnding, type ScheduleKind } from '@aflow/schemas';

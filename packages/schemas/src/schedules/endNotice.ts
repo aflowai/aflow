@@ -142,9 +142,7 @@ export function describeScheduleEnding(
 ): string {
   const head =
     `Schedule "${schedule.name}" (${schedule.id}) ` +
-    (ending.firingsLeft === 0
-      ? 'has fired for the last time'
-      : `ends in ${firings(ending.firingsLeft)}`);
+    (ending.firingsLeft === 0 ? 'has no firing left' : `ends in ${firings(ending.firingsLeft)}`);
   if (ending.reason === 'firing_cap') {
     return (
       `${head}: it reaches its maxFirings of ${String(schedule.maxFirings)}. ` +

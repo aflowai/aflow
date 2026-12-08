@@ -24,7 +24,8 @@ vi.mock('../SessionOrchestrator/helpers/queuedMessage.js', () => ({
 vi.mock('../cybernetic/harness/sessionWakeup.js', () => ({
   wakeSessionForRunWakeups: (...args: unknown[]) => mockWake(...args),
 }));
-vi.mock('@aflow/cybernetic-runtime', () => ({
+vi.mock('@aflow/cybernetic-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aflow/cybernetic-runtime')>()),
   rehydratePausedRunIfAbsent: (...args: unknown[]) => mockRehydrateIfAbsent(...args),
 }));
 vi.mock('@aflow/redis', async (importOriginal) => ({

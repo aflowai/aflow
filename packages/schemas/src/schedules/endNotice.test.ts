@@ -117,7 +117,7 @@ describe('the notice names the call that keeps the schedule firing', () => {
       firingsLeft: 0,
       key: 'expires_at:2026-12-04T17:30:00.000Z',
     });
-    expect(body).toContain('has fired for the last time');
+    expect(body).toContain('has no firing left');
     expect(body).toContain('expiresAt');
     expect(body).toContain('does not extend this end');
   });
