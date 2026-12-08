@@ -71,6 +71,11 @@ export interface ModelOptionsState {
    * roles, and no decision model is one.
    */
   decisionModelOptions: ModelOption[];
+  /**
+   * The models a space's memory may embed with. Not narrowed by the agent
+   * allowlist either: no embedding model is an agent model.
+   */
+  embeddingModelOptions: ModelOption[];
   modelOptionsLoading: boolean;
   modelOptionsError: string | null;
 }
@@ -138,6 +143,23 @@ export function agentModelOptions(
   );
 }
 
+/** Options for a role the agent allowlist does not govern: every live catalog model. */
+function unrestrictedModelOptions(models: readonly CatalogModel[] | undefined): ModelOption[] {
+  return (models ?? [])
+    .filter((m) => !m.deprecated)
+    .map((m) => ({
+      id: m.modelId,
+      ref: m.aliases?.[0] ?? m.modelId,
+      provider: m.provider,
+      displayName: m.displayName,
+      aliases: m.aliases ?? [],
+      retiredRefs: m.retiredRefs ?? [],
+      reasoningEfforts: [],
+      allowed: true,
+      offListBy: null,
+    }));
+}
+
 /**
  * The models a role picker may offer: the chat catalog, narrowed to what this
  * tenant allows.
@@ -161,6 +183,12 @@ export function useChatModelOptions(keepRefs: readonly string[] = []): ModelOpti
   const decisionCatalog = useApiQuery<{ models: CatalogModel[] }>({
     key: ['catalog', 'models', 'decision'],
     path: '/catalog/models?capability=decision',
+    staleTime: 300_000,
+  });
+
+  const embeddingCatalog = useApiQuery<{ models: CatalogModel[] }>({
+    key: ['catalog', 'models', 'embedding'],
+    path: '/catalog/models?capability=embedding',
     staleTime: 300_000,
   });
 
@@ -222,21 +250,13 @@ export function useChatModelOptions(keepRefs: readonly string[] = []): ModelOpti
   }, [catalog.data, policy.data, modelOptions]);
 
   const decisionModelOptions = useMemo<ModelOption[]>(
-    () =>
-      (decisionCatalog.data?.models ?? [])
-        .filter((m) => !m.deprecated)
-        .map((m) => ({
-          id: m.modelId,
-          ref: m.aliases?.[0] ?? m.modelId,
-          provider: m.provider,
-          displayName: m.displayName,
-          aliases: m.aliases ?? [],
-          retiredRefs: m.retiredRefs ?? [],
-          reasoningEfforts: [],
-          allowed: true,
-          offListBy: null,
-        })),
+    () => unrestrictedModelOptions(decisionCatalog.data?.models),
     [decisionCatalog.data],
+  );
+
+  const embeddingModelOptions = useMemo<ModelOption[]>(
+    () => unrestrictedModelOptions(embeddingCatalog.data?.models),
+    [embeddingCatalog.data],
   );
 
   const error = catalog.error ?? policy.error;
@@ -244,6 +264,7 @@ export function useChatModelOptions(keepRefs: readonly string[] = []): ModelOpti
     modelOptions,
     clerkModelOptions,
     decisionModelOptions,
+    embeddingModelOptions,
     modelOptionsLoading: catalog.isLoading || policy.isLoading,
     modelOptionsError: error ? error.message : null,
   };

@@ -162,6 +162,22 @@ describe('the Clerk against the same gate', () => {
   });
 });
 
+describe('the memory embedding model beside the agent roles', () => {
+  const strict = { ids: allowedModelIds(['sonnet'], 'enterprise'), explicit: true };
+
+  it('is neither refused nor substituted by the agent allowlist', () => {
+    expect(
+      offListAgentModelRefs({ modelDefaults: { embedding: 'qwen-embedding' } }, strict),
+    ).toEqual([]);
+    const filled = withTenantDefaultModels(
+      { modelDefaults: { embedding: 'qwen-embedding' } },
+      allowedModelIds([GLM_ID], 'enterprise'),
+      new Set<string>(),
+    );
+    expect(filled.modelDefaults).toEqual({ embedding: 'qwen-embedding' });
+  });
+});
+
 describe('models on this computer', () => {
   it('may be assigned in the local edition by a tenant following the recommendation', () => {
     expect(isModelIdAllowed('gemma-local', allowedModelIds(null, 'community-local'))).toBe(true);

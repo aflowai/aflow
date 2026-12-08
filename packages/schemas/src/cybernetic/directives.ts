@@ -98,9 +98,24 @@ export const DirectiveModelDefaultsSchema = z.object({
    * first decision model whose provider the space holds a key for.
    */
   decision: z.string().min(1).max(64).optional(),
+  /**
+   * The model the space's memory embeds with. It does not inherit `default`
+   * either — a chat model writes no vectors — so unset means the funded
+   * default: the first measured embedding model whose provider holds a key the
+   * space can use, the chat provider's first. Changing it re-indexes the
+   * space's memory on the next read of the space's embedding.
+   */
+  embedding: z.string().min(1).max(64).optional(),
 });
 
 export type DirectiveModelDefaults = z.infer<typeof DirectiveModelDefaultsSchema>;
+
+/**
+ * Roles in `modelDefaults` that name no agent model. The tenant's agent-model
+ * allowlist chooses chat models for the cybernetic roles, so it neither
+ * permits, refuses nor substitutes these.
+ */
+export const NON_AGENT_MODEL_ROLES: ReadonlySet<string> = new Set(['embedding']);
 
 /**
  * Resolve the model to use for a given cybernetic role.

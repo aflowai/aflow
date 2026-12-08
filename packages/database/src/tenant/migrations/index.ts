@@ -234,6 +234,7 @@ import { applyMigration240 } from './migration240.js';
 import { applyMigration241 } from './migration241.js';
 import { applyMigration242 } from './migration242.js';
 import { applyMigration243 } from './migration243.js';
+import { applyMigration244 } from './migration244.js';
 
 /** Migrations 1–33 — skipped when schema_migrations already records version 34. */
 export const PRE_TAXONOMY_MIGRATIONS: readonly TenantMigrationFn[] = [
@@ -473,6 +474,7 @@ export const POST_TAXONOMY_MIGRATIONS: readonly TenantMigrationFn[] = [
   applyMigration241,
   applyMigration242,
   applyMigration243,
+  applyMigration244,
 ];
 
 export { applyMigration001 } from './migration001.js';
@@ -708,3 +710,4 @@ export { applyMigration240 } from './migration240.js';
 export { applyMigration241 } from './migration241.js';
 export { applyMigration242 } from './migration242.js';
 export { applyMigration243 } from './migration243.js';
+export { applyMigration244 } from './migration244.js';

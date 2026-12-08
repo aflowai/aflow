@@ -169,7 +169,7 @@ Memory is organised like a file system. The left pane lists **Directories** and 
 Search the current space's memory three ways:
 
 - **List** — browse the folder tree.
-- **Semantic search** — find documents by meaning.
+- **Semantic search** — find documents by meaning. While the space has no working embedding model, it finds documents holding any of the query's words instead.
 - **Grep** — find exact text.
 
 Write \`[[/path/to/note]]\` anywhere in a document to link it. The document then lists **Links from this document**, marking a target that does not exist yet as **Not written yet**, and the target lists it under **Referenced by**.

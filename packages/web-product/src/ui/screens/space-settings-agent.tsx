@@ -593,6 +593,7 @@ function StructuredEditor({
     modelOptions,
     clerkModelOptions,
     decisionModelOptions,
+    embeddingModelOptions,
     modelOptionsLoading,
     modelOptionsError,
   } = useChatModelOptions(storedModelRefs);
@@ -605,6 +606,7 @@ function StructuredEditor({
               modelOptions,
               clerkModelOptions,
               decisionModelOptions,
+              embeddingModelOptions,
               modelOptionsLoading,
               modelOptionsError,
             },
@@ -933,6 +935,7 @@ function ModelDefaultsSection({
     modelOptions,
     clerkModelOptions,
     decisionModelOptions,
+    embeddingModelOptions,
     modelOptionsLoading,
     modelOptionsError,
   } = modelState;
@@ -954,6 +957,7 @@ function ModelDefaultsSection({
       modelOptions={modelOptions}
       clerkModelOptions={clerkModelOptions}
       decisionModelOptions={decisionModelOptions}
+      embeddingModelOptions={embeddingModelOptions}
       clerkReadiness={readiness?.clerk ?? null}
       conversationSummaries={conversationSummariesEnabled(draft)}
       onConversationSummariesChange={(next) => {

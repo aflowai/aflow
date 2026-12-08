@@ -8,6 +8,7 @@ import type {
   QueryEmbedding,
 } from '@aflow/database';
 import type { MemoryQueryInput } from '@aflow/schemas';
+import { isContentRefusal, type EmbeddingCallOutcome } from '@aflow/credential-resolver';
 import { isVirtualPath, listVirtualOutputs } from '@aflow/memory-paths';
 import { canonicalizeTarget, INDEX_NOTE_PATH } from '@aflow/memory-store';
 import type { MemoryLinkRepository } from '@aflow/database';
@@ -195,6 +196,25 @@ async function finalizeSearch(
     ...(budgeted.truncated ? { truncatedByBudget: true } : {}),
     ...(lexicalOnly !== undefined ? { lexicalOnly } : {}),
   });
+}
+
+/** Recording a provider outcome must never fail the search that observed it. */
+async function reportEmbeddingOutcome(
+  ctx: ExecutorContext,
+  deps: MemoryHandlerDeps,
+  space: { tenantId: string; spaceId: string },
+  modelId: string,
+  outcome: EmbeddingCallOutcome,
+): Promise<void> {
+  try {
+    await deps.embedding?.reportOutcome(space, modelId, outcome);
+  } catch (error) {
+    ctx.log.warn('Could not record the embedding provider outcome', {
+      modelId,
+      outcome,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export async function handleQuery(
@@ -447,13 +467,31 @@ export async function handleQuery(
           if (budgetExceeded !== undefined) {
             lexicalOnly = `The ${budgetExceeded} embedding budget is spent for today.`;
           } else {
-            const embResp = await embedding.client.generateEmbedding({
-              model: embedding.model.id,
-              input: input.query,
-              tenantId: ctx.tenantId,
-              runId: ctx.runId,
-              stepExecutionId: ctx.stepExecutionId,
-            });
+            const space = { tenantId: ctx.tenantId, spaceId };
+            let embResp: Awaited<ReturnType<typeof embedding.client.generateEmbedding>>;
+            try {
+              embResp = await embedding.client.generateEmbedding({
+                model: embedding.model.id,
+                input: input.query,
+                tenantId: ctx.tenantId,
+                runId: ctx.runId,
+                stepExecutionId: ctx.stepExecutionId,
+              });
+            } catch (providerError) {
+              if (!isContentRefusal(providerError)) {
+                await reportEmbeddingOutcome(
+                  ctx,
+                  deps,
+                  space,
+                  embedding.model.id,
+                  'provider_failed',
+                );
+              }
+              throw providerError;
+            }
+            // A query the provider answers is the recovery signal for a space
+            // whose documents failed while it was down and nothing new is written.
+            await reportEmbeddingOutcome(ctx, deps, space, embedding.model.id, 'succeeded');
             const vector = embResp.embeddings[0];
             if (vector) {
               queryEmbedding = {
@@ -532,8 +570,9 @@ export async function handleQuery(
       );
     }
 
-    // Final fallback: ILIKE grep (no chunks/embeddings available)
-    const results = await repo.grep({ ...queryOptions, query: input.query });
+    // Final fallback: substring match on any of the query's words, for
+    // documents with no chunks to search.
+    const results = await repo.grep({ ...queryOptions, query: input.query, match: 'anyTerm' });
     const pagedItems = results.slice(0, limit).map((r) => ({
       path: r.path,
       id: r.id,

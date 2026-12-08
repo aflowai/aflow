@@ -786,7 +786,7 @@ describe('memory search by meaning', () => {
     return {
       resolve: vi.fn().mockResolvedValue(resolved),
       choices: vi.fn(),
-      pin: vi.fn(),
+      reportOutcome: vi.fn().mockResolvedValue(undefined),
       embeddingModel: vi.fn(),
     };
   }
@@ -811,7 +811,7 @@ describe('memory search by meaning', () => {
 
   it('says why when the space has no embedding provider', async () => {
     const output = await search(
-      resolverFor({ state: 'unconfigured', model: null, pinned: false, reason: 'no key here' }),
+      resolverFor({ state: 'unconfigured', model: null, chosen: false, reason: 'no key here' }),
     );
     expect(output['lexicalOnly']).toBe('no key here');
     expect(mockRepo.searchHybrid).toHaveBeenCalledWith(
@@ -826,7 +826,7 @@ describe('memory search by meaning', () => {
     const output = await search(
       resolverFor({
         state: 'ready',
-        pinned: true,
+        chosen: true,
         funding: 'space',
         client,
         model: {
@@ -855,7 +855,7 @@ describe('memory search by meaning', () => {
     const output = await search(
       resolverFor({
         state: 'ready',
-        pinned: true,
+        chosen: true,
         funding: 'space',
         client,
         model: { id: 'x', dimensions: 1536, column: 'embedding_1536' } as Extract<
@@ -865,5 +865,72 @@ describe('memory search by meaning', () => {
       }),
     );
     expect(output['lexicalOnly']).toMatch(/401 from provider/);
+  });
+
+  it('reports whether the provider answered the query, so a recovery retries failed documents', async () => {
+    const model = { id: 'x', dimensions: 1536, column: 'embedding_1536' } as Extract<
+      SpaceEmbedding,
+      { state: 'ready' }
+    >['model'];
+    const answering = resolverFor({
+      state: 'ready',
+      chosen: false,
+      funding: 'space',
+      client: {
+        generateEmbedding: vi.fn().mockResolvedValue({ embeddings: [[0.1]], dimensions: 1 }),
+      } as unknown as AIClient,
+      model,
+    });
+    await search(answering);
+    expect(answering.reportOutcome).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, spaceId: SPACE_ID },
+      'x',
+      'succeeded',
+    );
+
+    const refusing = resolverFor({
+      state: 'ready',
+      chosen: false,
+      funding: 'space',
+      client: {
+        generateEmbedding: vi.fn().mockRejectedValue(new Error('insufficient_quota')),
+      } as unknown as AIClient,
+      model,
+    });
+    await search(refusing);
+    expect(refusing.reportOutcome).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, spaceId: SPACE_ID },
+      'x',
+      'provider_failed',
+    );
+  });
+
+  it("falls back to any of the query's words when nothing chunked matches", async () => {
+    mockRepo = createMockRepo({
+      searchHybrid: vi.fn().mockResolvedValue([]),
+      grep: vi.fn().mockResolvedValue([
+        {
+          id: 'doc-2',
+          path: '/notes/budget.md',
+          docType: 'markdown',
+          mimeType: 'text/markdown',
+          sizeBytes: 40,
+          updatedAt: new Date('2025-01-01'),
+          tags: [],
+          snippet: 'quarterly budget',
+          score: 0.5,
+          spaceId: SPACE_ID,
+          userId: null,
+          agentId: null,
+          sessionId: null,
+        },
+      ]),
+    });
+    const output = await search(
+      resolverFor({ state: 'unconfigured', model: null, chosen: false, reason: 'no key here' }),
+    );
+    expect(mockRepo.grep).toHaveBeenCalledWith(expect.objectContaining({ match: 'anyTerm' }));
+    expect(output['items']).toEqual([expect.objectContaining({ path: '/notes/budget.md' })]);
+    expect(output['lexicalOnly']).toBe('no key here');
   });
 });
