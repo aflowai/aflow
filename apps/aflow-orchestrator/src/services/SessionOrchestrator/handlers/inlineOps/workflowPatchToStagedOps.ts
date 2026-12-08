@@ -347,16 +347,6 @@ export function convertWorkflowPatchToStagedOps(
   if (diff.unstageable.length > 0) {
     return { ok: false, code: 'WORKFLOW_PATCH_UNSUPPORTED', reason: diff.unstageable.join('\n') };
   }
-  for (const op of diff.ops) {
-    const stored = StagedChangeOpSchema.safeParse(op);
-    if (!stored.success) {
-      return {
-        ok: false,
-        code: 'WORKFLOW_PATCH_UNSUPPORTED',
-        reason: `The patch lowers to a ${op.op} op the proposal store refuses: ${describeZodIssues(stored.error.issues)}`,
-      };
-    }
-  }
   return { ok: true, ops: diff.ops, workflow, materializedTasks };
 }
 

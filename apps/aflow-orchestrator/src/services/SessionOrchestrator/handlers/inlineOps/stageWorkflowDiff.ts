@@ -1,11 +1,12 @@
 import { StagedChangeOpSchema, type StagedChangeOp, type Workflow } from '@aflow/schemas';
+import { describeZodIssues } from '@aflow/cybernetic-runtime';
 import { sameJson, withoutContract } from './deriveTaskContracts.js';
 
 type WorkflowTask = Workflow['tasks'][number];
 
 export interface StagedDiff {
   ops: StagedChangeOp[];
-  /** Each change the staged vocabulary holds no op for, named. */
+  /** Each change the staged vocabulary holds no op for, or an op the store refuses, named. */
   unstageable: string[];
 }
 
@@ -44,6 +45,16 @@ export function stageWorkflowDiff(before: Workflow, after: Workflow): StagedDiff
     ...iterationOps(before, after, unstageable),
     ...contractOps(before, after),
   ];
+  // Each op must take what the field it writes stores. One that refuses a
+  // value storage accepts is a gap to surface, never to hide behind replace_task.
+  for (const op of ops) {
+    const stored = StagedChangeOpSchema.safeParse(op);
+    if (!stored.success) {
+      unstageable.push(
+        `The patch lowers to a ${op.op} op the proposal store refuses: ${describeZodIssues(stored.error.issues)}`,
+      );
+    }
+  }
   return { ops, unstageable };
 }
 
@@ -171,11 +182,7 @@ function editOps(prior: WorkflowTask, task: WorkflowTask): StagedChangeOp[] {
       ops.push({ op: 'update_task_routes', taskId: task.taskId, routes: task.routes ?? [] });
     }
   }
-  // Each narrow op takes what the task stores. Should one ever hold less, the
-  // whole task carries what the task schema has already accepted.
-  return ops.every((op) => StagedChangeOpSchema.safeParse(op).success)
-    ? ops
-    : [{ op: 'replace_task', taskId: task.taskId, task }];
+  return ops;
 }
 
 function outcomeOps(before: Workflow, after: Workflow, unstageable: string[]): StagedChangeOp[] {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { StagedChangeOp, Workflow } from '@aflow/schemas';
+import { TASK_GOAL_MAX_CHARS, type StagedChangeOp, type Workflow } from '@aflow/schemas';
 import { applyOpsToSnapshot } from '@aflow/cybernetic-runtime';
 import {
   convertWorkflowPatchToStagedOps,
@@ -7,6 +7,7 @@ import {
   isManifestPatchOp,
   type ManifestPatchDoc,
 } from '../workflowPatchToStagedOps.js';
+import { stageWorkflowDiff } from '../stageWorkflowDiff.js';
 
 function makeWorkflow(): Workflow {
   return {
@@ -594,6 +595,18 @@ describe('a patch takes a field as long as the workflow stores it', () => {
     });
     if (!ratified.ok) throw new Error(ratified.failureDetail);
     expect(ratified.candidateWorkflow?.tasks[0]?.goal).toBe(longGoal);
+  });
+
+  it('refuses a narrow op past its cap, naming the op and the error, and stages no replace_task', () => {
+    // A copy no schema has read, so only the op's own cap stands between it and the store.
+    const before = makeWorkflow();
+    const after = makeWorkflow();
+    after.tasks[0]!.goal = 'g'.repeat(TASK_GOAL_MAX_CHARS + 1);
+    const diff = stageWorkflowDiff(before, after);
+    expect(diff.unstageable).toHaveLength(1);
+    expect(diff.unstageable[0]).toContain('update_task_goal op the proposal store refuses');
+    expect(diff.unstageable[0]).toContain('newGoal');
+    expect(diff.ops.some((op) => op.op === 'replace_task')).toBe(false);
   });
 
   it('refuses a goal past the stored limit, naming the field and both limits', () => {
