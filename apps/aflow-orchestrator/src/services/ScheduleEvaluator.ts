@@ -19,6 +19,7 @@
 import type { Redis } from 'ioredis';
 import { isResidentHeartbeat, residentOccurrenceDue } from './residentDueCheck.js';
 import { shepherdSweepWanted } from './pullRequestEvents/sweep.js';
+import { noticeEndingSoon, type ScheduleEndingNotifier } from './scheduleEnding.js';
 import { skipScheduleOccurrence, type OccurrenceSkip } from './scheduleSkip.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../lib/orchestratorLogger.js';
 import {
@@ -113,6 +114,11 @@ export interface ScheduleEvaluatorConfig {
   instanceId?: string;
   /** Override the registry's mode, for tests. Production resolves it. */
   mode?: BackgroundTaskMode;
+  /**
+   * Tells a schedule's owner conversation that the schedule ends soon. Absent,
+   * no notice is sent.
+   */
+  notifyEnding?: ScheduleEndingNotifier;
 }
 
 /** What an `on_completion` schedule matches on, and what its inputs can read. */
@@ -135,7 +141,7 @@ export interface CompletionScheduleRecorder {
   recordForTerminalRun(run: TerminalRunFacts): Promise<number>;
 }
 
-interface DueScheduleRow {
+export interface DueScheduleRow {
   id: string;
   tenant_schema: string;
   tenant_id: string;
@@ -171,6 +177,10 @@ interface DueScheduleRow {
   creator_user_id: string | null;
   creator_tenant_role: string | null;
   creator_space_role: string | null;
+  /** The conversation that armed it; absent where an operator created it through the API. */
+  created_by_session_id?: string | null;
+  /** The end its owner's conversation was last told of. */
+  end_notice_key?: string | null;
 }
 
 type DispatchItem = ScheduleDispatchItem;
@@ -185,7 +195,8 @@ const SCHEDULE_COLUMNS = `
   input_template,
   status, max_firings, firing_count,
   last_session_id, expires_at,
-  creator_user_id, creator_tenant_role, creator_space_role
+  creator_user_id, creator_tenant_role, creator_space_role,
+  created_by_session_id::text AS created_by_session_id, end_notice_key
 `;
 
 /** What the advance writes, derived from the schedule's own limits. */
@@ -216,9 +227,15 @@ export class ScheduleEvaluator {
   private readonly resolvedMode: () => BackgroundTaskMode;
   private readonly recorderMode: () => BackgroundTaskMode;
   private readonly dueLeaseMs: number;
+  private readonly noticeEnding: (schedule: DueScheduleRow, firedCount: number) => Promise<void>;
 
   constructor(config: ScheduleEvaluatorConfig) {
     this.redis = config.redis;
+    const notifyEnding = config.notifyEnding;
+    this.noticeEnding = notifyEnding
+      ? (schedule, firedCount) =>
+          noticeEndingSoon(this.sqlClient, notifyEnding, schedule, firedCount)
+      : () => Promise.resolve();
     this.sqlClient = config.sqlClient;
     this.db = config.db;
     this.instanceId = config.instanceId ?? randomUUID();
@@ -573,23 +590,26 @@ export class ScheduleEvaluator {
 
     const { nextFireAt, status } = nextFireState(schedule, newFiringCount);
 
-    return this.sqlClient.begin(async (tx) => {
-      const firedCount = await advanceScheduleInTx(
+    const firedCount = await this.sqlClient.begin(async (tx) => {
+      const count = await advanceScheduleInTx(
         tx,
         schedule,
         { nextFireAt, status },
         dueGuard(schedule),
       );
-      if (firedCount === null) return false;
-      const key = occurrenceKey(schedule.id, firedCount);
+      if (count === null) return null;
+      const key = occurrenceKey(schedule.id, count);
       await insertScheduleDispatch(tx, {
         idempotencyKey: key,
         tenantId: schedule.tenant_id,
         scheduleId: schedule.id,
-        dispatch: buildDispatchItem(schedule, firedCount, key, resolvedInput),
+        dispatch: buildDispatchItem(schedule, count, key, resolvedInput),
       });
-      return true;
+      return count;
     });
+    if (firedCount === null) return false;
+    await this.noticeEnding(schedule, firedCount);
+    return true;
   }
 
   private async skipOccurrence(schedule: DueScheduleRow, skip: OccurrenceSkip): Promise<void> {
@@ -603,9 +623,10 @@ export class ScheduleEvaluator {
     errorMsg: string,
   ): Promise<void> {
     const { nextFireAt, status } = nextFireState(schedule, newFiringCount);
-    await this.sqlClient.begin(async (tx) => {
-      await advanceScheduleInTx(tx, schedule, { nextFireAt, status, errorMsg }, dueGuard(schedule));
-    });
+    const advancedCount = await this.sqlClient.begin((tx) =>
+      advanceScheduleInTx(tx, schedule, { nextFireAt, status, errorMsg }, dueGuard(schedule)),
+    );
+    if (advancedCount !== null) await this.noticeEnding(schedule, advancedCount);
   }
 
   // ============================================================================
@@ -1055,6 +1076,7 @@ export class ScheduleEvaluator {
       ...(run.outputRef !== undefined ? { output: run.outputRef } : {}),
     };
 
+    const fired: Array<{ schedule: DueScheduleRow; firedCount: number }> = [];
     const recorded = await this.sqlClient.begin(async (tx) => {
       // Guarded on the row still holding the terminal status this call fires
       // for: the terminal upsert and this claim are separate transactions, and
@@ -1129,6 +1151,7 @@ export class ScheduleEvaluator {
           scheduleId: schedule.id,
           dispatch: buildDispatchItem(schedule, firedCount, key, input),
         });
+        fired.push({ schedule, firedCount });
         count++;
       }
 
@@ -1149,6 +1172,9 @@ export class ScheduleEvaluator {
       return count;
     });
     if (recorded === null) return 0;
+    for (const { schedule, firedCount } of fired) {
+      await this.noticeEnding(schedule, firedCount);
+    }
 
     const woke = await this.answerResidentWakeEnd(run);
     if (recorded > 0 || woke) {

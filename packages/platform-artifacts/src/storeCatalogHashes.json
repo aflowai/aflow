@@ -28,7 +28,7 @@
     "contentHash": "814ea9d7d423194beaa22fd9e22a10053bd5426d3d352de9df4cfbbc044296df"
   },
   "coding-loop": {
-    "version": 137,
+    "version": 138,
     "contentHash": "c412b48fa51852c42a8325254f8a12c78343e2dddcd628bef2c83be4bba7ffec"
   },
   "coding-pr-loop": {
@@ -124,8 +124,8 @@
     "contentHash": "e666a0939d9992fa113324d722da596dbfc26c94342b8d40678bd1f63e53fa9e"
   },
   "local-shepherd": {
-    "version": 37,
-    "contentHash": "ed9e58cffb3040e931e605a8f7eed403008f53fe53ee8b895aae6a91e9dc785d"
+    "version": 38,
+    "contentHash": "11bc9c071cfc2ae66f15753a158884aca156c98b5f35c931480f7b4d38ee88d0"
   },
   "newsapi": {
     "version": 1,

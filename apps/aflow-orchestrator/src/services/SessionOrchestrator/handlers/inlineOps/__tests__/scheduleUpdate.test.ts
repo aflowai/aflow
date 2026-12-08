@@ -13,7 +13,6 @@ import {
   FlowScheduleGetOutputSchema,
   FlowScheduleUpdateInputSchema,
   FlowScheduleUpdateOutputSchema,
-  MAX_FIRINGS_CAP,
   StepResultMessageSchema,
   validateStepInput,
   type IdempotencyKey,
@@ -60,13 +59,14 @@ function storedSchedule(overrides: Partial<AgentScheduleRow> = {}): AgentSchedul
     sourceStatus: null,
     inputTemplate: { input: STORED_TEXT },
     status: 'active',
-    maxFirings: MAX_FIRINGS_CAP,
+    maxFirings: 50,
     firingCount: 3,
     lastFiredAt: null,
     lastSessionId: null,
     nextFireAt: new Date('2026-12-01T14:35:00Z'),
     expiresAt: new Date('2026-12-30T00:00:00Z'),
     lastError: null,
+    endNoticeKey: null,
     createdBy: null,
     createdBySessionId: null,
     metadata: {},
@@ -382,24 +382,39 @@ describe('agent.schedule.update fails where it changes nothing', () => {
     expect(writes).toHaveLength(0);
     expect(table.get(SCHEDULE_ID)).toEqual(original);
   });
-  it.each(['maxFirings', 'expiresAt'] as const)(
-    'refuses to clear %s on a recurring schedule',
-    async (field) => {
-      const { store, writes } = memoryTable([storedSchedule()]);
-      harness.store = store;
-      const { result } = await runScheduleOp(redis, 'agent.schedule.update', {
-        scheduleId: SCHEDULE_ID,
-        name: 'Changed',
-        [field]: null,
-      });
-      expect(result.status).toBe('FAILED');
-      expect(result.error?.message).toContain(`Cannot clear ${field}`);
-      expect(result.error?.message).toContain(
-        field === 'maxFirings' ? 'schedules require' : 'recurring schedules require',
-      );
-      expect(writes).toHaveLength(0);
-    },
-  );
+  it('refuses to clear expiresAt on a recurring schedule', async () => {
+    const { store, writes } = memoryTable([storedSchedule()]);
+    harness.store = store;
+    const { result } = await runScheduleOp(redis, 'agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      name: 'Changed',
+      expiresAt: null,
+    });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.message).toContain('Cannot clear expiresAt');
+    expect(result.error?.message).toContain('recurring schedules require');
+    expect(writes).toHaveLength(0);
+  });
+  it('clears the firing ceiling of a recurring schedule, which then runs to its expiresAt', async () => {
+    const { table, store } = memoryTable([storedSchedule()]);
+    harness.store = store;
+    const written = await runScheduleOp(redis, 'agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      maxFirings: null,
+    });
+    expect(written.output?.['changed']).toEqual(['maxFirings']);
+    expect(table.get(SCHEDULE_ID)?.maxFirings).toBeNull();
+  });
+  it('accepts a firing ceiling above the old limit of fifty', async () => {
+    const { table, store } = memoryTable([storedSchedule()]);
+    harness.store = store;
+    const written = await runScheduleOp(redis, 'agent.schedule.update', {
+      scheduleId: SCHEDULE_ID,
+      maxFirings: 500,
+    });
+    expect(written.output?.['changed']).toEqual(['maxFirings']);
+    expect(table.get(SCHEDULE_ID)?.maxFirings).toBe(500);
+  });
   it('refuses to clear maxFirings on an event-driven schedule', async () => {
     const { store, writes } = memoryTable([storedSchedule({ kind: 'on_completion' })]);
     harness.store = store;
@@ -409,9 +424,7 @@ describe('agent.schedule.update fails where it changes nothing', () => {
       maxFirings: null,
     });
     expect(result.status).toBe('FAILED');
-    expect(result.error?.message).toContain(
-      'cron and event-driven schedules require a firing limit',
-    );
+    expect(result.error?.message).toContain('an event-driven schedule requires a firing ceiling');
     expect(writes).toHaveLength(0);
   });
   it('the stored input sent back unedited fails, and nothing is written', async () => {

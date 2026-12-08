@@ -13,8 +13,14 @@ import { SCHEDULE_RENEWAL_WINDOW } from './renewal.js';
 // Guardrail constants
 // ============================================================================
 
-/** Hard cap on maxFirings for agent-created schedules */
-export const MAX_FIRINGS_CAP = 50;
+/**
+ * The firing ceiling an event-driven (onFlowComplete) schedule gets where its
+ * creator names none. It has no expiresAt and no minimum interval, and one
+ * whose target is its own source starts itself again each time it ends, so
+ * without a ceiling that loop never stops. A cron schedule has neither
+ * problem: it fires at most once a minute and ends at its expiresAt.
+ */
+export const EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS = 50;
 
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
@@ -154,9 +160,9 @@ const RENEWAL_EXCLUDED_FIELDS = [
 ] as const;
 
 /**
- * A renewal is `renews` alone. Checked on the input as sent, before defaults
- * fill `maxFirings` and `timezone`: after them, a value the caller sent and
- * one the schema supplied look the same.
+ * A renewal is `renews` alone. Checked on the input as sent, before the
+ * default fills `timezone`: after it, a value the caller sent and one the
+ * schema supplied look the same.
  */
 function refuseRenewalExtras(raw: unknown, ctx: z.RefinementCtx): unknown {
   if (typeof raw !== 'object' || raw === null || !('renews' in raw)) return raw;
@@ -253,10 +259,9 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
     .number()
     .int()
     .positive()
-    .max(MAX_FIRINGS_CAP)
-    .default(MAX_FIRINGS_CAP)
+    .optional()
     .describe(
-      `How many times this schedule may fire before it expires. The schedule also expires by time via expiresAt, whichever comes first. Defaults to ${String(MAX_FIRINGS_CAP)}, which comfortably covers a daily cron over a multi-week window — set it lower to cap the run tighter. A one-shot (scheduledAt) always fires exactly once regardless.`,
+      `How many times this schedule may fire before it expires. Omit it and a cron schedule has no firing ceiling: it runs until its expiresAt or until its owner deletes it. An onFlowComplete schedule without one stops after ${String(EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS)} firings. A one-shot (scheduledAt) always fires exactly once regardless. The conversation that created the schedule is told before a ceiling or an expiresAt ends it.`,
     ),
 
   /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
@@ -356,7 +361,7 @@ export const FlowScheduleCreateOutputSchema = z.object({
   name: z.string(),
   kind: ScheduleKindSchema,
   status: ScheduleStatusSchema,
-  maxFirings: z.number().int().positive(),
+  maxFirings: z.number().int().positive().nullable(),
   nextFireAt: z.string().datetime().nullish(),
   expiresAt: z.string().datetime().nullish(),
   createdAt: z.string().datetime(),
@@ -461,7 +466,9 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .positive()
     .nullable()
     .optional()
-    .describe('Cron and event-driven schedules require a firing limit and cannot clear it.'),
+    .describe(
+      'null clears the firing ceiling of a cron schedule, which then runs until its expiresAt. An event-driven schedule requires a ceiling and cannot clear it.',
+    ),
   name: z.string().max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
@@ -569,7 +576,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
       pitfalls: [
         'input is required — use { input: <value>, config?: {...} } format',
         'For agent flows, input.input is a string prompt',
-        `maxFirings is at most ${String(MAX_FIRINGS_CAP)} and defaults to it; a recurring schedule that must outlast it is renewed with renews, which keeps its expiresAt`,
+        'A cron schedule has no firing ceiling unless maxFirings names one. It ends at its expiresAt, 30 days unless set. One given a ceiling is renewed with renews, which keeps its expiresAt',
         "A run that renews the schedule which started it needs that schedule's id: put { $schedule: 'id' } in the schedule's input",
       ],
       minimalExampleInput: {

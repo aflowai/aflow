@@ -22,7 +22,6 @@ import {
   FlowScheduleGetInputSchema,
   HOST_HARNESS_CONCURRENCY_DEFAULT,
   isScheduleRenewalDue,
-  MAX_FIRINGS_CAP,
   SCHEDULE_RENEWAL_WINDOW,
   scheduleFiringsLeft,
   SHEPHERD_SCHEDULE_CRON_DEFAULT,
@@ -101,6 +100,8 @@ import {
 } from './publishLocalChangesReview.js';
 import { BRIEF_MAX_TURNS, REVIEW_LOCAL_CHANGES } from './reviewLocalChanges.js';
 import { skillGuidance } from '../__tests__/skillGuidance.js';
+
+const CAP = 50;
 
 const wf = LOCAL_PR_SHEPHERD.bundle.workflow;
 const tasks = materializeSkillTasks(wf.tasks as unknown as WorkflowTask[]);
@@ -1179,7 +1180,7 @@ function answer(taskId: string, input: Record<string, unknown>, s: Scenario): An
       const facts = {
         kind: 'cron' as const,
         status: s.schedule.status ?? 'active',
-        maxFirings: MAX_FIRINGS_CAP,
+        maxFirings: CAP,
         firingCount: s.schedule.firingCount,
         expiresAt: null,
       };
@@ -4910,8 +4911,8 @@ describe('Local PR Shepherd — what it tends', () => {
 
 describe('Local PR Shepherd — the schedule renews itself', () => {
   const SCHEDULE = '5247eee7-0000-4000-8000-000000000001';
-  const nearCap = { firingCount: MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW };
-  const withHeadroom = { firingCount: MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW - 1 };
+  const nearCap = { firingCount: CAP - SCHEDULE_RENEWAL_WINDOW };
+  const withHeadroom = { firingCount: CAP - SCHEDULE_RENEWAL_WINDOW - 1 };
   const scheduled = (schedule: Scenario['schedule'], s: Scenario = {}) =>
     pass({ ...s, inputs: { ...s.inputs, scheduleId: SCHEDULE }, schedule });
 
@@ -4962,8 +4963,11 @@ describe('Local PR Shepherd — the schedule renews itself', () => {
 
   it('the skill and the bundle say the schedule renews itself, and the agent hands it on', () => {
     const bundle = getSkillBundleEntry('local-shepherd');
-    expect(skillGuidance(LOCAL_PR_SHEPHERD)).toContain('The schedule renews itself');
-    expect(bundle?.description).toContain('The schedule renews itself');
+    expect(skillGuidance(LOCAL_PR_SHEPHERD)).toContain(
+      'A schedule given a firing ceiling renews itself',
+    );
+    expect(bundle?.description).toContain('The schedule runs until its expiry');
+    expect(bundle?.description).toContain('One given a firing ceiling renews itself');
     const [agent] = bundle?.agents ?? [];
     expect(agent?.scheduleInput).toBe('scheduleId');
     expect(wf.runInputs.find((input) => input.id === agent?.scheduleInput)?.required).toBe(false);
