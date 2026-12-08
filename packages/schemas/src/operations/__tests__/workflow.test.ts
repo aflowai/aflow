@@ -134,14 +134,22 @@ describe('WorkflowPatchInputSchema', () => {
     ).toThrow();
   });
 
-  it('requires at least one op', () => {
+  it('requires at least one op or a recomposed task', () => {
     expect(() =>
       WorkflowPatchInputSchema.parse({
         slug: 'my-workflow',
         why: 'Raise the cap.',
         operations: [],
       }),
-    ).toThrow();
+    ).toThrow('Pass operations, recompose, or both');
+    const recompose = { task: { type: 'agent', taskId: 'answer', kind: 'transformer', goal: 'x' } };
+    const parsed = WorkflowPatchInputSchema.parse({
+      slug: 'my-workflow',
+      why: 'Redesign.',
+      recompose,
+    });
+    expect(parsed.operations).toEqual([]);
+    expect(parsed.recompose).toEqual(recompose);
   });
 
   it('rejects > 50 ops', () => {

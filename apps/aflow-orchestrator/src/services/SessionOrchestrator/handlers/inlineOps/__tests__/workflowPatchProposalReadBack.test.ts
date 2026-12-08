@@ -320,7 +320,7 @@ describe('a proposal a patch returns is readable through proposal.get', () => {
     expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
   });
 
-  it('refuses a patch that authors the derived inputContract, and stores nothing', async () => {
+  it('derives a removed inputContract again, so the patch changes nothing and stores nothing', async () => {
     await handleWorkflowCrudInline(
       args('workflow.manage.patch', 'workflow', {
         slug: SLUG,
@@ -330,9 +330,104 @@ describe('a proposal a patch returns is readable through proposal.get', () => {
     );
     const result = lastResult();
     expect(result.status).toBe('FAILED');
-    expect(result.error?.['code']).toBe('WORKFLOW_PATCH_UNSUPPORTED');
-    expect(String(result.error?.['message'])).toContain('inputContract or system_feedback');
+    expect(result.error?.['code']).toBe('WORKFLOW_PATCH_INVALID');
+    expect(String(result.error?.['message'])).toContain('nothing to propose');
     expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+
+  it('refuses a patch whose result fails validation as a whole, with the reason, and stores nothing', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        operations: [{ op: 'add', path: '/tasks/answer/dependsOn', value: ['nowhere'] }],
+      }),
+    );
+    const result = lastResult();
+    expect(result.status).toBe('FAILED');
+    expect(result.error).toMatchObject({
+      code: 'GRAPH_INVALID',
+      classification: 'validation',
+      retryable: false,
+    });
+    expect(String(result.error?.['message'])).toContain('refused as a whole');
+    expect(String(result.error?.['message'])).toContain('nowhere');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+
+  it('reads back an update_task_goal of nearly 12,000 characters', async () => {
+    const goal = 'Hold each rule as written. '.repeat(440).slice(0, 11_900);
+    const proposalId = await patch([{ op: 'replace', path: '/tasks/answer/goal', value: goal }]);
+    const read = await getProposal(proposalId);
+    expect(read.status).toBe('SUCCEEDED');
+    const ops = (read.output as { proposal: { proposal: { ops: Array<Record<string, unknown>> } } })
+      .proposal.proposal.ops;
+    expect(ops).toEqual([{ op: 'update_task_goal', taskId: 'answer', newGoal: goal }]);
+  });
+
+  it('refuses a goal past the stored limit, naming the field and both limits, and stores nothing', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        operations: [{ op: 'replace', path: '/tasks/answer/goal', value: 'x'.repeat(12_001) }],
+      }),
+    );
+    const result = lastResult();
+    expect(result.error?.['code']).toBe('WORKFLOW_FIELD_TOO_LONG');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('/tasks/answer/goal to 12001 characters');
+    expect(message).toContain('stored limit is 12000');
+    expect(message).toContain('patch limit is the same 12000');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+
+  it('stages a recomposed task through the same patch, as the changes it makes', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        recompose: {
+          task: {
+            type: 'agent',
+            taskId: 'answer',
+            kind: 'transformer',
+            goal: 'Answer the question from the run input.',
+            consumes: [{ runInput: 'question', bindAs: 'question' }],
+          },
+        },
+      }),
+    );
+    const result = lastResult();
+    expect(result.error).toBeUndefined();
+    const read = await getProposal((result.output as { proposalId: string }).proposalId);
+    const ops = (read.output as { proposal: { proposal: { ops: Array<Record<string, unknown>> } } })
+      .proposal.proposal.ops;
+    // The lowered task differs in its goal and in the context compose-skill
+    // gives a consuming agent, so each is staged by its own op.
+    expect(ops).toEqual([
+      {
+        op: 'update_task_goal',
+        taskId: 'answer',
+        newGoal: 'Answer the question from the run input.',
+      },
+      expect.objectContaining({ op: 'update_task_context_spec', taskId: 'answer' }),
+    ]);
+  });
+
+  it('refuses a recompose of a task the skill does not hold, naming it', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        recompose: {
+          task: { type: 'agent', taskId: 'elsewhere', kind: 'transformer', goal: 'Do it.' },
+        },
+      }),
+    );
+    const result = lastResult();
+    expect(result.error?.['code']).toBe('WORKFLOW_RECOMPOSE_INVALID');
+    expect(String(result.error?.['message'])).toContain('"elsewhere"');
   });
 });
 

@@ -115,19 +115,49 @@ const WorkflowPatchOperationSchema = z.object({
 /** A definition patch stores `why` as its proposal's rationale, which holds 8000 characters. */
 export const WORKFLOW_PATCH_WHY_MAX = 8000;
 
-export const WorkflowPatchInputSchema = z.object({
-  slug: z.string().min(1).max(64),
-  operations: z.array(WorkflowPatchOperationSchema).min(1).max(50),
-  why: z
-    .string()
-    .regex(/\S/, 'Say why you are making this change.')
-    .max(WORKFLOW_PATCH_WHY_MAX)
-    .describe(
-      'Your reason for this change, in your own words, for a reader who has not seen this conversation. A definition patch becomes a proposal, and the operator reads this as its Reason. A metadata patch applies at once, and its result returns this.',
-    ),
-  /** Optimistic concurrency — if provided, patch fails when the current revision differs. */
-  expectedRevision: z.number().int().nonnegative().optional(),
-});
+export const WorkflowPatchInputSchema = z
+  .object({
+    slug: z.string().min(1).max(64),
+    operations: z
+      .array(WorkflowPatchOperationSchema)
+      .max(50)
+      .default([])
+      .describe(
+        'RFC 6902 ops, applied together to a copy of the workflow. The result is validated as a whole, so an op may leave the workflow invalid until a later op completes the change.',
+      ),
+    recompose: z
+      .object({
+        // Parsed against TaskGraphDraftTaskSchema by the handler: the compose IR
+        // imports this module, so referencing it here would be an import cycle.
+        task: z
+          .record(z.unknown())
+          .describe(
+            'One compose-skill draft task, as draft-task-graph writes it: { type: "agent" | "operation" | "human", taskId, goal or operationId or pauseInstruction, dependsOn, consumes, produces, … }. Its taskId names a task the skill holds. It is lowered as compose-skill lowers it, against the producers the skill holds, and replaces that task.',
+          ),
+      })
+      .optional()
+      .describe(
+        'Recompose one task of this skill instead of rewiring it. It joins the operations of this patch and is validated with them.',
+      ),
+    why: z
+      .string()
+      .regex(/\S/, 'Say why you are making this change.')
+      .max(WORKFLOW_PATCH_WHY_MAX)
+      .describe(
+        'Your reason for this change, in your own words, for a reader who has not seen this conversation. A definition patch becomes a proposal, and the operator reads this as its Reason. A metadata patch applies at once, and its result returns this.',
+      ),
+    /** Optimistic concurrency — if provided, patch fails when the current revision differs. */
+    expectedRevision: z.number().int().nonnegative().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.operations.length === 0 && data.recompose === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['operations'],
+        message: 'The patch holds no change. Pass operations, recompose, or both.',
+      });
+    }
+  });
 export type WorkflowPatchInput = z.infer<typeof WorkflowPatchInputSchema>;
 
 export const WorkflowPatchOutputSchema = z.object({

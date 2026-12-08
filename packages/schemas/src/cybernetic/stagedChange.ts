@@ -7,12 +7,13 @@ import {
   CatalogIdSchema,
   ListingRequirementsSchema,
 } from '../store/listingCore.js';
-import { TaskContextSpecSchema } from './context.js';
+import { ProcedureActivationSchema, TaskContextSpecSchema } from './context.js';
 import {
   WorkflowOutputDeclarationSchema,
   WorkflowStateVariableSchema,
   WorkflowTaskSchema,
   WorkflowTaskRouteSchema,
+  TASK_GOAL_MAX_CHARS,
   assertAuthoredTask,
   type AuthoredTaskLike,
 } from '../operations/workflow.js';
@@ -179,7 +180,7 @@ const UpdateTaskGoalOpSchema = z
   .object({
     op: z.literal('update_task_goal'),
     taskId: z.string(),
-    newGoal: z.string().max(4000),
+    newGoal: z.string().min(1).max(TASK_GOAL_MAX_CHARS),
   })
   .strict();
 
@@ -243,7 +244,7 @@ const UpdateTaskDependenciesOpSchema = z
      * SET, not a merge. An empty array detaches the task from upstreams,
      * which requires `source: true` to acknowledge that semantics.
      */
-    dependsOn: z.array(z.string()).max(20),
+    dependsOn: z.array(z.string().max(64)),
     /**
      * Required when `dependsOn` is empty. Acknowledges the task is being
      * promoted to a workflow source task.
@@ -278,7 +279,7 @@ const UpdateOutcomeThresholdOpSchema = z
 const UpdateActivationHintOpSchema = z
   .object({
     op: z.literal('update_activation_hint'),
-    newHint: z.string().max(500),
+    newHint: ProcedureActivationSchema.shape.activationHint,
   })
   .strict();
 
@@ -286,7 +287,7 @@ const UpdateActivationHintOpSchema = z
 const AddTriggerPatternOpSchema = z
   .object({
     op: z.literal('add_trigger_pattern'),
-    pattern: z.string().max(200),
+    pattern: ProcedureActivationSchema.shape.triggerPatterns.element,
   })
   .strict();
 

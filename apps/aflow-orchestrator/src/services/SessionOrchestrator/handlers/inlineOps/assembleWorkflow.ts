@@ -265,7 +265,7 @@ function deriveTaskName(taskId: string): string {
     .join(' ');
 }
 
-interface LowerOpts {
+export interface LowerOpts {
   /** Set of `<taskId>::<outputKey>` keys produced by the draft. */
   producedKeys: ReadonlySet<string>;
   producerPortIndex: ReadonlyMap<string, WorkflowTaskOutputPort>;
@@ -425,7 +425,7 @@ function lowerWhen(when: DraftWhen): WorkflowWhen {
   return { allOf: when.allOf, onMissingRef: 'skip' };
 }
 
-function lowerTask(task: TaskGraphDraftTask, opts: LowerOpts): WorkflowTask {
+export function lowerTask(task: TaskGraphDraftTask, opts: LowerOpts): WorkflowTask {
   const name = deriveTaskName(task.taskId);
   const dependsOn = lowerDependsOn(task);
   const outputContract = buildOutputContract(task, opts);

@@ -26,6 +26,12 @@ None was a validation gap — the workflow operations run the full skill-validit
 
 **D6 — A workflow's definition is not memory an agent writes.** `workflow.json`, `activation.json` and `revisions/**` under `/workflows/{slug}/`, and a skill's `/skills/{id}/manifest.json` — which carries the goal and campaign contract `patch` sends through a proposal — are governed paths: the generic memory tools refuse to write, patch or delete them, and a directory whose removal takes one with it. The workflow handlers and ratification write them through the document repository, as before. Other documents a skill keeps under its folder — a data cache, notes — stay ordinary memory. _Rejected:_ governing all of `/workflows/`, which breaks skills that cache data there.
 
+**D7 — A definition patch is validated by its outcome.** The patch applies whole to a copy of the workflow. Every derived `inputContract` is derived again on the copy, and the copy runs the graph and contract validation a run start runs. The proposal is lowered from the difference between the stored workflow and the copy, so no op is validated alone. An op that is invalid alone, such as changing a task's `type` while its operation fields remain, passes when the result is valid. A contract that cannot be derived is refused naming the producer task and the port or field it lacks, so the agent adds it in the same patch. A binding whose shape is unchanged carries its contract entry forward, and that entry is checked against the patched graph on every apply. The invalid-result refusal stays the one guard, and the operator still ratifies. _Rejected:_ a second edit surface, or a list of safe edit kinds.
+
+**D8 — Recompose is a mode of `patch`, not of compose-skill.** `workflow.manage.patch` takes `recompose.task`, one compose-skill draft task with the id of a task the skill holds. It is lowered as the assembler lowers it, against the producers the skill holds, and it joins the patch's operations as one replace. compose-skill stays create-only: its prepare step routes a modify intent to `patch`, and its proposal writes a new manifest, eval suite and activation that ratification refuses over an existing slug.
+
+**D9 — A patch takes as much as storage does.** Each staged op's length cap is at least the stored cap of the field it writes. `update_task_goal` holds `TASK_GOAL_MAX_CHARS` (12,000), the cap of a stored task goal, where it held 4,000 below the 11,821-character goals compose writes. `update_task_dependencies` holds as many ids as a stored task does, where it held 20. A text past the stored cap is refused naming the field, its length and both limits. A guard test holds each op to the stored cap of the field it writes, and the hint and trigger-pattern ops read their caps from the activation schema.
+
 The operator's workflow routes are unchanged: the operator is the approver, and their direct edits there remain the escape hatch. The raw memory editor refuses these documents for everyone, as it already did the eval suite — a definition edited as a JSON document skips the validation the workflow routes run.
 
 ## 3. Affected packages and contracts
@@ -43,3 +49,6 @@ No stored data changes. The `put` operation's input narrows: an agent passing `w
 - With tasks `[a, b, c]`, "remove a, then set b's goal" sets `b`'s goal.
 - No `patch` refusal names `workflow.manage.put`.
 - `workflow.manage.put` is absent from Helmsman's promotable set.
+- A binding to a producer with no ports is refused naming the producer and the port, and the same patch with the port added applies.
+- A task turned from an operation into a task that reads two documents applies as one patch, and ratifying its ops yields the validated copy.
+- A patch setting a task goal near 12,000 characters applies, both as `update_task_goal` and as `replace_task`, and one past 12,000 is refused naming the field and both limits.

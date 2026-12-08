@@ -273,6 +273,7 @@ export function createWorkflowOperationRegistrations(
         '`/goal` and `/campaign/fields/{key}` paths. Definition-touching patches (tasks, ' +
         'outcomes, goal, campaign) are staged as a workflow_refinement proposal for operator ' +
         'review; metadata patches (budget, name, a status other than approved) apply directly. ' +
+        'The ops apply together to a copy, and the result is validated as a whole. ' +
         'Approving a skill is the operator\u2019s, never a patch.',
       tags: ['workflow', 'manage', 'patch'],
       idempotency: 'non_idempotent',
@@ -284,6 +285,7 @@ export function createWorkflowOperationRegistrations(
           'Renaming or retuning a single task without touching the rest',
           'Changing the skill goal (replace /goal) or a campaign field (/campaign/fields/{key})',
           'Adding a branch to a fork: add the task, then add /tasks/{source}/routes/- with { when: "output.<path> == <literal>", enable: [<new task>] }',
+          'Redesigning one task of a composed skill: pass recompose.task, a compose-skill draft task with that taskId, alone or with operations',
           'Making a skill call an API directly: add an operation task { type: "operation", operation: "api.http.call", inputBindings: { a: { kind: "run_input", path: "a" }, …six run inputs }, inputTemplate: { apiId, bindingId, url, method: "POST", body: { a: { "$bind": "a" }, … } } }',
         ],
         whenNotToUse: [
@@ -294,6 +296,7 @@ export function createWorkflowOperationRegistrations(
           'why is required on every patch. Say what you saw and what the change fixes. A definition patch shows it to the operator as the proposal\u2019s Reason. A metadata patch applies at once, stages no proposal, and returns it in the result',
           'Patch paths must start with "/" (e.g., "/budget/maxRuns"); a task may be addressed as /tasks/{taskId} or /tasks/{index} — a segment of digits is always an index',
           'Use expectedRevision to guard against concurrent writers',
+          'A refused definition patch names the task and the port or field it lacks. Add it in the same patch and send the whole patch again',
           'A definition patch this conversation staged can be withdrawn with learner.propose.withdraw while it is still proposed. A proposal another conversation staged is refused',
           'A single patch may not mix metadata (budget/status) with definition (tasks/goal/campaign)',
           'Identity campaign fields are immutable — their schema cannot be reshaped, only relabeled',
