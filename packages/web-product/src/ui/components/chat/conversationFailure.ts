@@ -1,4 +1,4 @@
-import { describeConversationFailure } from '@aflow/schemas';
+import { describeConversationFailure, endReasonSentence } from '@aflow/schemas';
 import type { RunViewState } from '@aflow/run-view';
 import type { Message } from '../../lib/types.js';
 
@@ -7,6 +7,8 @@ export interface ConversationFailure {
   sessionId: string;
   /** Completes "Stopped: …". */
   reason: string;
+  /** The step that failed, as the chat names it beside the reason. */
+  stepName: string | null;
   retryable: boolean;
   /** The conversation that continues this one, when an operator has started one. */
   successorSessionId: string | null;
@@ -18,11 +20,16 @@ export function conversationFailureOf(
 ): ConversationFailure {
   const { reason, retryable } = describeConversationFailure({
     errorCode: state.errorDetail?.errorCode,
-    retryable: state.errorDetail?.retryable,
     details: state.errorDetail?.failureDetails,
     message: state.userError?.message ?? state.errorMessage,
   });
-  return { sessionId, reason, retryable, successorSessionId: state.successorSessionId };
+  return {
+    sessionId,
+    reason,
+    stepName: state.errorDetail?.stepName || null,
+    retryable,
+    successorSessionId: state.successorSessionId,
+  };
 }
 
 /** Characters of each earlier line the hand-off quotes. */
@@ -63,7 +70,7 @@ export function buildFailureHandoff(
   messages: readonly Message[],
 ): string {
   const lines = [
-    `Pick up the work of conversation ${failure.sessionId}. It stopped: ${failure.reason}.`,
+    `Pick up the work of conversation ${failure.sessionId}. It stopped: ${endReasonSentence(failure.reason)}`,
   ];
   const request = lastMessage(messages, 'user', false);
   if (request) lines.push('', 'My last request there:', excerpt(request.content));

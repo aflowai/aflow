@@ -61,7 +61,15 @@ const providerFailed: RunViewState = {
   status: 'FAILED',
   messages,
   errorMessage: 'The provider timed out. Try again later.',
-  errorDetail: { errorCode: 'STEP_FAILED' },
+  errorDetail: { errorCode: 'STEP_FAILED', stepName: 'Draft reply' },
+};
+
+const persistFailed: RunViewState = {
+  ...initialRunViewState,
+  status: 'FAILED',
+  messages,
+  errorMessage: 'This run failed due to an internal platform error. The failure has been logged.',
+  errorDetail: { errorCode: 'OUTPUT_CONTRACT_RETRY_PERSIST_FAILED', retryable: false },
 };
 
 let container: HTMLDivElement;
@@ -142,7 +150,14 @@ describe('ChatMessages for a failed conversation', () => {
   it('offers retry beside the fresh conversation where the failure is retryable', () => {
     show('FAILED', providerFailed);
 
-    expect(card()?.textContent).toContain('Stopped: the provider timed out.');
+    expect(card()?.textContent).toContain('Stopped: the provider timed out. Try again later.');
+    expect(card()?.textContent).toContain('Step: Draft reply');
+    expect(buttons()).toEqual(['Start fresh with this context', 'Retry', 'Inspect']);
+  });
+
+  it('offers retry for a failure stored as not retryable that a retry can clear', () => {
+    show('FAILED', persistFailed);
+
     expect(buttons()).toEqual(['Start fresh with this context', 'Retry', 'Inspect']);
   });
 

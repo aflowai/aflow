@@ -19,9 +19,25 @@ describe('conversationFailureOf', () => {
     expect(failure).toEqual({
       sessionId: SESSION,
       reason: 'it repeated the same action five times',
+      stepName: null,
       retryable: false,
       successorSessionId: null,
     });
+  });
+
+  it('keeps retry for a failure stored as not retryable that a retry can clear', () => {
+    const failure = conversationFailureOf(SESSION, {
+      ...initialRunViewState,
+      errorMessage:
+        'This run failed due to an internal platform error. The failure has been logged.',
+      errorDetail: {
+        stepName: 'Draft reply',
+        errorCode: 'OUTPUT_CONTRACT_RETRY_PERSIST_FAILED',
+        retryable: false,
+      },
+    });
+    expect(failure.retryable).toBe(true);
+    expect(failure.stepName).toBe('Draft reply');
   });
 
   it('carries the successor the stream recorded', () => {
@@ -62,6 +78,11 @@ describe('buildFailureHandoff', () => {
     expect(text).toContain('My last request there:\n> Rebalance the book.');
     expect(text).toContain('Your last reply there:\n> Writing the order.');
     expect(text).not.toContain('Still trying.');
+  });
+
+  it('ends a cut-off reason without a second period', () => {
+    const text = buildFailureHandoff({ sessionId: SESSION, reason: 'the provider said…' }, []);
+    expect(text).toContain('It stopped: the provider said…\n');
   });
 
   it('says only what it knows when the conversation holds no messages', () => {

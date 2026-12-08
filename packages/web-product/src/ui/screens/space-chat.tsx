@@ -137,10 +137,17 @@ function ChatPageInner() {
   );
   const [dismissedElicitations, setDismissedElicitations] = useState<Set<string>>(new Set());
 
+  // The failed conversation a fresh start picks up. Only the failure card's
+  // Start fresh sets it, after it clears the chat. Every other way to an empty
+  // chat clears it, so a conversation started from a Workbench quick-start or
+  // the New chat button carries no link to unrelated work.
+  const [continuesFrom, setContinuesFrom] = useState<string | null>(null);
+
   const clearConversation = useCallback(() => {
     setPastItems([]);
     setPastWorkflowRuns({});
     setDismissedElicitations(new Set());
+    setContinuesFrom(null);
   }, []);
 
   const onUrlSessionAdopted = useCallback(() => {
@@ -402,10 +409,7 @@ function ChatPageInner() {
       isFailed && currentRun ? conversationFailureOf(currentRun.sessionId, reducerState) : null,
     [isFailed, currentRun, reducerState],
   );
-  // The failed conversation a fresh start picks up. It lives only while the
-  // chat holds no conversation, so the start it rides is the one the failure
-  // card prepared, and any conversation opening drops it.
-  const [continuesFrom, setContinuesFrom] = useState<string | null>(null);
+  // Any conversation opening drops the link, so it rides one start at most.
   useEffect(() => {
     if (currentRun) setContinuesFrom(null);
   }, [currentRun]);

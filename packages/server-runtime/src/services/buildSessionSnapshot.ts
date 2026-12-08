@@ -1,7 +1,19 @@
 import type { Database } from '@aflow/database';
 import type { Redis } from 'ioredis';
 import type { PayloadStore } from '@aflow/payload-store';
-import type { ApiSessionEvent, TenantId, SessionId, WorkflowRunDetailOutput } from '@aflow/schemas';
+import {
+  getFailedRunFallbackMessage,
+  shouldExposeFailedRunUserError,
+  toFailedRunDisplay,
+} from '@aflow/schemas';
+import type {
+  AflowError,
+  ApiSessionEvent,
+  TenantId,
+  SessionId,
+  UserFacingError,
+  WorkflowRunDetailOutput,
+} from '@aflow/schemas';
 import { buildWorkflowRunDetail } from '@aflow/cybernetic-runtime';
 import { getSessionStateSafe, type SessionHotState } from '@aflow/redis';
 import type { RunViewState } from '@aflow/run-view';
@@ -147,6 +159,31 @@ function plainRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * What a stored error shows, by the rule the SessionFailed fold applies. An
+ * internal, transient or unclassified failure shows the generic message, never
+ * its own text, because that text is written for operators reading logs.
+ */
+function failedRunDisplay(stored: {
+  code: string;
+  message: string;
+  classification: AflowError['classification'] | undefined;
+  retryable: boolean;
+}): { errorMessage: string; userError: UserFacingError | null } {
+  const { classification } = stored;
+  if (classification === undefined || !shouldExposeFailedRunUserError(classification)) {
+    return { errorMessage: getFailedRunFallbackMessage(classification), userError: null };
+  }
+  const display = toFailedRunDisplay({
+    code: stored.code,
+    message: stored.message,
+    classification,
+    retryable: stored.retryable,
+    timestamp: new Date().toISOString(),
+  });
+  return { errorMessage: display.errorMessage, userError: display.userError ?? null };
+}
+
+/**
  * Show a session hot state records as FAILED as failed, whatever its events say.
  *
  * The chat folds status from events alone, so a failure written to hot state
@@ -166,16 +203,29 @@ export function overlayFailureFromHotState(
   const top = plainRecord(storedError);
   const source = plainRecord(top?.['error']) ?? top;
   const code = typeof source?.['code'] === 'string' ? source['code'] : undefined;
-  const message = typeof source?.['message'] === 'string' ? source['message'] : null;
+  const message = typeof source?.['message'] === 'string' ? source['message'] : undefined;
+  const classification =
+    typeof source?.['classification'] === 'string'
+      ? (source['classification'] as AflowError['classification'])
+      : undefined;
   const retryable = source?.['retryable'];
   const details = plainRecord(source?.['details']);
+  const display =
+    message !== undefined
+      ? failedRunDisplay({
+          code: code ?? 'SESSION_FAILED',
+          message,
+          classification,
+          retryable: typeof retryable === 'boolean' ? retryable : false,
+        })
+      : { errorMessage: null, userError: null };
   return {
     ...snapshot,
     status: 'FAILED',
     requiredInput: null,
     blockedOn: null,
-    errorMessage: message,
-    userError: null,
+    errorMessage: display.errorMessage,
+    userError: display.userError,
     errorDetail: {
       ...(code !== undefined ? { errorCode: code } : {}),
       ...(typeof retryable === 'boolean' ? { retryable } : {}),

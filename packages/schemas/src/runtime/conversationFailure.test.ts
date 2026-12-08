@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { describeConversationFailure } from './conversationFailure.js';
+import { describeConversationFailure, endReasonSentence } from './conversationFailure.js';
 
 describe('describeConversationFailure', () => {
   it('names the identical-call loop in plain words and never offers retry', () => {
     expect(
       describeConversationFailure({
         errorCode: 'AGENT_LOOP_DETECTED',
-        retryable: false,
         details: { rule: 'identical_call', count: 5 },
         message: 'The assistant attempted the same action 5 times in a row without progress.',
       }),
@@ -29,19 +28,31 @@ describe('describeConversationFailure', () => {
     });
   });
 
-  it('keeps retry for a failure that does not call itself unrepeatable', () => {
+  it('keeps every sentence of the message, so its guidance shows', () => {
     expect(
       describeConversationFailure({
         errorCode: 'STEP_FAILED',
         message: 'The provider timed out. Try again later.',
       }),
-    ).toEqual({ reason: 'the provider timed out', retryable: true });
+    ).toEqual({ reason: 'the provider timed out. Try again later', retryable: true });
   });
 
-  it('withholds retry where the failure says retrying cannot succeed', () => {
-    expect(describeConversationFailure({ errorCode: 'X_FAILED', retryable: false }).retryable).toBe(
-      false,
-    );
+  it('shows up to 300 characters of the message and marks the cut', () => {
+    const { reason } = describeConversationFailure({
+      errorCode: 'STEP_FAILED',
+      message: `Connect the mail integration. ${'x'.repeat(400)}`,
+    });
+    expect(reason.startsWith('connect the mail integration. ')).toBe(true);
+    expect(reason.length).toBeLessThanOrEqual(300);
+    expect(reason.endsWith('…')).toBe(true);
+    expect(endReasonSentence(reason)).toBe(reason);
+    expect(endReasonSentence('the provider timed out')).toBe('the provider timed out.');
+  });
+
+  it('keeps retry for a failure a retry can clear, such as a failed retry-state write', () => {
+    expect(
+      describeConversationFailure({ errorCode: 'OUTPUT_CONTRACT_RETRY_PERSIST_FAILED' }).retryable,
+    ).toBe(true);
   });
 
   it('falls back to a plain reason when the failure carried no message', () => {

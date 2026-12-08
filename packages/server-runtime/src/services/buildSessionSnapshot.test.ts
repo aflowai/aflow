@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { initialRunViewState, type RunViewState } from '@aflow/run-view';
+import { getFailedRunFallbackMessage } from '@aflow/schemas';
 import {
   clampSnapshotLimit,
   overlayBlockedOnFromHotState,
@@ -182,6 +183,26 @@ describe('overlayFailureFromHotState', () => {
       retryable: false,
       failureDetails: { rule: 'identical_call', count: 5 },
     });
+  });
+
+  it('shows the user-facing message of a failure whose classification may be shown', () => {
+    const result = overlayFailureFromHotState(running, { status: 'FAILED' }, loopError);
+    expect(result.userError?.message).toBe(loopError.message);
+  });
+
+  it('never shows the raw text of an internal, transient or unclassified failure', () => {
+    const raw = 'ECONNRESET writing hot:session:abc to redis-7.internal:6379';
+    for (const classification of ['internal', 'transient', undefined]) {
+      const result = overlayFailureFromHotState(
+        running,
+        { status: 'FAILED' },
+        { code: 'OUTPUT_CONTRACT_RETRY_PERSIST_FAILED', message: raw, classification },
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.errorMessage).toBe(getFailedRunFallbackMessage(undefined));
+      expect(result.userError).toBeNull();
+      expect(result.errorDetail?.errorCode).toBe('OUTPUT_CONTRACT_RETRY_PERSIST_FAILED');
+    }
   });
 
   it('shows it failed even when the stored error cannot be read', () => {

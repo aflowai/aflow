@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { Button, Icon, Text } from '@aflow/design-system';
+import { endReasonSentence } from '@aflow/schemas';
 import type { ConversationFailure } from './conversationFailure.js';
 
 export interface ConversationFailureCardProps {
@@ -59,10 +60,15 @@ export function ConversationFailureCard({
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
         <img src="/frog.svg" alt="" style={{ width: 36, height: 30, opacity: 0.9 }} />
-        <Text size="sm" style={{ fontWeight: 600 }}>
-          Stopped: {failure.reason}.
+        <Text size="sm" style={{ fontWeight: 600, wordBreak: 'break-word' }}>
+          Stopped: {endReasonSentence(failure.reason)}
         </Text>
       </div>
+      {failure.stepName && (
+        <Text size="xs" variant="muted">
+          Step: {failure.stepName}
+        </Text>
+      )}
       <Text size="sm" variant="muted">
         {nextAct}
       </Text>

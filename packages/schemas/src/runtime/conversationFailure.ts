@@ -12,8 +12,6 @@ import { sanitizeTerminalErrorMessage } from './errorMessageDisplay.js';
 /** What a failure recorded about itself, as the session's failure event carries it. */
 export interface ConversationFailureFacts {
   errorCode?: string | null | undefined;
-  /** The stored error's own word on whether running the session again may succeed. */
-  retryable?: boolean | null | undefined;
   /**
    * Facts the failing guard recorded. A loop guard records `rule`
    * (`identical_call` or `same_target`) and `count`.
@@ -27,11 +25,16 @@ export interface ConversationFailureDescription {
   /** Completes the sentence "Stopped: …". */
   reason: string;
   /**
-   * Whether the chat offers Retry. A failure that says nothing either way keeps
-   * the offer, so only a failure that names itself unrepeatable loses it.
+   * Whether the chat offers Retry and takes a message. Only a guard that stopped
+   * the agent for repeating itself loses both. A failure stored as not retryable
+   * keeps them, because a write that failed once, such as a Redis write, can
+   * succeed on a retry.
    */
   retryable: boolean;
 }
+
+/** The most of the failure's own message the chat shows, as the old banner did. */
+const CONVERSATION_FAILURE_MESSAGE_MAX = 300;
 
 /**
  * Failures a guard raised because the agent kept doing the same thing. A retry
@@ -84,12 +87,17 @@ function loopReason(details: ConversationFailureFacts['details']): string {
     : 'it kept repeating the same action';
 }
 
-/** The first sentence of a stored message, as a clause after "Stopped:". */
+/**
+ * Up to 300 characters of a stored message, as a clause after "Stopped:". Every
+ * sentence is kept, because the guidance on what to do often comes after the
+ * first.
+ */
 function messageReason(message: string): string | undefined {
-  const cleaned = sanitizeTerminalErrorMessage(message, 400).trim();
+  const cleaned = sanitizeTerminalErrorMessage(message, CONVERSATION_FAILURE_MESSAGE_MAX).trim();
   if (cleaned.length === 0) return undefined;
-  const firstSentence = /^(.+?[.!?])(\s|$)/.exec(cleaned)?.[1] ?? cleaned;
-  const clause = firstSentence.replace(/[.!?]+$/, '');
+  const clause = cleaned.endsWith('...')
+    ? `${cleaned.slice(0, -3).trimEnd()}…`
+    : cleaned.replace(/[.!?]+$/, '');
   return clause.charAt(0).toLowerCase() + clause.slice(1);
 }
 
@@ -97,8 +105,7 @@ export function describeConversationFailure(
   facts: ConversationFailureFacts,
 ): ConversationFailureDescription {
   const code = facts.errorCode ?? '';
-  const repeating = REPEATING_FAILURE_CODES.has(code);
-  const retryable = !repeating && facts.retryable !== false;
+  const retryable = !REPEATING_FAILURE_CODES.has(code);
 
   switch (code) {
     case 'AGENT_LOOP_DETECTED':
@@ -114,4 +121,9 @@ export function describeConversationFailure(
       return { reason: fromMessage ?? 'something went wrong', retryable };
     }
   }
+}
+
+/** A reason ended as a sentence, with no period after one that was cut off. */
+export function endReasonSentence(reason: string): string {
+  return reason.endsWith('…') ? reason : `${reason}.`;
 }
