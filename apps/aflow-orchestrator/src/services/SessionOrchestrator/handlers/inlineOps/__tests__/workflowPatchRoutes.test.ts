@@ -23,14 +23,30 @@ const existing = {
     {
       taskId: 'triage',
       name: 'Triage',
-      goal: 'Run ai.decision.decide.',
-      type: 'operation',
-      operation: 'ai.decision.decide',
+      goal: 'Name the team the ticket belongs to.',
+      type: 'agent',
+      outputContract: {
+        schema: {
+          type: 'object',
+          required: ['answers'],
+          properties: {
+            answers: {
+              type: 'object',
+              properties: {
+                team: {
+                  type: 'object',
+                  properties: { value: { type: 'string', enum: ['billing', 'refund'] } },
+                },
+              },
+            },
+          },
+        },
+      },
       routes: [BILLING],
     },
     { taskId: 'billing', name: 'Billing', goal: 'Handle billing.', type: 'agent' },
   ],
-  outcomes: [],
+  outcomes: [{ id: 'done', name: 'Done', evaluator: { type: 'manual', instruction: 'ok' } }],
   iteration: { auto: false, maxConsecutiveRuns: 1, stopOnOutcomesMet: true, cooldownMs: 0 },
   stateVariables: [],
   createdAt: '2026-10-16T00:00:00.000Z',
@@ -41,26 +57,26 @@ const refundTask = { taskId: 'refund', name: 'Refund', goal: 'Handle refunds.', 
 
 describe('a patch under a task’s routes is staged as its routes', () => {
   it('adds a branch as one task and one route', () => {
-    const { ops, unsupported } = convertWorkflowPatchToStagedOps(
+    const out = convertWorkflowPatchToStagedOps(
       [
         { op: 'add', path: '/tasks/-', value: refundTask },
         { op: 'add', path: '/tasks/0/routes/-', value: REFUND },
       ],
       existing,
     );
-    expect(unsupported).toEqual([]);
-    expect(ops).toEqual([
-      { op: 'add_task', task: refundTask },
+    expect(out.ok && out.ops).toEqual([
+      { op: 'add_task', task: refundTask, source: true },
       { op: 'update_task_routes', taskId: 'triage', routes: [BILLING, REFUND] },
     ]);
   });
 
   it('extends what one route enables', () => {
-    const { ops } = convertWorkflowPatchToStagedOps(
+    const withRefund = { ...existing, tasks: [...existing.tasks, refundTask] } as Workflow;
+    const out = convertWorkflowPatchToStagedOps(
       [{ op: 'add', path: '/tasks/0/routes/0/enable/-', value: 'refund' }],
-      existing,
+      withRefund,
     );
-    expect(ops).toEqual([
+    expect(out.ok && out.ops).toEqual([
       {
         op: 'update_task_routes',
         taskId: 'triage',
@@ -70,18 +86,25 @@ describe('a patch under a task’s routes is staged as its routes', () => {
   });
 
   it('stages an empty list when the routes are removed', () => {
-    const { ops } = convertWorkflowPatchToStagedOps(
-      [{ op: 'remove', path: '/tasks/0/routes' }],
+    const out = convertWorkflowPatchToStagedOps(
+      [
+        { op: 'remove', path: '/tasks/0/routes' },
+        { op: 'add', path: '/tasks/1/dependsOn', value: ['triage'] },
+      ],
       existing,
     );
-    expect(ops).toEqual([{ op: 'update_task_routes', taskId: 'triage', routes: [] }]);
+    expect(out.ok && out.ops).toEqual([
+      { op: 'update_task_routes', taskId: 'triage', routes: [] },
+      { op: 'update_task_dependencies', taskId: 'billing', dependsOn: ['triage'] },
+    ]);
   });
 
-  it('refuses a route that is not a route, naming the task', () => {
-    const { unsupported } = convertWorkflowPatchToStagedOps(
+  it('refuses a route that is not a route, naming where it fails', () => {
+    const out = convertWorkflowPatchToStagedOps(
       [{ op: 'add', path: '/tasks/0/routes/-', value: { when: 'x', enable: [] } }],
       existing,
     );
-    expect(unsupported.join()).toContain('task "triage" with invalid routes');
+    expect(out.ok).toBe(false);
+    expect(!out.ok && out.reason).toContain('tasks.0.routes.1');
   });
 });

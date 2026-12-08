@@ -1,18 +1,27 @@
-import type { Workflow, StagedChangeOp, SkillGoal, SkillCampaignContract } from '@aflow/schemas';
+import type {
+  Workflow,
+  StagedChangeOp,
+  SkillDiagnostic,
+  SkillGoal,
+  SkillCampaignContract,
+} from '@aflow/schemas';
 import {
-  WorkflowTaskSchema,
-  WorkflowTaskRouteSchema,
-  TaskContextSpecSchema,
-  WorkflowOutputDeclarationSchema,
-  WorkflowStateVariableSchema,
   SkillGoalSchema,
   CampaignContractFieldSchema,
   StagedChangeOpSchema,
+  WorkflowSchema,
 } from '@aflow/schemas';
 import type { WorkflowPatchInput } from '@aflow/schemas';
 import { applyJsonPatch, JsonPatchError } from '@aflow/lib';
-import { describeZodIssues } from '@aflow/cybernetic-runtime';
-import { deriveInputContract } from './assembleWorkflow.js';
+import {
+  describeZodIssues,
+  materializeAndValidateSkillConfig,
+  renderSkillDiagnostics,
+  type SkillCampaignManifestParams,
+} from '@aflow/cybernetic-runtime';
+import type { ZodIssue } from 'zod';
+import { deriveTaskContracts } from './deriveTaskContracts.js';
+import { authoredSystemFeedback, stageWorkflowDiff } from './stageWorkflowDiff.js';
 
 /** The slice of the manifest a `workflow.manage.patch` may edit via `/goal` + `/campaign`. */
 export interface ManifestPatchDoc {
@@ -46,250 +55,8 @@ function parsePath(path: string): ParsedPath {
   return { segments, raw: path };
 }
 
-function taskIdAtIndex(workflow: Workflow, index: number): string | undefined {
-  const task = workflow.tasks[index];
-  return task?.taskId;
-}
-
-function outcomeIdAtIndex(workflow: Workflow, index: number): string | undefined {
-  const outcome = workflow.outcomes[index];
-  return outcome?.id;
-}
-
 function escapePointerSegment(segment: string): string {
   return segment.replace(/~/g, '~0').replace(/\//g, '~1');
-}
-
-function convertContextPatch(
-  op: WorkflowPatchInput['operations'][number],
-  existing: Workflow,
-  index: number,
-  taskId: string,
-  segments: string[],
-): StagedChangeOp | { unsupported: string } {
-  const task = existing.tasks[index];
-  if (!task) {
-    return {
-      unsupported: `Task path "${op.path}" references task index ${String(index)}, which does not exist on the workflow.`,
-    };
-  }
-
-  if (segments.length === 3) {
-    if (op.op !== 'add' && op.op !== 'replace') {
-      return {
-        unsupported: `${op.op} ${op.path} cannot be expressed as update_task_context_spec. Use add/replace with a complete TaskContextSpec value.`,
-      };
-    }
-    const parse = TaskContextSpecSchema.safeParse(op.value);
-    if (!parse.success) {
-      return {
-        unsupported: `${op.op} ${op.path} requires a TaskContextSpec value: ${parse.error.message}`,
-      };
-    }
-    return {
-      op: 'update_task_context_spec',
-      taskId,
-      contextSpec: parse.data,
-    };
-  }
-
-  if (op.op !== 'add' && op.op !== 'replace' && op.op !== 'remove') {
-    return {
-      unsupported: `Op shape "${op.op} ${op.path}" is not supported for nested task context patches. Use add/replace/remove under /tasks/{i}/context.`,
-    };
-  }
-
-  if (!task.context) {
-    return {
-      unsupported: `${op.op} ${op.path} targets a nested context field, but task "${taskId}" has no context. Add or replace /tasks/${String(index)}/context with a complete TaskContextSpec first.`,
-    };
-  }
-
-  const contextPath = `/${segments.slice(3).map(escapePointerSegment).join('/')}`;
-  try {
-    const patchedContext = applyJsonPatch(task.context, [
-      { ...op, path: contextPath },
-    ] as WorkflowPatchInput['operations']);
-    const parse = TaskContextSpecSchema.safeParse(patchedContext);
-    if (!parse.success) {
-      return {
-        unsupported: `${op.op} ${op.path} would leave task "${taskId}" with an invalid TaskContextSpec: ${parse.error.message}`,
-      };
-    }
-    return {
-      op: 'update_task_context_spec',
-      taskId,
-      contextSpec: parse.data,
-    };
-  } catch (err) {
-    const detail =
-      err instanceof JsonPatchError
-        ? `${err.message}${err.opPath ? ` (at ${err.opPath})` : ''}`
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    return {
-      unsupported: `${op.op} ${op.path} cannot be applied to task "${taskId}" context: ${detail}`,
-    };
-  }
-}
-
-/**
- * Any edit under `/tasks/{i}/routes` — the whole list, one route, or one
- * route's `enable` — is applied to the task's routes and staged as the
- * complete new list, so the proposal reads as routes rather than a rewritten
- * task. Removing the list, or its last route, stages an empty one.
- */
-function convertRoutesPatch(
-  op: WorkflowPatchInput['operations'][number],
-  existing: Workflow,
-  index: number,
-  taskId: string,
-  segments: string[],
-): StagedChangeOp | { unsupported: string } {
-  const task = existing.tasks[index];
-  if (!task) {
-    return {
-      unsupported: `Task path "${op.path}" references task index ${String(index)}, which does not exist on the workflow.`,
-    };
-  }
-  if (op.op !== 'add' && op.op !== 'replace' && op.op !== 'remove') {
-    return {
-      unsupported: `Op shape "${op.op} ${op.path}" is not supported for routes. Use add/replace/remove under /tasks/{i}/routes.`,
-    };
-  }
-  const routesPath = `/${segments.slice(2).map(escapePointerSegment).join('/')}`;
-  try {
-    const patched = applyJsonPatch({ routes: task.routes ?? [] }, [
-      { ...op, path: routesPath },
-    ] as WorkflowPatchInput['operations']) as { routes?: unknown };
-    const parse = WorkflowTaskRouteSchema.array()
-      .max(50)
-      .safeParse(patched.routes ?? []);
-    if (!parse.success) {
-      return {
-        unsupported: `${op.op} ${op.path} would leave task "${taskId}" with invalid routes: ${parse.error.message}`,
-      };
-    }
-    return { op: 'update_task_routes', taskId, routes: parse.data };
-  } catch (err) {
-    const detail =
-      err instanceof JsonPatchError
-        ? `${err.message}${err.opPath ? ` (at ${err.opPath})` : ''}`
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    return {
-      unsupported: `${op.op} ${op.path} cannot be applied to task "${taskId}" routes: ${detail}`,
-    };
-  }
-}
-
-function convertTaskPatch(
-  op: WorkflowPatchInput['operations'][number],
-  existing: Workflow,
-  index: number,
-  taskId: string,
-  segments: string[],
-): StagedChangeOp | { unsupported: string } {
-  const task = existing.tasks[index];
-  if (!task) {
-    return {
-      unsupported: `Task path "${op.path}" references task index ${String(index)}, which does not exist on the workflow.`,
-    };
-  }
-  if (op.op !== 'add' && op.op !== 'replace' && op.op !== 'remove') {
-    return {
-      unsupported: `Op shape "${op.op} ${op.path}" is not supported for task replacement proposals. Use add/replace/remove under /tasks/{i}.`,
-    };
-  }
-
-  const taskPath = `/${segments.slice(2).map(escapePointerSegment).join('/')}`;
-  try {
-    const patchedTask = applyJsonPatch(task, [
-      { ...op, path: taskPath },
-    ] as WorkflowPatchInput['operations']);
-    const parse = WorkflowTaskSchema.safeParse(patchedTask);
-    if (!parse.success) {
-      return {
-        unsupported: `${op.op} ${op.path} would leave task "${taskId}" invalid: ${parse.error.message}`,
-      };
-    }
-    if (parse.data.taskId !== taskId) {
-      return {
-        unsupported: `${op.op} ${op.path} would change taskId from "${taskId}" to "${parse.data.taskId}". Task identity is immutable; add a new task and remove the old one instead.`,
-      };
-    }
-    if (!sameDerivedFields(task, parse.data)) {
-      return {
-        unsupported: `${op.op} ${op.path} would change task "${taskId}"'s inputContract or system_feedback bindings. The assembler derives both, so a patch may not author them. Edit inputBindings or the task's other fields instead.`,
-      };
-    }
-    const rederived = rederiveInputContract(existing, task, parse.data);
-    if ('unsupported' in rederived) {
-      return {
-        unsupported: `${op.op} ${op.path} changes task "${taskId}"'s inputBindings, and the assembler cannot derive its inputContract from them: ${rederived.unsupported} The composed task's contract must be recomposed, so recompose the skill to make this change.`,
-      };
-    }
-    return { op: 'replace_task', taskId, task: rederived.task };
-  } catch (err) {
-    const detail =
-      err instanceof JsonPatchError
-        ? `${err.message}${err.opPath ? ` (at ${err.opPath})` : ''}`
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    return {
-      unsupported: `${op.op} ${op.path} cannot be applied to task "${taskId}": ${detail}`,
-    };
-  }
-}
-
-type WorkflowTask = Workflow['tasks'][number];
-
-/**
- * Only the assembler writes an inputContract, so a workflow whose tasks carry
- * one is composed. A bindings edit on such a task derives the contract again,
- * as the assembler would, so the contract never describes the old bindings.
- */
-function rederiveInputContract(
-  workflow: Workflow,
-  before: WorkflowTask,
-  after: WorkflowTask,
-): { task: WorkflowTask } | { unsupported: string } {
-  const composed = workflow.tasks.some((t) => t.inputContract !== undefined);
-  if (!composed) return { task: after };
-  if (JSON.stringify(before.inputBindings ?? {}) === JSON.stringify(after.inputBindings ?? {})) {
-    return { task: after };
-  }
-  const ports = new Map(
-    workflow.tasks.flatMap((t) =>
-      (t.produces ?? []).map((port) => [`${t.taskId}::${port.key}`, port] as const),
-    ),
-  );
-  try {
-    const inputContract = deriveInputContract(after.taskId, after.inputBindings, ports);
-    const { inputContract: _stale, ...rest } = after;
-    void _stale;
-    return { task: inputContract ? { ...rest, inputContract } : rest };
-  } catch (err) {
-    return { unsupported: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-/** The fields the assembler derives on a stored task, which a patch may carry but not change. */
-function derivedFields(task: Workflow['tasks'][number]): string {
-  const feedback = Object.entries(task.inputBindings ?? {}).filter(
-    ([, binding]) => binding.kind === 'system_feedback',
-  );
-  return JSON.stringify({ inputContract: task.inputContract ?? null, feedback });
-}
-
-function sameDerivedFields(
-  before: Workflow['tasks'][number],
-  after: Workflow['tasks'][number],
-): boolean {
-  return derivedFields(before) === derivedFields(after);
 }
 
 /**
@@ -308,236 +75,6 @@ function storable(
   };
 }
 
-function convertWorkflowContractPatch(
-  op: WorkflowPatchInput['operations'][number],
-  existing: Workflow,
-): StagedChangeOp | { unsupported: string } {
-  if (op.op !== 'add' && op.op !== 'replace' && op.op !== 'remove') {
-    return {
-      unsupported: `Op shape "${op.op} ${op.path}" is not supported for workflow contract patches. Use add/replace/remove under /stateVariables or /output.`,
-    };
-  }
-  try {
-    const patchedWorkflow = applyJsonPatch<Workflow>(existing, [op]);
-    const parsedStateVariables = WorkflowStateVariableSchema.array()
-      .max(20)
-      .safeParse(patchedWorkflow.stateVariables);
-    if (!parsedStateVariables.success) {
-      return {
-        unsupported: `${op.op} ${op.path} would leave stateVariables invalid: ${parsedStateVariables.error.message}`,
-      };
-    }
-    const outputValue = patchedWorkflow.output;
-    const parsedOutput =
-      outputValue === undefined
-        ? { success: true as const, data: undefined }
-        : WorkflowOutputDeclarationSchema.safeParse(outputValue);
-    if (!parsedOutput.success) {
-      return {
-        unsupported: `${op.op} ${op.path} would leave workflow output invalid: ${parsedOutput.error.message}`,
-      };
-    }
-
-    const { segments } = parsePath(op.path);
-    const result: StagedChangeOp = {
-      op: 'update_workflow_contract',
-      ...(segments[0] === 'stateVariables' ? { stateVariables: parsedStateVariables.data } : {}),
-      ...(segments[0] === 'output'
-        ? { output: parsedOutput.data === undefined ? null : parsedOutput.data }
-        : {}),
-    };
-    return result;
-  } catch (err) {
-    const detail =
-      err instanceof JsonPatchError
-        ? `${err.message}${err.opPath ? ` (at ${err.opPath})` : ''}`
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    return {
-      unsupported: `${op.op} ${op.path} cannot be applied to workflow contract: ${detail}`,
-    };
-  }
-}
-
-/**
- * Convert one JSON Patch op. Returns either the typed StagedChangeOp or an
- * `unsupported` reason string. The reason is operator-facing, so it should
- * name the op shape concretely.
- */
-function convertOne(
-  op: WorkflowPatchInput['operations'][number],
-  existing: Workflow,
-): StagedChangeOp | { unsupported: string } {
-  const { segments } = parsePath(op.path);
-
-  // move / copy / test — out of scope for proposal conversion. The agent
-  // can express the same intent via `replace`/`add`/`remove`.
-  if (op.op === 'move' || op.op === 'copy' || op.op === 'test') {
-    return {
-      unsupported: `Op shape "${op.op} ${op.path}" is not supported by workflow_refinement. Express the same change with replace, add or remove.`,
-    };
-  }
-
-  // /iteration — replace the whole iteration policy. Maps to the typed op
-  // by extracting the fields that the typed op actually carries (auto is
-  // not part of update_iteration_policy; turning automatic runs on or off is
-  // the operator's, through their HTTP route).
-  if (op.op === 'replace' && segments.length === 1 && segments[0] === 'iteration') {
-    const value = (op.value ?? {}) as {
-      auto?: boolean;
-      maxConsecutiveRuns?: number;
-      stopOnOutcomesMet?: boolean;
-      cooldownMs?: number;
-    };
-    if (value.auto !== undefined && existing.iteration.auto !== value.auto) {
-      return {
-        unsupported: `replace ${op.path} changes "auto". Whether a workflow re-runs on its own is the operator's decision; leave auto as it is and change the other iteration fields, or ask the operator.`,
-      };
-    }
-    return {
-      op: 'update_iteration_policy',
-      ...(value.maxConsecutiveRuns !== undefined
-        ? { maxConsecutiveRuns: value.maxConsecutiveRuns }
-        : {}),
-      ...(value.cooldownMs !== undefined ? { cooldownMs: value.cooldownMs } : {}),
-      ...(value.stopOnOutcomesMet !== undefined
-        ? { stopOnOutcomesMet: value.stopOnOutcomesMet }
-        : {}),
-    };
-  }
-
-  if (segments[0] === 'stateVariables' || segments[0] === 'output') {
-    return convertWorkflowContractPatch(op, existing);
-  }
-
-  // /tasks/... shapes
-  if (segments[0] === 'tasks') {
-    // add /tasks/- — append a task.
-    if (op.op === 'add' && segments[1] === '-') {
-      const parse = WorkflowTaskSchema.safeParse(op.value);
-      if (!parse.success) {
-        return {
-          unsupported: `add /tasks/- requires a complete task body; the value did not pass WorkflowTaskSchema: ${parse.error.message}`,
-        };
-      }
-      return { op: 'add_task', task: parse.data };
-    }
-
-    // /tasks/{i}/... — indexed task ops.
-    const index = Number(segments[1]);
-    if (!Number.isInteger(index) || index < 0) {
-      return {
-        unsupported: `Task path "${op.path}" must use an integer index after /tasks/.`,
-      };
-    }
-    const taskId = taskIdAtIndex(existing, index);
-    if (!taskId) {
-      return {
-        unsupported: `Task path "${op.path}" references task index ${String(index)}, which does not exist on the workflow.`,
-      };
-    }
-
-    // remove /tasks/{i}
-    if (op.op === 'remove' && segments.length === 2) {
-      return { op: 'remove_task', taskId };
-    }
-
-    // replace /tasks/{i}/goal
-    if (op.op === 'replace' && segments.length === 3 && segments[2] === 'goal') {
-      if (typeof op.value !== 'string') {
-        return {
-          unsupported: `replace ${op.path} requires a string value (the new goal).`,
-        };
-      }
-      return { op: 'update_task_goal', taskId, newGoal: op.value };
-    }
-
-    // add/replace /tasks/{i}/context or nested add/replace/remove under it.
-    // The ratification vocabulary already has a safe full-context op, so a
-    // narrow JSON Patch is applied to the task context snapshot and staged as
-    // the resulting complete TaskContextSpec.
-    if (segments[2] === 'context') {
-      return convertContextPatch(op, existing, index, taskId, segments);
-    }
-
-    if (segments[2] === 'routes') {
-      return convertRoutesPatch(op, existing, index, taskId, segments);
-    }
-
-    // replace /tasks/{i}/dependsOn
-    if (op.op === 'replace' && segments.length === 3 && segments[2] === 'dependsOn') {
-      if (!Array.isArray(op.value) || !op.value.every((v): v is string => typeof v === 'string')) {
-        return {
-          unsupported: `replace ${op.path} requires a string[] value.`,
-        };
-      }
-      const dependsOn: string[] = op.value;
-      const result: StagedChangeOp = {
-        op: 'update_task_dependencies',
-        taskId,
-        dependsOn,
-        ...(dependsOn.length === 0 ? { source: true } : {}),
-      };
-      return result;
-    }
-
-    return convertTaskPatch(op, existing, index, taskId, segments);
-  }
-
-  // /outcomes/{i}/evaluator/target — the threshold lives inside the
-  // outcome's evaluator, so the JSON Patch path is one segment deeper than
-  // the typed op's name suggests.
-  if (
-    op.op === 'replace' &&
-    segments[0] === 'outcomes' &&
-    segments.length === 4 &&
-    segments[2] === 'evaluator' &&
-    segments[3] === 'target'
-  ) {
-    const index = Number(segments[1]);
-    if (!Number.isInteger(index) || index < 0) {
-      return {
-        unsupported: `Outcome path "${op.path}" must use an integer index after /outcomes/.`,
-      };
-    }
-    const outcomeId = outcomeIdAtIndex(existing, index);
-    if (!outcomeId) {
-      return {
-        unsupported: `Outcome path "${op.path}" references outcome index ${String(index)}, which does not exist.`,
-      };
-    }
-    if (typeof op.value !== 'number') {
-      return {
-        unsupported: `replace ${op.path} requires a numeric target.`,
-      };
-    }
-    return {
-      op: 'update_outcome_threshold',
-      outcomeId,
-      newTarget: op.value,
-    };
-  }
-
-  return {
-    unsupported: `Op shape "${op.op} ${op.path}" is not yet supported for agent-initiated workflow patches. Supported shapes: task add/remove/replacements under /tasks, routes under /tasks/{i}/routes, replace /outcomes/{i}/evaluator/target, add/replace/remove under /stateVariables or /output, and replace /iteration. Tasks may be addressed as /tasks/{taskId} or /tasks/{index}. Break a larger change into these shapes; each becomes part of one proposal.`,
-  };
-}
-
-/**
- * RFC 6902 evaluates each op against the document already mutated by prior
- * ops. To pick the right taskId/outcomeId for an indexed op, we must walk
- * a shadow workflow that incorporates earlier patches before resolving the
- * next op. Example: `[{ remove /tasks/0 }, { replace /tasks/0/goal }]` — the
- * second op's index resolves to the OLD task 1 in the live patch
- * semantics, not the OLD task 0.
- *
- * The shadow is updated by re-applying single JSON Patch ops with
- * `applyJsonPatch` (which deep-clones each call). For mutations we couldn't
- * lower (returned as `unsupported`), we still attempt to apply them to the
- * shadow so the final shadow remains coherent for later ops; if shadow-apply
- * fails (already malformed) we surface the original unsupported reason.
- */
 /**
  * Convert one manifest JSON-Patch op (`/goal` or `/campaign/fields/{key}`) into
  * a manifest StagedChangeOp, against a shadow `{ goal, campaign }` doc. Whole-
@@ -688,51 +225,167 @@ export function convertManifestPatchToStagedOps(
   return { ops, unsupported };
 }
 
-function withStagedTask(workflow: Workflow, task: WorkflowTask): Workflow {
-  return {
-    ...workflow,
-    tasks: workflow.tasks.map((t) => (t.taskId === task.taskId ? task : t)),
-  };
-}
+type WorkflowTask = Workflow['tasks'][number];
 
+/** Why a whole workflow patch is refused. Each code names the stage that refused it. */
+export type WorkflowPatchRefusalCode =
+  | 'WORKFLOW_PATCH_INVALID'
+  | 'WORKFLOW_FIELD_TOO_LONG'
+  | 'WORKFLOW_CONTRACT_UNDERIVABLE'
+  | 'GRAPH_INVALID'
+  | 'WORKFLOW_PATCH_UNSUPPORTED';
+
+export type WorkflowPatchOutcome =
+  | {
+      ok: true;
+      /** The ops a proposal stores, lowered from the patched copy as a whole. */
+      ops: StagedChangeOp[];
+      /** The patched copy with every derived contract derived again. */
+      workflow: Workflow;
+      /** The same copy materialized, as a run start would execute it. */
+      materializedTasks: WorkflowTask[];
+    }
+  | {
+      ok: false;
+      code: WorkflowPatchRefusalCode;
+      reason: string;
+      diagnostics?: SkillDiagnostic[];
+    };
+
+/**
+ * Stage a workflow patch by its outcome. Every edit is applied to a copy of
+ * the workflow, the derived contracts are derived again on the copy, and the
+ * copy runs the graph and contract validation a run start runs. The patch is
+ * accepted or refused as a whole: an edit that is invalid alone and valid with
+ * the rest of the patch passes, and nothing is validated op by op.
+ */
 export function convertWorkflowPatchToStagedOps(
   jsonPatchOps: WorkflowPatchInput['operations'],
   existing: Workflow,
-): ConversionResult {
-  const ops: StagedChangeOp[] = [];
-  const unsupported: string[] = [];
-  let shadow: Workflow = existing;
-  for (const jp of jsonPatchOps) {
-    const out = storable(jp, convertOne(jp, shadow));
-    if ('unsupported' in out) {
-      unsupported.push(out.unsupported);
-    } else {
-      ops.push(out);
-    }
-    // Advance the shadow regardless of conversion outcome. If a single op
-    // is structurally invalid against the shadow (e.g. removing an index
-    // that no longer exists after a prior remove), we record the failure
-    // and stop — continuing would make later resolutions meaningless.
-    try {
-      shadow = applyJsonPatch<Workflow>(shadow, [jp]);
-      // The raw patch leaves behind the inputContract that a bindings edit
-      // re-derived. A later replace_task of the same task copies the shadow's
-      // task whole, so the shadow holds the task as ratification stores it.
-      if (!('unsupported' in out) && out.op === 'replace_task') {
-        shadow = withStagedTask(shadow, out.task);
-      }
-    } catch (err) {
-      const detail =
-        err instanceof JsonPatchError
-          ? `${err.message}${err.opPath ? ` (at ${err.opPath})` : ''}`
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      unsupported.push(
-        `Op "${jp.op} ${jp.path}" cannot be applied to the patched document — earlier ops left it incompatible: ${detail}`,
-      );
-      break;
-    }
+  options: { campaign?: SkillCampaignManifestParams } = {},
+): WorkflowPatchOutcome {
+  const unsupportedShape = jsonPatchOps.find(
+    (op) => op.op === 'move' || op.op === 'copy' || op.op === 'test',
+  );
+  if (unsupportedShape) {
+    return {
+      ok: false,
+      code: 'WORKFLOW_PATCH_UNSUPPORTED',
+      reason: `Op "${unsupportedShape.op} ${unsupportedShape.path}" is not supported in a definition patch. Express the same change with replace, add or remove.`,
+    };
   }
-  return { ops, unsupported };
+
+  const parsedBefore = WorkflowSchema.safeParse(existing);
+  const before = parsedBefore.success ? parsedBefore.data : existing;
+
+  let patched: Workflow;
+  try {
+    patched = applyJsonPatch<Workflow>(before, jsonPatchOps);
+  } catch (err) {
+    const detail =
+      err instanceof JsonPatchError
+        ? `${err.message}${err.opPath ? ` (op ${String(err.opIndex ?? '?')} at ${err.opPath})` : ''}`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return { ok: false, code: 'WORKFLOW_PATCH_INVALID', reason: `Patch failed: ${detail}` };
+  }
+
+  const parsed = WorkflowSchema.safeParse(patched);
+  if (!parsed.success) {
+    const tooLong = tooLongFields(parsed.error.issues, patched);
+    if (tooLong.length > 0) {
+      return { ok: false, code: 'WORKFLOW_FIELD_TOO_LONG', reason: tooLong.join('\n') };
+    }
+    return {
+      ok: false,
+      code: 'WORKFLOW_PATCH_INVALID',
+      reason: `The patched workflow fails schema validation, so the patch is refused as a whole: ${describeZodIssues(parsed.error.issues)}`,
+    };
+  }
+  if (parsed.data.slug !== before.slug || parsed.data.id !== before.id) {
+    return {
+      ok: false,
+      code: 'WORKFLOW_PATCH_INVALID',
+      reason:
+        'Patch may not change the workflow slug or id: they are fixed once the workflow exists.',
+    };
+  }
+
+  const authoredFeedback = authoredSystemFeedback(before, parsed.data);
+  if (authoredFeedback.length > 0) {
+    return { ok: false, code: 'WORKFLOW_PATCH_INVALID', reason: authoredFeedback.join('\n') };
+  }
+
+  const derived = deriveTaskContracts(before, parsed.data);
+  if (!derived.ok) {
+    return {
+      ok: false,
+      code: 'WORKFLOW_CONTRACT_UNDERIVABLE',
+      reason: `The patch is refused as a whole, because a derived contract cannot be derived on the patched workflow:\n${derived.reasons.join('\n')}`,
+    };
+  }
+  const workflow: Workflow = { ...parsed.data, tasks: derived.tasks };
+
+  const { materializedTasks, validity } = materializeAndValidateSkillConfig({
+    tasks: workflow.tasks,
+    stateVariables: workflow.stateVariables,
+    output: workflow.output,
+    runInputs: workflow.runInputs,
+    ...(options.campaign ? { campaign: { ...options.campaign, outcomes: workflow.outcomes } } : {}),
+  });
+  if (validity.status === 'invalid') {
+    return {
+      ok: false,
+      code: 'GRAPH_INVALID',
+      reason: `Workflow validation failed after patch, so the patch is refused as a whole:\n${renderSkillDiagnostics(validity.diagnostics)}`,
+      diagnostics: validity.diagnostics,
+    };
+  }
+
+  const diff = stageWorkflowDiff(before, workflow);
+  if (diff.unstageable.length > 0) {
+    return { ok: false, code: 'WORKFLOW_PATCH_UNSUPPORTED', reason: diff.unstageable.join('\n') };
+  }
+  return { ok: true, ops: diff.ops, workflow, materializedTasks };
+}
+
+/**
+ * Name each text field the patch made longer than the workflow stores. The
+ * patch takes as much as storage does, so the stored limit is the patch limit.
+ */
+function tooLongFields(issues: readonly ZodIssue[], patched: Workflow): string[] {
+  const out: string[] = [];
+  for (const issue of issues) {
+    if (issue.code !== 'too_big' || issue.type !== 'string') continue;
+    const value = valueAt(patched, issue.path);
+    const length = typeof value === 'string' ? value.length : undefined;
+    const limit = Number(issue.maximum);
+    out.push(
+      `The patch sets ${pointer(patched, issue.path)} to ${length === undefined ? 'more than' : String(length)} characters. ` +
+        `Its stored limit is ${String(limit)} characters, and the patch limit is the same ${String(limit)}. ` +
+        `Shorten it to ${String(limit)} characters or fewer.`,
+    );
+  }
+  return out;
+}
+
+function valueAt(doc: unknown, path: ReadonlyArray<string | number>): unknown {
+  let node = doc;
+  for (const segment of path) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string | number, unknown>)[segment];
+  }
+  return node;
+}
+
+/** The field as an agent addresses it: a task by its id rather than its position. */
+function pointer(patched: Workflow, path: ReadonlyArray<string | number>): string {
+  const segments = path.map((segment, i) => {
+    if (i === 1 && path[0] === 'tasks' && typeof segment === 'number') {
+      return patched.tasks[segment]?.taskId ?? String(segment);
+    }
+    return String(segment);
+  });
+  return `/${segments.join('/')}`;
 }
