@@ -5,13 +5,17 @@
  * at its prompt is woken to read it. The evaluator decides when; this decides
  * only how the words reach the conversation.
  */
-import { getSessionStateSafe } from '@aflow/redis';
+import { getSessionStateSafe, markSessionDeclaredWait } from '@aflow/redis';
 import { rehydratePausedRunIfAbsent } from '@aflow/cybernetic-runtime';
 import { describeScheduleEnding, SCHEDULE_NOTICE_ACTOR_ID, type TenantId } from '@aflow/schemas';
 import { queueMessageForNextTurn } from './SessionOrchestrator/helpers/queuedMessage.js';
-import { wakeSessionForWait } from './cybernetic/harness/sessionWakeup.js';
+import { wakeSessionForRunWakeups } from './cybernetic/harness/sessionWakeup.js';
 import type { HarnessDeps } from './cybernetic/harness/types.js';
-import type { ScheduleEndingNotice, ScheduleEndingNotifier } from './scheduleEnding.js';
+import type {
+  ScheduleEndingDelivery,
+  ScheduleEndingNotice,
+  ScheduleEndingNotifier,
+} from './scheduleEnding.js';
 
 /** A conversation in one of these can no longer act on what it is told. */
 const ENDED_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'CANCELLED', 'CANCELLING']);
@@ -21,12 +25,13 @@ const ENDED_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'CANCELLED', '
  * The post is keyed by the schedule and the end, so a repeat posts nothing
  * twice. A conversation resting past the hot-state TTL is cold, not gone: it
  * is rehydrated from its resting snapshot and told. `session_gone` is a
- * conversation that has ended, or has no state left to restore.
+ * conversation that has ended, or has no state left to restore. `retry` is a
+ * notice posted to a conversation that could not be woken for it.
  */
 export async function deliverScheduleEndNotice(
   deps: HarnessDeps,
   notice: ScheduleEndingNotice,
-): Promise<'delivered' | 'session_gone'> {
+): Promise<ScheduleEndingDelivery> {
   const tenantId = notice.tenantId as TenantId;
   const { sessionId } = notice;
   const deliveryKey = `schedule-end:${notice.scheduleId}:${notice.ending.key}`;
@@ -59,9 +64,22 @@ export async function deliverScheduleEndNotice(
     posted = await post();
     if (posted === undefined) return 'session_gone';
   }
-  // Rate-limited or busy, the notice is already in the room and the
-  // conversation's next turn reads it.
-  await wakeSessionForWait(deps, tenantId, sessionId, deliveryKey);
+
+  // The mark makes the notice one a resting turn reads the room for, so a
+  // turn in flight that missed it is woken at its settle, and an event-wake
+  // timer armed below finds it unread.
+  await markSessionDeclaredWait(deps.redis, tenantId, sessionId);
+  const current = await getSessionStateSafe(deps.redis, tenantId, sessionId);
+  // The state went cold between the post and the wake: nothing here can wake
+  // it, so the claim is given back and the next firing tries again.
+  if (!current.ok) return 'retry';
+  // `rate_limited` and `retrying` have armed an event-wake timer. `deferred`
+  // is a conversation not resting at its prompt, which reads the notice at
+  // its next turn boundary or is woken for it at its settle.
+  await wakeSessionForRunWakeups(deps, tenantId, sessionId, {
+    knownState: current.state,
+    armWakeOnStoreError: true,
+  });
   return 'delivered';
 }
 

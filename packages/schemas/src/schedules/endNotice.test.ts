@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeScheduleEnding,
-  SCHEDULE_END_NOTICE_FIRINGS,
+  endNoticeKeyForSuccessor,
+  SCHEDULE_CAP_NOTICE_FIRINGS,
   scheduleEndingSoon,
 } from './endNotice.js';
 
@@ -30,13 +31,21 @@ describe('a schedule with no maxFirings does not end by firing count', () => {
 });
 
 describe('an end its owner did not choose is found before it comes', () => {
-  it(`a ceiling within ${String(SCHEDULE_END_NOTICE_FIRINGS)} firings is ending`, () => {
-    expect(scheduleEndingSoon(hourlyIntraday({ maxFirings: 50, firingCount: 45 }), NOW)).toEqual({
+  it(`a ceiling within ${String(SCHEDULE_CAP_NOTICE_FIRINGS)} firings is ending`, () => {
+    expect(scheduleEndingSoon(hourlyIntraday({ maxFirings: 50, firingCount: 48 }), NOW)).toEqual({
       reason: 'firing_cap',
-      firingsLeft: 5,
+      firingsLeft: 2,
       key: 'firing_cap:50',
     });
-    expect(scheduleEndingSoon(hourlyIntraday({ maxFirings: 50, firingCount: 44 }), NOW)).toBeNull();
+    expect(scheduleEndingSoon(hourlyIntraday({ maxFirings: 50, firingCount: 47 }), NOW)).toBeNull();
+  });
+
+  it('a ceiling inside the renewal window but short of the notice is not told', () => {
+    // A schedule that renews itself does so at five firings left, and the
+    // successor expires it before the notice is due.
+    for (const firingCount of [45, 46, 47]) {
+      expect(scheduleEndingSoon(hourlyIntraday({ maxFirings: 50, firingCount }), NOW)).toBeNull();
+    }
   });
 
   it('a ceiling already reached is past telling', () => {
@@ -68,6 +77,14 @@ describe('an end its owner did not choose is found before it comes', () => {
     expect(ending?.firingsLeft).toBe(1);
   });
 
+  it('a successor keeps an expiry already told, and counts its own ceiling again', () => {
+    expect(endNoticeKeyForSuccessor('expires_at:2026-12-04T17:30:00.000Z')).toBe(
+      'expires_at:2026-12-04T17:30:00.000Z',
+    );
+    expect(endNoticeKeyForSuccessor('firing_cap:50')).toBeNull();
+    expect(endNoticeKeyForSuccessor(null)).toBeNull();
+  });
+
   it('a paused or one-shot schedule is not told', () => {
     const near = { maxFirings: 50, firingCount: 48 };
     expect(scheduleEndingSoon(hourlyIntraday({ ...near, status: 'paused' }), NOW)).toBeNull();
@@ -86,10 +103,10 @@ describe('the notice names the call that keeps the schedule firing', () => {
   it('a ceiling is cleared with maxFirings: null', () => {
     const body = describeScheduleEnding(schedule, {
       reason: 'firing_cap',
-      firingsLeft: 5,
+      firingsLeft: 2,
       key: 'firing_cap:50',
     });
-    expect(body).toContain('ends in 5 firings');
+    expect(body).toContain('ends in 2 firings');
     expect(body).toContain('maxFirings: null');
     expect(body).toContain(SCHEDULE_ID);
   });

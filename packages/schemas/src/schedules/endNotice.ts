@@ -3,11 +3,30 @@ import { SCHEDULE_RENEWAL_WINDOW, scheduleFiringsLeft } from './renewal.js';
 import type { FlowSchedule } from './schedule.js';
 
 /**
- * How many firings before an end its owner did not choose the schedule's
- * conversation is told of it. The same as the renewal window, so the notice
- * arrives as a capped schedule becomes renewable.
+ * How many firings before its maxFirings a schedule's conversation is told of
+ * the ceiling. Narrower than {@link SCHEDULE_RENEWAL_WINDOW} on purpose: a
+ * schedule whose runs renew it is expired by its successor on the first pass
+ * inside the renewal window, before this notice is due. The notice reaches
+ * only a schedule nothing renews, or one whose renewal has failed for the
+ * firings between the two windows, and both of those genuinely end.
  */
-export const SCHEDULE_END_NOTICE_FIRINGS = SCHEDULE_RENEWAL_WINDOW;
+export const SCHEDULE_CAP_NOTICE_FIRINGS = 2;
+
+/**
+ * How many firings before its expiresAt a schedule's conversation is told of
+ * the expiry. A renewal keeps the expiresAt, so no renewal path ends this
+ * notice early, and the whole renewal window is given to move it.
+ */
+export const SCHEDULE_EXPIRY_NOTICE_FIRINGS = SCHEDULE_RENEWAL_WINDOW;
+
+/**
+ * The end notice a successor starts with. An expiry its predecessor's
+ * conversation was told of is the successor's expiry too, so it is not told
+ * again. A ceiling is the successor's own, counted again from zero.
+ */
+export function endNoticeKeyForSuccessor(predecessorKey: string | null): string | null {
+  return predecessorKey?.startsWith('expires_at:') ? predecessorKey : null;
+}
 
 type EndingFacts = Pick<
   FlowSchedule,
@@ -49,11 +68,12 @@ function firingsBeforeExpiry(
 }
 
 /**
- * Whether an active schedule ends within {@link SCHEDULE_END_NOTICE_FIRINGS}
- * firings for a reason other than its owner cancelling it. A schedule with no
- * maxFirings never ends by firing count, and a one-shot fires once by
- * definition, so neither is told of a firing cap. Where both ends are near,
- * the earlier is the one reported.
+ * Whether an active schedule ends soon for a reason other than its owner
+ * cancelling it: within {@link SCHEDULE_CAP_NOTICE_FIRINGS} firings of its
+ * maxFirings, or {@link SCHEDULE_EXPIRY_NOTICE_FIRINGS} of its expiresAt. A
+ * schedule with no maxFirings never ends by firing count, and a one-shot
+ * fires once by definition, so neither is told of a firing cap. Where both
+ * ends are near, the earlier is the one reported.
  */
 export function scheduleEndingSoon(
   schedule: EndingFacts,
@@ -63,7 +83,7 @@ export function scheduleEndingSoon(
   const endings: ScheduleEnding[] = [];
 
   const left = scheduleFiringsLeft(schedule);
-  if (left !== null && left > 0 && left <= SCHEDULE_END_NOTICE_FIRINGS) {
+  if (left !== null && left > 0 && left <= SCHEDULE_CAP_NOTICE_FIRINGS) {
     endings.push({
       reason: 'firing_cap',
       firingsLeft: left,
@@ -85,9 +105,9 @@ export function scheduleEndingSoon(
         schedule.timezone,
         expiresAt,
         now,
-        SCHEDULE_END_NOTICE_FIRINGS,
+        SCHEDULE_EXPIRY_NOTICE_FIRINGS,
       );
-      if (before <= SCHEDULE_END_NOTICE_FIRINGS) {
+      if (before <= SCHEDULE_EXPIRY_NOTICE_FIRINGS) {
         endings.push({
           reason: 'expires_at',
           firingsLeft: before,
@@ -129,7 +149,8 @@ export function describeScheduleEnding(
     return (
       `${head}: it reaches its maxFirings of ${String(schedule.maxFirings)}. ` +
       `To keep it firing, clear the ceiling with agent.schedule.update { scheduleId: "${schedule.id}", maxFirings: null }. ` +
-      'It then runs until its expiresAt. If the end is intended, nothing needs doing.'
+      'It then runs until its expiresAt. A schedule whose runs renew it is renewed before this notice, so if this one renews itself, its renewal has not run. ' +
+      'If the end is intended, nothing needs doing.'
     );
   }
   return (

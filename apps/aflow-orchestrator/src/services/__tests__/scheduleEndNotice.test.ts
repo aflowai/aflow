@@ -146,7 +146,7 @@ describe('an end its owner did not choose is told to the owner conversation befo
       sessionId: OWNER_SESSION,
       scheduleId: SCHEDULE,
       maxFirings: 50,
-      ending: { reason: 'firing_cap', firingsLeft: 5, key: 'firing_cap:50' },
+      ending: { reason: 'firing_cap', firingsLeft: 2, key: 'firing_cap:50' },
     });
   });
 
@@ -163,9 +163,38 @@ describe('an end its owner did not choose is told to the owner conversation befo
     expect(notices[0]?.expiresAt).toBe(expiresAt.toISOString());
   });
 
+  it('a ceiling inside the renewal window is not told while renewal can still take it', async () => {
+    table.maxFirings = 50;
+    table.firingCount = 44;
+    const evaluate = evaluator();
+    for (let firing = 0; firing < 3; firing++) {
+      await evaluate.recordOccurrence(cronRow());
+    }
+    expect(table.firingCount).toBe(47);
+    expect(notices).toEqual([]);
+    expect(table.endNoticeKey).toBeNull();
+  });
+
+  it('a notice the conversation could not be woken for gives the claim back', async () => {
+    table.maxFirings = 50;
+    table.firingCount = 47;
+    const unwoken = new ScheduleEvaluator({
+      redis: new RedisMock() as unknown as RedisType,
+      sqlClient: sqlClient(),
+      db: {} as never,
+      mode: 'observe',
+      notifyEnding: () => Promise.resolve('retry'),
+    }) as unknown as EvaluatorSeams;
+    expect(await unwoken.recordOccurrence(cronRow())).toBe(true);
+    expect(table.endNoticeKey).toBeNull();
+    await evaluator().recordOccurrence(cronRow());
+    expect(notices).toHaveLength(1);
+    expect(table.endNoticeKey).toBe('firing_cap:50');
+  });
+
   it('a schedule no conversation armed has no one to tell', async () => {
     table.maxFirings = 50;
-    table.firingCount = 46;
+    table.firingCount = 47;
     await evaluator().recordOccurrence(cronRow({ created_by_session_id: null }));
     expect(notices).toEqual([]);
     expect(table.endNoticeKey).toBeNull();
@@ -173,7 +202,7 @@ describe('an end its owner did not choose is told to the owner conversation befo
 
   it('a failed delivery gives the claim back, so the next firing tells it', async () => {
     table.maxFirings = 50;
-    table.firingCount = 46;
+    table.firingCount = 47;
     let attempts = 0;
     const failing = new ScheduleEvaluator({
       redis: new RedisMock() as unknown as RedisType,

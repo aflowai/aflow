@@ -24,7 +24,7 @@ A schedule runs as the person who created it, with that person's access.
 
 ## Limits on schedules set up in chat
 
-A schedule the Helmsman creates fires at most once a minute. A repeating one runs until its end date, 30 days after it is set up unless it is given another, and has no limit on how many times it runs unless you ask for one. A schedule that runs when another agent finishes stops after 50 runs unless it is given another limit. Before a schedule reaches its end date or its limit, the conversation that set it up is told, so you can move the end date or lift the limit. A schedule that has ended shows as **expired**; ask the Helmsman for a new one, or for a later end date when you set it up.
+A schedule the Helmsman creates fires at most once a minute. A repeating one runs until its end date, 30 days after it is set up unless it is given another, and has no limit on how many times it runs unless you ask for one. A schedule that runs when another agent finishes stops after 50 runs at most, or sooner if it is given a lower limit. Before a schedule reaches its end date or its limit, the conversation that set it up is told, so you can move the end date or lift the limit. A schedule that has ended shows as **expired**; ask the Helmsman for a new one, or for a later end date when you set it up.
 
 ## Reading the Triggers page
 

@@ -20,16 +20,24 @@ export interface ScheduleEndingNotice {
   ending: ScheduleEnding;
 }
 
-/** `session_gone`: the owner conversation has ended, and nothing was posted. */
+/**
+ * `delivered`: the notice is in the room and the conversation is woken for
+ * it, now or at its next boundary. `session_gone`: the owner conversation has
+ * ended, and nothing was posted. `retry`: the conversation could not be woken
+ * for it, so the claim is given back and the next firing tries again.
+ */
+export type ScheduleEndingDelivery = 'delivered' | 'session_gone' | 'retry';
+
 export type ScheduleEndingNotifier = (
   notice: ScheduleEndingNotice,
-) => Promise<'delivered' | 'session_gone'>;
+) => Promise<ScheduleEndingDelivery>;
 
 /**
  * Tell the conversation that armed a schedule, before the schedule ends,
  * that a firing ceiling or an expiresAt is near. Claiming the end's key on
- * the row is what sends the notice once per end. A delivery that fails gives
- * the claim back, so the next firing sends it. Never throws: a notice that
+ * the row is what sends the notice once per end. A delivery that fails, or
+ * that could not wake the conversation, gives the claim back, so the next
+ * firing sends it. Never throws: a notice that
  * cannot go out must not fail the firing that has already committed.
  */
 export async function noticeEndingSoon(
@@ -54,6 +62,15 @@ export async function noticeEndingSoon(
   if (ending === null || ending.key === (schedule.end_notice_key ?? null)) return;
 
   const table = `"${schedule.tenant_schema}".agent_schedules`;
+  const giveBack = () =>
+    sqlClient
+      .unsafe(
+        `UPDATE ${table}
+            SET end_notice_key = $1
+          WHERE id = $2::uuid AND end_notice_key = $3`,
+        [schedule.end_notice_key ?? null, schedule.id, ending.key],
+      )
+      .catch(() => undefined);
   let claimed = false;
   try {
     const rows = await sqlClient.unsafe<Array<{ id: string }>>(
@@ -77,6 +94,15 @@ export async function noticeEndingSoon(
       expiresAt,
       ending,
     });
+    if (delivery === 'retry') {
+      claimed = false;
+      await giveBack();
+      getOrchestratorLogger().info(
+        '[ScheduleEvaluator] the conversation that armed this schedule could not be woken for its end notice; the next firing tries again',
+        { scheduleId: schedule.id, tenantId: schedule.tenant_id, sessionId, key: ending.key },
+      );
+      return;
+    }
     if (delivery === 'session_gone') {
       getOrchestratorLogger().info(
         '[ScheduleEvaluator] the conversation that armed this schedule has ended; its end notice was not posted',
@@ -88,15 +114,6 @@ export async function noticeEndingSoon(
       scheduleId: schedule.id,
       tenantId: schedule.tenant_id,
     });
-    if (claimed) {
-      await sqlClient
-        .unsafe(
-          `UPDATE ${table}
-              SET end_notice_key = $1
-            WHERE id = $2::uuid AND end_notice_key = $3`,
-          [schedule.end_notice_key ?? null, schedule.id, ending.key],
-        )
-        .catch(() => undefined);
-    }
+    if (claimed) await giveBack();
   }
 }

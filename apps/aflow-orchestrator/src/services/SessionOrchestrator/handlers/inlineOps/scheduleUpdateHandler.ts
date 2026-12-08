@@ -7,6 +7,8 @@ import {
 } from '@aflow/database';
 import {
   FlowScheduleUpdateInputSchema,
+  EVENT_SCHEDULE_MAX_FIRINGS,
+  eventScheduleCeilingRefusal,
   getNextCronFireTime,
   isValidTimezone,
   MIN_CRON_INTERVAL_SECONDS,
@@ -98,6 +100,17 @@ export async function updateSchedule(
         code: 'SCHEDULE_INVALID_MAX_FIRINGS',
         message:
           'Cannot clear maxFirings: an event-driven schedule requires a firing ceiling, because one whose target is its own source would start itself without end. Nothing was updated.',
+      };
+    }
+    if (
+      input.maxFirings !== null &&
+      row.kind === 'on_completion' &&
+      input.maxFirings > EVENT_SCHEDULE_MAX_FIRINGS
+    ) {
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_INVALID_MAX_FIRINGS',
+        message: `${eventScheduleCeilingRefusal(input.maxFirings)} Nothing was updated.`,
       };
     }
     set.maxFirings = input.maxFirings;

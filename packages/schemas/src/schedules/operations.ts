@@ -14,13 +14,19 @@ import { SCHEDULE_RENEWAL_WINDOW } from './renewal.js';
 // ============================================================================
 
 /**
- * The firing ceiling an event-driven (onFlowComplete) schedule gets where its
- * creator names none. It has no expiresAt and no minimum interval, and one
- * whose target is its own source starts itself again each time it ends, so
- * without a ceiling that loop never stops. A cron schedule has neither
- * problem: it fires at most once a minute and ends at its expiresAt.
+ * The firing ceiling of an event-driven (onFlowComplete) schedule: the one it
+ * gets where its creator names none, and the highest it may be given. It has
+ * no expiresAt and no minimum interval, and one whose target is its own
+ * source starts itself again each time it ends, so only this ceiling stops
+ * that loop. A cron schedule has neither problem: it fires at most once a
+ * minute and ends at its expiresAt, so it has no ceiling unless one is named.
  */
-export const EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS = 50;
+export const EVENT_SCHEDULE_MAX_FIRINGS = 50;
+
+/** Why an event-driven schedule may not take the ceiling it was given. */
+export function eventScheduleCeilingRefusal(maxFirings: number): string {
+  return `maxFirings ${String(maxFirings)} is above ${String(EVENT_SCHEDULE_MAX_FIRINGS)}, the most an onFlowComplete schedule may fire. One whose target is its own source starts itself again each time it ends, and only this ceiling stops it. Name ${String(EVENT_SCHEDULE_MAX_FIRINGS)} or fewer.`;
+}
 
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
@@ -261,7 +267,7 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
     .positive()
     .optional()
     .describe(
-      `How many times this schedule may fire before it expires. Omit it and a cron schedule has no firing ceiling: it runs until its expiresAt or until its owner deletes it. An onFlowComplete schedule without one stops after ${String(EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS)} firings. A one-shot (scheduledAt) always fires exactly once regardless. The conversation that created the schedule is told before a ceiling or an expiresAt ends it.`,
+      `How many times this schedule may fire before it expires. Omit it and a cron schedule has no firing ceiling: it runs until its expiresAt or until its owner deletes it. An onFlowComplete schedule stops after ${String(EVENT_SCHEDULE_MAX_FIRINGS)} firings without one, and may name at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)}. A one-shot (scheduledAt) always fires exactly once regardless. The conversation that created the schedule is told before a ceiling or an expiresAt ends it.`,
     ),
 
   /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
@@ -346,6 +352,17 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
       code: z.ZodIssueCode.custom,
       message: 'Only one trigger allowed: scheduledAt, cron, or onFlowComplete.',
       path: ['cron'],
+    });
+  }
+  if (
+    data.onFlowComplete !== undefined &&
+    data.maxFirings !== undefined &&
+    data.maxFirings > EVENT_SCHEDULE_MAX_FIRINGS
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: eventScheduleCeilingRefusal(data.maxFirings),
+      path: ['maxFirings'],
     });
   }
 });
@@ -467,7 +484,7 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .nullable()
     .optional()
     .describe(
-      'null clears the firing ceiling of a cron schedule, which then runs until its expiresAt. An event-driven schedule requires a ceiling and cannot clear it.',
+      `null clears the firing ceiling of a cron schedule, which then runs until its expiresAt. An event-driven schedule requires a ceiling of at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)} and cannot clear it.`,
     ),
   name: z.string().max(200).optional(),
   description: z.string().max(2000).nullable().optional(),

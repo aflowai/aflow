@@ -13,7 +13,8 @@ import {
   isValidTimezone,
   isScheduleRenewalDue,
   scheduleFiringsLeft,
-  EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS,
+  EVENT_SCHEDULE_MAX_FIRINGS,
+  eventScheduleCeilingRefusal,
   ONE_SHOT_MAX_HORIZON_DAYS,
   MIN_CRON_INTERVAL_SECONDS,
   errorContext,
@@ -318,8 +319,18 @@ async function handleCreate(
   let maxFirings = input['maxFirings'] as number | undefined;
   if (kind === 'one_shot') {
     maxFirings = 1; // Always 1 for one-shot
-  } else if (kind === 'on_completion' && maxFirings === undefined) {
-    maxFirings = EVENT_SCHEDULE_DEFAULT_MAX_FIRINGS;
+  } else if (kind === 'on_completion') {
+    if (maxFirings === undefined) maxFirings = EVENT_SCHEDULE_MAX_FIRINGS;
+    if (maxFirings > EVENT_SCHEDULE_MAX_FIRINGS) {
+      await emitStepError(
+        args,
+        'SCHEDULE_INVALID_MAX_FIRINGS',
+        eventScheduleCeilingRefusal(maxFirings),
+        startTime,
+        'validation',
+      );
+      return;
+    }
   }
 
   // --- Compute next_fire_at ---
