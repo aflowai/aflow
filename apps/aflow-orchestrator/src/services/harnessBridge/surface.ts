@@ -1,18 +1,17 @@
 /**
  * The surface a harness run's bridge offers (`docs/dev/harness-integration-
- * bridge.md` §3.2 and §3.3, Plan 328 D4 and D5): the granted read endpoints of
- * its `capabilities.integrations`, each as the tool an agent's grant would make
- * of it. Derived, never written by hand. The tool's schema and description
- * come from `mapGrantedEndpointsToToolSpecs`, which builds an agent's grant
- * tools, and so from `deriveEndpointToolSchema`.
+ * bridge.md` §3.2 and §3.3, Plan 328 D4 and D5): the granted endpoints of its
+ * `capabilities.integrations`, each as the tool an agent's grant would make of
+ * it. Derived, never written by hand. The tool's schema and description come
+ * from `mapGrantedEndpointsToToolSpecs`, which builds an agent's grant tools,
+ * and so from `deriveEndpointToolSchema`.
  *
- * Only endpoints that read are carried. A write may ask an operator, and the
- * wait that answers such a call from a harness is not built, so a grant naming
- * one refuses the run rather than handing the harness a call that cannot end.
+ * An endpoint that writes is carried as one that reads is. The surface judges
+ * reach, never risk: each write is judged when it is called, by the gates an
+ * agent's write passes, the API executor's write gate among them.
  */
 import {
   type ApiEndpoint,
-  effectiveWriteRiskTier,
   type HarnessBridgeSurface,
   type HarnessBridgeSurfaceEntry,
   harnessBridgeToolName,
@@ -64,16 +63,6 @@ export function bridgeGrantsOf(capabilities: TaskCapabilityGrant | undefined): {
       ...(capabilities?.promotable?.operations ?? []),
     ],
   };
-}
-
-/**
- * Whether an endpoint only reads. Asked of the tier the write gate itself
- * reads, so an endpoint carried here is one that gate never holds for an
- * operator. The tier stays in this plane: nothing derived from it but this
- * answer reaches the harness or its caller.
- */
-export function bridgeEndpointReads(endpoint: Pick<ApiEndpoint, 'method' | 'writeRiskTier'>) {
-  return effectiveWriteRiskTier(endpoint) === 'read';
 }
 
 function refuse(
@@ -172,26 +161,13 @@ export function deriveHarnessBridgeSurface(args: {
           'does not declare.',
       );
     }
-    const changing = named.filter((name) => {
-      const endpoint = byId.get(name);
-      return endpoint !== undefined && !bridgeEndpointReads(endpoint);
-    });
-    if (changing.length > 0) {
-      return refuse(
-        grant,
-        `names ${changing.map((name) => `\`${name}\``).join(', ')}, which can change data. A ` +
-          "harness's `aflow` server carries only endpoints that read.",
-      );
-    }
-    // `allTools` reaches what the grant would name endpoint by endpoint: the
-    // endpoints that read.
     const endpointIds = grant.allTools
-      ? definition.endpoints.filter(bridgeEndpointReads).map((endpoint) => endpoint.endpointId)
+      ? definition.endpoints.map((endpoint) => endpoint.endpointId)
       : named;
     if (endpointIds.length === 0) {
       return refuse(
         grant,
-        `sets \`allTools\` on \`${grant.integrationId}\`, which declares no endpoint that only reads.`,
+        `sets \`allTools\` on \`${grant.integrationId}\`, which declares no endpoint.`,
       );
     }
     for (const endpointId of endpointIds) {

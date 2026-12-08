@@ -6,7 +6,6 @@ import {
   type IdempotencyKey,
   type AflowError,
   errorContext,
-  getOperation,
   type GrantEnforcementResult,
   SNOOZE_OPERATION_ID,
   resolveSnoozeDelayMs,
@@ -39,7 +38,7 @@ import { serializeOverlay, readInlineVar } from '../helpers/runtimeState.js';
 import { persistAgentTurnToolSurface } from '../helpers/persistToolSurface.js';
 import { resolveConfigRecursive } from '../helpers/configResolution.js';
 import { resolveConfigRecursiveWithReport } from '../helpers/configResolution.js';
-import { decideHarnessBrowserGating, decideStepGating } from '../../gates/decideStepGating.js';
+import { decideHarnessBrowserGating, decideStepGrant } from '../../gates/decideStepGating.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import { describeEnqueueFailure, enqueueFailureResultError } from '../../../lib/enqueueFailure.js';
 import { dispatchOrWaitOnExecutor } from './executorWait.js';
@@ -181,25 +180,11 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         }
       }
 
-      const opDesc = getOperation(stepDef.operation);
-      const opMutates = opDesc?.mutates ?? false;
-      const opPrivileged = opDesc?.privileged ?? false;
-      const opCapabilityGroupId =
-        opDesc?.capabilityGroupId ?? stepDef.operation.split('.').slice(0, -1).join('.');
-      const opAccessMode = opDesc?.accessMode ?? (opMutates ? 'write' : 'read');
-      const opRiskModifiers = opDesc?.riskModifiers ?? [];
-
-      const grantResult: GrantEnforcementResult = decideStepGating({
+      const grantResult: GrantEnforcementResult = decideStepGrant(
         stepDef,
-        opDesc,
         grant,
-        opMutates,
-        opPrivileged,
-        opCapabilityGroupId,
-        opAccessMode,
-        opRiskModifiers,
-        allSteps: context.agentDefinition.steps,
-      });
+        context.agentDefinition.steps,
+      );
 
       // The appliance's half of a host binding. The machine checks its own half
       // on every operation; this is the one that could otherwise never refuse,

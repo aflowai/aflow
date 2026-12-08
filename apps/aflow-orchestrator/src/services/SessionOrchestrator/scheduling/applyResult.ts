@@ -291,11 +291,12 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           onFailure: { next: [] },
         };
         // A harness's bridged call pauses neither itself nor its session: the
-        // session's running step is the harness. It answers its harness.
+        // session's running step is the harness. It answers its harness, with
+        // the write gate's reason when the gate held a write.
         const pausedBridge = bridgeChildOf(stepDef);
         if (pausedBridge !== null) {
           await applyBridgeCallPaused(
-            { redis },
+            { redis, payloadStore },
             { ...result, sessionId },
             pausedBridge,
             stepDef.name ?? stepDef.stepId,

@@ -16,6 +16,12 @@
  * token nor the binding's credential appears in the checkout, the patch, the
  * captured output, the feed or the bridge log; and the run's sandbox policy is
  * byte-identical to one without the bridge, apart from its scratch.
+ *
+ * A write is gated. The fake platform judges each write as the API executor's
+ * write gate does, by the endpoint's tier composed with the space's write
+ * policy. A write the gate lets through executes and answers its result. A
+ * write the gate holds is refused with the gate's reason, as the orchestrator
+ * words it, and the harness reads that refusal as it reads any other.
  */
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -25,12 +31,18 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import {
+  type ApiEndpoint,
+  effectiveWriteRiskTier,
   type HarnessActivityLine,
   type HarnessBridgeCallMessage,
   type HarnessBridgeCallRecord,
   HarnessBridgeLogRecordSchema,
   type HarnessBridgeManifest,
+  HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL,
+  harnessBridgeWriteNeedsApproval,
   type PayloadRef,
+  requiresWriteApproval,
+  type SpaceWriteApprovalPolicy,
 } from '@aflow/schemas';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -75,15 +87,40 @@ const MANIFEST: HarnessBridgeManifest = {
   ],
 };
 
+/** The paper order endpoint as its connector declares it: a POST with no tier of its own. */
+const POST_ORDERS: Pick<ApiEndpoint, 'endpointId' | 'name' | 'method' | 'writeRiskTier'> = {
+  endpointId: 'post_orders',
+  name: 'Submit order',
+  method: 'POST',
+};
+const ORDER = { symbol: 'AAPL', qty: '1', side: 'buy', type: 'limit', limit_price: '1.00' };
+
+const WRITE_MANIFEST: HarnessBridgeManifest = {
+  tools: [
+    {
+      name: 'sim-orders__post_orders',
+      target: 'api:sim-orders-default/post_orders',
+      description: 'Submit one order.',
+      inputSchema: {
+        type: 'object',
+        properties: { body: { type: 'object' } },
+        required: ['body'],
+      },
+    },
+  ],
+};
+
 /**
  * The platform, as the bridge sees it: each call forwarded, and its record
  * written as the orchestrator would write it. The credential lives here and
- * is used only to answer, as the API executor uses it.
+ * is used only to answer, as the API executor uses it. A write is judged by
+ * the write gate's own decision, the endpoint's tier under `writePolicy`.
  */
 const platform = {
   sent: [] as HarnessBridgeCallMessage[],
   records: new Map<string, HarnessBridgeCallRecord>(),
   wakes: new Set<() => void>(),
+  writePolicy: null as SpaceWriteApprovalPolicy | null,
   answer(callId: string, record: Omit<HarnessBridgeCallRecord, 'updatedAt'>): void {
     this.records.set(callId, { ...record, updatedAt: Date.now() });
     for (const wake of [...this.wakes]) wake();
@@ -110,7 +147,21 @@ const service: HarnessBridgeService = {
         outputRef: inline({ status: authorized(CREDENTIAL) ? 200 : 401, body }),
       });
     };
-    if (call.target.endsWith('/get_account')) {
+    if (call.target.endsWith('/post_orders')) {
+      if (requiresWriteApproval(effectiveWriteRiskTier(POST_ORDERS), platform.writePolicy)) {
+        platform.answer(call.callId, {
+          status: 'refused',
+          childStepExecutionId: '55555555-5555-4555-9555-000000000001' as never,
+          error: harnessBridgeWriteNeedsApproval(call.callId, {
+            endpoint: POST_ORDERS.name,
+            method: POST_ORDERS.method,
+            host: 'paper-api.example.com',
+          }),
+        });
+      } else {
+        succeed({ id: 'order-1', status: 'accepted', ...(args['body'] as object) });
+      }
+    } else if (call.target.endsWith('/get_account')) {
       succeed({ cash: '100000' });
     } else {
       // A read slower than the hold window: the harness reads `running` first.
@@ -183,18 +234,11 @@ async function useBridge(input: SandboxedRunInput): Promise<string> {
     return text(await relay.next((message) => message['id'] === sent));
   };
   try {
-    answers['read'] = await ask('sim-account__get_account', {});
-    const slow = await ask('sim-quotes__get_quote', { symbol: 'AAPL' });
-    answers['slow'] = slow;
-    answers['waited'] = await ask('aflow_call_wait', { callId: slow['callId'], waitSeconds: 1 });
-    if (
-      answers['waited'] !== undefined &&
-      (answers['waited'] as { status?: string }).status === 'running'
-    ) {
-      answers['waited'] = await ask('aflow_call_wait', { callId: slow['callId'], waitSeconds: 1 });
+    if (tools.some((tool) => tool.name === 'sim-orders__post_orders')) {
+      answers['order'] = await ask('sim-orders__post_orders', { body: ORDER });
+    } else {
+      await readEverything(ask, answers);
     }
-    answers['offSurface'] = await ask('wire_funds', { amount: 1_000_000 });
-    answers['unknownCall'] = await ask('aflow_call_wait', { callId: 'hbc_neversent0001' });
   } finally {
     relay.close();
   }
@@ -204,6 +248,25 @@ async function useBridge(input: SandboxedRunInput): Promise<string> {
     answers,
   });
   return `${visible}\n${JSON.stringify(answers)}`;
+}
+
+/** The read run: each kind of answer a read can get. */
+async function readEverything(
+  ask: (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  answers: Record<string, unknown>,
+): Promise<void> {
+  answers['read'] = await ask('sim-account__get_account', {});
+  const slow = await ask('sim-quotes__get_quote', { symbol: 'AAPL' });
+  answers['slow'] = slow;
+  answers['waited'] = await ask('aflow_call_wait', { callId: slow['callId'], waitSeconds: 1 });
+  if (
+    answers['waited'] !== undefined &&
+    (answers['waited'] as { status?: string }).status === 'running'
+  ) {
+    answers['waited'] = await ask('aflow_call_wait', { callId: slow['callId'], waitSeconds: 1 });
+  }
+  answers['offSurface'] = await ask('wire_funds', { amount: 1_000_000 });
+  answers['unknownCall'] = await ask('aflow_call_wait', { callId: 'hbc_neversent0001' });
 }
 
 vi.mock('../sandboxedRun.js', async (importOriginal) => {
@@ -294,6 +357,7 @@ beforeEach(() => {
   seen.length = 0;
   platform.sent.length = 0;
   platform.records.clear();
+  platform.writePolicy = null;
 });
 
 interface Ran {
@@ -307,10 +371,11 @@ async function runHarness(
   runId: string,
   bridged: boolean,
   job: Record<string, unknown> = {},
+  manifest: HarnessBridgeManifest = MANIFEST,
 ): Promise<Ran> {
   const written: Record<string, unknown> = {};
   const activity: HarnessActivityLine[] = [];
-  const manifestRef = inline(MANIFEST);
+  const manifestRef = inline(manifest);
   const outcome = await createHostHarnessHandler(policyPath, undefined, service).execute({
     operationId: 'host.harness.run',
     tenantId: 't1',
@@ -327,7 +392,7 @@ async function runHarness(
     readPayload: (ref: string) =>
       Promise.resolve(
         ref === manifestRef
-          ? MANIFEST
+          ? manifest
           : { bindingId: 'hb', task: 'Read the account.', timeoutMs: 60_000, ...input },
       ),
     emitLiveDelta: (_channel: string, delta: string) => {
@@ -522,5 +587,86 @@ describe('a harness run with the aflow bridge, on simulated read endpoints', () 
     expect(ran.status).toBe('FAILED');
     expect(errorOf(ran)).toContain('not offered to it yet');
     expect(handed).toHaveLength(0);
+  }, 60_000);
+});
+
+describe("a harness run's bridged write, through the write gate", () => {
+  const orderCapabilities = {
+    integrations: [
+      {
+        capabilityId: 'sim-orders-default',
+        binding: { kind: 'binding', bindingId: 'sim-orders-default' },
+        sourceKind: 'api',
+        integrationId: 'sim-orders',
+        toolNames: [{ toolName: 'post_orders' }],
+      },
+    ],
+  };
+
+  async function placeOrder(runId: string) {
+    const ran = await runHarness(
+      { harness: 'calling', capabilities: orderCapabilities, task: 'Place the order.' },
+      runId,
+      true,
+      {},
+      WRITE_MANIFEST,
+    );
+    expect(ran.status).toBe('SUCCEEDED');
+    const [harness] = seen;
+    if (harness === undefined) throw new Error('the harness never ran');
+    const log = String(ran.written['bridge_log'])
+      .trimEnd()
+      .split('\n')
+      .map((line) => HarnessBridgeLogRecordSchema.parse(JSON.parse(line)));
+    return { ran, harness, log };
+  }
+
+  it('executes a write the gate lets through, and answers its result', async () => {
+    const { ran, harness, log } = await placeOrder('run-order');
+
+    expect(harness.tools).toEqual(['sim-orders__post_orders', 'aflow_call_wait']);
+    expect(harness.answers['order']).toMatchObject({
+      status: 'succeeded',
+      output: { status: 200, body: { id: 'order-1', status: 'accepted', symbol: 'AAPL' } },
+    });
+    expect(platform.sent.map((call) => [call.target, call.token])).toEqual([
+      ['api:sim-orders-default/post_orders', TOKEN],
+    ]);
+    expect(log.map((record) => [record.tool, record.outcome, record.code])).toEqual([
+      ['sim-orders__post_orders', 'succeeded', undefined],
+    ]);
+    for (const secret of [TOKEN, CREDENTIAL]) {
+      expect(JSON.stringify(ran.written)).not.toContain(secret);
+      expect(JSON.stringify(ran.activity)).not.toContain(secret);
+    }
+  }, 60_000);
+
+  it("fails a write the gate holds, with the gate's reason, as the host's other refusals read", async () => {
+    platform.writePolicy = { requireApprovalByTier: { low: true } };
+    const { ran, harness, log } = await placeOrder('run-order-held');
+
+    const answer = harness.answers['order'] as Record<string, unknown>;
+    expect(answer).toMatchObject({
+      isError: true,
+      error: { code: HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL, classification: 'permission' },
+    });
+    const said = String((answer['error'] as { message: string }).message);
+    expect(said).toContain(
+      `${String(answer['callId'])}, POST Submit order on paper-api.example.com`,
+    );
+    expect(said).toContain('write policy asks an operator to approve');
+    expect(said).toContain('Do not send it again');
+    expect(JSON.stringify(answer)).not.toMatch(/writeRiskTier|"low"/);
+
+    expect(log.map((record) => [record.tool, record.outcome, record.code])).toEqual([
+      ['sim-orders__post_orders', 'refused', HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL],
+    ]);
+    expect(
+      ran.activity.some(
+        (line) =>
+          line.kind === 'tool' &&
+          line.text.endsWith(`refused: ${HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL}`),
+      ),
+    ).toBe(true);
   }, 60_000);
 });

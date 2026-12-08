@@ -9,15 +9,20 @@
  * branch of its own: it resumes no agent turn and does not wake the harness
  * step. It writes the call's record and publishes the wake.
  *
- * A child that pauses is failed here and answers the harness, because the
- * wait a write-approval pause needs (§5) is a later slice. Its session is
- * never parked: the session's running step is the harness.
+ * A write meets the gates an agent's write meets, in the same code: the grant
+ * and the guardrails in `scheduleStep`, then the API executor's write gate. A
+ * guardrail block refuses the call before it is scheduled. A write the gate
+ * holds for an operator is refused with the gate's reason, because the wait
+ * that answers such a pause (§5) is not built. A child that pauses never
+ * parks its session: the session's running step is the harness.
  */
 import AjvModule from 'ajv';
 import type { Redis } from 'ioredis';
+import type { PayloadStore } from '@aflow/payload-store';
 import {
   type AflowError,
   BRIDGE_MAX_CALLS_PER_RUN,
+  harnessBridgeWriteNeedsApproval,
   HARNESS_BRIDGE_CALL_ID_TAG_PREFIX,
   HARNESS_BRIDGE_PARENT_EXECUTION_TAG_PREFIX,
   HARNESS_BRIDGE_TAG,
@@ -46,7 +51,9 @@ import {
   writeHarnessBridgeCallRecord,
 } from '@aflow/redis';
 import { getOrchestratorLogger } from '../../lib/orchestratorLogger.js';
+import { GuardrailBlockedError } from '../GuardrailGate/index.js';
 import type { SessionOrchestratorBindings } from '../SessionOrchestrator/lifecycle/context.js';
+import { readWriteApprovalRequest } from '../SessionOrchestrator/scheduling/writeApprovalPause.js';
 import { fetchAgentDef } from '../SessionOrchestrator/helpers/fetchAgentDef.js';
 import { persistDynamicStep } from '../SessionOrchestrator/helpers/dynamicSteps.js';
 import { lowerIntegrationToolCall } from '../SessionOrchestrator/helpers/lowerIntegrationToolCall.js';
@@ -328,6 +335,27 @@ export function createHandleHarnessBridgeCall(bindings: SessionOrchestratorBindi
         await write({ status: 'running', childStepExecutionId });
       }
     } catch (error) {
+      // A guardrail on the call's input blocks an agent's call in the same
+      // place, before the step exists. Here it refuses the call, with the
+      // rails' own words, and the session goes on.
+      if (error instanceof GuardrailBlockedError) {
+        await refuse(
+          bridgeRefusal(
+            call,
+            'GUARDRAIL_BLOCKED',
+            `A safety policy on this space blocked it: ${error.message
+              .replace(/^Guardrail blocked: /, '')
+              .replace(/\.$/, '')}.`,
+            'permission',
+            error.violations.map(({ railId, type, message }) => ({
+              railId,
+              type,
+              ...(message !== undefined ? { message } : {}),
+            })),
+          ),
+        );
+        return;
+      }
       log.error(
         '[harnessBridge] A claimed call could not be handled',
         error instanceof Error ? error : undefined,
@@ -461,6 +489,7 @@ export async function applyBridgeCallFailed(
   },
   bridge: BridgeChild,
   stepName: string,
+  answer: 'failed' | 'refused' = 'failed',
 ): Promise<void> {
   const error: HarnessBridgeCallError = {
     code: result.error?.code ?? 'STEP_FAILED',
@@ -487,7 +516,7 @@ export async function applyBridgeCallFailed(
       ...(error.classification !== undefined ? { errorClassification: error.classification } : {}),
     }),
   );
-  await recordAnswer(deps.redis, result, bridge, { status: 'failed', error });
+  await recordAnswer(deps.redis, result, bridge, { status: answer, error });
 }
 
 function failedResult(
@@ -526,17 +555,46 @@ export async function applyBridgeCallBlocked(
 /**
  * The pause branch. A child that stops to ask an operator for something fails
  * here and answers its harness, and its session stays RUNNING with its current
- * step unchanged, because the harness step is live on the host lane. The
- * surface carries only endpoints that read, which the write gate never holds,
- * so what reaches here is an ask such as connecting an account. The
- * write-approval wait (§5) replaces this branch for the asks it routes.
+ * step unchanged, because the harness step is live on the host lane.
+ *
+ * A write the API executor's write gate held is refused with the gate's
+ * reason: the endpoint, the method and the host it asked about, never the
+ * tier. Any other ask, such as connecting an account, fails as operator
+ * setup. The write-approval wait (§5) replaces this branch for the asks it
+ * routes.
  */
 export async function applyBridgeCallPaused(
-  deps: { readonly redis: Redis },
-  result: ChildResult,
+  deps: { readonly redis: Redis; readonly payloadStore: Pick<PayloadStore, 'retrieve'> },
+  result: ChildResult & { readonly requestedInputRef?: string | null | undefined },
   bridge: BridgeChild,
   stepName: string,
 ): Promise<void> {
+  const request = result.requestedInputRef
+    ? await readWriteApprovalRequest(deps.payloadStore, result.requestedInputRef)
+    : null;
+  if (request?.target === 'api') {
+    const asked = {
+      endpoint: (request.endpointName ?? request.endpointId).slice(0, 200),
+      method: request.method,
+      host: request.urlHost,
+    };
+    const refusal = harnessBridgeWriteNeedsApproval(bridge.callId, asked);
+    await applyBridgeCallFailed(
+      deps,
+      failedResult(result, {
+        code: refusal.code,
+        message: refusal.message,
+        classification: 'permission',
+        retryable: false,
+        timestamp: new Date().toISOString(),
+        details: { asked },
+      }),
+      bridge,
+      stepName,
+      'refused',
+    );
+    return;
+  }
   await applyBridgeCallFailed(
     deps,
     failedResult(result, {

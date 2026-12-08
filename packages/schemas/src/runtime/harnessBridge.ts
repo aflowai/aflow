@@ -154,7 +154,7 @@ export type HarnessBridgeCallMessage = z.infer<typeof HarnessBridgeCallMessageSc
 
 /**
  * Every status a call's record can hold. `awaiting_operator` belongs to the
- * write-approval wait, which a later slice adds. Nothing writes it yet, and a
+ * write-approval wait, which is not built. Nothing writes it yet, and a
  * reader takes it as a call still pending.
  */
 export const HarnessBridgeCallStatusSchema = z.enum([
@@ -290,6 +290,34 @@ export function harnessBridgePendingNext(status: HarnessBridgePendingStatus): st
         `send it again. Call ${HARNESS_BRIDGE_CALL_WAIT_TOOL} with this callId to learn its result.`
       );
   }
+}
+
+/**
+ * The code of a bridged write the write gate held for an operator. The
+ * approval wait of Gap A §5 is not built, so the call is refused and did not
+ * run.
+ */
+export const HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL = 'BRIDGE_WRITE_NEEDS_APPROVAL';
+
+/**
+ * The gate's reason for refusing a bridged write, as the harness reads it.
+ * It names the call and the endpoint the gate held, and never the tier.
+ */
+export function harnessBridgeWriteNeedsApproval(
+  callId: string,
+  asked: HarnessBridgeAsked,
+): HarnessBridgeCallError {
+  return {
+    code: HARNESS_BRIDGE_WRITE_NEEDS_APPROVAL,
+    classification: 'permission',
+    message:
+      `The call ${callId}, ${asked.method} ${asked.endpoint} on ${asked.host}, was refused and ` +
+      "did not run. This space's write policy asks an operator to approve this write before it " +
+      'runs, and a harness cannot wait for that approval yet. Do not send it again. Every ' +
+      'result above still stands. Say in your answer which write you meant to make, with its ' +
+      'arguments, so the operator can make it.',
+    details: { asked },
+  };
 }
 
 /** The teaching text of a call naming a tool off the run's surface (Plan 328 D3). */

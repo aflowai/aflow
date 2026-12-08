@@ -11,10 +11,11 @@ export const HOST_HARNESS_CAPABILITIES_FIELD = TaskCapabilityGrantSchema.optiona
     '`integrations` grants an agent task carries: a binding, its `integrationId` and the ' +
     'endpoint ids in `toolNames`. Each call becomes an `api.http.call` step under this one, ' +
     "gated as an agent's call is. No credential reaches the machine. The grant reaches no " +
-    'further than the calling agent reaches. The harness gets only endpoints that read. A ' +
-    'grant naming an endpoint that changes data, a `direct_url` grant, an MCP grant and ' +
-    '`operations` are refused before any checkout. A harness that a workflow task starts ' +
-    'cannot take them yet. Absent, the harness has no `aflow` server.',
+    'further than the calling agent reaches. A call to an endpoint that changes data passes ' +
+    "the space's write gate as an agent's call does. A write the gate holds for an operator is " +
+    'refused, and the harness reads why. A `direct_url` grant, an MCP grant and `operations` ' +
+    'are refused before any checkout. A harness that a workflow task starts cannot take them ' +
+    'yet. Absent, the harness has no `aflow` server.',
 );
 
 export const HOST_HARNESS_BRIDGE_LOG_REF_FIELD = PayloadRefSchema.optional().describe(

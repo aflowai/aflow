@@ -1,8 +1,8 @@
 /**
  * Contract (`docs/dev/harness-integration-bridge.md` §3.2 and §3.3, Plan 328
  * D4 and D5): a harness run's surface is derived from its grant and never
- * written by hand, it carries only endpoints that read, and it never exceeds
- * its caller's reach.
+ * written by hand, it carries an endpoint that writes as it carries one that
+ * reads, and it never exceeds its caller's reach.
  *
  * The guard: the manifest the host reads for a surface equals what the two
  * functions that build an agent's grant tools produce for the same grant —
@@ -109,45 +109,26 @@ describe('the bridge surface', () => {
     ).toEqual({ allowed: true, surface: null });
   });
 
-  it('takes the endpoints that read when a grant sets allTools, and only those', () => {
+  it('takes every endpoint of the API when a grant sets allTools, writes included', () => {
     const surface = surfaceOf({
       operations: [],
       integrations: [grant({ integrationId: ORDERS_API, allTools: true })],
     });
-    expect(surface.entries.map((entry) => entry.endpointId)).toEqual([
-      'get_orders_order_id',
-      'search_orders',
+    expect(surface.entries.map((entry) => [entry.endpointId, entry.method])).toEqual([
+      ['post_orders', 'POST'],
+      ['get_orders_order_id', 'GET'],
+      ['search_orders', 'POST'],
+      ['get_export', 'GET'],
     ]);
   });
 
   it.each([
     [
-      'a write endpoint',
-      {
-        integrations: [
-          grant({
-            integrationId: ORDERS_API,
-            toolNames: [{ toolName: 'get_orders_order_id' }, { toolName: 'post_orders' }],
-          }),
-        ],
-      },
-      '`post_orders`, which can change data',
-    ],
-    [
-      'a GET the connector tiers as a write',
-      {
-        integrations: [
-          grant({ integrationId: ORDERS_API, toolNames: [{ toolName: 'get_export' }] }),
-        ],
-      },
-      '`get_export`, which can change data',
-    ],
-    [
-      'allTools on an API with no endpoint that reads',
+      'allTools on an API that declares no endpoint',
       {
         integrations: [grant({ integrationId: ACCOUNT_API, allTools: true })],
       },
-      'declares no endpoint that only reads',
+      'declares no endpoint',
     ],
     [
       'a direct_url grant',

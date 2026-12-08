@@ -5,6 +5,10 @@
  * `capabilities` input and the run's grant. It is then dispatched with a
  * fresh token, or failed with the gate's own reason. It never reaches the host
  * without the bridge its input names.
+ *
+ * A bridged run whose start is delayed keeps its bridge the same way. The
+ * delayed_start timer carries the step's tags, and the bridge opens when the
+ * delay ends and the step is dispatched, not before.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -87,8 +91,21 @@ vi.mock('@aflow/redis', async (importOriginal) => {
     appendSessionEvent: vi.fn(() => Promise.resolve()),
     markSessionDirty: vi.fn(() => Promise.resolve()),
     markRunInactive: vi.fn(() => Promise.resolve()),
+    atomicScheduleStep: vi.fn(() => Promise.resolve()),
   };
 });
+
+vi.mock('../../helpers/recoveryEmitter.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  buildStepScheduledRecoveryEvent: vi.fn(() => Promise.resolve(undefined)),
+}));
+
+// The machine's half of the folder binding answers on the machine; the
+// appliance's half admits the step here.
+vi.mock('../../../gates/hostBindingGate.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  checkHostBinding: vi.fn(() => Promise.resolve({ allowed: true })),
+}));
 
 vi.mock('../executorWait.js', () => ({
   dispatchOrWaitOnExecutor: vi.fn((_redis: unknown, job: unknown) => {
@@ -105,6 +122,11 @@ vi.mock('@aflow/database', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readDryRunSession: vi.fn(() => Promise.resolve(null)),
   readWorkflowRunDryRun: vi.fn(() => Promise.resolve(false)),
+  getDatabase: vi.fn(() => ({})),
+  createTenantContext: vi.fn(() => ({})),
+  withTenantSchema: vi.fn((_db: unknown, _ctx: unknown, work: (tx: unknown) => unknown) =>
+    Promise.resolve(work({})),
+  ),
 }));
 
 vi.mock('../../../harnessBridge/loadInputs.js', () => ({
@@ -135,6 +157,7 @@ vi.mock('../../../StepService/index.js', () => ({
 import { endHarnessStepBridge } from '../../../harnessBridge/calls.js';
 import type { SessionOrchestratorBindings } from '../../lifecycle/context.js';
 import { createApplyResult } from '../applyResult.js';
+import { createScheduleStep } from '../scheduleStep.js';
 import { createProcessDueTimers } from '../timers.js';
 
 function harnessStepDef() {
@@ -228,6 +251,7 @@ function bindings() {
     scheduleStep,
     failRunWithCleanup: vi.fn(() => Promise.resolve()),
     stallWatchdog: { lastStepStallScanMs: Date.now() },
+    relayActivity: { throttle: new Map() },
     forceCompleteInFlightStep: vi.fn(),
   } as unknown as SessionOrchestratorBindings & {
     applyResult: SessionOrchestratorBindings['applyResult'];
@@ -328,5 +352,58 @@ describe('a bridged harness run that fails retryably', () => {
     });
     expect(refused?.error?.message).toContain('host.harness.run');
     expect(refused?.error?.message).not.toContain('workflow task');
+  });
+});
+
+describe('a bridged harness run whose start is delayed', () => {
+  it('is dispatched with its bridge when its delay ends, and opens none before', async () => {
+    const b = bindings();
+    const stepExecutionId = await createScheduleStep(b)({
+      context: {
+        tenantId: TENANT,
+        runId: SESSION,
+        spaceId: SPACE,
+        traceId: 'trace-1',
+        agentDefinition: {
+          flowId: 'flow',
+          flowVersion: '1',
+          steps: [harnessStepDef()],
+          metadata: { name: 'flow', description: '' },
+        },
+      } as never,
+      stepId: 'virtual_host_harness_run',
+      inputRef: HARNESS_INPUT,
+      delayMs: 60_000,
+    });
+
+    // Judged now, and nothing opened or sent while the delay runs.
+    expect(fake.jobs).toHaveLength(0);
+    expect(fake.bound).toHaveLength(0);
+    expect(b.applyResult).not.toHaveBeenCalled();
+    const delayed = (fake.timers as TimerItem[]).find((timer) => timer.reason === 'delayed_start');
+    if (delayed === undefined) throw new Error('the delayed step armed no delayed_start timer');
+    expect(delayed.stepExecutionId).toBe(stepExecutionId);
+    expect(delayed.harnessStepTags).toEqual(['dynamic', 'parent:agent']);
+
+    fake.claimed.push(delayed);
+    await createProcessDueTimers(b)();
+
+    expect(fake.jobs).toHaveLength(1);
+    const job = fake.jobs[0] as StepJobMessage & { bridge?: HarnessBridgeJob };
+    expect(job.operationId).toBe('host.harness.run');
+    expect(job.stepExecutionId).toBe(stepExecutionId);
+    expect(job.attempt).toBe(1);
+    expect(job.bridge?.token).toMatch(/^hbt_/);
+    expect(job.bridge?.surfaceRef).toBeDefined();
+
+    expect(fake.bound).toHaveLength(1);
+    const bound = fake.bound[0] as {
+      stepExecutionId: string;
+      binding: { sessionId: string; spaceId: string; surface: { entries: unknown[] } };
+    };
+    expect(bound.stepExecutionId).toBe(stepExecutionId);
+    expect(bound.binding).toMatchObject({ sessionId: SESSION, spaceId: SPACE });
+    expect(bound.binding.surface.entries).toHaveLength(3);
+    expect(b.applyResult).not.toHaveBeenCalled();
   });
 });

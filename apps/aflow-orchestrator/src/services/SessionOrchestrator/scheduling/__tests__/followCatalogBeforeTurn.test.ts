@@ -56,7 +56,7 @@ vi.mock('../../helpers/agentFlowContext.js', () => ({
 }));
 
 vi.mock('../../../gates/decideStepGating.js', () => ({
-  decideStepGating: () => ({ allowed: true }),
+  decideStepGrant: () => ({ allowed: true }),
   decideHarnessBrowserGating: () => ({ allowed: true }),
 }));
 

@@ -276,7 +276,7 @@ describe('a bridged read', () => {
 
   it('fails a child that pauses, naming the setup it needs, and parks nothing', async () => {
     const { bridge, result } = await scheduleChild();
-    await applyBridgeCallPaused({ redis }, result, bridge, 'Read account');
+    await applyBridgeCallPaused({ redis, payloadStore }, result, bridge, 'Read account');
     expect((await getStepState(redis, TENANT, CHILD))?.status).toBe('FAILED');
     expect(await record()).toMatchObject({
       status: 'failed',
@@ -307,7 +307,7 @@ describe('a bridged read', () => {
     expect(refused?.error?.message).toContain('Every result above still stands');
   });
 
-  it('refuses a write the surface never carried, as off the surface', async () => {
+  it('refuses a write the grant did not name, as off the surface', async () => {
     await createHandleHarnessBridgeCall(bindings())(
       call({
         callId: 'hbc_placeorder1',
