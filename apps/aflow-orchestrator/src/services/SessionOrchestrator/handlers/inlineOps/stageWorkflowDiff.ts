@@ -72,7 +72,7 @@ function taskOps(before: Workflow, after: Workflow): StagedChangeOp[] {
   const added = orderAdded(after.tasks.filter((t) => !beforeById.has(t.taskId)));
   const adds: StagedChangeOp[] = [];
   for (const task of added) {
-    const authored = authoredForm(task);
+    const authored = withoutContract(task);
     adds.push({
       op: 'add_task',
       task: authored,
@@ -123,13 +123,24 @@ function orderAdded(tasks: WorkflowTask[]): WorkflowTask[] {
   return out;
 }
 
-function authoredForm(task: WorkflowTask): WorkflowTask {
-  const authored = withoutContract(task);
-  if (!authored.inputBindings) return authored;
-  const bindings = Object.fromEntries(
-    Object.entries(authored.inputBindings).filter(([, b]) => b.kind !== 'system_feedback'),
-  );
-  return { ...authored, inputBindings: bindings };
+/**
+ * Each system_feedback binding the patch adds or sets, named. The platform
+ * injects that binding on a rerunnable producer, so no author writes one. A
+ * binding the workflow already stores, left as it is, is not the patch's.
+ */
+export function authoredSystemFeedback(before: Workflow, after: Workflow): string[] {
+  const beforeById = new Map(before.tasks.map((t) => [t.taskId, t] as const));
+  const out: string[] = [];
+  for (const task of after.tasks) {
+    for (const [bindAs, binding] of Object.entries(task.inputBindings ?? {})) {
+      if (binding.kind !== 'system_feedback') continue;
+      if (sameJson(beforeById.get(task.taskId)?.inputBindings?.[bindAs], binding)) continue;
+      out.push(
+        `The patch sets task "${task.taskId}" input "${bindAs}" to a system_feedback binding. system_feedback is a platform-injected binding kind, emitted by assembleWorkflow on rerunnable producers, and it must not be authored directly. Remove that binding from the patch.`,
+      );
+    }
+  }
+  return out;
 }
 
 function editOps(prior: WorkflowTask, task: WorkflowTask): StagedChangeOp[] {

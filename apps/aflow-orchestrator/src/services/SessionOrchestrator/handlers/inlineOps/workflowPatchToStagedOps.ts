@@ -21,7 +21,7 @@ import {
 } from '@aflow/cybernetic-runtime';
 import type { ZodIssue } from 'zod';
 import { deriveTaskContracts } from './deriveTaskContracts.js';
-import { stageWorkflowDiff } from './stageWorkflowDiff.js';
+import { authoredSystemFeedback, stageWorkflowDiff } from './stageWorkflowDiff.js';
 
 /** The slice of the manifest a `workflow.manage.patch` may edit via `/goal` + `/campaign`. */
 export interface ManifestPatchDoc {
@@ -310,6 +310,11 @@ export function convertWorkflowPatchToStagedOps(
       reason:
         'Patch may not change the workflow slug or id: they are fixed once the workflow exists.',
     };
+  }
+
+  const authoredFeedback = authoredSystemFeedback(before, parsed.data);
+  if (authoredFeedback.length > 0) {
+    return { ok: false, code: 'WORKFLOW_PATCH_INVALID', reason: authoredFeedback.join('\n') };
   }
 
   const derived = deriveTaskContracts(before, parsed.data);

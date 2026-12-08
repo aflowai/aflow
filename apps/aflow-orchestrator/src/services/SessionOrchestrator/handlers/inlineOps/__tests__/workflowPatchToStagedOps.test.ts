@@ -434,6 +434,72 @@ describe('convertWorkflowPatchToStagedOps lowers the patched workflow, not each 
     ]);
   });
 
+  it('refuses a system_feedback binding the patch writes, naming the task and the binding', () => {
+    const rename = { op: 'replace' as const, path: '/tasks/1/name', value: 'Place the order' };
+    const feedback = {
+      op: 'add' as const,
+      path: '/tasks/1/inputBindings',
+      value: { feedback: { kind: 'system_feedback' } },
+    };
+    const out = refused(convertWorkflowPatchToStagedOps([rename, feedback], makeWorkflow()));
+    expect(out.code).toBe('WORKFLOW_PATCH_INVALID');
+    expect(out.reason).toContain('task "submit-order" input "feedback"');
+    expect(out.reason).toContain('must not be authored directly');
+
+    const ops = staged(convertWorkflowPatchToStagedOps([rename], makeWorkflow()));
+    expect(ops).toEqual([
+      {
+        op: 'replace_task',
+        taskId: 'submit-order',
+        task: expect.objectContaining({ name: 'Place the order' }),
+      },
+    ]);
+  });
+
+  it('refuses a system_feedback binding on a task the patch adds', () => {
+    const out = refused(
+      convertWorkflowPatchToStagedOps(
+        [
+          {
+            op: 'add',
+            path: '/tasks/-',
+            value: {
+              taskId: 'extra',
+              name: 'Extra',
+              goal: 'Do more.',
+              type: 'agent',
+              dependsOn: ['hydrate'],
+              inputBindings: { feedback: { kind: 'system_feedback' } },
+            },
+          },
+        ],
+        makeWorkflow(),
+      ),
+    );
+    expect(out.reason).toContain('task "extra" input "feedback"');
+  });
+
+  it('keeps a system_feedback binding the workflow already stores', () => {
+    const workflow = makeWorkflow();
+    workflow.tasks[1]!.inputBindings = { feedback: { kind: 'system_feedback' } };
+    const ops = staged(
+      convertWorkflowPatchToStagedOps(
+        [{ op: 'replace', path: '/tasks/1/name', value: 'Place the order' }],
+        workflow,
+      ),
+    );
+    expect(ops).toEqual([
+      {
+        op: 'replace_task',
+        taskId: 'submit-order',
+        task: expect.objectContaining({
+          name: 'Place the order',
+          inputBindings: { feedback: { kind: 'system_feedback' } },
+        }),
+      },
+    ]);
+  });
+
   it('drops an inputContract an added task declares, since the platform derives it', () => {
     const ops = staged(
       convertWorkflowPatchToStagedOps(
