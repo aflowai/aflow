@@ -59,7 +59,10 @@ import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from './relayWorkflowTaskActivity.js';
 import { extractStepDetail } from './stepDetail.js';
 import { preferredHarnessFor } from '../../hostHarnessPreference.js';
-import { decideHarnessBridgeGating } from '../../gates/harnessBridgeGating.js';
+import {
+  decideHarnessBridgeGating,
+  HOST_HARNESS_RUN_OPERATION_ID,
+} from '../../gates/harnessBridgeGating.js';
 import { loadBridgeSurfaceInputs } from '../../harnessBridge/loadInputs.js';
 import { openHarnessBridgeAtDispatch } from '../../harnessBridge/dispatch.js';
 import type { HarnessBridgeJob, HarnessBridgeSurface } from '@aflow/schemas';
@@ -777,6 +780,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         inputRef: resolvedInputRef,
         traceId: context.traceId,
         dueAtMs: now + delayMs,
+        ...(stepDef.operation === HOST_HARNESS_RUN_OPERATION_ID
+          ? { harnessStepTags: [...stepDef.tags] }
+          : {}),
       });
     } else {
       let failure: AflowError | undefined;

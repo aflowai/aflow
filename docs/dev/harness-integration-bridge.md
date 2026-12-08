@@ -1,8 +1,8 @@
 # Harness integration bridge (Gap A)
 
-**Status:** design, partly built. Slice 1, the read call on the session path, is built. §13 says what it holds and where it departs from the text. The write-approval wait (§5), MCP integrations, operations, the workflow path and Codex stay unbuilt.
+**Status:** design, approved and partly built. The operator approved it on 2026-12-07 ("drive it without me so we get a real trader"), and it merged as PR #421. Slice 1, the read call on the session path, is built. §13 says what it holds and where it departs from the text. The write-approval wait (§5), MCP integrations, operations, the workflow path and Codex stay unbuilt.
 
-**Builds on:** Plan 328 D1 to D5 (the `aflow` relay, the step token, child steps, the surface, tools derived from a registry). Plan 328 is itself a design with nothing built. This document fills two of its open questions, `integrations` and write approvals (Plan 328 §6). It proposes to replace one of its decisions: Plan 328 P2 refuses a relayed write that would ask for approval, and this design would let the write wait for the answer. The proposal awaits the operator's design read, and Plan 328's decisions stand until the operator approves it.
+**Builds on:** Plan 328 D1 to D5 (the `aflow` relay, the step token, child steps, the surface, tools derived from a registry). Plan 328 is itself a design, and slice 1 of this one is the first of its P1 work. This document answers two of its open questions, `integrations` and write approvals (Plan 328 §6). It replaces one of its decisions. Plan 328 P2 refused a relayed write that would ask for approval, and this design lets the write wait for the answer. With the operator's approval, that replacement and the amendment of Plan 328 D2 (§3.5) are decided.
 
 **Reads with:** `docs/dev/integrations-and-capabilities.md` (grants, discovery, write-risk tiers), Plan 253 as `CLAUDE.md` states it (write approvals), Plan 320 D7 and D11 (the browser approval and the browser relay).
 
@@ -140,7 +140,7 @@ aflow:harness-bridge:call:<tenantId>:<harnessStepExecutionId>:<callId>
   updatedAt
 ```
 
-The orchestrator is its only writer. The host identity gains one read-only key family, `%R~aflow:harness-bridge:*`, on the precedent of `%R~aflow:write-approval:*` (`packages/server-runtime/src/bootstrap/redisAcl.ts:160-163`). This proposes to amend Plan 328 D2's "the ACL gains nothing" by one read-only pattern. The host can read an answer and cannot write one, so a stolen host credential cannot forge an answer for a harness.
+The orchestrator is its only writer. The host identity gains one read-only key family, `%R~aflow:harness-bridge:*`, on the precedent of `%R~aflow:write-approval:*` (`packages/server-runtime/src/bootstrap/redisAcl.ts:160-163`). This amends Plan 328 D2's "the ACL gains nothing" by one read-only pattern, as the operator approved, and slice 1 builds it. The host can read an answer and cannot write one, so a stolen host credential cannot forge an answer for a harness.
 
 The wake is published on `aflow:pubsub:harness-bridge:<harnessStepExecutionId>`, inside the channel grant the host already holds (`redisAcl.ts:181-185`). The executor treats the wake as a hint and the record as the answer. It also re-reads the records of its pending calls every few seconds, so a lost wake delays an answer and never loses it.
 
@@ -692,7 +692,8 @@ Where slice 1 departs from the text:
 - **`BRIDGE_CALL_HOLD_MS` is configurable.** The host executor reads `AFLOW_BRIDGE_CALL_HOLD_MS`, from 1 to 120 seconds. Unset or out of range, it holds 30 seconds. That stays well below a minute until P0 measures each profile's MCP tool timeout. `aflow_call_wait` takes at most the hold window in seconds.
 - **A paused child fails its call.** The surface cannot raise a write approval, so a pause is an ask such as an OAuth consent. The child fails `BRIDGE_NEEDS_OPERATOR_SETUP`, and the session is never parked. The §5 wait replaces this branch for the asks it routes.
 - **No pending-call rules yet.** The repeat rule and `BRIDGE_MAX_OPEN_ASKS_PER_RUN` (§3.6) guard the approval wait, and slice 2 adds them. A pending answer is `running` or `unknown`.
-- **Refused on the machine.** A workflow task's harness that names `capabilities` reaches the machine without a bridge, and the host refuses it before checkout. A profile whose MCP format is `codex-toml` is refused the same way.
+- **A retry keeps its bridge.** A retryable failure ends the attempt's token. The retry timer carries the step's tags, and `harnessBridge/retry.ts` judges the retry again against the same `capabilities` input and the run's grant. The retry is then dispatched with a fresh token, or failed `GRANT_DENIED` with the gate's reason. A delayed start is judged the same way.
+- **Refused on the machine.** A workflow task's harness that names `capabilities` reaches the machine without a bridge, and the host refuses it before checkout. The host reads `operations`, `promotable.operations` and `integrations` alike. A session's run that names them and arrives without a bridge is refused as a platform fault, and the refusal does not blame the workflow path. A profile whose MCP format is `codex-toml` is refused the same way.
 
 The call record keeps every status of §3.5, `awaiting_operator` and `asked` included, so slice 2 adds the wait without changing the record. Dispatch and the call handler are written for it too. Slice 2 adds the asks index, the Action Center source, the decision control message, and a pause branch that parks the child.
 

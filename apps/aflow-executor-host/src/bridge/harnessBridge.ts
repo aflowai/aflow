@@ -71,19 +71,26 @@ const RELAY_ENDED_TEXT =
  */
 export function bridgeRefusal(
   input: { readonly capabilities?: TaskCapabilityGrant | undefined },
-  job: { readonly bridge?: unknown },
+  job: { readonly bridge?: unknown; readonly workflowExecution?: unknown },
   served: boolean,
 ): string | undefined {
   const named =
     (input.capabilities?.integrations.length ?? 0) > 0 ||
-    (input.capabilities?.operations.length ?? 0) > 0;
+    (input.capabilities?.operations.length ?? 0) > 0 ||
+    (input.capabilities?.promotable?.operations.length ?? 0) > 0;
   if (!named && job.bridge === undefined) return undefined;
+  if (job.bridge === undefined && job.workflowExecution !== undefined) {
+    return (
+      'This run names `capabilities`, and a workflow task started it. A harness a workflow ' +
+      'task starts cannot call integrations yet. Run it from a conversation, or leave ' +
+      '`capabilities` out and pass what the harness needs as `inputs`.'
+    );
+  }
   if (job.bridge === undefined) {
     return (
-      'This run names `capabilities`, and it reached this machine without the aflow server the ' +
-      'platform opens for them. A harness a workflow task starts cannot call integrations yet. ' +
-      'Run it from a conversation, or leave `capabilities` out and pass what the harness ' +
-      'needs as `inputs`.'
+      'This run names `capabilities`, and the platform dispatched it without the aflow server ' +
+      'it opens for them, so the harness would run without its tools. Report this as a ' +
+      'platform fault. Leave `capabilities` out only if the harness can work without them.'
     );
   }
   if (!served) {

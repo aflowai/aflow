@@ -817,6 +817,14 @@ export const TimerItemSchema = z
     startingConversationId: SessionIdSchema.optional(),
 
     /**
+     * The step's tags, on a `host.harness.run` retry. Its bridge ended with
+     * the failed attempt and is judged again at the retry, against the same
+     * `capabilities` input. The judgement reads the calling agent from these
+     * tags, as it did at the first dispatch.
+     */
+    harnessStepTags: z.array(z.string()).optional(),
+
+    /**
      * What an `executor_wait` timer dispatches, whole, since when it has
      * waited, and how many of its looks it has taken. The job is carried
      * rather than rebuilt from the fields above because a dispatch carries

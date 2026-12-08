@@ -306,6 +306,7 @@ async function runHarness(
   input: Record<string, unknown>,
   runId: string,
   bridged: boolean,
+  job: Record<string, unknown> = {},
 ): Promise<Ran> {
   const written: Record<string, unknown> = {};
   const activity: HarnessActivityLine[] = [];
@@ -318,6 +319,7 @@ async function runHarness(
     stepExecutionId: `se-${runId}`,
     job: {
       inputRef: 'inline:x',
+      ...job,
       ...(bridged ? { bridge: { surfaceRef: manifestRef, token: TOKEN } } : {}),
     },
     signal: new AbortController().signal,
@@ -474,8 +476,35 @@ describe('a harness run with the aflow bridge, on simulated read endpoints', () 
     expect(compiledPolicy(bridged)).toBe(compiledPolicy(plain));
   }, 60_000);
 
-  it('refuses a run naming capabilities that reached the machine without a bridge, before any checkout', async () => {
+  it('refuses a conversation run naming capabilities that reached the machine without a bridge, as a platform fault', async () => {
     const ran = await runHarness({ harness: 'calling', capabilities }, 'run-unbridged', false);
+    expect(ran.status).toBe('FAILED');
+    expect(errorOf(ran)).toContain('dispatched it without the aflow server');
+    expect(errorOf(ran)).not.toContain('workflow task');
+    expect(handed).toHaveLength(0);
+  }, 60_000);
+
+  it('refuses a workflow task run naming capabilities, before any checkout', async () => {
+    const ran = await runHarness({ harness: 'calling', capabilities }, 'run-task', false, {
+      workflowExecution: { runId: 'wr-1', taskId: 'task-1' },
+    });
+    expect(ran.status).toBe('FAILED');
+    expect(errorOf(ran)).toContain('A harness a workflow task starts cannot call integrations yet');
+    expect(handed).toHaveLength(0);
+  }, 60_000);
+
+  it('refuses a workflow task run whose capabilities name only promotable operations', async () => {
+    const promotableOnly = {
+      integrations: [],
+      operations: [],
+      promotable: { operations: ['memory.store.get'] },
+    };
+    const ran = await runHarness(
+      { harness: 'calling', capabilities: promotableOnly },
+      'run-promotable',
+      false,
+      { workflowExecution: { runId: 'wr-2', taskId: 'task-2' } },
+    );
     expect(ran.status).toBe('FAILED');
     expect(errorOf(ran)).toContain('A harness a workflow task starts cannot call integrations yet');
     expect(handed).toHaveLength(0);

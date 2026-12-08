@@ -593,6 +593,9 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
             inputRef: stepState.inputRef,
             traceId: result.traceId,
             dueAtMs: now + calculateRetryDelay(retryPolicy, result.attempt),
+            ...(result.operationId === HOST_HARNESS_RUN_OPERATION_ID
+              ? { harnessStepTags: [...stepDef.tags] }
+              : {}),
           });
           return;
         }
