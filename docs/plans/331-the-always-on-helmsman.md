@@ -1,6 +1,6 @@
 # Plan 331 — The always-on Helmsman
 
-**Status:** 🚧 P1 built (§5); P2 asking and proposing built (§5); P3 code merged in #246, closing on the §5 exit: over a day in which the board answers only `wait`, the resident's wakes spend no model tokens, and the first event after that day still starts a wake within one cadence; the operator's approve, reopen and place writes are built by Plan 332 P2. **Builds on:** Plan 322 (nodes, their kinds, statuses, criteria and notes; `waiting` is on a run, `blocked` on a person, `active` taken in position order; D3 — skills propose, the Helmsman writes nodes; P2b — a stream that wakes itself, `plan.node.next`; P3 — the board and its in-flight/idle activity, #196), Plan 324 (the Helmsman's steering surface and its measured token budget), Plan 328 (a harness is a Runner with a coding agent; D6 — a commission no operator message started runs `open` at most), Plan 329 (`docs/plans/329-planning-is-a-skill.md`; P0 measures how plans are written by hand, P1 builds the planning skill — D1 `PlanProposalSchema`, D2 the planning skill's tasks, D3 accepted proposals written as nodes by the Helmsman, D4 `recalibrate`, D5 the same skill for non-code work), Plan 321 (the Local PR Shepherd and its schedule), Plan 317 (agents propose workflow changes, operators approve them), the loop skills — Commission Change, Local Publish with its review, Local PR Shepherd (`docs/dev/driving-work-through-the-loop.md`) — and two precedents of an agent woken by a schedule: the self-renewing shepherd schedule (#187) and the shepherd's hand-over to a Helmsman through `agent.schedule.create` (#194). **Leaves alone:** the push posture and the space's write policy (a push approval or a merge card the space asks for stays an operator act, and is counted, not removed); Plan 328 D6's posture rule (a wake is not an operator message, so its commissions run `open` at most); Plan 322 D3 (no skill and no Runner writes the plan); the shepherd's rules (Plan 321); the attention block's per-conversation ownership (Plan 322 P1).
+**Status:** 🚧 P1 built (§5); P2 asking and proposing built (§5); P3 code merged in #246, closing on the §5 exit: over a day in which the board answers only `wait`, the resident's wakes spend no model tokens, and the first event after that day still starts a wake within one cadence; the operator's approve, reopen and place writes are built by Plan 332 P2. **Builds on:** Plan 322 (nodes, their kinds, statuses, criteria and notes; `waiting` is on a run, `blocked` on a person, `active` taken in position order; D3 — skills propose, the Helmsman writes nodes; P2b — a stream that wakes itself, `plan.node.next`; P3 — the board and its in-flight/idle activity, #196), Plan 324 (the Helmsman's steering surface and its measured token budget), Plan 328 (a harness is a Runner with a coding agent; D6 — a commission no operator message started runs `open` at most), Plan 329 (`docs/plans/329-planning-is-a-skill.md`; P0 measures how plans are written by hand, P1 builds the planning skill — D1 `PlanProposalSchema`, D2 the planning skill's tasks, D3 accepted proposals written as nodes by the Helmsman, D4 `recalibrate`, D5 the same skill for non-code work), Plan 321 (the Local PR Shepherd and its schedule), Plan 317 (agents propose workflow changes, operators approve them), the loop skills — Commission Change, Local Publish with its review, Local PR Shepherd (`docs/dev/driving-work-through-the-loop.md`) — and two precedents of an agent woken by a schedule: the self-renewing shepherd schedule (#187) and the shepherd's hand-over to a Helmsman through `agent.schedule.create` (#194). **Leaves alone:** the list in §4, _Not done on purpose_.
 
 ## 1. Problem
 
@@ -74,6 +74,16 @@ A wake acts on decisions until the board answers only `wait`, or the wake's budg
 - `packages/platform-artifacts` — the Helmsman's `usage` text for `plan.node.next` (discoverable, not pinned, as in P2b); the help articles that say how the operator approves, resumes and pauses (Plan 325).
 - `docs/dev/driving-work-through-the-loop.md` — _A stream that continues itself_ becomes the resident: one schedule per space, its renewal, its pause, and what is left to the operator.
 - Stored data: no new table in P1. The pending mark and the asked-once record are Redis keys with lifetimes stated where they are built. The schedule is an `agent_schedules` row.
+
+### Not done on purpose
+
+- The push posture and the space's write policy. A push approval or a merge card the space asks for stays an operator act, and D7 counts it rather than removing it.
+- Plan 328 D6's posture rule. A wake is not an operator message, so its commissions run `open` at most.
+- Plan 322 D3. No skill and no Runner writes the plan.
+- The shepherd's rules (Plan 321). The resident reads what the shepherd decided and does not change how it decides.
+- The attention block's per-conversation ownership (Plan 322 P1).
+- The resident's own directives, skills and schedules. Improvement enters as nodes a person approves (D6), never as a self-edit.
+- The schedule's limits and its end notice. The resident uses the `expiresAt`, the ceiling and the notice as Plan 321 D11 built them, and adds no rule of its own.
 
 ## 5. Phases
 
@@ -151,9 +161,9 @@ _Exit:_ over a day in which the board answers only `wait`, the resident's wakes 
 
 ## 7. Open questions
 
-- Whether the resident thread is a session list filtered to the schedule's wakes or a surface of its own. P1 builds the smaller, and the operator's use decides.
-- Whether one wake should act on decisions in several roots in parallel up to the machine's harness limit, or one root at a time. P1 caps decisions per wake (D4) and measures idle time before choosing.
-- Whether non-code roots (Plan 329 D5) need a decision P2b does not have, or only a different skill behind `continue`. That is decided when the first non-code root is approved.
+- Whether the resident thread is a session list filtered to the schedule's wakes or a surface of its own. P1 builds the smaller, and the operator's use decides. Recommended: the filtered session list. It needs no new surface, and a surface of its own waits until the operator's use shows the list falls short.
+- Whether one wake should act on decisions in several roots in parallel up to the machine's harness limit, or one root at a time. P1 caps decisions per wake (D4) and measures idle time before choosing. Recommended: one root at a time. Move to parallel roots only when D7's idle-time read shows approved nodes waiting behind another root.
+- Whether non-code roots (Plan 329 D5) need a decision P2b does not have, or only a different skill behind `continue`. That is decided when the first non-code root is approved. Recommended: a different skill behind `continue`, with no new decision. Add a decision only when a non-code root meets a case `decideStreamFiring` cannot answer.
 
 The board ranks pull-request reads after actionable work, so open pull requests
 waiting on the operator cannot fill every wake decision slot and starve a new

@@ -5,6 +5,7 @@ import {
   SCHEDULE_CAP_NOTICE_FIRINGS,
   scheduleEndingSoon,
 } from './endNotice.js';
+import { EVENT_SCHEDULE_MAX_FIRINGS } from './operations.js';
 
 const NOW = new Date('2026-12-04T12:00:00Z');
 const SCHEDULE_ID = '2306752d-0000-4000-8000-000000000001';
@@ -96,11 +97,12 @@ describe('the notice names the call that keeps the schedule firing', () => {
   const schedule = {
     id: SCHEDULE_ID,
     name: 'Intraday',
+    kind: 'cron' as const,
     maxFirings: 50,
     expiresAt: '2026-12-04T17:30:00.000Z',
   };
 
-  it('a ceiling is cleared with maxFirings: null', () => {
+  it('a cron ceiling is cleared with maxFirings: null', () => {
     const body = describeScheduleEnding(schedule, {
       reason: 'firing_cap',
       firingsLeft: 2,
@@ -109,6 +111,27 @@ describe('the notice names the call that keeps the schedule firing', () => {
     expect(body).toContain('ends in 2 firings');
     expect(body).toContain('maxFirings: null');
     expect(body).toContain(SCHEDULE_ID);
+  });
+
+  it('an onFlowComplete ceiling is never told to clear, and a fresh schedule is offered', () => {
+    const body = describeScheduleEnding(
+      { ...schedule, kind: 'on_completion', expiresAt: null },
+      { reason: 'firing_cap', firingsLeft: 2, key: 'firing_cap:50' },
+    );
+    expect(body).not.toContain('maxFirings: null');
+    expect(body).not.toContain('maxFirings: 50 }');
+    expect(body).toContain('cannot be cleared');
+    expect(body).toContain('agent.schedule.create');
+  });
+
+  it('an onFlowComplete ceiling below the maximum may be raised to it', () => {
+    const body = describeScheduleEnding(
+      { ...schedule, kind: 'on_completion', maxFirings: 10, expiresAt: null },
+      { reason: 'firing_cap', firingsLeft: 1, key: 'firing_cap:10' },
+    );
+    expect(body).not.toContain('maxFirings: null');
+    expect(body).toContain(`maxFirings: ${String(EVENT_SCHEDULE_MAX_FIRINGS)} }`);
+    expect(body).toContain('agent.schedule.create');
   });
 
   it('an expiry is moved with expiresAt, and renewal is said not to help', () => {

@@ -1,6 +1,7 @@
 import { getNextCronFireTime } from './cronUtils.js';
 import { SCHEDULE_RENEWAL_WINDOW, scheduleFiringsLeft } from './renewal.js';
-import type { FlowSchedule } from './schedule.js';
+import { EVENT_SCHEDULE_MAX_FIRINGS } from './operations.js';
+import type { FlowSchedule, ScheduleKind } from './schedule.js';
 
 /**
  * How many firings before its maxFirings a schedule's conversation is told of
@@ -134,15 +135,38 @@ function firings(count: number): string {
 
 /**
  * The words the owner's conversation reads. Written for the agent: what ends,
- * when, and the call that keeps the schedule firing.
+ * when, and the calls the platform accepts for it. Only a cron schedule may
+ * clear its ceiling. An onFlowComplete schedule keeps one of at most
+ * {@link EVENT_SCHEDULE_MAX_FIRINGS}, and no renewal reaches it, so its notice
+ * never recommends a call the update handler refuses.
  */
 export function describeScheduleEnding(
-  schedule: { id: string; name: string; maxFirings: number | null; expiresAt: string | null },
+  schedule: {
+    id: string;
+    name: string;
+    kind: ScheduleKind;
+    maxFirings: number | null;
+    expiresAt: string | null;
+  },
   ending: ScheduleEnding,
 ): string {
   const head =
     `Schedule "${schedule.name}" (${schedule.id}) ` +
     (ending.firingsLeft === 0 ? 'has no firing left' : `ends in ${firings(ending.firingsLeft)}`);
+  if (ending.reason === 'firing_cap' && schedule.kind === 'on_completion') {
+    const ceiling = String(EVENT_SCHEDULE_MAX_FIRINGS);
+    const raise =
+      schedule.maxFirings !== null && schedule.maxFirings < EVENT_SCHEDULE_MAX_FIRINGS
+        ? `To give it more firings, raise its ceiling with agent.schedule.update { scheduleId: "${schedule.id}", maxFirings: ${ceiling} }. `
+        : '';
+    return (
+      `${head}: it reaches its maxFirings of ${String(schedule.maxFirings)}. ` +
+      `It is an onFlowComplete schedule. Its ceiling cannot be cleared or set above ${ceiling}, and no renewal extends it. ` +
+      raise +
+      'To keep reacting to its source after it ends, create a new onFlowComplete schedule with agent.schedule.create. The new ceiling counts from zero. ' +
+      'If the end is intended, nothing needs doing.'
+    );
+  }
   if (ending.reason === 'firing_cap') {
     return (
       `${head}: it reaches its maxFirings of ${String(schedule.maxFirings)}. ` +

@@ -228,6 +228,8 @@ export class ScheduleEvaluator {
   private readonly recorderMode: () => BackgroundTaskMode;
   private readonly dueLeaseMs: number;
   private readonly noticeEnding: (schedule: DueScheduleRow, firedCount: number) => Promise<void>;
+  /** End notices started off the terminal projection path, awaited on stop. */
+  private readonly noticesInFlight = new Set<Promise<void>>();
 
   constructor(config: ScheduleEvaluatorConfig) {
     this.redis = config.redis;
@@ -288,6 +290,7 @@ export class ScheduleEvaluator {
 
   async stop(): Promise<void> {
     await Promise.all([this.due.stop(), this.dispatch.stop()]);
+    await Promise.allSettled([...this.noticesInFlight]);
     getOrchestratorLogger().debug('[ScheduleEvaluator] Stopped');
   }
 
@@ -610,6 +613,20 @@ export class ScheduleEvaluator {
     if (firedCount === null) return false;
     await this.noticeEnding(schedule, firedCount);
     return true;
+  }
+
+  private noticeEndingDetached(schedule: DueScheduleRow, firedCount: number): void {
+    const delivery = this.noticeEnding(schedule, firedCount)
+      .catch((err: unknown) => {
+        logOrchestratorError('[ScheduleEvaluator] schedule end notice failed', err, {
+          scheduleId: schedule.id,
+          tenantId: schedule.tenant_id,
+        });
+      })
+      .finally(() => {
+        this.noticesInFlight.delete(delivery);
+      });
+    this.noticesInFlight.add(delivery);
   }
 
   /**
@@ -1179,8 +1196,12 @@ export class ScheduleEvaluator {
       return count;
     });
     if (recorded === null) return 0;
+    // Started, not awaited: a delivery reads Redis, posts into a room and may
+    // rehydrate and wake a conversation, and the projection worker applying
+    // this run's terminal state must not wait on that. The delivery never
+    // throws and gives its claim back on a failure, so the next firing retries.
     for (const { schedule, firedCount } of fired) {
-      await this.noticeEnding(schedule, firedCount);
+      this.noticeEndingDetached(schedule, firedCount);
     }
 
     const woke = await this.answerResidentWakeEnd(run);

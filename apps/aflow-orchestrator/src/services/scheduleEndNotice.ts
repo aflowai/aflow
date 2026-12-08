@@ -54,6 +54,7 @@ export async function deliverScheduleEndNotice(
     {
       id: notice.scheduleId,
       name: notice.scheduleName,
+      kind: notice.kind,
       maxFirings: notice.maxFirings,
       expiresAt: notice.expiresAt,
     },

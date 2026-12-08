@@ -21,6 +21,8 @@ const TENANT = 'a0000000-0000-4000-8000-0000000e4d50';
 const SPACE = 'b0000000-0000-4000-8000-0000000e4d50';
 const SCHEDULE = 'c0000000-0000-4000-8000-0000000e4d50';
 const OWNER_SESSION = 'd0000000-0000-4000-8000-0000000e4d50';
+const SOURCE_RUN = 'e0000000-0000-4000-8000-0000000e4d50';
+const SOURCE_AGENT = 'f0000000-0000-4000-8000-0000000e4d50';
 
 interface Table {
   firingCount: number;
@@ -32,12 +34,19 @@ let table: Table;
 let advances: Array<{ query: string; params: unknown[] }>;
 let skips: number;
 let notices: ScheduleEndingNotice[];
+let completionRows: Array<Record<string, unknown>>;
 
 function sqlClient(): postgres.Sql {
   const unsafe = (query: string, params: unknown[] = []) => {
     if (query.includes('SET next_fire_at') && query.includes('RETURNING id')) {
       skips += 1;
       return Promise.resolve([{ id: SCHEDULE }]);
+    }
+    if (query.includes('completion_schedules_fired_at') && query.includes('RETURNING')) {
+      return Promise.resolve([{ session_id: SOURCE_RUN }]);
+    }
+    if (query.includes("kind = 'on_completion'")) {
+      return Promise.resolve(completionRows);
     }
     if (query.includes('RETURNING firing_count')) {
       advances.push({ query, params });
@@ -123,6 +132,7 @@ beforeEach(() => {
   advances = [];
   skips = 0;
   notices = [];
+  completionRows = [];
   sweepWanted = true;
 });
 
@@ -262,5 +272,59 @@ describe('an end its owner did not choose is told to the owner conversation befo
     expect(table.endNoticeKey).toBeNull();
     await evaluator().recordOccurrence(cronRow());
     expect(notices).toHaveLength(1);
+  });
+});
+
+describe('an onFlowComplete schedule near its ceiling', () => {
+  it('records the firing without waiting for the end notice, and stop awaits the delivery', async () => {
+    table.maxFirings = 50;
+    table.firingCount = 47;
+    completionRows = [
+      cronRow({
+        kind: 'on_completion',
+        cron_expression: null,
+        next_fire_at_text: null,
+        expires_at: null,
+        source_kind: 'custom-agent',
+        source_agent_id: SOURCE_AGENT,
+        source_status: 'any_terminal',
+      }),
+    ];
+    let release: (delivery: 'delivered') => void = () => undefined;
+    const delivered: ScheduleEndingNotice[] = [];
+    const recorder = new ScheduleEvaluator({
+      redis: new RedisMock() as unknown as RedisType,
+      sqlClient: sqlClient(),
+      db: {} as never,
+      mode: 'enabled',
+      notifyEnding: (notice) =>
+        new Promise((resolve) => {
+          release = (delivery) => {
+            delivered.push(notice);
+            resolve(delivery);
+          };
+        }),
+    });
+    const recorded = await recorder.recordForTerminalRun({
+      tenantId: TENANT,
+      runId: SOURCE_RUN,
+      spaceId: SPACE,
+      target: { kind: 'custom-agent', agentId: SOURCE_AGENT } as never,
+      status: 'COMPLETED',
+    });
+    expect(recorded).toBe(1);
+    expect(table.firingCount).toBe(48);
+    expect(delivered).toEqual([]);
+
+    const stopped = recorder.stop();
+    await vi.waitFor(() => expect(table.endNoticeKey).toBe('firing_cap:50'));
+    release('delivered');
+    await stopped;
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({
+      kind: 'on_completion',
+      ending: { reason: 'firing_cap', firingsLeft: 2 },
+    });
+    expect(table.endNoticeKey).toBe('firing_cap:50');
   });
 });

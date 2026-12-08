@@ -43,6 +43,7 @@ const notice: ScheduleEndingNotice = {
   spaceId: 'b0000000-0000-4000-8000-0000000e4d51',
   scheduleId: 'c0000000-0000-4000-8000-0000000e4d51',
   scheduleName: 'Intraday desk',
+  kind: 'cron',
   sessionId: SESSION,
   maxFirings: 50,
   expiresAt: null,

@@ -14,6 +14,7 @@ export interface ScheduleEndingNotice {
   spaceId: string;
   scheduleId: string;
   scheduleName: string;
+  kind: ScheduleKind;
   /** The conversation that armed the schedule. */
   sessionId: string;
   maxFirings: number | null;
@@ -51,8 +52,9 @@ export async function noticeEndingSoon(
   if (sessionId === null) return;
   const expiresAt =
     schedule.expires_at !== null ? new Date(schedule.expires_at).toISOString() : null;
+  const kind = schedule.kind as ScheduleKind;
   const ending = scheduleEndingSoon({
-    kind: schedule.kind as ScheduleKind,
+    kind,
     status: 'active',
     maxFirings: schedule.max_firings,
     firingCount: firedCount,
@@ -90,6 +92,7 @@ export async function noticeEndingSoon(
       spaceId: schedule.space_id,
       scheduleId: schedule.id,
       scheduleName: schedule.name,
+      kind,
       sessionId,
       maxFirings: schedule.max_firings,
       expiresAt,
