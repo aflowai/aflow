@@ -121,7 +121,7 @@ The **Clerk** role writes conversation names and summaries. Without a key for it
 - **Judge**: grades evaluations. A model set on one criterion still wins.
 - **Clerk**: background summaries and conversation names. **Auto · small model** picks an economical model from the space default's provider.
 - **Decisions**: routing, triage and gating steps in skills. **Auto** uses the first decision model with a key.
-- **Memory embeddings**: the model that lets memory be searched by meaning. **Auto** uses the funded default, Qwen3 Embedding on Fireworks, then any embedding model whose provider has a key. Changing it embeds every document in the space again by itself, and keyword search answers until it is done. The **Search index** card under **Settings → Memory** shows the progress.
+- **Memory embeddings**: the model that lets memory be searched by meaning. **Auto** uses the first measured embedding model whose provider has a key, the chat provider's first. A model marked **unmeasured**, such as Qwen3 Embedding 8B on Fireworks, is used only when you choose it. Changing it embeds every document in the space again by itself, and keyword search answers until it is done. The **Search index** card under **Settings → Memory** shows the progress.
 
 Leave a role's override empty to follow the space default. Each role also takes a reasoning effort; **Catalog default** leaves it to the model.
 

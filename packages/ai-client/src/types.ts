@@ -1004,6 +1004,12 @@ export interface ModelDefinition {
    */
   embeddingDimensions?: number;
   /**
+   * The day an embedding model's id and its returned width at
+   * `embeddingDimensions` were measured against the live API. Absent means
+   * unmeasured, and memory never makes such a model a space's default.
+   */
+  embeddingMeasuredOn?: string;
+  /**
    * OpenRouter provider routing. When set, restricts which upstream providers
    * handle requests for this model (e.g. only Cerebras, only Groq).
    */

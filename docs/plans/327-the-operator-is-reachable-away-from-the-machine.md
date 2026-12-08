@@ -419,5 +419,7 @@ _Exit:_ each of those five items has one of two records. It is either a plan of 
   - Recommended: measure from the `sent` and `card` records, joined to the resolve audit by item id.
 - **Where the app keeps its records.** D6 now recommends a local store over a Postgres schema of the app's own.
   - Recommended: the local store. Choose a Postgres role confined to `channel_slack` only if the hosted edition's Slack app (P3) needs the records where several processes can read them.
+- **A reply under a thread the app does not hold.** A reply under a message the app never recorded goes to the channel's current space today (`conversation.ts`, `start`). On 2026-12-07 a reply under an alert script's post reached the Helmsman of the wrong space that way. `docs/dev/slack-thread-routing.md` designs the answer for node `321a6d50`. It proposes an owner stamp on each post, a question or an inbox for a reply the app cannot place, a post path for scripts, and an agent address. The proposal awaits the operator's design read, and D4 stands as written until the operator approves it.
+  - Recommended: read the note's decision points (§12) before implementation starts. Approve P0 and P1 first, because P1 alone stops a reply from reaching the wrong space.
 - **The decision card.** The card at the top records the decisions as the review amended them.
   - Recommended: rewrite the card wherever the operator refuses an amendment, so it records the decisions as they stand.

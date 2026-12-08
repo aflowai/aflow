@@ -1133,7 +1133,7 @@ Datastore operations per minute with zero due work, grouped by what each scope m
 
 ### `orchestrator.wait_delivery`
 
-**Purpose.** Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait.
+**Purpose.** Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait. A conversation’s own wake (agent.schedule.wake) is a wait whose window is its due time, and arrives with the input it was armed with.
 
 **Invariant.** A declared wait ends exactly once: by its event, or by its window closing with no event. A wait that catches up on an event already recorded is woken at once by its own declaration.
 
@@ -1155,7 +1155,7 @@ Datastore operations per minute with zero due work, grouped by what each scope m
 | Feature gate | — |
 | Disable policy | safe |
 | Residual poll | — |
-| Source | `apps/aflow-orchestrator/src/services/waits/waitDelivery.ts`<br>`packages/cybernetic-runtime/src/waits.ts`<br>`packages/redis/src/waits.ts`<br>`packages/redis/src/entityEvents.ts` |
+| Source | `apps/aflow-orchestrator/src/services/waits/waitDelivery.ts`<br>`packages/cybernetic-runtime/src/waits.ts`<br>`packages/cybernetic-runtime/src/wakes.ts`<br>`packages/redis/src/waits.ts`<br>`packages/redis/src/entityEvents.ts` |
 
 > Three range reads per cycle when nothing is due — the deliveries due, the fired subjects and the windows due — flat in tenants, spaces, waits and stored keys. A woken waiter is told in its conversation and woken the way a run it started wakes it, at the event-driven turn rate.
 

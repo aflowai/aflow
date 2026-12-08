@@ -3,8 +3,9 @@
  *
  * A space has one embedding model, so every vector it stores shares a
  * geometry and search compares like with like. The model is a setting beside
- * the space's chat models (`modelDefaults.embedding`); unset, it is the funded
- * default, then any embedding model whose provider the space holds a key for.
+ * the space's chat models (`modelDefaults.embedding`). Unset, it is the funded
+ * default: the first measured embedding model whose provider holds a key the
+ * space can use, the chat provider's first.
  * The model's key comes from the space's chain — space, then tenant, then the
  * space owner's personal keys. Indexing runs with no one signed in, so the
  * owner stands in for the user: on the local edition that is the only person
@@ -35,7 +36,6 @@ import {
   withTenantSchema,
 } from '@aflow/database';
 import {
-  DEFAULT_EMBEDDING_MODEL,
   EditionIdSchema,
   getProviderDefinition,
   resolveRoleModel,
@@ -76,6 +76,23 @@ export type SpaceEmbedding =
       reason: string;
     };
 
+/** Error codes with which a provider refuses the input itself, not the call. */
+const CONTENT_REFUSALS: ReadonlySet<string> = new Set([
+  'invalid_request',
+  'context_length',
+  'content_filter',
+]);
+
+/**
+ * Whether an embedding error refuses what was sent rather than reporting a
+ * provider that is down. A refusal says nothing about the provider's health,
+ * so it is no provider failure and a recovery does not retry it.
+ */
+export function isContentRefusal(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && CONTENT_REFUSALS.has(code);
+}
+
 /** How one call to the space's embedding model went. */
 export type EmbeddingCallOutcome = 'succeeded' | 'provider_failed';
 
@@ -92,7 +109,8 @@ export interface MemoryEmbeddingResolver {
   /**
    * Report a call to the space's model. The first success this process sees
    * for a space and model, and the first after a provider failure, marks the
-   * space's failed documents to embed again: the provider has recovered.
+   * space's failed documents to embed again: the provider has recovered. A
+   * document the provider refused for its content stays failed.
    */
   reportOutcome(
     ctx: SpaceEmbeddingContext,
@@ -118,7 +136,10 @@ export interface EmbeddingSpaceStore {
    * that see one change re-index once.
    */
   adopt(ctx: SpaceEmbeddingContext, modelId: string): Promise<number | null>;
-  /** Mark the space's failed documents pending; returns how many. */
+  /**
+   * Mark the space's failed documents pending, except those whose content the
+   * provider refused; returns how many.
+   */
   retryFailed(ctx: SpaceEmbeddingContext): Promise<number>;
 }
 
@@ -226,26 +247,25 @@ export function createMemoryEmbeddingResolver(
   }
 
   /**
-   * The funded default first, then one model per provider with the chat
-   * model's provider ahead of the rest.
+   * The funded default's candidates: one measured model per provider, the chat
+   * model's provider first. An unmeasured model is never a default, so a model
+   * whose id or width is only the vendor's word reaches a space by choice.
    */
   function defaultCandidates(directives: EntityDirectives | null): EmbeddingModel[] {
-    const funded = embeddingModel(DEFAULT_EMBEDDING_MODEL);
     const chatProvider = inferProviderForModelRef(
       resolveRoleModel(directives?.modelDefaults, 'helmsman'),
     );
     const firstPerProvider = new Map<string, EmbeddingModel>();
-    if (funded) firstPerProvider.set(funded.definition.provider, funded);
     for (const model of offered) {
+      if (model.definition.embeddingMeasuredOn === undefined) continue;
       if (!firstPerProvider.has(model.definition.provider)) {
         firstPerProvider.set(model.definition.provider, model);
       }
     }
-    const rest = [...firstPerProvider.values()].filter((m) => m !== funded);
+    const candidates = [...firstPerProvider.values()];
     return [
-      ...(funded ? [funded] : []),
-      ...rest.filter((m) => m.definition.provider === chatProvider),
-      ...rest.filter((m) => m.definition.provider !== chatProvider),
+      ...candidates.filter((m) => m.definition.provider === chatProvider),
+      ...candidates.filter((m) => m.definition.provider !== chatProvider),
     ];
   }
 
@@ -406,6 +426,7 @@ function dbEmbeddingSpaceStore(db: Database): EmbeddingSpaceStore {
       return createMemoryDocRepository(db, tenantContext(ctx)).markDocsPendingForEmbedding(
         { spaceId: ctx.spaceId },
         ['failed'],
+        { keepRefused: true },
       );
     },
   };

@@ -1,4 +1,4 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { sql, type AnyColumn, type SQL } from 'drizzle-orm';
 
 /** How lexical search reads a query: as written, or as any of its words. */
 export type LexicalMatch = 'phrase' | 'anyTerm';
@@ -114,3 +114,34 @@ export function snippetAround(text: string, needles: readonly string[]): string 
   }
   return text.substring(0, 200);
 }
+
+/**
+ * A predicate true where any column holds any needle, and the count of
+ * needles a row holds, for ranking.
+ */
+export function substringMatch(
+  needles: readonly string[],
+  columns: readonly AnyColumn[],
+): { anyMatch: SQL; matchedTerms: SQL<number> } {
+  const matches = needles.map((needle) => {
+    const pattern = `%${needle}%`;
+    return sql`(${sql.join(
+      columns.map((c) => sql`${c} ILIKE ${pattern}`),
+      sql` OR `,
+    )})`;
+  });
+  return {
+    anyMatch: sql`(${sql.join(matches, sql` OR `)})`,
+    matchedTerms: sql<number>`(${sql.join(
+      matches.map((m) => sql`(CASE WHEN ${m} THEN 1 ELSE 0 END)`),
+      sql` + `,
+    )})::int`,
+  };
+}
+
+/** What marking a document to embed again resets. */
+export const PENDING_AGAIN = {
+  embeddingStatus: 'pending',
+  embeddingError: null,
+  embeddingRefused: false,
+} as const;

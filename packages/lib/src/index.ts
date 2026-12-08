@@ -25,9 +25,7 @@ export const DEFAULT_AI_MODELS = {
   text: 'glm-flash',
   image: 'flash-image',
   video: 'veo',
-  // The funded embedding model, for memory and ai.embed alike. A space's
-  // `modelDefaults.embedding` overrides it for that space's memory.
-  embedding: 'qwen-embedding',
+  embedding: 'text-embedding-3-small',
   decision: 'jev',
 } as const;
 
@@ -56,6 +54,6 @@ export const MODEL_SELECTIONS = {
     'glm-flash',
     'grok',
   ] as const,
-  embedding: ['qwen-embedding', 'text-embedding-3-small', 'text-embedding-3-large'] as const,
+  embedding: ['text-embedding-3-small', 'text-embedding-3-large'] as const,
   decision: ['jev', 'luna-decisions'] as const,
 } as const;

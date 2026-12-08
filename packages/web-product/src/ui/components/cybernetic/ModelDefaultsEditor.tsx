@@ -502,7 +502,7 @@ export function ModelDefaultsEditor({
             onModelChange('embedding', e.target.value || undefined);
           }}
         >
-          <option value="">Auto · funded default, then any provider with a key</option>
+          <option value="">Auto · first measured model with a key</option>
           {embeddingModelOptions.map((opt) => (
             <option key={opt.id} value={opt.ref}>
               {opt.displayName}

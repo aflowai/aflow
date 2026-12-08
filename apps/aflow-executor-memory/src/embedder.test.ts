@@ -129,6 +129,27 @@ describe('a document in a space that can embed', () => {
     );
   });
 
+  it('fails a document whose content the provider refuses, as refused and no provider failure', async () => {
+    const generate = client(1536);
+    vi.mocked(generate.generateEmbedding).mockRejectedValue(
+      Object.assign(new Error('input too long'), { code: 'context_length' }),
+    );
+    const { worker, embedding } = embedder({
+      state: 'ready',
+      model: gemini,
+      chosen: false,
+      funding: 'space',
+      client: generate,
+    });
+    await worker.processJob('m-1', job);
+    expect(embedding.reportOutcome).not.toHaveBeenCalled();
+    expect(repo.settleDocEmbedding).toHaveBeenLastCalledWith(job.docId, 'failed', {
+      error: 'input too long',
+      refused: true,
+    });
+    expect(ack).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a provider failure and fails the document with its words', async () => {
     const generate = client(1536);
     vi.mocked(generate.generateEmbedding).mockRejectedValue(new Error('insufficient_quota'));

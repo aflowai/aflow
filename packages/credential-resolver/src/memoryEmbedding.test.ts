@@ -4,6 +4,7 @@ import { type Database, EMBEDDING_COLUMNS } from '@aflow/database';
 import type { EntityDirectives } from '@aflow/schemas';
 import {
   createMemoryEmbeddingResolver,
+  isContentRefusal,
   type EmbeddingSpaceStore,
   type MemoryEmbeddingResolverOptions,
 } from './memoryEmbedding.js';
@@ -157,21 +158,24 @@ describe('a space that has not chosen', () => {
 });
 
 describe('the funded default', () => {
-  it('is the Fireworks model, ahead of the chat provider and of OpenAI', async () => {
+  it('is never the unmeasured Fireworks model, whatever keys the space holds', async () => {
     const result = await resolver({
-      spaces: spaceStore(null, {
-        modelDefaults: { helmsman: 'gemini-3.1-pro-preview' },
-      } as EntityDirectives),
-      factory: keys('openai', 'google', 'fireworks'),
+      spaces: spaceStore(null),
+      factory: keys('fireworks', 'openai'),
     }).resolve(ctx);
     expect(result).toMatchObject({
       state: 'ready',
       chosen: false,
-      model: { id: FIREWORKS, dimensions: 1536, column: 'embedding_1536' },
+      model: { id: 'text-embedding-3-small' },
     });
+    const fireworksOnly = await resolver({
+      spaces: spaceStore(null),
+      factory: keys('fireworks'),
+    }).resolve(ctx);
+    expect(fireworksOnly.state).toBe('unconfigured');
   });
 
-  it('is what the chat-model setting names by its alias', async () => {
+  it('still lets a space choose the Fireworks model by its alias', async () => {
     const result = await resolver({
       spaces: spaceStore('qwen-embedding'),
       factory: keys('fireworks'),
@@ -179,20 +183,29 @@ describe('the funded default', () => {
     expect(result).toMatchObject({ state: 'ready', chosen: true, model: { id: FIREWORKS } });
   });
 
-  it('is paid by the deployment where the edition funds embeddings', async () => {
-    const result = await resolver({
-      spaces: spaceStore(null),
-      factory: keys(),
-      platformFunding: true,
-      env: { FIREWORKS_API_KEY: 'fw-platform', OPENAI_API_KEY: 'sk-platform' },
-    }).resolve(ctx);
-    expect(result).toMatchObject({ state: 'ready', funding: 'platform', model: { id: FIREWORKS } });
+  it('defaults only to models measured against the live API', () => {
+    const measured = createDefaultModelCatalog()
+      .listModels()
+      .filter((m) => m.capabilities.embedding && m.embeddingMeasuredOn !== undefined)
+      .map((m) => m.id);
+    expect(measured).not.toContain(FIREWORKS);
+    expect(measured).toContain('text-embedding-3-small');
+  });
+});
+
+describe('a refusal of the content', () => {
+  it('is told from a provider that is down by its error code', () => {
+    expect(isContentRefusal({ code: 'invalid_request' })).toBe(true);
+    expect(isContentRefusal({ code: 'context_length' })).toBe(true);
+    expect(isContentRefusal({ code: 'rate_limit' })).toBe(false);
+    expect(isContentRefusal({ code: 'auth' })).toBe(false);
+    expect(isContentRefusal(new Error('insufficient_quota'))).toBe(false);
   });
 });
 
 describe('a changed model', () => {
   it('re-indexes the space when it resolves to a model its index was not built with', async () => {
-    const spaces = spaceStore(null, null, 'text-embedding-3-small');
+    const spaces = spaceStore(FIREWORKS, null, 'text-embedding-3-small');
     const embedding = resolver({ spaces, factory: keys('openai', 'fireworks') });
     await embedding.resolve(ctx);
     expect(spaces.adopted).toEqual([FIREWORKS]);

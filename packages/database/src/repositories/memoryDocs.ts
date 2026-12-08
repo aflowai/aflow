@@ -223,7 +223,9 @@ import { TASK_DRAFT_PREFIX, isReservedScratchPath } from './reservedPaths.js';
 import {
   fullTextQuery,
   snippetAround,
+  substringMatch,
   substringNeedles,
+  PENDING_AGAIN,
   type LexicalMatch,
 } from './lexicalTerms.js';
 export type { LexicalMatch } from './lexicalTerms.js';
@@ -335,8 +337,7 @@ export interface MemoryDocRepository {
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * Falls back to whichever backend(s) are available. Without a query vector
-   * its FTS leg matches any of the query's words.
+   * Falls back to whichever backend(s) are available. No vector: FTS matches any word.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -363,7 +364,7 @@ export interface MemoryDocRepository {
   settleDocEmbedding(
     docId: string,
     status: Exclude<MemoryEmbeddingStatus, 'pending'>,
-    options?: { error?: string; model?: string },
+    options?: { error?: string; model?: string; refused?: boolean },
   ): Promise<boolean>;
 
   /** Set a doc's embedding status; `error` is kept only with `failed`. */
@@ -389,9 +390,11 @@ export interface MemoryDocRepository {
    * in one space, in every space one user owns, or across the tenant. Returns
    * how many were marked.
    */
+  /** `keepRefused` leaves a document whose content the provider refused as it is. */
   markDocsPendingForEmbedding(
     scope: MemoryEmbeddingScope,
     from: readonly MemoryEmbeddingStatus[],
+    options?: { keepRefused?: boolean },
   ): Promise<number>;
 
   embeddingSummary(spaceId: string): Promise<MemoryEmbeddingSummary>;
@@ -708,15 +711,11 @@ export function createMemoryDocRepository(
 
       return run(async (tx) => {
         const conditions = buildScopeConditions(options);
-        const matches = needles.map((needle) => {
-          const pattern = `%${needle}%`;
-          return sql`(${memoryDocs.inlineContent} ILIKE ${pattern} OR ${memoryDocs.summary} ILIKE ${pattern})`;
-        });
-        conditions.push(sql`(${sql.join(matches, sql` OR `)})`);
-        const matchedTerms = sql<number>`(${sql.join(
-          matches.map((m) => sql`(CASE WHEN ${m} THEN 1 ELSE 0 END)`),
-          sql` + `,
-        )})::int`;
+        const { anyMatch, matchedTerms } = substringMatch(needles, [
+          memoryDocs.inlineContent,
+          memoryDocs.summary,
+        ]);
+        conditions.push(anyMatch);
 
         const rows = await tx
           .select({
@@ -848,6 +847,7 @@ export function createMemoryDocRepository(
               semanticType: params.semanticType ?? null,
               currentVersion: newVersion,
               embeddingStatus,
+              embeddingRefused: false,
               indexingMode: indexing,
               updatedAt: now,
               ...(isSoftDeleted
@@ -1329,8 +1329,7 @@ export function createMemoryDocRepository(
         );
       }
       assertAllowedEmbedColumn(col);
-      // A chunk holds one vector. Re-embedding at another width clears the
-      // column the previous model wrote, so no stale vector outlives its model.
+      // One vector per chunk: another width's column, from an earlier model, is cleared.
       const cleared = [...ALLOWED_EMBED_COLUMNS]
         .filter((other) => other !== col)
         .map((other) => sql`, ${sql.raw(other)} = NULL`);
@@ -1383,6 +1382,7 @@ export function createMemoryDocRepository(
           .set({
             embeddingStatus: status,
             embeddingError: status === 'failed' ? (options?.error ?? null) : null,
+            embeddingRefused: status === 'failed' && options?.refused === true,
             updatedAt: new Date(),
           })
           .where(and(...conditions))
@@ -1391,7 +1391,7 @@ export function createMemoryDocRepository(
       });
     },
 
-    async markDocsPendingForEmbedding(scope, from) {
+    async markDocsPendingForEmbedding(scope, from, options) {
       if (from.length === 0) return 0;
       return run(async (tx) => {
         const conditions: SQL[] = [
@@ -1399,6 +1399,7 @@ export function createMemoryDocRepository(
           sql`${memoryDocs.indexingMode} != 'disabled'`,
           inArray(memoryDocs.embeddingStatus, [...from]),
         ];
+        if (options?.keepRefused) conditions.push(eq(memoryDocs.embeddingRefused, false));
         if (scope !== 'tenant' && 'spaceId' in scope) {
           conditions.push(eq(memoryDocs.spaceId, scope.spaceId));
         } else if (scope !== 'tenant') {
@@ -1408,7 +1409,7 @@ export function createMemoryDocRepository(
         }
         const rows = await tx
           .update(memoryDocs)
-          .set({ embeddingStatus: 'pending', embeddingError: null, updatedAt: new Date() })
+          .set({ ...PENDING_AGAIN, updatedAt: new Date() } as const)
           .where(and(...conditions))
           .returning({ id: memoryDocs.id });
         return rows.length;

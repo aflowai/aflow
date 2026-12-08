@@ -25,7 +25,7 @@ import {
   WaitOutcomeSchema,
   WaitRegistrationSchema,
   type WaitEvent,
-  type WaitEventKind,
+  type WaitKind,
   type WaitOutcome,
   type WaitRegistration,
 } from '@aflow/schemas';
@@ -51,7 +51,7 @@ export const WAIT_DELIVERY_LEASE_MS = 2 * 60 * 1000;
 interface SubjectRef {
   tenantId: string;
   spaceId: string;
-  kind: WaitEventKind;
+  kind: WaitKind;
   subject: string;
 }
 
@@ -89,7 +89,7 @@ function parseFiredSubjectMember(member: string): SubjectRef | null {
     ) {
       return null;
     }
-    return { tenantId, spaceId, kind: kind as WaitEventKind, subject };
+    return { tenantId, spaceId, kind: kind as WaitKind, subject };
   } catch {
     return null;
   }
@@ -366,12 +366,25 @@ export type RegisterWaitResult =
  * had recorded, to its window and to its conversation's mark, and return the
  * recorded events it may catch up on, all in one script. An event recorded
  * after this script carries a higher number, so it ends the wait whatever its
- * clock says.
+ * clock says. The hash's lifetime only ever grows, so a short wait never
+ * shortens a longer one's.
  */
+/**
+ * How long a waiter hash outlives a registration: past its window's close,
+ * and never less than the longest event wait's window. A wake's window may
+ * run longer than an event wait's (`agent.schedule.wake`).
+ */
+function waiterHashTtlSeconds(registration: WaitRegistration): number {
+  const windowSeconds = Math.ceil((registration.closesAt - registration.declaredAt) / 1000);
+  return Math.max(WAIT_WINDOW_MAX_SECONDS, windowSeconds) + 3600;
+}
+
 const REGISTER_WAIT_SCRIPT = `
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('HSET', KEYS[1], ARGV[8], redis.call('GET', KEYS[4]) or '0')
-redis.call('EXPIRE', KEYS[1], ARGV[3])
+if redis.call('TTL', KEYS[1]) < tonumber(ARGV[3]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
 redis.call('ZADD', KEYS[2], ARGV[4], ARGV[5])
 redis.call('SET', KEYS[5], '1', 'EX', ARGV[7])
 return redis.call('ZRANGEBYSCORE', KEYS[3], ARGV[6], '+inf')
@@ -399,9 +412,7 @@ export async function registerWait(
     WAIT_SESSION_MARK_KEY(registration.tenantId, registration.sessionId),
     registration.waitId,
     JSON.stringify(registration),
-    // Every wait in the hash closes inside the longest window from now, and
-    // the window set holds what closes it.
-    String(WAIT_WINDOW_MAX_SECONDS + 3600),
+    String(waiterHashTtlSeconds(registration)),
     String(registration.closesAt),
     windowMember(registration),
     String(waitsFrom(registration)),

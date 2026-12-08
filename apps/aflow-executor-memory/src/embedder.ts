@@ -31,7 +31,11 @@ import { backgroundTaskControlPlane } from '@aflow/schemas';
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { consumeEmbeddingBudget, estimateEmbeddingTokens } from '@aflow/redis';
-import type { EmbeddingCallOutcome, MemoryEmbeddingResolver } from '@aflow/credential-resolver';
+import {
+  isContentRefusal,
+  type EmbeddingCallOutcome,
+  type MemoryEmbeddingResolver,
+} from '@aflow/credential-resolver';
 import { publishMemoryDocEmbedJob } from '@aflow/redis';
 import type { MemoryDocEmbedJob, SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
 import { splitForTokenSafety } from '@aflow/memory-store';
@@ -485,6 +489,16 @@ export class MemoryDocEmbedder {
           stepExecutionId: job.docVersionId as StepExecutionId,
         });
       } catch (providerError) {
+        if (isContentRefusal(providerError)) {
+          // The provider answered, about this document. Recovery leaves it
+          // failed, so the same bytes are not refused on every recovery.
+          await repo.settleDocEmbedding(job.docId, 'failed', {
+            error: providerError instanceof Error ? providerError.message : String(providerError),
+            refused: true,
+          });
+          await ackMemoryDocEmbedJob(this.deps.redis, messageId);
+          return;
+        }
         await this.reportOutcome(space, model.id, 'provider_failed');
         throw providerError;
       }

@@ -8,7 +8,7 @@ import type {
   QueryEmbedding,
 } from '@aflow/database';
 import type { MemoryQueryInput } from '@aflow/schemas';
-import type { EmbeddingCallOutcome } from '@aflow/credential-resolver';
+import { isContentRefusal, type EmbeddingCallOutcome } from '@aflow/credential-resolver';
 import { isVirtualPath, listVirtualOutputs } from '@aflow/memory-paths';
 import { canonicalizeTarget, INDEX_NOTE_PATH } from '@aflow/memory-store';
 import type { MemoryLinkRepository } from '@aflow/database';
@@ -478,7 +478,15 @@ export async function handleQuery(
                 stepExecutionId: ctx.stepExecutionId,
               });
             } catch (providerError) {
-              await reportEmbeddingOutcome(ctx, deps, space, embedding.model.id, 'provider_failed');
+              if (!isContentRefusal(providerError)) {
+                await reportEmbeddingOutcome(
+                  ctx,
+                  deps,
+                  space,
+                  embedding.model.id,
+                  'provider_failed',
+                );
+              }
               throw providerError;
             }
             // A query the provider answers is the recovery signal for a space

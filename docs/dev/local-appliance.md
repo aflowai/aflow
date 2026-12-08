@@ -35,8 +35,9 @@ first run leads to the provider setup that fixes it.
 
 Memory is embedded with the same credentials. Each workspace has one embedding
 model, chosen with the chat models in Settings → Agent → Models & reasoning.
-Unset, it is the funded default on Fireworks, then the first embedding model
-whose provider has a key, the chat provider's first. Changing it, or adding the
+Unset, it is the funded default: the first measured embedding model whose
+provider has a key, the chat provider's first. An unmeasured model is used only
+when chosen. Changing it, or adding the
 key that moves the default, embeds the workspace's memory again by itself. A personal key embeds in the
 workspaces its holder owns, which on the appliance is all of them. With no provider that offers
 embeddings — Anthropic offers none — memory is searched by keyword, and Settings

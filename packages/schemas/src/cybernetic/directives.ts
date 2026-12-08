@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { DEFAULT_AI_MODELS } from '@aflow/lib';
 import { IntegrationDiscoveryAllowEntrySchema } from '../runtime/agentTurn.js';
 
 // ============================================================================
@@ -46,9 +45,6 @@ export type DirectiveResourceBudget = z.infer<typeof DirectiveResourceBudgetSche
 
 /** Platform default when a cybernetic space has no model configured. */
 export const DEFAULT_CYBERNETIC_MODEL = 'glm-flash';
-
-/** The funded embedding model a space's memory uses when it chose none. */
-export const DEFAULT_EMBEDDING_MODEL: string = DEFAULT_AI_MODELS.embedding;
 
 /** Clerk assignment mode: resolve the curated economical model for the space default's provider. */
 export const CLERK_AUTO = 'auto' as const;
@@ -105,9 +101,9 @@ export const DirectiveModelDefaultsSchema = z.object({
   /**
    * The model the space's memory embeds with. It does not inherit `default`
    * either — a chat model writes no vectors — so unset means the funded
-   * default (`DEFAULT_AI_MODELS.embedding`), then any embedding model whose
-   * provider the space holds a key for. Changing it re-indexes the space's
-   * memory on the next read of the space's embedding.
+   * default: the first measured embedding model whose provider holds a key the
+   * space can use, the chat provider's first. Changing it re-indexes the
+   * space's memory on the next read of the space's embedding.
    */
   embedding: z.string().min(1).max(64).optional(),
 });
