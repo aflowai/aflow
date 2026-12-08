@@ -195,6 +195,8 @@ export function applySessionLifecycleEvents(
         (classification && !shouldExposeFailedRunUserError(classification)
           ? getFailedRunFallbackMessage(classification)
           : extractErrorMessage(event));
+      const retryable = event.metadata?.retryable ?? event.data.retryable;
+      const failureDetails = event.metadata?.failureDetails ?? event.data.failureDetails;
       const detail: RunErrorDetail = {
         stepName:
           (event.metadata?.stepName as string | undefined) ??
@@ -205,6 +207,12 @@ export function applySessionLifecycleEvents(
         operationId:
           (event.metadata?.operationId as string | undefined) ??
           (event.data.operationId as string | undefined),
+        ...(typeof retryable === 'boolean' ? { retryable } : {}),
+        ...(failureDetails !== null &&
+        typeof failureDetails === 'object' &&
+        !Array.isArray(failureDetails)
+          ? { failureDetails: failureDetails as Record<string, unknown> }
+          : {}),
       };
       if (ue) {
         next = { ...next, userError: ue, errorMessage: ue.message, errorDetail: detail };
@@ -217,6 +225,13 @@ export function applySessionLifecycleEvents(
   // Step failures are not shown in the chat — they're traceable in the
   // run inspector. Only session-level failures surface in the chat via the
   // run separator line (which carries errorMessage from SessionFailed).
+
+  if (event.eventType === 'SessionContinued') {
+    const successor = event.metadata?.successorSessionId ?? event.data.successorSessionId;
+    if (typeof successor === 'string' && successor.length > 0) {
+      next = { ...next, successorSessionId: successor };
+    }
+  }
 
   if (event.eventType === 'SessionRetried') {
     next = {

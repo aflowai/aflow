@@ -62,6 +62,10 @@ import {
 } from '../lib/workbench-dock-memory.js';
 import '../components/chat/chat-entrance.css';
 import { RunCompletionBanner } from '../components/chat/RunCompletionBanner.js';
+import {
+  buildFailureHandoff,
+  conversationFailureOf,
+} from '../components/chat/conversationFailure.js';
 import { McpElicitationCard } from '../components/chat/McpElicitationCard.js';
 import { ConnectionNotice } from '../components/chat/ConnectionNotice.js';
 import { SurfaceActionProvider } from '../components/surface-action-context.js';
@@ -393,6 +397,19 @@ function ChatPageInner() {
     selectedFlow,
   });
 
+  const conversationFailure = useMemo(
+    () =>
+      isFailed && currentRun ? conversationFailureOf(currentRun.sessionId, reducerState) : null,
+    [isFailed, currentRun, reducerState],
+  );
+  // The failed conversation a fresh start picks up. It lives only while the
+  // chat holds no conversation, so the start it rides is the one the failure
+  // card prepared, and any conversation opening drops it.
+  const [continuesFrom, setContinuesFrom] = useState<string | null>(null);
+  useEffect(() => {
+    if (currentRun) setContinuesFrom(null);
+  }, [currentRun]);
+
   const [draftInvitees, setDraftInvitees] = useState<string[]>([]);
   const {
     handleSubmit,
@@ -421,6 +438,8 @@ function ChatPageInner() {
     setOptimisticThinking,
     draftInvitees,
     simulationRunInput,
+    canRetry: conversationFailure?.retryable ?? false,
+    continuesFromSessionId: continuesFrom,
   });
 
   useEffect(() => {
@@ -594,20 +613,53 @@ function ChatPageInner() {
     [revealChat, startNewRun],
   );
 
+  // A failed conversation ends on its own card in the transcript, so this
+  // banner serves the other resting states only.
   const terminalBanner =
-    isTerminalStatus && currentRun ? (
+    isTerminalStatus && !isFailed && currentRun ? (
       <RunCompletionBanner
-        status={effectiveStatus ?? 'SUCCEEDED'}
-        errorMessage={reducerState.errorMessage}
-        errorDetail={reducerState.errorDetail}
-        userError={reducerState.userError}
-        onRetry={isFailed ? () => void retryRun() : undefined}
         onStartNewRun={startNewRun}
         onInspect={() => {
           setConsoleOpen(true);
         }}
       />
     ) : null;
+
+  // The hand-off waits in a fresh composer for the operator to read, edit and
+  // send. Nothing starts until they do.
+  const startFreshFromFailure = useCallback(() => {
+    if (!conversationFailure) return;
+    const handoff = buildFailureHandoff(conversationFailure, reducerState.messages);
+    revealChat();
+    startNewRun();
+    setContinuesFrom(conversationFailure.sessionId);
+    setComposerSeed((s) => ({ value: handoff, nonce: s.nonce + 1 }));
+  }, [conversationFailure, reducerState.messages, revealChat, startNewRun]);
+
+  const successorSessionId = conversationFailure?.successorSessionId ?? null;
+  const successorHref = useMemo(() => {
+    if (!successorSessionId) return undefined;
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('session', successorSessionId);
+    return `${pathname}?${params.toString()}`;
+  }, [successorSessionId, searchParams, pathname]);
+
+  // A message sent into a failed conversation retries it, so a failure that
+  // would repeat itself takes no message. Its card offers the fresh
+  // conversation instead.
+  const failureTakesNoMessage = conversationFailure !== null && !conversationFailure.retryable;
+
+  const failureCard = conversationFailure
+    ? {
+        failure: conversationFailure,
+        successorHref,
+        onStartFresh: startFreshFromFailure,
+        onRetry: conversationFailure.retryable ? () => void retryRun() : undefined,
+        onInspect: () => {
+          setConsoleOpen(true);
+        },
+      }
+    : null;
 
   const visibleElicitations = useMemo(
     () =>
@@ -845,10 +897,9 @@ function ChatPageInner() {
             <ViewOnlyNotice />
           ) : isTerminalStatus && !isFailed ? (
             terminalBanner
-          ) : (
+          ) : failureTakesNoMessage ? null : (
             <>
               {elicitationCards}
-              {isFailed && terminalBanner}
               {spaceId && (
                 <LlmReadinessBanner
                   spaceId={spaceId}
@@ -944,6 +995,7 @@ function ChatPageInner() {
             isHydrating={isHydrating}
             queuedMessageId={queuedMessageId}
             onCancelQueuedSend={cancelQueuedSend}
+            failure={failureCard}
           />
         </SurfaceActionProvider>
       )}

@@ -15,6 +15,7 @@ export * from './errors.js';
 export * from './laneRefusal.js';
 export * from './codeLaneBreaker.js';
 export * from './userFacingError.js';
+export * from './conversationFailure.js';
 export * from './errorMessageDisplay.js';
 export * from './eventEnvelope.js';
 export * from './events.js';

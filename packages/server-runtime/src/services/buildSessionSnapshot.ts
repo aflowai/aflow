@@ -133,6 +133,69 @@ export function overlayBlockedOnFromHotState(
   return { ...snapshot, blockedOn: derived };
 }
 
+const UNSETTLED_STATUSES: ReadonlySet<string> = new Set([
+  'QUEUED',
+  'RUNNING',
+  'PAUSED',
+  'WAITING_ON_CHILD',
+]);
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Show a session hot state records as FAILED as failed, whatever its events say.
+ *
+ * The chat folds status from events alone, so a failure written to hot state
+ * without its SessionFailed event folds as still running, and the chat says
+ * "Working…" for good. Hot state is the authority on status, so where it says
+ * FAILED and the fold has not settled, the failure and its stored error win.
+ * A retry writes hot state before its SessionRetried event, so the reverse
+ * disagreement is the event lagging, and the fold is left alone there.
+ */
+export function overlayFailureFromHotState(
+  snapshot: RunViewState,
+  hotState: Pick<SessionHotState, 'status'> | null,
+  storedError: unknown,
+): RunViewState {
+  if (hotState?.status !== 'FAILED') return snapshot;
+  if (snapshot.status !== null && !UNSETTLED_STATUSES.has(snapshot.status)) return snapshot;
+  const top = plainRecord(storedError);
+  const source = plainRecord(top?.['error']) ?? top;
+  const code = typeof source?.['code'] === 'string' ? source['code'] : undefined;
+  const message = typeof source?.['message'] === 'string' ? source['message'] : null;
+  const retryable = source?.['retryable'];
+  const details = plainRecord(source?.['details']);
+  return {
+    ...snapshot,
+    status: 'FAILED',
+    requiredInput: null,
+    blockedOn: null,
+    errorMessage: message,
+    userError: null,
+    errorDetail: {
+      ...(code !== undefined ? { errorCode: code } : {}),
+      ...(typeof retryable === 'boolean' ? { retryable } : {}),
+      ...(details ? { failureDetails: details } : {}),
+    },
+  };
+}
+
+async function readStoredError(
+  payloadStore: Pick<PayloadStore, 'retrieve'>,
+  errorRef: string | undefined,
+): Promise<unknown> {
+  if (!errorRef) return undefined;
+  try {
+    return await payloadStore.retrieve(errorRef);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Put back the rehearsed bindings the page could not have seen.
  *
@@ -233,8 +296,19 @@ export async function buildSessionSnapshot(
     Date.now(),
   );
 
+  const failedUnfolded =
+    hotState?.status === 'FAILED' &&
+    (withRuns.status === null || UNSETTLED_STATUSES.has(withRuns.status));
+  const storedError = failedUnfolded
+    ? await readStoredError(deps.payloadStore, hotState.errorRef)
+    : undefined;
+
   return {
-    snapshot: overlayBlockedOnFromHotState(withRuns, hotState),
+    snapshot: overlayFailureFromHotState(
+      overlayBlockedOnFromHotState(withRuns, hotState),
+      hotState,
+      storedError,
+    ),
     tailCursor: page.nextCursor === '' ? null : page.nextCursor,
     olderCursor: page.olderCursor ?? null,
     hasOlder: page.hasOlder,

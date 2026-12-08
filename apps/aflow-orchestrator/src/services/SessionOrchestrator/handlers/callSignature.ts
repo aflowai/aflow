@@ -456,7 +456,7 @@ export interface LoopTurnVerdict {
   identicalCall?: LoggedLoopWarning;
   sameTarget?: LoggedLoopWarning;
   /** Set when a rule pauses. The run fails and no warning is surfaced. */
-  failure?: { rule: LoopRule; message: string; logDetail: string };
+  failure?: { rule: LoopRule; count: number; message: string; logDetail: string };
 }
 
 /**
@@ -485,6 +485,7 @@ export function evaluateLoopTurn(
       state,
       failure: {
         rule: 'identical_call',
+        count: identical.consecutiveCount,
         message:
           `The assistant attempted the same action ${String(identical.consecutiveCount)} times in a row without progress. ` +
           'The run has been failed — start a new run with different instructions or fix the underlying issue.',
@@ -497,6 +498,7 @@ export function evaluateLoopTurn(
       state,
       failure: {
         rule: 'same_target',
+        count: sameTarget.readCount,
         message: sameTargetPauseMessage(sameTarget.readCount),
         logDetail: sameTargetLogDetail(sameTarget),
       },

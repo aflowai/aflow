@@ -6,13 +6,13 @@ export const TROUBLESHOOTING_ARTICLES: readonly HelpArticleInput[] = [
     theme: 'troubleshooting',
     question: 'A run failed or seems stuck. How do I find out why and get it going again?',
     summary:
-      "When a conversation fails, the chat shows the error and the step it happened in, with Retry, New run and Inspect; Inspect opens the Workbench, whose Timeline tab lists every step and its result. A run that is paused is usually waiting for you: an approval, an answer, or a missing connection, each shown as an item in the Workbench or as an Approve or Submit row on the run's page. A conversation marked Idle has finished its turn and waits for your next message. For a skill, the Runs tab lists every run with its status; Open shows which task failed or is waiting.",
+      "When a conversation fails, the chat ends on a card that says it stopped and why, such as 'Stopped: it repeated the same action five times.' The card offers Start fresh with this context, Retry where a retry can succeed, and Inspect. Inspect opens the Workbench, whose Timeline tab lists every step and its result. A run that is paused is usually waiting for you: an approval, an answer, or a missing connection, each shown as an item in the Workbench or as an Approve or Submit row on the run's page. A conversation marked Idle has finished its turn and waits for your next message. For a skill, the Runs tab lists every run with its status; Open shows which task failed or is waiting.",
     body: `## A conversation failed
 
-The chat ends with a card showing the error and, when known, **Step:** with the step that failed.
+The chat ends with a card that says the conversation stopped, and why, in plain words. For example, **Stopped: it repeated the same action five times.** The card never acts on its own.
 
-- **Retry** runs the failed session again.
-- **New run** starts a fresh conversation.
+- **Start fresh with this context** opens a new conversation with a first message already written. It names the conversation that stopped, the reason and your last exchange in it. Read it, edit it and send it. Once you send it, the failed conversation links to the new one with **Open the newer conversation**.
+- **Retry** runs the failed conversation again. It appears only where a retry can succeed. A conversation stopped for repeating itself offers no Retry and takes no new message, because a retry would repeat the same action.
 - **Inspect** opens the Workbench. Its **Timeline** tab lists every step of the conversation with its result. Each agent turn folds its tool calls under one line: choose it to show them. A folded line shows **Failed** where one of its tool calls failed. Where a call waits on an executor that has not taken it, the line names the wait, such as **Waiting for the host executor**.
 
 If the error is about a model key, a banner above the composer names the provider: add the key, or choose a model from a provider you already have.
