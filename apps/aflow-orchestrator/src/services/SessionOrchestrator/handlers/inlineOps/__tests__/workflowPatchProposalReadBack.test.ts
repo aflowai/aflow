@@ -429,6 +429,70 @@ describe('a proposal a patch returns is readable through proposal.get', () => {
     expect(result.error?.['code']).toBe('WORKFLOW_RECOMPOSE_INVALID');
     expect(String(result.error?.['message'])).toContain('"elsewhere"');
   });
+
+  const recomposeGoal = (goal: string) =>
+    handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        recompose: {
+          task: {
+            type: 'agent',
+            taskId: 'answer',
+            kind: 'transformer',
+            goal,
+            consumes: [{ runInput: 'question', bindAs: 'question' }],
+          },
+        },
+      }),
+    );
+
+  it('stages a recomposed goal of 12,000 characters, the stored limit', async () => {
+    const goal = 'g'.repeat(12_000);
+    await recomposeGoal(goal);
+    const result = lastResult();
+    expect(result.error).toBeUndefined();
+    const read = await getProposal((result.output as { proposalId: string }).proposalId);
+    const ops = (read.output as { proposal: { proposal: { ops: Array<Record<string, unknown>> } } })
+      .proposal.proposal.ops;
+    expect(ops).toContainEqual({ op: 'update_task_goal', taskId: 'answer', newGoal: goal });
+  });
+
+  it('refuses a recomposed goal past the stored limit, naming the field and both limits', async () => {
+    await recomposeGoal('g'.repeat(12_001));
+    const result = lastResult();
+    expect(result.error?.['code']).toBe('WORKFLOW_RECOMPOSE_INVALID');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('recompose.task "answer" sets goal to 12001 characters');
+    expect(message).toContain('stored limit is 12000');
+    expect(message).toContain('recompose limit is the same 12000');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+
+  it('refuses a too-long goal together with every other schema issue of the draft', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        recompose: {
+          task: {
+            type: 'agent',
+            taskId: 'answer',
+            kind: 'transformer',
+            goal: 'g'.repeat(12_001),
+            dependsOn: 'not-an-array',
+            consumes: [{ runInput: 'question', bindAs: 'question' }],
+          },
+        },
+      }),
+    );
+    const result = lastResult();
+    expect(result.error?.['code']).toBe('WORKFLOW_RECOMPOSE_INVALID');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('recompose.task "answer" sets goal to 12001 characters');
+    expect(message).toContain('It is also not a compose-skill draft task: dependsOn:');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
 });
 
 describe('proposal.get names why a proposal cannot be read', () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   OutcomeSchema,
   PAUSE_INSTRUCTION_MAX_CHARS,
+  TASK_GOAL_MAX_CHARS,
   WorkflowTaskPollSchema,
   WorkflowTaskOutputProjectionSchema,
 } from '../operations/workflow.js';
@@ -543,6 +544,16 @@ const DecisionTaskSchema = DecisionTaskFieldsSchema.extend({
 
 export const TaskGraphDraftTaskSchema = z.discriminatedUnion('type', [
   AgentTaskSchema,
+  OperationTaskSchema,
+  HumanTaskSchema,
+  DecisionTaskSchema,
+]);
+/**
+ * A draft task as workflow.manage.patch recompose.task takes it. It replaces a
+ * stored task, so its goal takes what a stored goal holds.
+ */
+export const RecomposeDraftTaskSchema = z.discriminatedUnion('type', [
+  AgentTaskSchema.extend({ goal: z.string().min(1).max(TASK_GOAL_MAX_CHARS) }),
   OperationTaskSchema,
   HumanTaskSchema,
   DecisionTaskSchema,

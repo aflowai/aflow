@@ -1,5 +1,7 @@
+import type { ZodIssue } from 'zod';
 import {
-  TaskGraphDraftTaskSchema,
+  RecomposeDraftTaskSchema,
+  TASK_GOAL_MAX_CHARS,
   isTaskOutputConsume,
   isUsableJsonSchema,
   type TaskGraphDraftTask,
@@ -23,12 +25,9 @@ export type RecomposeResult = { ok: true; op: PatchOp } | { ok: false; reason: s
  * as a whole. The contract it carries is derived again there.
  */
 export function recomposeTaskOp(rawTask: unknown, workflow: Workflow): RecomposeResult {
-  const parsed = TaskGraphDraftTaskSchema.safeParse(rawTask);
+  const parsed = RecomposeDraftTaskSchema.safeParse(rawTask);
   if (!parsed.success) {
-    return {
-      ok: false,
-      reason: `recompose.task is not a compose-skill draft task: ${describeZodIssues(parsed.error.issues)}`,
-    };
+    return { ok: false, reason: describeRefusal(rawTask, parsed.error.issues) };
   }
   const draft = parsed.data;
   if (draft.type === 'decision') {
@@ -72,6 +71,47 @@ export function recomposeTaskOp(rawTask: unknown, workflow: Workflow): Recompose
       value: { ...withoutContract(lowered), name: existing.name },
     },
   };
+}
+
+/**
+ * Name every schema issue of the draft in one refusal, so one round surfaces
+ * them all. A too-long goal is named with its length and limits.
+ */
+function describeRefusal(rawTask: unknown, issues: readonly ZodIssue[]): string {
+  const goalIssue = issues.find(isTooLongGoal);
+  const tooLong = goalIssue ? tooLongGoal(rawTask) : undefined;
+  if (!tooLong) {
+    return `recompose.task is not a compose-skill draft task: ${describeZodIssues(issues)}`;
+  }
+  const rest = issues.filter((i) => i !== goalIssue);
+  if (rest.length === 0) return tooLong;
+  return `${tooLong} It is also not a compose-skill draft task: ${describeZodIssues(rest)}`;
+}
+
+function isTooLongGoal(issue: ZodIssue): boolean {
+  return (
+    issue.code === 'too_big' &&
+    issue.type === 'string' &&
+    issue.path.length === 1 &&
+    issue.path[0] === 'goal'
+  );
+}
+
+/**
+ * Name a goal longer than a stored task goal holds. Recompose takes as much as
+ * storage does, so the stored limit is the recompose limit.
+ */
+function tooLongGoal(rawTask: unknown): string | undefined {
+  if (rawTask === null || typeof rawTask !== 'object') return undefined;
+  const { taskId, goal } = rawTask as Record<string, unknown>;
+  if (typeof goal !== 'string') return undefined;
+  const subject = typeof taskId === 'string' ? `recompose.task "${taskId}"` : 'recompose.task';
+  const limit = String(TASK_GOAL_MAX_CHARS);
+  return (
+    `${subject} sets goal to ${String(goal.length)} characters. ` +
+    `Its stored limit is ${limit} characters, and the recompose limit is the same ${limit}. ` +
+    `Shorten it to ${limit} characters or fewer.`
+  );
 }
 
 /**

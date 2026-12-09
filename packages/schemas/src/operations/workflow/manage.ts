@@ -127,7 +127,7 @@ export const WorkflowPatchInputSchema = z
       ),
     recompose: z
       .object({
-        // Parsed against TaskGraphDraftTaskSchema by the handler: the compose IR
+        // Parsed against RecomposeDraftTaskSchema by the handler: the compose IR
         // imports this module, so referencing it here would be an import cycle.
         task: z
           .record(z.unknown())
