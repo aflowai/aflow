@@ -48,6 +48,6 @@ export const InlineAgentConfigSchema = z.object({
   startStepId: z.string().optional(),
   /** Steps to execute (at least one required) */
   steps: z.array(InlineAgentStepSchema).min(1),
-  /** The integrations a host.harness.run step of these steps may grant with no agent caller */
+  /** The integrations a host.harness.run step of these steps may grant (`AgentDefinitionSchema.harnessIntegrations`) */
   harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
 });

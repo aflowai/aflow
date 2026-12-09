@@ -2,7 +2,8 @@
  * Contract: a retried `host.harness.run` that no agent called is judged again
  * against its flow's `harnessIntegrations`, read through `fetchAgentDef`. The
  * declaration admits the tools it names. A flow that declares nothing, or
- * that cannot be read, refuses the retry, and no bridge opens.
+ * that cannot be read, refuses the retry, and no bridge opens. A retry whose
+ * timer names an agent turn as its parent is held to that agent's scope.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionHotState } from '@aflow/redis';
@@ -25,17 +26,26 @@ const TENANT = '11111111-1111-4111-9111-111111111111';
 const SESSION = '33333333-3333-4333-9333-333333333333';
 const STEP_EXEC = '44444444-4444-4444-9444-444444444444';
 const SPACE = '55555555-5555-4555-9555-555555555555';
+const AGENT_EXEC = '66666666-6666-4666-9666-666666666666';
 const TARGET = { kind: 'custom-agent', agentId: 'desk-harness' } as unknown as SessionAgentTarget;
 
 const fake = vi.hoisted(() => ({
   flow: null as { harnessIntegrations?: unknown } | Error | null,
   grant: null as unknown,
   bound: [] as Array<{ stepExecutionId: string; binding: unknown }>,
+  parentStep: null as { stepExecutionId: string; stepId: string } | null,
 }));
 
 vi.mock('@aflow/redis', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aflow/redis')>()),
   getRunAccessGrant: vi.fn(() => Promise.resolve(fake.grant)),
+  getStepState: vi.fn((_redis: unknown, _tenant: string, stepExecutionId: string) =>
+    Promise.resolve(
+      fake.parentStep?.stepExecutionId === stepExecutionId
+        ? { ...fake.parentStep, operationId: 'ai.agent.turn' }
+        : null,
+    ),
+  ),
   bindHarnessBridge: vi.fn(
     (_redis: unknown, _tenant: string, stepExecutionId: string, binding: unknown) => {
       fake.bound.push({ stepExecutionId, binding });
@@ -144,6 +154,7 @@ beforeEach(() => {
   fake.flow = { harnessIntegrations: declared };
   fake.grant = runGrant();
   fake.bound = [];
+  fake.parentStep = null;
   vi.mocked(fetchAgentDef).mockClear();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
@@ -188,6 +199,21 @@ describe('the retry of a harness run its flow started', () => {
     expect(fetchAgentDef).toHaveBeenCalledTimes(1);
     if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
     expect(decision.reason).toContain('declares no `harnessIntegrations`');
+    expect(fake.bound).toHaveLength(0);
+  });
+});
+
+describe('the retry of a static harness step an agent called as a tool', () => {
+  it("is refused when the agent's discovery scope does not reach the declared APIs", async () => {
+    fake.parentStep = { stepExecutionId: AGENT_EXEC, stepId: 'desk_agent' };
+    const decision = await reopenHarnessBridgeForRetry(
+      deps,
+      { ...retryTimer(), parentStepExecutionId: AGENT_EXEC } as TimerItem,
+      runState(),
+    );
+
+    if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
+    expect(decision.reason).toContain('the calling agent cannot reach itself');
     expect(fake.bound).toHaveLength(0);
   });
 });

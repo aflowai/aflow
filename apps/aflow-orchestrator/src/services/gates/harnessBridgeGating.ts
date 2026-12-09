@@ -5,10 +5,14 @@
  * before any checkout. A refusal is a non-retryable permission error naming
  * the grant and the rule.
  *
- * The caller is the agent whose tool call the run is, held to its discovery
- * scope. A run no agent called is a step of the flow itself, as a schedule
- * starts it. That run is held to the flow's own `harnessIntegrations`, and a
- * flow that declares none grants nothing.
+ * The caller is read from what scheduled the step, never from a missing tag.
+ * A run no execution scheduled is a step of the flow itself, as a schedule or
+ * a deterministic flow step starts it. That run is held to the flow's own
+ * `harnessIntegrations`, and a flow that declares none grants nothing. A run
+ * an agent called carries the agent's `parent:` tag, or an agent turn is the
+ * execution that scheduled it, as with a graph step the agent calls as a tool.
+ * That run is held to the agent's discovery scope, and to the flow's
+ * declaration as well when the flow has one. Any other scheduler is refused.
  */
 import {
   buildOperationId,
@@ -20,7 +24,8 @@ import {
   type TaskCapabilityGrant,
   TaskCapabilityGrantSchema,
 } from '@aflow/schemas';
-import type { SessionHotState } from '@aflow/redis';
+import type { Redis } from 'ioredis';
+import { getStepState, type SessionHotState } from '@aflow/redis';
 import { callerKindFromStep } from './decideStepGating.js';
 import {
   bridgeGrantsOf,
@@ -37,6 +42,84 @@ import { checkIntegrationScope } from '../SessionOrchestrator/handlers/inlineOps
 
 export const HOST_HARNESS_RUN_OPERATION_ID = buildOperationId('host', 'harness', 'run');
 const API_CALL_OPERATION_ID = 'api.http.call';
+const AGENT_TURN_OPERATION_ID = 'ai.agent.turn';
+
+/**
+ * The execution that scheduled the harness step, as its step state records
+ * it. An agent's tool call is scheduled with the agent turn's execution as
+ * its parent. A step the flow routes to, or a schedule starts, has none.
+ */
+export type HarnessRunParent =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'step'; readonly stepId: string; readonly operationId: string }
+  | { readonly kind: 'unread'; readonly stepExecutionId: string };
+
+export const NO_HARNESS_RUN_PARENT: HarnessRunParent = { kind: 'none' };
+
+/**
+ * Reads the parent execution of a harness step. The read is skipped for any
+ * other operation and for a step whose `parent:` tag already names its agent.
+ */
+export async function readHarnessRunParent(
+  redis: Redis,
+  tenantId: string,
+  stepDef: StepDefinition,
+  parentStepExecutionId: string | null | undefined,
+): Promise<HarnessRunParent> {
+  if (
+    stepDef.operation !== HOST_HARNESS_RUN_OPERATION_ID ||
+    callingAgentStepId(stepDef) !== undefined ||
+    parentStepExecutionId === undefined ||
+    parentStepExecutionId === null
+  ) {
+    return NO_HARNESS_RUN_PARENT;
+  }
+  try {
+    const parent = await getStepState(redis, tenantId, parentStepExecutionId);
+    return parent === null
+      ? { kind: 'unread', stepExecutionId: parentStepExecutionId }
+      : { kind: 'step', stepId: parent.stepId, operationId: parent.operationId };
+  } catch {
+    return { kind: 'unread', stepExecutionId: parentStepExecutionId };
+  }
+}
+
+export type HarnessRunCaller =
+  | { readonly kind: 'flow' }
+  | { readonly kind: 'agent'; readonly agentStepId: string }
+  | { readonly kind: 'refused'; readonly reason: string };
+
+/** Who called the harness run: the flow itself, an agent, or a scheduler the gate refuses. */
+export function harnessRunCaller(
+  stepDef: StepDefinition,
+  parent: HarnessRunParent,
+): HarnessRunCaller {
+  const tagged = callingAgentStepId(stepDef);
+  if (tagged !== undefined) return { kind: 'agent', agentStepId: tagged };
+  switch (parent.kind) {
+    case 'none':
+      return { kind: 'flow' };
+    case 'step':
+      return parent.operationId === AGENT_TURN_OPERATION_ID
+        ? { kind: 'agent', agentStepId: parent.stepId }
+        : {
+            kind: 'refused',
+            reason:
+              'host.harness.run with `capabilities` is not authorized: step ' +
+              `\`${parent.stepId}\` (${parent.operationId}) scheduled it, and only an agent ` +
+              'turn or the flow itself may start a harness run that grants integrations. ' +
+              'Nothing was checked out.',
+          };
+    case 'unread':
+      return {
+        kind: 'refused',
+        reason:
+          'host.harness.run with `capabilities` is not authorized: the state of step execution ' +
+          `\`${parent.stepExecutionId}\`, which scheduled it, could not be read, so its caller ` +
+          'is unknown. Nothing was checked out.',
+      };
+  }
+}
 
 /** The run's `capabilities` as the step will send them, or undefined when it names none. */
 export function harnessRunCapabilities(
@@ -64,11 +147,9 @@ export function callingAgentStepId(stepDef: StepDefinition): string | undefined 
 
 /** The discovery scope of the agent whose tool call this step is, read where its turn wrote it. */
 export function callingAgentScope(
-  stepDef: StepDefinition,
+  agentStepId: string,
   runtimeState: SessionHotState['runtimeState'] | undefined,
 ): DiscoveryScope | undefined {
-  const parent = callingAgentStepId(stepDef);
-  if (parent === undefined) return undefined;
   const read = (key: string): DiscoveryScope | undefined => {
     const entry = runtimeState?.variables[key] as
       { ref?: { kind: string; value?: unknown } } | undefined;
@@ -76,7 +157,7 @@ export function callingAgentScope(
       ? (entry.ref.value as DiscoveryScope)
       : undefined;
   };
-  return read(`${DISCOVERY_SCOPE_VAR}.${parent}`) ?? read(DISCOVERY_SCOPE_VAR);
+  return read(`${DISCOVERY_SCOPE_VAR}.${agentStepId}`) ?? read(DISCOVERY_SCOPE_VAR);
 }
 
 /**
@@ -89,10 +170,14 @@ export function checkHarnessDeclaration(
   integrationId: string,
   bindingId: string,
   toolName: string,
+  caller: 'flow' | 'agent' = 'flow',
 ): string | null {
   const hint =
-    'A harness run no agent called grants only what its flow names in `harnessIntegrations`. ' +
-    'Name it there, or start the run from an agent that can reach it.';
+    caller === 'flow'
+      ? 'A harness run no agent called grants only what its flow names in `harnessIntegrations`. ' +
+        'Name it there, or start the run from an agent that can reach it.'
+      : 'A harness run an agent called grants only what the agent can reach and its flow names ' +
+        'in `harnessIntegrations`. Name it there as well.';
   if (declared === undefined || declared.length === 0) {
     return `the flow cannot grant: it declares no \`harnessIntegrations\`. ${hint}`;
   }
@@ -121,6 +206,8 @@ export interface DecideHarnessBridgeGatingArgs {
   readonly resolvedInput: unknown;
   readonly spaceId: string | undefined;
   readonly runtimeState: SessionHotState['runtimeState'] | undefined;
+  /** The execution that scheduled the step, from `readHarnessRunParent`. */
+  readonly parent: HarnessRunParent;
   /** The `harnessIntegrations` of the flow the step belongs to. */
   readonly harnessIntegrations: readonly HarnessIntegrationDeclaration[] | undefined;
   readonly allSteps?: readonly StepDefinition[];
@@ -178,6 +265,9 @@ export async function decideHarnessBridgeGating(
     };
   }
 
+  const runCaller = harnessRunCaller(args.stepDef, args.parent);
+  if (runCaller.kind === 'refused') return { allowed: false, reason: runCaller.reason };
+
   const bindingIds = integrations.flatMap((grant) =>
     grant.binding.kind === 'binding' ? [grant.binding.bindingId] : [],
   );
@@ -189,21 +279,36 @@ export async function decideHarnessBridgeGating(
   return deriveHarnessBridgeSurface({
     capabilities: read.capabilities,
     inputs,
-    scope: bridgeScopeCheck(args),
+    scope: bridgeScopeCheck(args, runCaller),
   });
 }
 
-function bridgeScopeCheck(args: DecideHarnessBridgeGatingArgs): BridgeScopeCheck {
-  if (callingAgentStepId(args.stepDef) === undefined) {
+function bridgeScopeCheck(
+  args: DecideHarnessBridgeGatingArgs,
+  caller: Exclude<HarnessRunCaller, { kind: 'refused' }>,
+): BridgeScopeCheck {
+  if (caller.kind === 'flow') {
     return (integrationId, bindingId, toolName) =>
       checkHarnessDeclaration(args.harnessIntegrations, integrationId, bindingId, toolName);
   }
-  const scope = callingAgentScope(args.stepDef, args.runtimeState);
+  const scope = callingAgentScope(caller.agentStepId, args.runtimeState);
   return (integrationId, bindingId, toolName) => {
     const outOfScope = checkIntegrationScope(scope, 'api', integrationId, bindingId, toolName);
-    return outOfScope === null
+    if (outOfScope !== null) {
+      return (
+        `the calling agent cannot reach itself (${outOfScope}). ` +
+        'A harness never holds a binding its caller could not call.'
+      );
+    }
+    // The declaration may narrow an agent's run. It never widens one.
+    return args.harnessIntegrations === undefined
       ? null
-      : `the calling agent cannot reach itself (${outOfScope}). ` +
-          'A harness never holds a binding its caller could not call.';
+      : checkHarnessDeclaration(
+          args.harnessIntegrations,
+          integrationId,
+          bindingId,
+          toolName,
+          'agent',
+        );
   };
 }

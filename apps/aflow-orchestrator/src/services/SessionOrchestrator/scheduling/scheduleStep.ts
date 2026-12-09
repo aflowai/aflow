@@ -61,6 +61,7 @@ import { preferredHarnessFor } from '../../hostHarnessPreference.js';
 import {
   decideHarnessBridgeGating,
   HOST_HARNESS_RUN_OPERATION_ID,
+  readHarnessRunParent,
 } from '../../gates/harnessBridgeGating.js';
 import { loadBridgeSurfaceInputs } from '../../harnessBridge/loadInputs.js';
 import { openHarnessBridgeAtDispatch } from '../../harnessBridge/dispatch.js';
@@ -228,6 +229,12 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
               resolvedInput,
               spaceId: context.spaceId ?? runState?.spaceId,
               runtimeState,
+              parent: await readHarnessRunParent(
+                redis,
+                context.tenantId,
+                stepDef,
+                params.parentStepExecutionId,
+              ),
               harnessIntegrations: context.agentDefinition.harnessIntegrations,
               allSteps: context.agentDefinition.steps,
               loadInputs: async (spaceId, apiIds, bindingIds) =>

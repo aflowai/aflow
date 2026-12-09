@@ -196,15 +196,20 @@ export const AgentDefinitionSchema = z.object({
   allowedOperations: z.array(OperationIdSchema).default([]),
 
   /**
-   * The integrations a `host.harness.run` step of this flow may grant when no
-   * agent turn called it — a step the flow runs itself, as a schedule starts
-   * it. A grant this list does not name is refused. A harness run an agent
-   * called stays bound by that agent's discovery scope instead.
+   * The integrations a `host.harness.run` step of this flow may grant. A step
+   * no agent turn called — a step the flow runs itself, as a schedule starts
+   * it — grants only what this list names, and nothing when it is absent. A
+   * harness run an agent called, a graph step it calls as a tool included,
+   * stays bound by that agent's discovery scope. This list narrows such a run
+   * when present and never widens it.
    */
   harnessIntegrations: z
     .array(HarnessIntegrationDeclarationSchema)
     .optional()
-    .describe('Integrations a host.harness.run step of this flow may grant with no agent caller'),
+    .describe(
+      'Integrations a host.harness.run step of this flow may grant. It bounds a run with no ' +
+        "agent caller. It narrows a run an agent called and never widens that agent's scope",
+    ),
 
   /** Supported session modes */
   supportedModes: z

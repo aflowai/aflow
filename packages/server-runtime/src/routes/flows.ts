@@ -108,7 +108,7 @@ const PublishAgentRequestSchema = z.object({
   inputSchema: z.record(z.unknown()).optional(),
   outputSchema: z.record(z.unknown()).optional(),
   metadata: z.record(z.unknown()).optional(),
-  /** The integrations a host.harness.run step of this agent may grant with no agent caller */
+  /** The integrations a host.harness.run step of this agent may grant (`AgentDefinitionSchema.harnessIntegrations`) */
   harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
 });
 

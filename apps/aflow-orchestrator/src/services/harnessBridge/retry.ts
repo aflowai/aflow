@@ -9,10 +9,10 @@ import type {
   TimerItem,
 } from '@aflow/schemas';
 import {
-  callingAgentStepId,
   decideHarnessBridgeGating,
   harnessRunCapabilities,
   HOST_HARNESS_RUN_OPERATION_ID,
+  readHarnessRunParent,
 } from '../gates/harnessBridgeGating.js';
 import {
   GrantRenewalRefused,
@@ -25,17 +25,16 @@ import { openHarnessBridgeAtDispatch } from './dispatch.js';
 import { fetchAgentDef } from '../SessionOrchestrator/helpers/fetchAgentDef.js';
 
 /**
- * The `harnessIntegrations` of the run's flow, read only for a step no agent
- * called. A definition that cannot be read declares nothing, so the gate
- * refuses the retry rather than widen it.
+ * The `harnessIntegrations` of the run's flow. It bounds a step no agent
+ * called and narrows one an agent called. A definition that cannot be read
+ * declares nothing, so the gate refuses the retry rather than widen it.
  */
 async function flowHarnessIntegrations(
   deps: { readonly db: Database; readonly payloadStore: PayloadStore },
   tenantId: string,
-  stepDef: StepDefinition,
   runState: SessionHotState | null | undefined,
 ): Promise<HarnessIntegrationDeclaration[] | undefined> {
-  if (callingAgentStepId(stepDef) !== undefined || !runState) return undefined;
+  if (!runState) return [];
   try {
     const agentDef = await fetchAgentDef(
       deps.db,
@@ -50,7 +49,7 @@ async function flowHarnessIntegrations(
       `[harnessBridge] The flow of run ${runState.sessionId} could not be read for its harnessIntegrations:`,
       err instanceof Error ? err.message : String(err),
     );
-    return undefined;
+    return [];
   }
 }
 
@@ -115,7 +114,8 @@ export async function reopenHarnessBridgeForRetry(
     resolvedInput,
     spaceId,
     runtimeState: runState?.runtimeState,
-    harnessIntegrations: await flowHarnessIntegrations(deps, tenantId, stepDef, runState),
+    parent: await readHarnessRunParent(deps.redis, tenantId, stepDef, timer.parentStepExecutionId),
+    harnessIntegrations: await flowHarnessIntegrations(deps, tenantId, runState),
     loadInputs: async (space, apiIds, bindingIds) =>
       await loadBridgeSurfaceInputs(timer.tenantId, space, apiIds, bindingIds),
   });
