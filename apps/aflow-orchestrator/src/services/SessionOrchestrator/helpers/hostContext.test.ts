@@ -8,31 +8,49 @@ function inline(value: unknown): string {
 }
 
 describe('hostContextRefAfterResume — one reply cycle', () => {
-  it('starts a cycle with the message’s host context when it resumes an agent turn', () => {
+  const runId = 'run-1';
+
+  it('starts a cycle with the message’s host context', () => {
     expect(
       hostContextRefAfterResume({
-        targetOperation: 'ai.agent.turn',
-        hostContextRef: 'inline:e30=',
+        startsReplyCycle: true,
+        currentRef: 'inline:last-cycle',
+        carriedRef: 'inline:e30=',
+        runId,
       }),
     ).toEqual({ hostContextRef: 'inline:e30=' });
   });
 
   it('clears the last cycle’s host context when the message carries none', () => {
     const patch = hostContextRefAfterResume({
-      targetOperation: 'ai.agent.turn',
-      hostContextRef: undefined,
+      startsReplyCycle: true,
+      currentRef: 'inline:last-cycle',
+      carriedRef: undefined,
+      runId,
     });
-    expect(patch).not.toBeNull();
     expect(patch).toHaveProperty('hostContextRef', undefined);
   });
 
   it('keeps the cycle’s host context through an answered approval', () => {
     expect(
       hostContextRefAfterResume({
-        targetOperation: 'user.interaction.approve',
-        hostContextRef: undefined,
+        startsReplyCycle: false,
+        currentRef: 'inline:this-cycle',
+        carriedRef: undefined,
+        runId,
       }),
-    ).toBeNull();
+    ).toEqual({ hostContextRef: 'inline:this-cycle' });
+  });
+
+  it('ignores a host context that arrives mid-cycle, so the cycle’s frame stays fixed', () => {
+    expect(
+      hostContextRefAfterResume({
+        startsReplyCycle: false,
+        currentRef: 'inline:this-cycle',
+        carriedRef: 'inline:moved-camera',
+        runId,
+      }),
+    ).toEqual({ hostContextRef: 'inline:this-cycle' });
   });
 });
 

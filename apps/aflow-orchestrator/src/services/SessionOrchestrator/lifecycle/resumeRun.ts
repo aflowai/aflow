@@ -288,6 +288,18 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
       const waitedRunId = runState.waitingOnWorkflowRunId;
       const outcome = await queueWhileWaiting(params);
       if ('queued' in outcome) {
+        // The queued message starts the reply cycle the run's ending wakes.
+        await updateSessionState(
+          redis,
+          params.tenantId,
+          params.runId,
+          hostContextRefAfterResume({
+            startsReplyCycle: true,
+            currentRef: runState.hostContextRef,
+            carriedRef: params.hostContextRef,
+            runId: params.runId,
+          }),
+        );
         // A durable row still owed is not a failure of this conversation: the
         // message is live, and the row is written by a redelivery of this
         // resume or by the turn the run's ending wakes, before it reads the room.
@@ -398,8 +410,11 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
       // Update voiceMode on every resume — allows toggling mid-conversation
       ...(params.voiceMode !== undefined ? { voiceMode: params.voiceMode } : {}),
       ...hostContextRefAfterResume({
-        targetOperation: agentDef.steps.find((s) => s.stepId === targetStepId)?.operation,
-        hostContextRef: params.hostContextRef,
+        startsReplyCycle:
+          agentDef.steps.find((s) => s.stepId === targetStepId)?.operation === 'ai.agent.turn',
+        currentRef: runState.hostContextRef,
+        carriedRef: params.hostContextRef,
+        runId: params.runId,
       }),
     };
 

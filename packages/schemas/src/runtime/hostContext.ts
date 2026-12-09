@@ -71,3 +71,36 @@ export function renderUntrustedData(source: UntrustedDataSource, data: unknown):
     `</${UNTRUSTED_DATA_TAG}>`,
   ].join('\n');
 }
+
+/**
+ * The host context a session holds after a resume (Plan 348 §5.4). A message
+ * starts a reply cycle and takes its own host context, or none. Anything else
+ * continues the cycle, and the host context cannot change during one, so a
+ * host context it carries is ignored.
+ */
+export function hostContextAfterResume<T>(params: {
+  startsReplyCycle: boolean;
+  current: T | undefined;
+  carried: T | undefined;
+}): T | undefined {
+  return params.startsReplyCycle ? params.carried : params.current;
+}
+
+/** The user-role message a turn's host context is rendered into. */
+export interface HostContextMessage {
+  role: 'user';
+  content: string;
+}
+
+/**
+ * A turn's messages with its host context placed (Plan 348 §5.5): one marked
+ * block, in a user-role message after every other message. The engine's
+ * executor places it with this, and so does the conformance suite's sidecar.
+ */
+export function appendHostContextMessage<M>(
+  messages: readonly M[],
+  hostContext: HostContext | undefined,
+): Array<M | HostContextMessage> {
+  if (!hostContext) return [...messages];
+  return [...messages, { role: 'user', content: renderUntrustedData('host_context', hostContext) }];
+}

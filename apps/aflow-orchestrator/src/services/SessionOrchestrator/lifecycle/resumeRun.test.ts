@@ -39,6 +39,7 @@ vi.mock('../helpers/recoveryEmitter.js', () => ({
   buildRunStatusChangedRecoveryEvent: vi.fn().mockResolvedValue([]),
 }));
 
+import { updateSessionState } from '@aflow/redis';
 import { createResumeRun } from './resumeRun.js';
 import { ControlConflictError } from '../../../lib/controlConflict.js';
 
@@ -174,6 +175,36 @@ describe('resumeRun on a conversation waiting on a paused workflow run', () => {
     // The parked step is the run's waiter's to complete; nothing here touches it.
     expect(mockGetStepState).not.toHaveBeenCalled();
     expect(mockAtomicCompleteStep).not.toHaveBeenCalled();
+  });
+
+  it('starts the reply cycle the run wakes: the queued message replaces the last host context', async () => {
+    mockGetSessionStateSafe.mockResolvedValue({
+      ok: true,
+      state: { ...parked, hostContextRef: 'inline:last-cycle' },
+    });
+    mockQueueMessage.mockResolvedValue({ eventId: 'event-1', messageSeq: 4 });
+
+    await resume('Now the north wall.', {
+      actorContext: PERSON,
+      hostContextRef: 'inline:this-message',
+    });
+
+    expect(vi.mocked(updateSessionState)).toHaveBeenCalledWith({}, TENANT, SESSION, {
+      hostContextRef: 'inline:this-message',
+    });
+  });
+
+  it('clears the last host context when the queued message carries none', async () => {
+    mockGetSessionStateSafe.mockResolvedValue({
+      ok: true,
+      state: { ...parked, hostContextRef: 'inline:last-cycle' },
+    });
+    mockQueueMessage.mockResolvedValue({ eventId: 'event-1', messageSeq: 4 });
+
+    await resume('Now the north wall.', { actorContext: PERSON });
+
+    const updates = vi.mocked(updateSessionState).mock.calls[0]?.[3];
+    expect(updates).toHaveProperty('hostContextRef', undefined);
   });
 
   it('reads the message in every shape a conversation is sent one', async () => {

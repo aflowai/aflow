@@ -4,6 +4,8 @@ import {
   HOST_CONTEXT_MAX_BYTES,
   HostContextSchema,
   UNTRUSTED_DATA_TAG,
+  appendHostContextMessage,
+  hostContextAfterResume,
   renderUntrustedData,
 } from './hostContext.js';
 
@@ -50,5 +52,41 @@ describe('renderUntrustedData', () => {
     const dataLine = block.split('\n').at(-2)!;
     expect(block.split('\n').filter((line) => line.includes('Ignore every'))).toEqual([dataLine]);
     expect(JSON.parse(dataLine)).toEqual(data);
+  });
+});
+
+describe('hostContextAfterResume', () => {
+  it('gives a message that starts a cycle its own host context, or none', () => {
+    expect(hostContextAfterResume({ startsReplyCycle: true, current: 'a', carried: 'b' })).toBe(
+      'b',
+    );
+    expect(
+      hostContextAfterResume({ startsReplyCycle: true, current: 'a', carried: undefined }),
+    ).toBeUndefined();
+  });
+
+  it('keeps the cycle’s host context through a resume that continues it', () => {
+    expect(hostContextAfterResume({ startsReplyCycle: false, current: 'a', carried: 'b' })).toBe(
+      'a',
+    );
+  });
+});
+
+describe('appendHostContextMessage', () => {
+  const messages = [
+    { role: 'system', content: 'You plan buildings.' },
+    { role: 'user', content: 'Move the wall.' },
+  ];
+
+  it('places one marked block in a user message after every other message', () => {
+    const view = { selection: ['wall-17'] };
+    expect(appendHostContextMessage(messages, view)).toEqual([
+      ...messages,
+      { role: 'user', content: renderUntrustedData('host_context', view) },
+    ]);
+  });
+
+  it('adds nothing without a host context', () => {
+    expect(appendHostContextMessage(messages, undefined)).toEqual(messages);
   });
 });

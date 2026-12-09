@@ -261,12 +261,42 @@ export function conformanceSuite(
         );
       }
 
+      let turnsBeforeLast = turnsAfterFirst.length;
+      let repliesBeforeLast = 2;
+      if (harness.client().capabilities.approvals) {
+        // An answered approval continues the cycle, so the turn after it keeps
+        // the message's host context.
+        const moved = { ...CONFORMANCE_HOST_CONTEXT, view: { mode: 'plan', level: 3 } };
+        await session.send({ text: CONFORMANCE_PROMPTS.approval, hostContext: moved });
+        await wait('the approval', () => rec.events.some((e) => e.type === 'approval.requested'));
+        const requested = rec.events.find((e) => e.type === 'approval.requested');
+        await session.respond(requested!.approvalId, { decision: 'approved' });
+        await wait(
+          'the reply after the approval',
+          () => replies() === 3 && clientStatusOf(session) === 'waiting_for_user',
+        );
+        const all = await harness.turnContexts(session.id);
+        const approvalCycle = all.slice(turnsBeforeLast);
+        const movedBlock = renderUntrustedData('host_context', moved);
+        check('the approval cycle runs agent turns on both sides of it', approvalCycle.length > 1);
+        check(
+          'every agent turn of the approval cycle, the one after the answer included, carries its block',
+          approvalCycle.every((turn) => turn.messages.some((m) => m.content.includes(movedBlock))),
+        );
+        check(
+          'no agent turn of the approval cycle carries the previous cycle’s block',
+          approvalCycle.every((turn) => turn.messages.every((m) => !m.content.includes(block))),
+        );
+        turnsBeforeLast = all.length;
+        repliesBeforeLast = 3;
+      }
+
       await session.send({ text: CONFORMANCE_PROMPTS.reply });
       await wait(
         'the reply to the message without host context',
-        () => replies() === 3 && clientStatusOf(session) === 'waiting_for_user',
+        () => replies() === repliesBeforeLast + 1 && clientStatusOf(session) === 'waiting_for_user',
       );
-      const nextCycle = (await harness.turnContexts(session.id)).slice(turnsAfterFirst.length);
+      const nextCycle = (await harness.turnContexts(session.id)).slice(turnsBeforeLast);
       check('the next message starts an agent turn', nextCycle.length > 0);
       check(
         'the next cycle carries no host context',

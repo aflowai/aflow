@@ -6,7 +6,8 @@ import {
 } from '@aflow/run-view';
 import {
   HostContextSchema,
-  renderUntrustedData,
+  appendHostContextMessage,
+  hostContextAfterResume,
   type ClientRealtimeMessage,
   type HostContext,
   type LiveDeltaChannel,
@@ -82,7 +83,7 @@ interface ScriptedSession {
   /** The message that started the reply cycle in progress. */
   cycleText: string;
   /** The host context of the reply cycle in progress, as the engine holds it. */
-  hostContext: HostContext | null;
+  hostContext: HostContext | undefined;
   /** What the model received, one entry per agent turn. */
   turnContexts: TurnContext[];
 }
@@ -178,7 +179,7 @@ export class ScriptedSidecar {
 
   /**
    * What the model received for each agent turn of a session. The host
-   * context is rendered as the engine renders it, by `renderUntrustedData`.
+   * context is placed by the engine's own `appendHostContextMessage`.
    */
   turnContextsOf(sessionId: string): readonly TurnContext[] {
     return [...(this.sessions.get(sessionId)?.turnContexts ?? [])];
@@ -260,7 +261,7 @@ export class ScriptedSidecar {
       interruptRequested: false,
       partials: new Map(),
       cycleText: '',
-      hostContext: null,
+      hostContext: undefined,
       turnContexts: [],
     };
     this.sessions.set(session.id, session);
@@ -294,7 +295,7 @@ export class ScriptedSidecar {
         message: `Session is ${session.status} and not paused on ${String(request.stepExecutionId)}.`,
       });
     }
-    let hostContext: HostContext | null = null;
+    let hostContext: HostContext | undefined;
     if (request.hostContext !== undefined) {
       const parsed = HostContextSchema.safeParse(request.hostContext);
       if (!parsed.success) {
@@ -307,10 +308,14 @@ export class ScriptedSidecar {
     const approval = session.pendingApproval;
     session.pendingApproval = null;
 
-    // The engine's rule: an answered approval continues the cycle and keeps
-    // its host context, and a message starts a cycle with its own or none.
+    // The engine's own rule, `hostContextAfterResume`: an answered approval
+    // continues the cycle, and a message starts one.
+    session.hostContext = hostContextAfterResume({
+      startsReplyCycle: approval === null,
+      current: session.hostContext,
+      carried: hostContext,
+    });
     if (approval) {
-      if (hostContext) session.hostContext = hostContext;
       this.emit(session, 'SessionResumed', {});
       const decision =
         (request.input as { decision?: unknown } | undefined)?.decision === 'rejected'
@@ -324,7 +329,6 @@ export class ScriptedSidecar {
       void this.runTurn(session, `The person ${decision} the request.`);
     } else {
       const text = (request.input as { input?: unknown } | undefined)?.input;
-      session.hostContext = hostContext;
       session.cycleText = typeof text === 'string' ? text : '';
       this.emit(session, 'SessionResumed', {
         metadata: {
@@ -506,18 +510,13 @@ export class ScriptedSidecar {
   /** The context an agent turn hands the model, laid out as the engine lays it. */
   private recordTurnContext(session: ScriptedSession): void {
     session.turnContexts.push({
-      messages: [
-        { role: 'system', content: SCRIPTED_SYSTEM_PROMPT },
-        { role: 'user', content: session.cycleText },
-        ...(session.hostContext
-          ? [
-              {
-                role: 'user' as const,
-                content: renderUntrustedData('host_context', session.hostContext),
-              },
-            ]
-          : []),
-      ],
+      messages: appendHostContextMessage<TurnContextMessage>(
+        [
+          { role: 'system', content: SCRIPTED_SYSTEM_PROMPT },
+          { role: 'user', content: session.cycleText },
+        ],
+        session.hostContext,
+      ),
     });
   }
 

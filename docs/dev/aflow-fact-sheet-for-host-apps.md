@@ -456,11 +456,13 @@ The resume body is `{ stepExecutionId, input?, inputRef?, voiceMode?, hostContex
 (`ResumeSessionRequestSchema` in `packages/server-runtime/src/routes/runs.ts`). `hostContext` is
 any JSON object up to 256 KB, parsed by `HostContextSchema`
 (`packages/schemas/src/runtime/hostContext.ts`). `encodeHostContext` in
-`packages/server-runtime/src/services/sessions.ts` stores it as a payload ref, and the resume
-command carries the ref. A resume of an agent turn writes the ref to the session's hot state, or
-clears it when the message carried none (`hostContextRefAfterResume` in
-`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/hostContext.ts`). Every agent
-turn of that reply cycle reads it. `@aflow/agent-client` sends it with
+`packages/server-runtime/src/services/hostContext.ts` stores it as a payload ref, and the resume
+command carries the ref. A message starts a reply cycle, whether it resumes an agent turn or is
+queued while the session waits on a workflow run. It writes its ref to the session's hot state, or
+clears the field when it carried none (`hostContextRefAfterResume` in
+`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/hostContext.ts`). A resume of
+another step, such as an answered approval, keeps the cycle's ref and ignores one it carries.
+Every agent turn of that reply cycle reads it. `@aflow/agent-client` sends it with
 `Session.send({ text, hostContext })`.
 
 The mark is `renderUntrustedData` in `packages/schemas/src/runtime/hostContext.ts`. It renders the

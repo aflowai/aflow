@@ -15,7 +15,7 @@ import { appendRunWakeups } from '../../runWakeupsInTurn.js';
 import type { ReasoningContinuityResetReason } from '../../reasoningContinuity.js';
 import { ESTIMATED_CHARS_PER_TOKEN } from '../../tokenEstimate.js';
 import type { AgentTurnInput } from '../schema.js';
-import { renderUntrustedData, type ToolSurface } from '@aflow/schemas';
+import { appendHostContextMessage, renderUntrustedData, type ToolSurface } from '@aflow/schemas';
 import type { HandlerDeps } from './types.js';
 import {
   aiMessageToChatMessage,
@@ -162,18 +162,17 @@ export async function prepareAgentRequest(
         turnNumber: params.turnNumber,
       });
     }
-    const messages: ChatMessage[] = assembledRequest.messages.map(aiMessageToChatMessage);
-
     // Plan 348 §5.5: a user-role message after the history, never a system
     // block, so the host's words gain no instruction-level authority. Never
     // committed as an atom, so each turn of the cycle renders it afresh and
     // the next cycle carries none.
+    const messages: ChatMessage[] = appendHostContextMessage(
+      assembledRequest.messages.map(aiMessageToChatMessage),
+      params.hostContext,
+    );
     const hostContextBlock = params.hostContext
       ? renderUntrustedData('host_context', params.hostContext)
       : undefined;
-    if (hostContextBlock) {
-      messages.push({ role: 'user' as const, content: hostContextBlock });
-    }
 
     if (params.turnTimestamp && params.newUserInput) {
       const ts = params.turnTimestamp.slice(0, 19).replace('T', ' '); // "2026-04-07 13:42:56"

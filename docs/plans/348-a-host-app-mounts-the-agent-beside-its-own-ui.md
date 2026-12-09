@@ -516,11 +516,14 @@ Each place slice 2 departs from this design names the plan's choice, what slice 
 
 These follow the design and are recorded for the reader.
 
-- A resume of an agent turn starts a cycle. It writes the message's ref, or clears the field when the message carried none. A resume of another step, such as an answered approval, keeps the cycle's host context. A resume of the agent turn that carries no message, such as a scheduled continuation, clears it.
+- A message starts a reply cycle. It writes its ref, or clears the field when it carried none. A resume of the agent turn that carries no message, such as a scheduled continuation, clears it too.
+- A resume of another step, such as an answered approval, continues the cycle and keeps its ref. The host context cannot change during a cycle, so a host context that resume carries is ignored and logged.
+- Both rules are `hostContextAfterResume` in `packages/schemas/src/runtime/hostContext.ts`. The orchestrator applies it to the ref, and the conformance suite's sidecar to the host context.
 - A message routed to a paused child session carries its host context to the child.
-- A message queued while the conversation waits on a workflow run drops its host context. The turn that run's ending wakes carries none.
+- A message queued while the conversation waits on a workflow run starts the reply cycle that run's ending wakes. It writes its ref, or clears the previous cycle's ref when it carried none. Where several messages queue, the last one's host context stands.
 - A ref the orchestrator cannot read leaves the turn without a block and logs the ref. The message still reaches the agent.
-- `ConformanceHarness` gains `turnContexts`, what the model received for each agent turn. The host-context scenario sends a host context holding an injection attempt with a `[tool]` prompt. It checks that each agent turn of the cycle carries the block once, in a user message, with the injection only inside it. It then checks that the next cycle carries none.
+- `ConformanceHarness` gains `turnContexts`, what the model received for each agent turn. The host-context scenario sends a host context holding an injection attempt with a `[tool]` prompt. It checks that each agent turn of the cycle carries the block once, in a user message, with the injection only inside it. A second message with an `[approval]` prompt checks that the turn after the answer keeps that message's block. A last message without one checks that its cycle carries none.
+- `ScriptedSidecar` places the block with the executor's own `appendHostContextMessage` and keeps it with the orchestrator's own `hostContextAfterResume`. A regression in either rule therefore fails the scenario. A regression in how the executor or the orchestrator calls them is caught by their own tests, and a run against a live sidecar is still owed.
 
 ### M2 — the component library
 
