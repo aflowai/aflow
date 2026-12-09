@@ -1100,6 +1100,9 @@ function buildCyberneticCoach(): CapabilityFlowDefinition {
               // Action tools — the Coach's primary outputs.
               'workflow.learn',
               'learner.propose.workflow_change',
+              // Finalize refuses a refinement a platform issue supersedes until
+              // the Coach withdraws it, so the Coach must hold the tool.
+              'learner.propose.withdraw',
               'learner.observation.record',
               'learner.learning.record',
               'learner.learning.resolve_candidate',

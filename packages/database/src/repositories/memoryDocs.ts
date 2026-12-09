@@ -16,6 +16,7 @@ import { withTenantSchema } from '../tenant.js';
 import { memoryDocs, memoryDocVersions, memoryChunks, spaces } from '../schema/tenant.js';
 import type { MemoryDocRow, NewMemoryDocRow, MemoryDerivation } from '../schema/tenant.js';
 import { createMemoryLinkRepository, type MemoryLinkRepository } from './memoryLinks.js';
+import { buildJsonFieldCondition, buildPropertyCondition } from './memoryDocConditions.js';
 
 // ============================================================================
 // Types
@@ -88,6 +89,11 @@ export interface MemoryDocQueryOptions {
         maxSizeBytes?: number | undefined;
         properties?:
           Record<string, string | number | boolean | Array<string | number | boolean>> | undefined;
+        /**
+         * Only JSON content whose top-level `key` is one of `anyOf`. Content that is
+         * not valid JSON passes, so a caller that parses it can still report it.
+         */
+        jsonField?: { key: string; anyOf: string[] } | undefined;
       }
     | undefined;
   limit?: number | undefined;
@@ -541,28 +547,11 @@ function buildScopeConditions(options: MemoryDocQueryOptions): SQL[] {
       conditions.push(buildPropertyCondition(key, value));
     }
   }
+  if (filters?.jsonField) {
+    conditions.push(buildJsonFieldCondition(filters.jsonField.key, filters.jsonField.anyOf));
+  }
 
   return conditions;
-}
-
-/**
- * jsonb containment predicate for one property filter key, served by the
- * `properties jsonb_path_ops` GIN index (`@>` only). A scalar candidate `v`
- * matches when the stored value equals `v` OR is an array that contains `v` —
- * so each candidate expands to `(properties @> {k:v} OR properties @> {k:[v]})`.
- * An array of candidates is the OR of its members' predicates (any-of).
- */
-function buildPropertyCondition(
-  key: string,
-  value: string | number | boolean | Array<string | number | boolean>,
-): SQL {
-  const candidates = Array.isArray(value) ? value : [value];
-  const perCandidate = candidates.map((candidate) => {
-    const scalarDoc = JSON.stringify({ [key]: candidate });
-    const arrayDoc = JSON.stringify({ [key]: [candidate] });
-    return sql`(${memoryDocs.properties} @> ${scalarDoc}::jsonb OR ${memoryDocs.properties} @> ${arrayDoc}::jsonb)`;
-  });
-  return sql`(${sql.join(perCandidate, sql` OR `)})`;
 }
 
 /** Shared column projection for list-shaped reads (list, listByPaths). */

@@ -120,6 +120,7 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
     debug: vi.fn(),
     child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
   }),
+  logOrchestratorError: vi.fn(),
 }));
 
 import { handleWorkflowCrudInline } from '../workflowCrud.js';
@@ -433,6 +434,58 @@ describe('workflow.run.start — campaign resolution (Plan 195 §4.5)', () => {
     expect(mockRecordRunStart).toHaveBeenCalledOnce();
     const params = mockRecordRunStart.mock.calls[0]![2] as Record<string, unknown>;
     expect(params['campaignId']).toBeUndefined();
+  });
+});
+
+/** One sentence: a single terminal period, no line break, no stack frame. */
+function expectOneSentence(message: string): void {
+  expect(message).not.toMatch(/\n/);
+  expect(message).not.toMatch(/\bat .+:\d+:\d+/);
+  expect(message.match(/[.!?](\s|$)/g)).toHaveLength(1);
+  expect(message.endsWith('.')).toBe(true);
+}
+
+describe('workflow.run.start — a run that cannot bind its campaign fails in one sentence', () => {
+  it('a contract on a subjective goal fails at start, before any campaign read or run row', async () => {
+    mockResolveSkillForWorkflow.mockResolvedValue({
+      manifest: { goal: { type: 'subjective', rubric: ['Reads well.'] }, campaign: CONTRACT },
+    });
+
+    await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG }));
+
+    expect(mockListCampaigns).not.toHaveBeenCalled();
+    expect(mockCreateContractedCampaign).not.toHaveBeenCalled();
+    expect(mockRecordRunStart).not.toHaveBeenCalled();
+    expect(mockStartRun).not.toHaveBeenCalled();
+    const result = lastStepResult();
+    expect(result['status']).toBe('FAILED');
+    const error = result['error'] as Record<string, unknown>;
+    expect(error['code']).toBe('CAMPAIGN_GOAL_NOT_NUMERIC_OR_OBJECTIVE');
+    const message = error['message'] as string;
+    expect(message).toBe(
+      `Run of "${SLUG}" did not start because it declares a campaign contract on a subjective goal.`,
+    );
+    expectOneSentence(message);
+  });
+
+  it('a throw while binding the campaign fails at start in one sentence, not a stack', async () => {
+    mockResolveSkillForWorkflow.mockResolvedValue(skillWith({ contract: true }));
+    const thrown = new Error('connection terminated unexpectedly.\nSELECT * FROM campaigns');
+    thrown.stack = `${thrown.message}\n    at listCampaigns (campaigns.ts:12:3)`;
+    mockListCampaigns.mockRejectedValue(thrown);
+
+    await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG }));
+
+    expect(mockRecordRunStart).not.toHaveBeenCalled();
+    expect(mockStartRun).not.toHaveBeenCalled();
+    const error = lastStepResult()['error'] as Record<string, unknown>;
+    expect(error['code']).toBe('CAMPAIGN_BIND_FAILED');
+    expect(error['retryable']).toBe(true);
+    const message = error['message'] as string;
+    expect(message).toBe(
+      `Run of "${SLUG}" did not start because its campaign could not be read or created (connection terminated unexpectedly).`,
+    );
+    expectOneSentence(message);
   });
 });
 

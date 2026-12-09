@@ -14,6 +14,7 @@ const BASE_COACH_EXTENSION: CoachProposalExtension = {
     authorId: null,
     target: { slug: 'my-skill', name: null },
     withdrawnBy: null,
+    supersedes: null,
   },
   rationale: 'observed N runs miss the eval target',
   confidence: 'medium',
@@ -210,6 +211,7 @@ describe('toCoachProposalSummary — Plan 156 §7A.3 Phase B', () => {
       authorId: 'aaaaaaaa-0000-4000-8000-000000000001',
       target: { slug: 'garden-watering', name: 'Garden watering' },
       withdrawnBy: null,
+      supersedes: null,
     };
     const out = toCoachProposalSummary(acItem({ extension: coachExt({ provenance }) }));
     expect(out.provenance).toEqual(provenance);

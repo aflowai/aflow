@@ -193,6 +193,7 @@ export async function handleSkillComposeInline(args: InlineHandlerArgs): Promise
         'placeholder_constant_in_parameterized_skill',
         'campaign_field_unbound',
         'optimization_goal_metric_unresolved',
+        'campaign_contract_subjective_goal',
       ]);
       const assemblyOnlyDiags = validity.diagnostics.filter((d) => ASSEMBLY_ONLY_CODES.has(d.code));
       const regressionDiags = validity.diagnostics.filter((d) => !ASSEMBLY_ONLY_CODES.has(d.code));

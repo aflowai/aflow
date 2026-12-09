@@ -273,6 +273,7 @@ export function materializeAndValidateSkillConfig(
   }
 
   if (input.campaign) {
+    appendCampaignGoalDiagnostics(input.campaign, diagnostics);
     appendCampaignRefDiagnostics(input.campaign, input.bundle?.taskCriteria ?? {}, diagnostics);
     appendCampaignInputBindingDiagnostics(materializedTasks, input.campaign.contract, diagnostics);
   }
@@ -649,6 +650,29 @@ export function validateCampaignParameterization(
   const out: SkillDiagnostic[] = [];
   appendCampaignRefDiagnostics(campaign, taskCriteria, out);
   return out;
+}
+
+/**
+ * A campaign contract binds every run to a campaign, and a campaign tracks a
+ * numeric or objective goal. Under a subjective goal no run could bind one,
+ * so the pair is refused where the skill is staged rather than at run start.
+ */
+function appendCampaignGoalDiagnostics(
+  campaign: SkillCampaignChecks,
+  out: SkillDiagnostic[],
+): void {
+  if (campaign.contract === undefined || campaign.goal?.type !== 'subjective') return;
+  out.push({
+    code: 'campaign_contract_subjective_goal',
+    dimension: 'graph',
+    severity: 'error',
+    detail:
+      'The skill declares a campaign contract (manifest.campaign) on a subjective goal. ' +
+      'A campaign tracks a numeric or objective goal, so no run of this skill could bind one.',
+    fixHint:
+      'Give the skill a numeric goal (metricKey + direction) or an objective goal (criteria), ' +
+      'or remove manifest.campaign.',
+  });
 }
 
 function appendCampaignRefDiagnostics(
