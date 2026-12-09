@@ -104,6 +104,7 @@ const CHECK_SCRIPTS = [
   'check-tests.mjs',
   'check-test-reporter.mjs',
   'check-migration-numbers.mjs',
+  'workspace-links.mjs',
 ];
 const CHECKS = [process.execPath, 'scripts/verify-commit.mjs'];
 const COMPILER_OPTIONS = { strict: true, module: 'nodenext', types: [] };

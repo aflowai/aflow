@@ -472,6 +472,8 @@ The design bent to the code in these places.
 - The broker is a factory. The sidecar transport makes one per subscription over one shared socket, so two handles on one session keep their own positions. The web product holds one instance, and its broker and realtime client tests pass unchanged.
 - `@aflow/run-view` is bundled into the published package, code and declarations both, because it is not published.
 - `@aflow/agent-client` joins `CONTRACTS` in this slice rather than at M4.
+- A commit check copies in an installation made before the package existed. `scripts/verify-commit.mjs` now links any workspace that installation lacks, as Yarn links one.
+- `@aflow/agent-client/sidecar` exports `SessionEvent` and `RunViewState`. Without them, the web product's declarations cannot name what the broker returns.
 
 ### M2 — the component library
 
