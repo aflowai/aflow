@@ -1,7 +1,8 @@
 /**
- * Eval and Coach feedback doc loaders — small wrappers around the memory repo.
- * Each returns `null` (or `[]`) when the doc is missing or malformed; the
- * inspector renders empty-state UI rather than 404'ing.
+ * Eval, Coach feedback and skill manifest doc loaders — small wrappers around
+ * the memory repo. Each returns `null` (or `[]`) when the doc is missing or
+ * malformed, and the inspector renders empty-state UI rather than 404'ing. A
+ * store error propagates, because an empty answer would read as absence.
  */
 import type { MemoryDocRepository } from '@aflow/database';
 import {
@@ -9,11 +10,64 @@ import {
   EvalBaselineSchema,
   EvalResultSchema,
   CoachObservationSchema,
+  SkillManifestSchema,
   type CyberneticEvalSuite,
   type EvalBaseline,
   type EvalResult,
   type CoachObservation,
+  type SkillManifest,
 } from '@aflow/schemas';
+
+/**
+ * The campaign of the skill manifest that belongs to `slug`. A manifest is
+ * keyed by its own skillId and names its workflow in `workflowSlug`, so a
+ * skill whose id differs from the slug is found by scanning `/skills/`.
+ */
+export async function loadManifestCampaign(
+  repo: Pick<MemoryDocRepository, 'getByPath' | 'getById' | 'list'>,
+  spaceId: string,
+  slug: string,
+): Promise<SkillManifest['campaign']> {
+  // `matched` tells "this skill's manifest, no campaign" from "another
+  // skill's manifest", so the scan stops at the first manifest of this skill.
+  const readManifestCampaign = (
+    raw: string | null | undefined,
+  ): { matched: boolean; campaign: SkillManifest['campaign'] } => {
+    if (!raw) return { matched: false, campaign: undefined };
+    try {
+      const parsed = SkillManifestSchema.safeParse(JSON.parse(raw));
+      if (parsed.success && parsed.data.workflowSlug === slug) {
+        return { matched: true, campaign: parsed.data.campaign };
+      }
+    } catch {
+      // unparseable manifest — ignore this one
+    }
+    return { matched: false, campaign: undefined };
+  };
+
+  // Most skills store the manifest under their own slug, so a direct lookup
+  // usually answers without the scan. A failed direct read falls through to
+  // the scan, which reads the same store and fails on its own.
+  const directManifest = await repo
+    .getByPath(`/skills/${slug}/manifest.json`, spaceId)
+    .catch(() => null);
+  const direct = readManifestCampaign(directManifest?.inlineContent);
+  if (direct.matched) return direct.campaign;
+
+  const manifestDocs = await repo.list({
+    pathPrefix: '/skills/',
+    scope: { spaceId },
+    limit: 200,
+    filters: { docType: ['skill_manifest'] },
+  });
+  for (const md of manifestDocs) {
+    if (!md.path.endsWith('/manifest.json')) continue;
+    const full = await repo.getById(md.id, spaceId);
+    const { matched, campaign } = readManifestCampaign(full?.inlineContent);
+    if (matched) return campaign;
+  }
+  return undefined;
+}
 
 export async function loadEvalSuite(
   repo: MemoryDocRepository,

@@ -1,7 +1,18 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import type { Redis } from 'ioredis';
 import { configureLogging } from '@aflow/observability';
-import { compileCoachFacts } from './compileFacts.js';
+
+const observationStore = vi.hoisted(() => ({
+  list: vi.fn(),
+  getByPath: vi.fn(),
+}));
+
+vi.mock('@aflow/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@aflow/database')>();
+  return { ...actual, createMemoryDocRepository: () => observationStore };
+});
+
+const { compileCoachFacts } = await import('./compileFacts.js');
 import { formatCoachFactsForPrompt } from './formatFactsForPrompt.js';
 
 beforeAll(() => {
@@ -21,7 +32,12 @@ const STUB_REDIS = stubRedisWithEvents([]);
 const VALID_TENANT_ID = '00000000-0000-0000-0000-000000000099';
 
 describe('compileCoachFacts — input plumbing', () => {
-  it('returns a parsed facts record even when all queries fail (defensive empty path)', async () => {
+  beforeEach(() => {
+    observationStore.list.mockReset().mockResolvedValue([]);
+    observationStore.getByPath.mockReset().mockResolvedValue(null);
+  });
+
+  it('returns a parsed facts record when the task and event reads fail and no observation exists', async () => {
     const facts = await compileCoachFacts({
       db: STUB_DB,
       redis: STUB_REDIS,
@@ -36,6 +52,39 @@ describe('compileCoachFacts — input plumbing', () => {
     expect(facts.missingTools).toEqual([]);
     expect(facts.priorObservationRollup).toEqual([]);
     expect(facts.priorProposalHistory).toEqual([]);
+  });
+
+  it('fails with the store error when the observation listing fails', async () => {
+    const storeError = new Error('connection terminated');
+    observationStore.list.mockRejectedValue(storeError);
+
+    await expect(
+      compileCoachFacts({
+        db: STUB_DB,
+        redis: STUB_REDIS,
+        tenantId: VALID_TENANT_ID,
+        spaceId: '00000000-0000-0000-0000-000000000001',
+        runId: '00000000-0000-0000-0000-000000000002',
+        workflowSlug: 'my-skill',
+      }),
+    ).rejects.toBe(storeError);
+  });
+
+  it('fails with the store error when a listed observation cannot be read', async () => {
+    const storeError = new Error('connection terminated');
+    observationStore.list.mockResolvedValue([{ path: '/coach/observations/a.json' }]);
+    observationStore.getByPath.mockRejectedValue(storeError);
+
+    await expect(
+      compileCoachFacts({
+        db: STUB_DB,
+        redis: STUB_REDIS,
+        tenantId: VALID_TENANT_ID,
+        spaceId: '00000000-0000-0000-0000-000000000001',
+        runId: '00000000-0000-0000-0000-000000000002',
+        workflowSlug: 'my-skill',
+      }),
+    ).rejects.toBe(storeError);
   });
 
   it('produces an evalDeltas record when an evalResult is supplied', async () => {
