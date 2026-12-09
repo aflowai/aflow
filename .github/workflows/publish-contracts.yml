@@ -4,8 +4,9 @@
 # appliance is the product and these are a library, so coupling their versions
 # would bump the library on every product release that did not change it.
 #
-# The two publish as one surface at one version. An external author consumes them
-# together — `@aflow/schemas` is unusable without `@aflow/lib` — so independent
+# They publish as one surface at one version. An external author consumes them
+# together — `@aflow/schemas` is unusable without `@aflow/lib`, and
+# `@aflow/agent-client` is unusable without `@aflow/schemas` — so independent
 # version lines would buy precision nobody asked for and a resolution matrix
 # nobody wants to support.
 name: Publish contracts

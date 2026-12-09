@@ -1,6 +1,6 @@
 # Plan 348 — A host app mounts the agent beside its own UI
 
-**Status:** proposed. Nothing is built. The first consumer's requirements have not arrived yet, and section 9 holds their place.
+**Status:** M1 slice 1 is built: `@aflow/agent-client` with the sidecar transport, without host context. Section 10 records where it bent from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
 
 **Builds on:** Plan 146 (the snapshot and tail mount path), Plan 161 (client server-state and the brokers), Plan 170 (the realtime gateway), Plan 253 (write approvals), Plan 333 D2 (the writing rules), Plan 337 (the decision card), Plan 347 (the engine in the host's process).
 
@@ -454,6 +454,24 @@ _Exit:_ a session started with a host context has a `HostContext` block in each 
 Build `packages/agent-client` with the surface of section 3, the event derivation and the sidecar transport. Move the broker and the realtime client into it, and point the web product at them.
 
 _Exit:_ the conformance suite passes against the sidecar in CI. The web product's broker tests pass with imports changed only. A host page on a second origin streams a session, or the refusal it meets is named and fixed.
+
+#### Slice 1, as built
+
+Slice 1 builds the client, the event model and the sidecar transport, before M0. It carries no host context, so `Session.send` takes text only. The conformance suite runs in CI against `ScriptedSidecar`, an in-process sidecar that folds with `runViewReducer` and speaks the gateway's protocol. A run against a live sidecar is still owed.
+
+The design bent to the code in these places.
+
+- The fold keeps no step's operation, parent or outcome. Tool events therefore read the `SessionEvent` that was folded, so `deriveClientEvents` takes the event beside the two states.
+- The orchestrator emits `StepScheduled` and no `StepStarted`. `tool.started` derives from whichever arrives first for a step.
+- A live frame does enter the fold, as `use-run-reducer.ts` folds it. `deriveDeltaEvent` reads the reply it grew from the folded state.
+- A streamed reply keeps its `streaming-` id, and the same reply folded from a snapshot carries its event's id. Reattach compares role, content, status and the paused step, not message ids.
+- The labels in `@aflow/run-view` hold no operation names, only `THINKING_CLASS_OPS`. A tool's `label` is the step's own name.
+- `proposal` is not in the union. `HostProposalSchema` is an M0 schema, and no fold yields a proposal yet.
+- `respond` answers `human_input` and `human_approval` through the resume route. A `write_approval` needs the Action Center's compare-and-set origin, and an elicitation needs its own route. Both reject with `approval_kind_unsupported` until a later slice.
+- A cursor is the gateway's reader position, never the event's id. The gateway refuses to resume from an event id.
+- The broker is a factory. The sidecar transport makes one per subscription over one shared socket, so two handles on one session keep their own positions. The web product holds one instance, and its broker and realtime client tests pass unchanged.
+- `@aflow/run-view` is bundled into the published package, code and declarations both, because it is not published.
+- `@aflow/agent-client` joins `CONTRACTS` in this slice rather than at M4.
 
 ### M2 — the component library
 

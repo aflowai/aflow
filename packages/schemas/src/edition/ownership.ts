@@ -90,6 +90,7 @@ export const OWNERSHIP_MANIFEST: readonly OwnershipRule[] = [
   { path: 'packages/platform-artifacts/', owner: 'core' },
   { path: 'packages/redis/', owner: 'core' },
   { path: 'packages/run-view/', owner: 'core' },
+  { path: 'packages/agent-client/', owner: 'core' },
   { path: 'packages/schemas/', owner: 'core' },
   { path: 'packages/surface-engine/', owner: 'core' },
   { path: 'packages/ui-artifact-compiler/', owner: 'core' },

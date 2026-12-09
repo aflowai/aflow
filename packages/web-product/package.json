@@ -63,6 +63,7 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
+    "@aflow/agent-client": "workspace:*",
     "@aflow/applet-runtime": "workspace:*",
     "@aflow/design-system": "workspace:*",
     "@aflow/run-view": "workspace:*",

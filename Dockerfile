@@ -59,6 +59,7 @@ COPY packages/cybernetic-hooks/package.json packages/cybernetic-hooks/
 COPY packages/cybernetic-runtime/package.json packages/cybernetic-runtime/
 COPY packages/platform-artifacts/package.json packages/platform-artifacts/
 COPY packages/run-view/package.json packages/run-view/
+COPY packages/agent-client/package.json packages/agent-client/
 COPY packages/applet-runtime/package.json packages/applet-runtime/
 COPY packages/integration-simulator/package.json packages/integration-simulator/
 COPY packages/oauth/package.json packages/oauth/
@@ -161,6 +162,7 @@ COPY --from=builder /app/packages/cybernetic-hooks/package.json packages/cyberne
 COPY --from=builder /app/packages/cybernetic-runtime/package.json packages/cybernetic-runtime/
 COPY --from=builder /app/packages/platform-artifacts/package.json packages/platform-artifacts/
 COPY --from=builder /app/packages/run-view/package.json packages/run-view/
+COPY --from=builder /app/packages/agent-client/package.json packages/agent-client/
 COPY --from=builder /app/packages/applet-runtime/package.json packages/applet-runtime/
 COPY --from=builder /app/packages/integration-simulator/package.json packages/integration-simulator/
 COPY --from=builder /app/packages/oauth/package.json packages/oauth/
@@ -193,6 +195,7 @@ COPY --from=builder /app/packages/cybernetic-hooks/dist packages/cybernetic-hook
 COPY --from=builder /app/packages/cybernetic-runtime/dist packages/cybernetic-runtime/dist
 COPY --from=builder /app/packages/platform-artifacts/dist packages/platform-artifacts/dist
 COPY --from=builder /app/packages/run-view/dist packages/run-view/dist
+COPY --from=builder /app/packages/agent-client/dist packages/agent-client/dist
 COPY --from=builder /app/packages/applet-runtime/dist packages/applet-runtime/dist
 COPY --from=builder /app/packages/integration-simulator/dist packages/integration-simulator/dist
 COPY --from=builder /app/packages/oauth/dist packages/oauth/dist

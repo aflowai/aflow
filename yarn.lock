@@ -276,6 +276,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@aflow/agent-client@workspace:*, @aflow/agent-client@workspace:packages/agent-client":
+  version: 0.0.0-use.local
+  resolution: "@aflow/agent-client@workspace:packages/agent-client"
+  dependencies:
+    "@aflow/run-view": "workspace:*"
+    "@aflow/schemas": "workspace:*"
+    typescript: "npm:^5.9.3"
+    vitest: "npm:^4.1.12"
+  languageName: unknown
+  linkType: soft
+
 "@aflow/ai-client@workspace:*, @aflow/ai-client@workspace:packages/ai-client":
   version: 0.0.0-use.local
   resolution: "@aflow/ai-client@workspace:packages/ai-client"
@@ -704,6 +715,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aflow/web-product@workspace:packages/web-product"
   dependencies:
+    "@aflow/agent-client": "workspace:*"
     "@aflow/applet-runtime": "workspace:*"
     "@aflow/design-system": "workspace:*"
     "@aflow/platform-artifacts": "workspace:*"

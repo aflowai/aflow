@@ -29,7 +29,7 @@ import process from 'node:process';
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Declared, in dependency order. Adding one is a deliberate edit here. */
-export const CONTRACTS = ['@aflow/lib', '@aflow/schemas'];
+export const CONTRACTS = ['@aflow/lib', '@aflow/schemas', '@aflow/agent-client'];
 
 /** Every workspace whose manifest would let npm publish it. */
 export function publishableWorkspaces() {
