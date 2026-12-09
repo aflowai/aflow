@@ -27,12 +27,7 @@ export type RecomposeResult = { ok: true; op: PatchOp } | { ok: false; reason: s
 export function recomposeTaskOp(rawTask: unknown, workflow: Workflow): RecomposeResult {
   const parsed = RecomposeDraftTaskSchema.safeParse(rawTask);
   if (!parsed.success) {
-    const tooLong = tooLongGoal(rawTask, parsed.error.issues);
-    if (tooLong) return { ok: false, reason: tooLong };
-    return {
-      ok: false,
-      reason: `recompose.task is not a compose-skill draft task: ${describeZodIssues(parsed.error.issues)}`,
-    };
+    return { ok: false, reason: describeRefusal(rawTask, parsed.error.issues) };
   }
   const draft = parsed.data;
   if (draft.type === 'decision') {
@@ -79,15 +74,35 @@ export function recomposeTaskOp(rawTask: unknown, workflow: Workflow): Recompose
 }
 
 /**
+ * Name every schema issue of the draft in one refusal, so one round surfaces
+ * them all. A too-long goal is named with its length and limits.
+ */
+function describeRefusal(rawTask: unknown, issues: readonly ZodIssue[]): string {
+  const goalIssue = issues.find(isTooLongGoal);
+  const tooLong = goalIssue ? tooLongGoal(rawTask) : undefined;
+  if (!tooLong) {
+    return `recompose.task is not a compose-skill draft task: ${describeZodIssues(issues)}`;
+  }
+  const rest = issues.filter((i) => i !== goalIssue);
+  if (rest.length === 0) return tooLong;
+  return `${tooLong} It is also not a compose-skill draft task: ${describeZodIssues(rest)}`;
+}
+
+function isTooLongGoal(issue: ZodIssue): boolean {
+  return (
+    issue.code === 'too_big' &&
+    issue.type === 'string' &&
+    issue.path.length === 1 &&
+    issue.path[0] === 'goal'
+  );
+}
+
+/**
  * Name a goal longer than a stored task goal holds. Recompose takes as much as
  * storage does, so the stored limit is the recompose limit.
  */
-function tooLongGoal(rawTask: unknown, issues: readonly ZodIssue[]): string | undefined {
-  const issue = issues.find(
-    (i) =>
-      i.code === 'too_big' && i.type === 'string' && i.path.length === 1 && i.path[0] === 'goal',
-  );
-  if (!issue || rawTask === null || typeof rawTask !== 'object') return undefined;
+function tooLongGoal(rawTask: unknown): string | undefined {
+  if (rawTask === null || typeof rawTask !== 'object') return undefined;
   const { taskId, goal } = rawTask as Record<string, unknown>;
   if (typeof goal !== 'string') return undefined;
   const subject = typeof taskId === 'string' ? `recompose.task "${taskId}"` : 'recompose.task';

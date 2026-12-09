@@ -72,7 +72,7 @@ The staged op schemas widen to the stored caps (D9).
 - `update_activation_hint.newHint` reads its cap from `ProcedureActivationSchema.activationHint` (500).
 - `add_trigger_pattern.pattern` reads its cap from the `ProcedureActivationSchema.triggerPatterns` element (200).
 
-`TASK_GOAL_MAX_CHARS` is exported from `@aflow/schemas`, and `WorkflowTaskSchema.goal` reads it. Every op cap rose except the new empty-goal floor. A proposal stored before #429 therefore still parses unless it sets an empty goal.
+`TASK_GOAL_MAX_CHARS` is exported from `@aflow/schemas`, and `WorkflowTaskSchema.goal` reads it. Every op cap rose except two new limits. The empty-goal floor refuses an empty goal, and the per-id cap refuses a dependency id past 64 characters. A proposal stored before #429 therefore still parses unless it sets an empty goal or a dependency id past 64 characters.
 
 ## 5. How it is proven
 

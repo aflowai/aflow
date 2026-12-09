@@ -1071,6 +1071,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
 
     if (loopTurn.failure !== undefined) {
       const loopFailureMessage = loopTurn.failure.message;
+      const loopFailureDetails = { rule: loopTurn.failure.rule, count: loopTurn.failure.count };
       console.warn(
         `[SessionOrchestrator] ${loopTurn.failure.rule === 'identical_call' ? 'Loop' : 'Same-target read loop'} ` +
           `detected for run ${result.sessionId}: ${loopTurn.failure.logDetail}`,
@@ -1082,6 +1083,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           message: loopFailureMessage,
           classification: 'loop',
           retryable: false,
+          details: loopFailureDetails,
           timestamp: new Date().toISOString(),
         }),
       ).toString('base64')}`;
@@ -1107,6 +1109,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           classification: 'budget',
           retryable: false,
           runStateUpdates: { status: 'FAILED' as const, errorRef: loopErrorRef },
+          failureDetails: loopFailureDetails,
         },
       );
       return true;

@@ -468,6 +468,31 @@ describe('a proposal a patch returns is readable through proposal.get', () => {
     expect(message).toContain('recompose limit is the same 12000');
     expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
   });
+
+  it('refuses a too-long goal together with every other schema issue of the draft', async () => {
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        recompose: {
+          task: {
+            type: 'agent',
+            taskId: 'answer',
+            kind: 'transformer',
+            goal: 'g'.repeat(12_001),
+            dependsOn: 'not-an-array',
+            consumes: [{ runInput: 'question', bindAs: 'question' }],
+          },
+        },
+      }),
+    );
+    const result = lastResult();
+    expect(result.error?.['code']).toBe('WORKFLOW_RECOMPOSE_INVALID');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('recompose.task "answer" sets goal to 12001 characters');
+    expect(message).toContain('It is also not a compose-skill draft task: dependsOn:');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
 });
 
 describe('proposal.get names why a proposal cannot be read', () => {

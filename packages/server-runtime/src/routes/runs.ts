@@ -23,6 +23,7 @@ import { buildActorContext } from '../utils/actorContext.js';
 import { isPersonPrincipal, refusedStartMode, StartModeSchema } from '../utils/interactiveUser.js';
 import { classifyRunServiceError } from '../lib/errors.js';
 import { assertSessionSpaceAccess } from '../lib/sessionSpaceAccess.js';
+import { linkContinuedSession, predecessorInSpace } from '../lib/sessionContinuation.js';
 import { registerMcpElicitationRoutes } from './mcp-elicitations.js';
 import { registerSessionRoomMessageRoutes } from './sessionRoomMessages.js';
 import { registerSessionParticipantRoutes } from './sessionParticipants.js';
@@ -130,6 +131,8 @@ const StartSessionRequestSchema = z
      * is choosing the environment it is measured in.
      */
     simulationRunInput: SimulationRunInputSchema.optional(),
+    /** A conversation in this space this one continues. That one then links to this one. */
+    continuesFromSessionId: SessionIdSchema.optional(),
   })
 
   .refine((data) => data.target || data.targetRef || data.agentConfig, {
@@ -457,6 +460,12 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
           return;
         }
 
+        const from = body.continuesFromSessionId;
+        if (from && !(await predecessorInSpace(app, tenant.tenantId, from, space.spaceId))) {
+          reply.status(404).send({ error: 'NotFound', message: `No conversation ${from}` });
+          return;
+        }
+
         const actorContext = buildActorContext(request, tenant, space);
 
         const result = await sessionService.startSession(
@@ -486,6 +495,8 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
           { sessionId: result.sessionId, tenantId: tenant.tenantId },
           'Session started',
         );
+
+        await linkContinuedSession(app, request, tenant.tenantId, from, result.sessionId);
 
         if (actorContext) {
           void recordSpeechJoin(fastify, tenant.tenantId, result.sessionId, actorContext.userId);
