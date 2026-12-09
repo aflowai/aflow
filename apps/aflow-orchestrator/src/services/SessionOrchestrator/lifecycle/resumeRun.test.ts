@@ -402,3 +402,58 @@ describe('resumeRun refuses an input that maps to nothing', () => {
     expect(mockAtomicCompleteStep).toHaveBeenCalledOnce();
   });
 });
+
+describe('resumeRun and the host context of a reply cycle', () => {
+  /** Paused at a step the agent added during the run, as human.chat.ask and signal_blocked add theirs. */
+  function pausedOnDynamicStep(operation: string, stepId: string) {
+    mockGetSessionStateSafe.mockResolvedValue({
+      ok: true,
+      state: {
+        status: 'PAUSED',
+        currentStepExecutionId: STEP,
+        pauseType: 'user_input',
+        hostContextRef: 'inline:last-cycle',
+        dynamicSteps: JSON.stringify([{ stepId, operation, stepType: 'user', config: {} }]),
+        runtimeState: { variables: {}, version: 1, updatedAtMs: 0 },
+      },
+    });
+    mockGetStepState.mockResolvedValue({
+      stepId,
+      stepType: 'user',
+      operationId: operation,
+      attempt: 1,
+      status: 'PAUSED',
+      inputRef: 'ref:step-input',
+    });
+  }
+
+  function sessionUpdates(): Record<string, unknown> {
+    return mockAtomicCompleteStep.mock.calls[0]?.[3] as Record<string, unknown>;
+  }
+
+  it.each([
+    ['user.interaction.ask', 'the answer to the agent’s human.chat.ask question'],
+    ['agent.control.signal_blocked', 'the answer to a signal_blocked pause'],
+  ])('starts a reply cycle on %s: %s takes its own host context', async (operation) => {
+    pausedOnDynamicStep(operation, 'dyn-1');
+    await expect(
+      resume('Use the north wall.', { hostContextRef: 'inline:this-answer' }),
+    ).resolves.toEqual({ status: 'RUNNING' });
+    expect(sessionUpdates()).toHaveProperty('hostContextRef', 'inline:this-answer');
+  });
+
+  it.each(['user.interaction.ask', 'agent.control.signal_blocked'])(
+    'clears the last cycle’s host context when the answer on %s carries none',
+    async (operation) => {
+      pausedOnDynamicStep(operation, 'dyn-1');
+      await resume('Use the north wall.');
+      expect(sessionUpdates()).toHaveProperty('hostContextRef', undefined);
+    },
+  );
+
+  it('keeps the cycle’s host context through an approval’s decision', async () => {
+    pausedOnDynamicStep('user.interaction.approve', 'dyn-1');
+    await resume({ decision: 'approved' }, { hostContextRef: 'inline:moved-camera' });
+    expect(sessionUpdates()).toHaveProperty('hostContextRef', 'inline:last-cycle');
+  });
+});

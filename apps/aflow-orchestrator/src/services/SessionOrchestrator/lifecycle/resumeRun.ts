@@ -50,7 +50,7 @@ import {
   type QueuedMessage,
 } from '../helpers/queuedMessage.js';
 import { buildRunStatusChangedRecoveryEvent } from '../helpers/recoveryEmitter.js';
-import { hostContextRefAfterResume } from '../helpers/hostContext.js';
+import { hostContextRefAfterResume, resumeStartsReplyCycle } from '../helpers/hostContext.js';
 import { AuthorityLostError, ControlConflictError } from '../../../lib/controlConflict.js';
 import {
   buildAuthorityFromActor,
@@ -410,8 +410,10 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
       // Update voiceMode on every resume — allows toggling mid-conversation
       ...(params.voiceMode !== undefined ? { voiceMode: params.voiceMode } : {}),
       ...hostContextRefAfterResume({
-        startsReplyCycle:
-          agentDef.steps.find((s) => s.stepId === targetStepId)?.operation === 'ai.agent.turn',
+        startsReplyCycle: resumeStartsReplyCycle(
+          agentDef.steps.find((s) => s.stepId === targetStepId)?.operation ??
+            (targetStepId === stepState.stepId ? stepState.operationId : undefined),
+        ),
         currentRef: runState.hostContextRef,
         carriedRef: params.hostContextRef,
         runId: params.runId,
