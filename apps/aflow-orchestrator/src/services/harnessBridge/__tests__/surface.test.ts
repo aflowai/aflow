@@ -199,10 +199,16 @@ describe('the bridge surface', () => {
       capabilities: capabilities(),
       inputs: inputs(),
       scope: (integrationId, _binding, tool) =>
-        integrationId === ORDERS_API && tool === 'search_orders' ? 'not_in_grant' : null,
+        integrationId === ORDERS_API && tool === 'search_orders'
+          ? 'the calling agent cannot reach itself (not_in_grant).'
+          : null,
     });
     expect(decision).toMatchObject({ allowed: false });
-    if (!decision.allowed) expect(decision.reason).toContain('cannot reach');
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        `reaches \`${ORDERS_API}/search_orders\`, which the calling agent cannot reach itself`,
+      );
+    }
   });
 
   it('refuses a disabled or out-of-space binding', () => {

@@ -18,6 +18,7 @@ import {
   type SessionAgentTarget,
 } from '@aflow/schemas';
 import { buildInlineAgentDefinition, createSessionService } from '../services/sessions.js';
+import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
 import { buildActorContext } from '../utils/actorContext.js';
 import { isPersonPrincipal, refusedStartMode, StartModeSchema } from '../utils/interactiveUser.js';
@@ -35,51 +36,6 @@ import { failedSessionError, StoredStepErrorSchema } from '../lib/storedStepErro
 // ============================================================================
 // Request/Response Schemas
 // ============================================================================
-
-/**
- * Inline agent config: allows running an ad-hoc agent without pre-registering it.
- * The server passes it through the control plane without persisting it.
- */
-const InlineAgentStepSchema = z.object({
-  stepId: z.string().min(1).max(128),
-  type: z.string().min(1).max(64),
-  operation: z.string().min(1).max(128),
-  config: z.record(z.unknown()).optional(),
-  outputMapping: z.record(z.string()).optional(),
-  name: z.string().max(255).optional(),
-  description: z.string().max(2000).optional(),
-  onSuccess: z
-    .object({
-      next: z.array(
-        z.object({
-          stepId: z.string(),
-          priority: z.number().default(1),
-          when: z.string().optional(),
-        }),
-      ),
-    })
-    .optional(),
-  onFailure: z
-    .object({
-      next: z.array(
-        z.object({
-          stepId: z.string(),
-          priority: z.number().default(1),
-          when: z.string().optional(),
-        }),
-      ),
-    })
-    .optional(),
-});
-
-const InlineAgentConfigSchema = z.object({
-  /** Optional name for the inline agent (defaults to "inline-flow") */
-  name: z.string().max(255).optional(),
-  /** Start step ID (defaults to first step) */
-  startStepId: z.string().optional(),
-  /** Steps to execute (at least one required) */
-  steps: z.array(InlineAgentStepSchema).min(1),
-});
 
 const StartSessionRequestSchema = z
   .object({

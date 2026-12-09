@@ -65,15 +65,26 @@ Absent, the surface is empty and the run gets no `aflow` server. Nothing changes
 
 **The surface never exceeds the caller's own reach.** At scheduling, beside `decideHarnessBrowserGating` (`apps/aflow-orchestrator/src/services/gates/decideStepGating.ts:128-145`), a new `decideHarnessBridgeGating` judges each integration grant. It refuses the whole run, before any checkout, when one rule fails:
 
-| Rule                                                                          | Where the rule already lives                                                                                                |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| The binding exists, is enabled, and is scoped to the run's space              | `turnToolSurface.ts:337-369`, the readiness filter an agent's grant tools pass                                              |
-| The endpoint or tool is named, or `allTools` is set where the grant allows it | `apiToolMapper.ts:39-49`                                                                                                    |
-| On a direct call, the calling agent's discovery scope covers the integration  | `buildIntegrationScopeFilter` (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/integrationScope.ts:4`)    |
-| The run's `RunAccessGrant` covers `api.http:write` (or `mcp.tool:write`)      | `enforceGrant` (`packages/schemas/src/runtime/runAccessGrant.ts:149`)                                                       |
-| `grantKind` is `endpoint_tools`. A `direct_url` grant is refused              | `context.ts:51-58`. A direct-URL call is never write-gated (`writeApprovalGate.ts:54-56`), so the bridge does not carry one |
+| Rule                                                                                                     | Where the rule already lives                                                                                                |
+| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| The binding exists, is enabled, and is scoped to the run's space                                         | `turnToolSurface.ts:337-369`, the readiness filter an agent's grant tools pass                                              |
+| The endpoint or tool is named, or `allTools` is set where the grant allows it                            | `apiToolMapper.ts:39-49`                                                                                                    |
+| On a direct call, the calling agent's discovery scope covers the integration                             | `buildIntegrationScopeFilter` (`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/integrationScope.ts:4`)    |
+| The flow's `harnessIntegrations` names the tool. An agent's run needs it only when the flow declares one | `checkHarnessDeclaration` (`apps/aflow-orchestrator/src/services/gates/harnessBridgeGating.ts`)                             |
+| The run's `RunAccessGrant` covers `api.http:write` (or `mcp.tool:write`)                                 | `enforceGrant` (`packages/schemas/src/runtime/runAccessGrant.ts:149`)                                                       |
+| `grantKind` is `endpoint_tools`. A `direct_url` grant is refused                                         | `context.ts:51-58`. A direct-URL call is never write-gated (`writeApprovalGate.ts:54-56`), so the bridge does not carry one |
 
 A refusal is a non-retryable `permission` error naming the grant and the rule, as `decideHarnessBrowserGating` words its own.
+
+**A run no agent called is held to its flow's declaration.** A schedule or a deterministic flow step starts such a run, and no discovery scope exists for it. The agent definition's `harnessIntegrations` names each API it may grant, with an optional binding and optional `toolNames`. The gate admits a grant only for a tool that list names, and it refuses a flow that declares none.
+
+**The gate reads the caller from what scheduled the step, never from a missing tag.** `harnessRunCaller` (`harnessBridgeGating.ts`) tells three callers apart:
+
+- A step with no `parent:` tag and no parent execution is the flow's own step. The flow's declaration bounds it.
+- An agent called the run when the step carries the agent's `parent:` tag. It also called the run when an `ai.agent.turn` execution scheduled it, as when the agent calls a static graph step as a tool. That agent's discovery scope bounds the run. A declaration, when the flow has one, narrows it further and never widens it.
+- Any other parent execution, or one whose step state cannot be read, is refused.
+
+`scheduleStep` reads the parent execution with `readHarnessRunParent`. A retry reads it from the timer's `parentStepExecutionId`.
 
 The judged surface is recorded under the harness step's id when the step is dispatched (Plan 328 D3). Every later call is checked against that record, never against the input again.
 
@@ -196,7 +207,7 @@ The harness's own model credential already reaches the machine (`apps/aflow-exec
 ### 4.2 How grants are scoped to a run
 
 - **To the harness step.** The token is bound to `(tenantId, runId, harnessStepExecutionId)` and dies with the step (Plan 328 D2). The surface is recorded under the same step id. A call naming another step, or arriving after this step ended, verifies nothing.
-- **To the caller's reach.** §3.2's gate bounds the surface by the task's declaration or by the calling agent's own scope. A harness never holds a binding its caller could not call.
+- **To the caller's reach.** §3.2's gate bounds the surface by the task's declaration, by the flow's `harnessIntegrations` or by the calling agent's own scope. A harness never holds a binding its caller could not call.
 - **To the run's authority, at each call.** Each child is enforced against the run's current `RunAccessGrant` when it is scheduled, with renewal as for any step (`scheduleStep.ts:142-176`). A capability profile narrowed mid-run refuses the next call.
 - **To the space's write policy, at each call.** The write gate reads `spaces.write_policy` when the child runs (`ApiCallHandler.ts:254-265`). A change in **Settings → Autonomy** applies to the next call.
 - **Not to the clone.** Nothing in the checkout, the patch or the output can carry the token or a credential. Under `open` and `confined` that is guaranteed (Plan 328 D2). Under a `trusted` posture, if Plan 328 D6 lands, the token is a guardrail. The integration credential is still out of reach, because it is never on the machine.

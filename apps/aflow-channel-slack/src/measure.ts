@@ -57,7 +57,10 @@ export interface MeasureDeps {
   pollMs: number;
 }
 
-/** A space id no space carries, so a reply under the measurement's post is placed nowhere. */
+/**
+ * A space id no space carries. The running app reads no stamp yet, so a reply
+ * under the measurement's post goes to the channel's current space today.
+ */
 export const MEASURE_SPACE_ID = 'p0-measurement';
 
 export const MEASURE_POST_TEXT =

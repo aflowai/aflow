@@ -4,7 +4,8 @@
  *
  * It posts one message into the operator's direct message channel, and with
  * `--agent` it starts one conversation with that agent. It exits non-zero
- * until P0 has met its exit.
+ * until P0 has met its exit. A record that sends §4 back to the operator
+ * still meets the exit, so the command exits zero and prints that outcome.
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,6 @@ import {
   measureThreadRouting,
   p0ExitMet,
   readStoreForMeasure,
-  sendsDesignBack,
 } from './measure.js';
 import { createSlackClient } from './slack.js';
 
@@ -62,7 +62,7 @@ async function main(): Promise<number> {
   const path = join(dir, MEASURE_RECORD_FILENAME);
   writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
   console.log(`${formatRecord(record)}\nThe record is in ${path}.`);
-  return p0ExitMet(record) && !sendsDesignBack(record) ? 0 : 1;
+  return p0ExitMet(record) ? 0 : 1;
 }
 
 main().then(

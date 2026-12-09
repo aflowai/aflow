@@ -2,11 +2,17 @@ import type { Redis } from 'ioredis';
 import type { Database } from '@aflow/database';
 import type { PayloadStore } from '@aflow/payload-store';
 import { getRunAccessGrant, type SessionHotState } from '@aflow/redis';
-import type { HarnessBridgeJob, StepDefinition, TimerItem } from '@aflow/schemas';
+import type {
+  HarnessBridgeJob,
+  HarnessIntegrationDeclaration,
+  StepDefinition,
+  TimerItem,
+} from '@aflow/schemas';
 import {
   decideHarnessBridgeGating,
   harnessRunCapabilities,
   HOST_HARNESS_RUN_OPERATION_ID,
+  readHarnessRunParent,
 } from '../gates/harnessBridgeGating.js';
 import {
   GrantRenewalRefused,
@@ -16,6 +22,36 @@ import {
 import { bridgeGrantsOf } from './surface.js';
 import { loadBridgeSurfaceInputs } from './loadInputs.js';
 import { openHarnessBridgeAtDispatch } from './dispatch.js';
+import { fetchAgentDef } from '../SessionOrchestrator/helpers/fetchAgentDef.js';
+
+/**
+ * The `harnessIntegrations` of the run's flow. It bounds a step no agent
+ * called and narrows one an agent called. A definition that cannot be read
+ * declares nothing, so the gate refuses the retry rather than widen it.
+ */
+async function flowHarnessIntegrations(
+  deps: { readonly db: Database; readonly payloadStore: PayloadStore },
+  tenantId: string,
+  runState: SessionHotState | null | undefined,
+): Promise<HarnessIntegrationDeclaration[] | undefined> {
+  if (!runState) return [];
+  try {
+    const agentDef = await fetchAgentDef(
+      deps.db,
+      deps.payloadStore,
+      tenantId,
+      runState.target,
+      runState.agentVersion,
+    );
+    return agentDef.harnessIntegrations;
+  } catch (err) {
+    console.warn(
+      `[harnessBridge] The flow of run ${runState.sessionId} could not be read for its harnessIntegrations:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return [];
+  }
+}
 
 export type HarnessBridgeRetryDecision =
   | { readonly kind: 'none' }
@@ -78,6 +114,8 @@ export async function reopenHarnessBridgeForRetry(
     resolvedInput,
     spaceId,
     runtimeState: runState?.runtimeState,
+    parent: await readHarnessRunParent(deps.redis, tenantId, stepDef, timer.parentStepExecutionId),
+    harnessIntegrations: await flowHarnessIntegrations(deps, tenantId, runState),
     loadInputs: async (space, apiIds, bindingIds) =>
       await loadBridgeSurfaceInputs(timer.tenantId, space, apiIds, bindingIds),
   });

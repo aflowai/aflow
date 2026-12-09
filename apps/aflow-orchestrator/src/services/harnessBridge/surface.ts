@@ -38,8 +38,10 @@ export interface BridgeSurfaceInputs {
 }
 
 /**
- * Whether the calling agent's discovery scope covers one tool. Null when it
- * does, else the reason. `checkIntegrationScope` answers it for an agent.
+ * Whether the run's caller may grant one tool. Null when it may, else the
+ * clause that completes "reaches `api/endpoint`, which …". For a run an agent
+ * called, the agent's discovery scope answers. For a run its own flow started,
+ * the flow's `harnessIntegrations` answers.
  */
 export type BridgeScopeCheck = (
   integrationId: string,
@@ -175,8 +177,7 @@ export function deriveHarnessBridgeSurface(args: {
       if (outOfScope !== null) {
         return refuse(
           grant,
-          `reaches \`${grant.integrationId}/${endpointId}\`, which the calling agent cannot reach ` +
-            `itself (${outOfScope}). A harness never holds a binding its caller could not call.`,
+          `reaches \`${grant.integrationId}/${endpointId}\`, which ${outOfScope}`,
         );
       }
     }
