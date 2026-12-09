@@ -14,7 +14,6 @@ import {
   AgentDefinitionSchema,
   type HarnessIntegrationDeclaration,
   MAX_INLINE_DEFINITION_BYTES,
-  MAX_INLINE_PAYLOAD_BYTES,
   projectTargetColumns,
   SessionStatusSchema,
   StreamKeys,
@@ -51,6 +50,7 @@ export {
   type PostRoomMessageResponse,
 } from './sessionRoomPost.js';
 import type { AppContext } from './context.js';
+import { hostContextDispatchFields } from './hostContext.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
@@ -898,42 +898,6 @@ async function hydrateRequestedInput(
 // Real Run Service (with database)
 // ============================================================================
 
-/**
- * Store a message's host context as a payload ref (Plan 348 §5.2): inline up
- * to the inline cap, in the payload store above it. The route has already
- * held it to `HOST_CONTEXT_MAX_BYTES`.
- */
-export async function encodeHostContext(
-  payloadStore: PayloadStore | null,
-  tenantId: TenantId,
-  sessionId: SessionId,
-  hostContext: HostContext,
-): Promise<string> {
-  const json = JSON.stringify(hostContext);
-  const bytes = Buffer.byteLength(json, 'utf8');
-  if (bytes <= MAX_INLINE_PAYLOAD_BYTES) {
-    return `inline:${Buffer.from(json).toString('base64')}`;
-  }
-  if (!payloadStore) {
-    const err = new Error(
-      `hostContext is ${String(bytes)} bytes, over the inline cap of ${String(MAX_INLINE_PAYLOAD_BYTES)}, ` +
-        `and this server has no payload store to hold it. Send a smaller host context.`,
-    );
-    Object.assign(err, { statusCode: 400 });
-    throw err;
-  }
-  // A fresh path per message: the payload path is deterministic per
-  // (step, attempt, kind), and two messages must never share one.
-  return payloadStore.store({
-    tenantId,
-    runId: sessionId,
-    stepExecutionId: crypto.randomUUID() as StepExecutionId,
-    attempt: 1,
-    kind: 'input',
-    data: hostContext,
-  });
-}
-
 function createRealSessionService(ctx: AppContext): SessionService {
   const db = ctx.db;
   const { redis, payloadStore } = ctx;
@@ -1221,15 +1185,6 @@ function createRealSessionService(ctx: AppContext): SessionService {
         }
       }
 
-      const hostContextRef = request.hostContext
-        ? await encodeHostContext(
-            payloadStore,
-            request.tenantId,
-            request.sessionId,
-            request.hostContext,
-          )
-        : undefined;
-
       await dispatchResume(dbTyped, redis, {
         tenantId: request.tenantId,
         sessionId: request.sessionId,
@@ -1239,7 +1194,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
         traceId: traceId as TraceId,
         ...(request.actorContext ? { actorContext: request.actorContext } : {}),
         ...(request.voiceMode !== undefined ? { voiceMode: request.voiceMode } : {}),
-        ...(hostContextRef ? { hostContextRef } : {}),
+        ...(await hostContextDispatchFields(payloadStore, request)),
         ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
         ...(request.activatedByPerson !== undefined
           ? { activatedByPerson: request.activatedByPerson }

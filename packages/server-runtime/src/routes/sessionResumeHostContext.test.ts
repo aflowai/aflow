@@ -1,18 +1,12 @@
 /**
  * Plan 348 §5.2: the resume body takes a host context beside the message. The
  * route holds it to `HostContextSchema` and hands it to the session service
- * unchanged, and the service stores it as a payload ref for the resume.
+ * unchanged. `services/hostContext.test.ts` covers how the service stores it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
-import { createMemoryPayloadStore } from '@aflow/payload-store';
-import {
-  HOST_CONTEXT_MAX_BYTES,
-  MAX_INLINE_PAYLOAD_BYTES,
-  type SessionId,
-  type TenantId,
-} from '@aflow/schemas';
+import { HOST_CONTEXT_MAX_BYTES } from '@aflow/schemas';
 
 import type { AuthUser } from '../plugins/auth.js';
 
@@ -35,7 +29,6 @@ vi.mock('../lib/sessionMembership.js', () => ({
 }));
 
 const { runsRoutes } = await import('./runs.js');
-const { encodeHostContext } = await import('../services/sessions.js');
 
 const TENANT = '00000000-0000-4000-8000-000000000001';
 const SPACE = '00000000-0000-4000-8000-000000000002';
@@ -127,33 +120,5 @@ describe('POST /v1/sessions/:id/resume — host context', () => {
     expect(res.body).toContain(String(HOST_CONTEXT_MAX_BYTES));
     expect(mockResumeSession).not.toHaveBeenCalled();
     await app.close();
-  });
-});
-
-describe('encodeHostContext', () => {
-  const tenantId = TENANT as TenantId;
-  const sessionId = SESSION as SessionId;
-
-  it('inlines a host context within the inline cap', async () => {
-    const ref = await encodeHostContext(null, tenantId, sessionId, PLANNER_VIEW);
-    expect(ref.startsWith('inline:')).toBe(true);
-    expect(JSON.parse(Buffer.from(ref.slice('inline:'.length), 'base64').toString('utf8'))).toEqual(
-      PLANNER_VIEW,
-    );
-  });
-
-  it('stores one over the inline cap in the payload store', async () => {
-    const payloadStore = createMemoryPayloadStore();
-    const large = { scene: 'x'.repeat(MAX_INLINE_PAYLOAD_BYTES + 1) };
-    const ref = await encodeHostContext(payloadStore, tenantId, sessionId, large);
-    expect(ref.startsWith('inline:')).toBe(false);
-    await expect(payloadStore.retrieve(ref)).resolves.toEqual(large);
-  });
-
-  it('refuses one over the inline cap when the server has no payload store', async () => {
-    const large = { scene: 'x'.repeat(MAX_INLINE_PAYLOAD_BYTES + 1) };
-    await expect(encodeHostContext(null, tenantId, sessionId, large)).rejects.toMatchObject({
-      statusCode: 400,
-    });
   });
 });
