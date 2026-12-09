@@ -46,7 +46,9 @@ This round changes documentation only. It did not reproduce the case on a live s
 
 ### D1 — The exception follows who chose the destination, not the edition
 
-A destination is **operator-fixed** when the operator wrote it in a setting before any run. That covers an MCP definition's `serverUrl` host. It also covers the token and authorization endpoint hosts the operator names for that definition. A destination is **agent-chosen** when a run composes it: a direct-URL API call, the raw `serverUrl` path of `mcp.tool.call`, an OpenAPI import URL. An agent-chosen destination never gets the exception, in any edition.
+A destination is **operator-fixed** when the operator wrote it in a setting before any run. That covers an MCP definition's `serverUrl` host. It also covers the token and authorization endpoint hosts the operator names for that definition. A destination is **agent-chosen** when a run composes it: a direct-URL API call, the raw `serverUrl` path of `mcp.tool.call`, an OpenAPI import URL. An agent-chosen destination never gets the exception, in any edition. One exception reaches loopback alone, and it is set by the operator per space.
+
+**The Local servers exception.** On a local install, a space carries a **Local servers** setting (`spaces.allow_local_servers`, written only by `PUT /v1/spaces/:id/local-servers`). No agent operation writes it. With it on, that space's direct-URL API calls and their redirect hops may reach 127.0.0.0/8, by address or by a name that resolves there. The API executor's space loader builds this policy. It acknowledges no host and lists no loopback URL. The hosted edition drops the setting. Link-local, cloud metadata, RFC1918 and IPv6 literals stay refused. The setting never opens a port the install's own services may serve on, which `stackOwnPorts` names. These are the web application, the API, the MCP server, Redis, Postgres, pgAdmin and Redis Commander. The local web application's proxy forwards any request to the API with the instance secret. A run that reached it would act as the owner. It could turn the setting on, change the space and resolve its own approval cards. A call that names no port is refused under the setting too.
 
 F17 makes the definition itself writable by an agent. So the exception does not trust the stored `serverUrl`. It trusts the list of hosts the operator acknowledged (D2). If the Helmsman rewrites `serverUrl` to another private host, that host is not on the list and is refused.
 
@@ -56,6 +58,7 @@ _Rejected:_
 
 - **Widen every private address in the local edition.** On a local install `192.168.x` is the operator's router, printer and NAS. A prompt-injected run could make a direct-URL call to the router's admin page. The edition says who runs the deployment. It does not say who chose the URL.
 - **Trust the stored `serverUrl` host.** An agent can write it (F17). Trust would then pass to whoever last ran `mcp.server.upsert`.
+- **Open every loopback port under Local servers.** The install's own web proxy, API and MCP server answer on loopback with the owner's authority. A run in a space with the setting on could then turn the setting on in other spaces and approve its own writes. That breaks the rule that only the operator sets it.
 
 ### D2 — One acknowledgment per definition lifts RFC1918 and shared address space for its listed hosts
 
@@ -106,7 +109,7 @@ A caller supplies a value. It never decides reachability. One pure function in `
 | `postToTokenEndpoint`, `discoverPRM`, `discoverPRMReactive`, `discoverAsMetadata` for an MCP binding | `validateCredentialedUrl`, `validateUrl`, `safeFetchImpl`                    | the definition's, carried on `McpDiscovery` |
 | the same `@aflow/oauth` functions for an API binding (`api-oauth.ts`)                                | as above                                                                     | default                                     |
 | API executor `oauth2.ts`                                                                             | `validateCredentialedUrl`                                                    | default                                     |
-| API executor `executeSingle` and its redirect hops                                                   | `validateUrl`                                                                | default                                     |
+| API executor `executeSingle` and its redirect hops                                                   | `validateUrl`                                                                | the space's Local servers policy, by D1     |
 | `apiAdminOpenApiImport.ts`                                                                           | `validateUrl`, `safeFetch`                                                   | default                                     |
 | `runware.ts`, `googleVideo.ts`                                                                       | `validateUrl`, `validateCredentialedUrl`, `safeFetch`                        | default                                     |
 
@@ -220,7 +223,8 @@ _Rejected:_
 - `apps/aflow-executor-mcp`: the policy at connect, on the transport and for client credentials. Also the refusal details and the 401 handling at connect.
 - `@aflow/web-product`: the refusal text and actions, **Connect account**, the **Private network** section and the **Tool permissions** landing.
 - `packages/platform-artifacts/src/helpCenter/articles/integrations.ts`: the `connect-mcp-server` article.
-- Unchanged: the API executor, the OpenAPI import, `ai-client`, the tenant allowlist and the raw MCP path all keep the default policy.
+- `apps/aflow-executor-api`: `executeSingle` and its redirect hops run under the space's Local servers policy (D1), less the install's own ports. Its `oauth2.ts` keeps the default policy.
+- Unchanged: the OpenAPI import, `ai-client`, the tenant allowlist and the raw MCP path all keep the default policy.
 
 ## 5. How it is proven
 

@@ -107,7 +107,8 @@ describe('the private network decision has one owner', () => {
    * An API call's URL is chosen by a run, so D1 holds for every private
    * network range: the API executor's policy acknowledges no host and lists no
    * loopback URL. What it carries is the space's Local servers setting, which
-   * an operator sets and which reaches loopback alone.
+   * an operator sets and which reaches loopback alone, less the ports the
+   * install's own services serve on.
    */
   it('gives an API call the Local servers setting and no private network host', () => {
     const loader = readFileSync(
@@ -117,7 +118,9 @@ describe('the private network decision has one owner', () => {
     const built = /privateNetworkPolicyFor\(\{[\s\S]*?\}\);/.exec(loader)?.[0] ?? '';
     expect(built).toContain('acknowledgment: null');
     expect(built).toContain('deploymentHosts: []');
-    expect(built).toContain('spaceAllowsLocalServers');
+    expect(built).toContain('spaceLocalServers');
+    expect(built).toContain('installPorts');
+    expect(loader).toMatch(/stackOwnPorts\(process\.env\)/);
     expect(built).not.toContain('operatorLoopbackUrls');
 
     const execution = readFileSync(

@@ -559,7 +559,8 @@ export function SpaceWritePolicyPage() {
                         </Text>
                         <Text size="xs" variant="muted">
                           Applies to every API integration in this space, over http too. Private
-                          network, link-local and cloud metadata addresses stay refused.
+                          network, link-local and cloud metadata addresses stay refused, and so do
+                          this install&rsquo;s own ports.
                         </Text>
                       </Column>
                       <Row gap="sm" align="center">
