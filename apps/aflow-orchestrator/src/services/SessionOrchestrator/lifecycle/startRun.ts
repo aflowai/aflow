@@ -55,6 +55,11 @@ import { createBuildAgentFlowContextDetails } from '../helpers/agentFlowContext.
 import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from '../scheduling/relayWorkflowTaskActivity.js';
 import { extractStepDetail } from '../scheduling/stepDetail.js';
+import { NO_HARNESS_RUN_PARENT } from '../../gates/harnessBridgeGating.js';
+import {
+  bridgeHarnessStepAtDispatch,
+  harnessBridgeRefusalError,
+} from '../../harnessBridge/dispatch.js';
 
 export function createStartRun(bindings: SessionOrchestratorBindings) {
   const { deps } = bindings;
@@ -673,6 +678,51 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
         now,
       );
     } else {
+      // A harness step that opens the flow is the flow's own caller, and it
+      // binds its bridge here as a scheduled step does: nothing scheduled it,
+      // and its `harnessIntegrations` bound what it may grant.
+      const bridgeDispatch = await bridgeHarnessStepAtDispatch(
+        { redis, payloadStore },
+        {
+          tenantId: params.tenantId,
+          sessionId: runId,
+          harnessStepExecutionId: stepExecutionId,
+          stepDef,
+          readInput: async () => await payloadStore.retrieve(resolvedInputRef),
+          grant: runGrant,
+          spaceId: params.spaceId,
+          runtimeState,
+          parent: NO_HARNESS_RUN_PARENT,
+          harnessIntegrations: agentDef.harnessIntegrations,
+          allSteps: agentDef.steps,
+        },
+      );
+      if (bridgeDispatch.kind === 'refused') {
+        console.warn(
+          `[SessionOrchestrator] Denied start step ${startStepId}: ${bridgeDispatch.reason}`,
+        );
+        const refusal = harnessBridgeRefusalError(bridgeDispatch.reason);
+        await bindings.applyResult({
+          result: {
+            messageVersion: 1,
+            tenantId: params.tenantId,
+            sessionId: runId,
+            stepExecutionId,
+            stepId: startStepId,
+            stepType: stepDef.stepType,
+            operationId: stepDef.operation,
+            attempt: 1,
+            idempotencyKey,
+            status: 'FAILED',
+            errorRef: refusal.errorRef,
+            error: refusal.error,
+            traceId: params.traceId,
+            finishedAtMs: Date.now(),
+          },
+          messageId: `synthetic:grant-denied:${stepExecutionId}`,
+        });
+        return { runId, status: 'FAILED' as SessionStatus };
+      }
       let failure: AflowError | undefined;
       let thrown: unknown;
       try {
@@ -693,6 +743,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
           credentialOwnerId: params.createdBy,
           spaceId: params.spaceId,
           activatedByPerson: params.activatedByPerson,
+          ...(bridgeDispatch.kind === 'open' ? { bridge: bridgeDispatch.bridge } : {}),
         });
         if (dispatched.kind === 'waiting') {
           getOrchestratorLogger().info(

@@ -2,14 +2,8 @@ import type { Redis } from 'ioredis';
 import type { Database } from '@aflow/database';
 import type { PayloadStore } from '@aflow/payload-store';
 import { getRunAccessGrant, type SessionHotState } from '@aflow/redis';
-import type {
-  HarnessBridgeJob,
-  HarnessIntegrationDeclaration,
-  StepDefinition,
-  TimerItem,
-} from '@aflow/schemas';
+import type { HarnessIntegrationDeclaration, StepDefinition, TimerItem } from '@aflow/schemas';
 import {
-  decideHarnessBridgeGating,
   harnessRunCapabilities,
   HOST_HARNESS_RUN_OPERATION_ID,
   readHarnessRunParent,
@@ -20,8 +14,7 @@ import {
   resolveGrantRenewalSource,
 } from '../gates/grantRenewal.js';
 import { bridgeGrantsOf } from './surface.js';
-import { loadBridgeSurfaceInputs } from './loadInputs.js';
-import { openHarnessBridgeAtDispatch } from './dispatch.js';
+import { bridgeHarnessStepAtDispatch, type HarnessBridgeDispatch } from './dispatch.js';
 import { fetchAgentDef } from '../SessionOrchestrator/helpers/fetchAgentDef.js';
 
 /**
@@ -53,10 +46,7 @@ async function flowHarnessIntegrations(
   }
 }
 
-export type HarnessBridgeRetryDecision =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'open'; readonly bridge: HarnessBridgeJob }
-  | { readonly kind: 'refused'; readonly reason: string };
+export type HarnessBridgeRetryDecision = HarnessBridgeDispatch;
 
 /**
  * The bridge of a harness run that a retry timer dispatches again (Plan 328
@@ -107,27 +97,16 @@ export async function reopenHarnessBridgeForRetry(
     onSuccess: { next: [] },
     onFailure: { next: [] },
   };
-  const spaceId = runState?.spaceId ?? timer.spaceId;
-  const decision = await decideHarnessBridgeGating({
+  return await bridgeHarnessStepAtDispatch(deps, {
+    tenantId,
+    sessionId: timer.sessionId,
+    harnessStepExecutionId: timer.stepExecutionId,
     stepDef,
+    readInput: () => Promise.resolve(resolvedInput),
     grant,
-    resolvedInput,
-    spaceId,
+    spaceId: runState?.spaceId ?? timer.spaceId,
     runtimeState: runState?.runtimeState,
     parent: await readHarnessRunParent(deps.redis, tenantId, stepDef, timer.parentStepExecutionId),
     harnessIntegrations: await flowHarnessIntegrations(deps, tenantId, runState),
-    loadInputs: async (space, apiIds, bindingIds) =>
-      await loadBridgeSurfaceInputs(timer.tenantId, space, apiIds, bindingIds),
   });
-  if (!decision.allowed) return { kind: 'refused', reason: decision.reason };
-  if (decision.surface === null || spaceId === undefined) return { kind: 'none' };
-  const bridge = await openHarnessBridgeAtDispatch(deps, {
-    tenantId: timer.tenantId,
-    sessionId: timer.sessionId,
-    spaceId,
-    harnessStepExecutionId: timer.stepExecutionId,
-    harnessStepId: timer.stepId,
-    surface: decision.surface,
-  });
-  return { kind: 'open', bridge };
 }
