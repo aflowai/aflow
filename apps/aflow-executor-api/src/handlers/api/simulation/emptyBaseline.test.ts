@@ -93,6 +93,7 @@ function stores(): ApiHandlerStores {
     loadPromises: new Map(),
     tenantPolicyCache: createTenantPolicyCache(),
     spaceWritePolicyStore: new Map(),
+    spaceLocalServersStore: new Map(),
     catalogGrantStore: new Map(),
     simulationStore: new Map(),
     simulationLoadPromises: new Map(),

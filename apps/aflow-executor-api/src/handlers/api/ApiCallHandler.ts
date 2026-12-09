@@ -41,7 +41,7 @@ import {
 } from './download.js';
 import { handleExecutionError } from './errors.js';
 import { createTenantPolicyCache } from '@aflow/database';
-import { invalidateSpaceCache } from './spaceLoader.js';
+import { invalidateSpaceCache, spacePrivateNetworkPolicy } from './spaceLoader.js';
 import { resolveBodyFromMemory, buildContentRangeHeader } from './bodyFromPath.js';
 import { ApiExecutionError, spaceScopeKey, type ApiHandlerStores } from './types.js';
 import { ApiOAuthConsentRequired } from './oauth2AuthCode.js';
@@ -72,6 +72,7 @@ export class ApiCallHandler implements StepHandler {
     }),
     catalogGrantStore: new Map(),
     spaceWritePolicyStore: new Map(),
+    spaceLocalServersStore: new Map(),
     simulationStore: new Map(),
     simulationLoadPromises: new Map(),
     simulationSnapshotStore: new Map(),
@@ -268,6 +269,7 @@ export class ApiCallHandler implements StepHandler {
         ...(db ? { db } : {}),
         ...(payloadStore ? { payloadStore } : {}),
         ...(redis ? { redis } : {}),
+        privateNetwork: spacePrivateNetworkPolicy(this.stores, ctx.tenantId, ctx.job.spaceId),
       };
 
       // A simulated binding answers from its own world instead of the network,

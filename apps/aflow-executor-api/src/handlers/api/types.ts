@@ -134,6 +134,11 @@ export interface ApiHandlerStores {
    */
   spaceWritePolicyStore: Map<string, SpaceWriteApprovalPolicy | null>;
   /**
+   * Keyed by `${tenantId}|${spaceId}` — the space's Local servers setting.
+   * Absent reads as off, which is also what an unmigrated column yields.
+   */
+  spaceLocalServersStore: Map<string, boolean>;
+  /**
    * Keyed by `${tenantId}|${spaceId}` — inner Map is
    * `${artifactType}:${artifactKey}` → flattened captured-grant hosts.
    * Populated only when the tenant runs in allowlist mode.

@@ -15,6 +15,7 @@ import {
   Label,
   Icon,
   Badge,
+  Checkbox,
 } from '@aflow/design-system';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -26,7 +27,8 @@ import {
   type SpaceStoreUpdates,
 } from '@aflow/schemas';
 import { useApi, useSpace } from '../components/providers.js';
-import { useApiQuery } from '../hooks/useApiQuery.js';
+import { useApiMutation, useApiQuery } from '../hooks/useApiQuery.js';
+import { useEdition } from '../hooks/useEdition.js';
 
 // Mirrors SpaceWriteApprovalPolicySchema in @aflow/schemas.
 type WriteTier = 'low' | 'medium' | 'high';
@@ -115,6 +117,30 @@ export function SpaceWritePolicyPage() {
   // The tier defaults below follow the posture being chosen, so the page shows
   // what a save would leave gated before it is saved.
   const autonomy: SpaceAutonomy | undefined = autonomySetting?.autonomy ?? savedAutonomy?.autonomy;
+  // Local edition only: there loopback is the operator's own machine. In the
+  // hosted edition it is the platform's processes, and the API refuses to turn
+  // the setting on.
+  const isLocalEdition = useEdition().id === 'community-local';
+  const localServersQuery = useApiQuery<{ allowLocalServers: boolean }>({
+    key: ['space', activeSpaceId ?? '', 'localServers'] as const,
+    path: `/spaces/${activeSpaceId ?? ''}/local-servers`,
+    enabled: Boolean(activeSpaceId) && isLocalEdition,
+  });
+  const savedLocalServers = localServersQuery.data?.allowLocalServers;
+  const [localServers, setLocalServers] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (savedLocalServers !== undefined) setLocalServers(savedLocalServers);
+  }, [savedLocalServers]);
+  const { mutateAsync: putLocalServers } = useApiMutation<
+    { allowLocalServers: boolean },
+    { allowLocalServers: boolean }
+  >({
+    path: `/spaces/${activeSpaceId ?? ''}/local-servers`,
+    method: 'PUT',
+    ...(activeSpaceId ? { spaceId: activeSpaceId } : {}),
+    // The page's own save error card shows the failure.
+    onError: () => undefined,
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -154,7 +180,9 @@ export function SpaceWritePolicyPage() {
     autonomySetting !== null &&
     (autonomySetting.autonomy !== savedAutonomy.autonomy ||
       autonomySetting.storeUpdates !== savedAutonomy.storeUpdates);
-  const hasChanges = policyChanged || autonomyChanged;
+  const localServersChanged =
+    savedLocalServers !== undefined && localServers !== null && localServers !== savedLocalServers;
+  const hasChanges = policyChanged || autonomyChanged || localServersChanged;
 
   const setTier = (tier: WriteTier, setting: Setting) => {
     setPolicy((prev) => {
@@ -207,6 +235,9 @@ export function SpaceWritePolicyPage() {
         setPolicy(updated);
         setSavedPolicy(updated);
       }
+      if (localServersChanged && localServers !== null) {
+        await putLocalServers({ allowLocalServers: localServers });
+      }
       setSaved(true);
       void queryClient.invalidateQueries({ queryKey: ['space', activeSpaceId] });
       setTimeout(() => {
@@ -224,6 +255,9 @@ export function SpaceWritePolicyPage() {
     autonomySetting,
     policyChanged,
     policy,
+    localServersChanged,
+    localServers,
+    putLocalServers,
     apiUrl,
     headers,
     queryClient,
@@ -494,6 +528,59 @@ export function SpaceWritePolicyPage() {
             )}
           </Column>
         </section>
+
+        {isLocalEdition && (
+          <section>
+            <Column gap="md">
+              <Column gap="xs">
+                <Heading level={5}>Local servers</Heading>
+                <Text size="xs" variant="muted">
+                  Let this space&rsquo;s integrations call servers running on this machine
+                  (127.0.0.1 / localhost), such as a proxy or a tool you run yourself. While it is
+                  off, every call to this machine is refused. Only a space admin sets it; the
+                  Helmsman and the skills cannot.
+                </Text>
+              </Column>
+
+              <Card>
+                <CardBody>
+                  {localServersQuery.isError ? (
+                    <Row gap="sm" align="center">
+                      <Icon name="warning" size="sm" color="var(--color-status-failed-fg)" />
+                      <Text size="sm" style={{ color: 'var(--color-status-failed-fg)' }}>
+                        Failed to load the Local servers setting
+                      </Text>
+                    </Row>
+                  ) : (
+                    <Row gap="sm" align="center" justify="between">
+                      <Column gap="xs">
+                        <Text size="sm" weight="medium">
+                          Allow calls to servers on this machine
+                        </Text>
+                        <Text size="xs" variant="muted">
+                          Applies to every API integration in this space, over http too. Private
+                          network, link-local and cloud metadata addresses stay refused.
+                        </Text>
+                      </Column>
+                      <Row gap="sm" align="center">
+                        <Badge variant={localServers === true ? 'warning' : 'neutral'}>
+                          {localServers === true ? 'Allowed' : 'Refused'}
+                        </Badge>
+                        <Checkbox
+                          checked={localServers === true}
+                          onChange={(e) => {
+                            setLocalServers(e.target.checked);
+                          }}
+                          disabled={!isSpaceAdmin || localServers === null}
+                        />
+                      </Row>
+                    </Row>
+                  )}
+                </CardBody>
+              </Card>
+            </Column>
+          </section>
+        )}
       </Column>
     </PageContainer>
   );

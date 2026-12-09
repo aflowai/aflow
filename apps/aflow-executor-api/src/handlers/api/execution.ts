@@ -15,6 +15,8 @@ import {
   isHostAllowed,
   SsrfBlockedError,
   DnsBlockedError,
+  DEFAULT_PRIVATE_NETWORK_POLICY,
+  type PrivateNetworkPolicy,
 } from '@aflow/network-safety';
 import { apiError } from '../../lib/api-errors.js';
 import { processResponse } from './response.js';
@@ -34,6 +36,11 @@ export interface ExecuteOpts {
   db?: Database;
   payloadStore?: PayloadStore;
   redis?: Redis;
+  /**
+   * The policy the URL and every redirect hop are checked under. Absent
+   * refuses every private range.
+   */
+  privateNetwork?: PrivateNetworkPolicy;
 }
 
 export function isRetryableExecutionError(error: unknown): boolean {
@@ -169,7 +176,8 @@ export async function executeSingle(
 }> {
   const { egressPolicy } = resolved;
   const allowedHosts = egressPolicy.allowedHosts;
-  const validated = await validateUrl(resolved.url, allowedHosts);
+  const privateNetwork = opts.privateNetwork ?? DEFAULT_PRIVATE_NETWORK_POLICY;
+  const validated = await validateUrl(resolved.url, allowedHosts, privateNetwork);
   assertTenantPolicyPermits(resolved, validated.url.hostname);
 
   if (!isMethodAllowed(resolved.method, egressPolicy.allowedMethods)) {
@@ -306,6 +314,7 @@ export async function executeSingle(
         redirectValidated = await validateUrl(
           redirectTarget,
           toEndpointRedirectHost ? endpointRedirectHosts : allowedHosts,
+          privateNetwork,
         );
       } catch (err) {
         if (err instanceof SsrfBlockedError && err.kind === 'allowlist-host') {
