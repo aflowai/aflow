@@ -12,6 +12,7 @@ import {
   AgentIdSchema,
   AgentSystemRoleSchema,
   deriveFlowInputContract,
+  HarnessIntegrationDeclarationSchema,
   type AgentDefinition,
   type AgentSlug,
 } from '@aflow/schemas';
@@ -107,6 +108,8 @@ const PublishAgentRequestSchema = z.object({
   inputSchema: z.record(z.unknown()).optional(),
   outputSchema: z.record(z.unknown()).optional(),
   metadata: z.record(z.unknown()).optional(),
+  /** The integrations a host.harness.run step of this agent may grant with no agent caller */
+  harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
 });
 
 const PublishAgentResponseSchema = z.object({
@@ -580,6 +583,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
           startStepId: simpleBody.startStepId ?? simpleBody.steps[0]!.stepId,
           inputSchema: simpleBody.inputSchema,
           outputSchema: simpleBody.outputSchema,
+          harnessIntegrations: simpleBody.harnessIntegrations,
         };
 
         const steps = definitionInput['steps'] as Array<{

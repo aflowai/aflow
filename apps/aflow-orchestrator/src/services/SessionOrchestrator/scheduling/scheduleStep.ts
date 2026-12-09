@@ -228,6 +228,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
               resolvedInput,
               spaceId: context.spaceId ?? runState?.spaceId,
               runtimeState,
+              harnessIntegrations: context.agentDefinition.harnessIntegrations,
               allSteps: context.agentDefinition.steps,
               loadInputs: async (spaceId, apiIds, bindingIds) =>
                 await loadBridgeSurfaceInputs(context.tenantId, spaceId, apiIds, bindingIds),

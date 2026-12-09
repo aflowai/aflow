@@ -4,11 +4,17 @@
  * gets a surface no wider than its caller's own reach, or is refused whole
  * before any checkout. A refusal is a non-retryable permission error naming
  * the grant and the rule.
+ *
+ * The caller is the agent whose tool call the run is, held to its discovery
+ * scope. A run no agent called is a step of the flow itself, as a schedule
+ * starts it. That run is held to the flow's own `harnessIntegrations`, and a
+ * flow that declares none grants nothing.
  */
 import {
   buildOperationId,
   enforceGrant,
   getOperation,
+  type HarnessIntegrationDeclaration,
   type RunAccessGrant,
   type StepDefinition,
   type TaskCapabilityGrant,
@@ -18,6 +24,7 @@ import type { SessionHotState } from '@aflow/redis';
 import { callerKindFromStep } from './decideStepGating.js';
 import {
   bridgeGrantsOf,
+  type BridgeScopeCheck,
   type BridgeSurfaceDecision,
   type BridgeSurfaceInputs,
   deriveHarnessBridgeSurface,
@@ -50,12 +57,17 @@ export function harnessRunCapabilities(
   return { ok: true, capabilities: parsed.data };
 }
 
+/** The step id of the agent whose tool call this step is, or undefined for a step of the flow itself. */
+export function callingAgentStepId(stepDef: StepDefinition): string | undefined {
+  return stepDef.tags.find((tag) => tag.startsWith('parent:'))?.slice('parent:'.length);
+}
+
 /** The discovery scope of the agent whose tool call this step is, read where its turn wrote it. */
 export function callingAgentScope(
   stepDef: StepDefinition,
   runtimeState: SessionHotState['runtimeState'] | undefined,
 ): DiscoveryScope | undefined {
-  const parent = stepDef.tags.find((tag) => tag.startsWith('parent:'))?.slice('parent:'.length);
+  const parent = callingAgentStepId(stepDef);
   if (parent === undefined) return undefined;
   const read = (key: string): DiscoveryScope | undefined => {
     const entry = runtimeState?.variables[key] as
@@ -67,12 +79,50 @@ export function callingAgentScope(
   return read(`${DISCOVERY_SCOPE_VAR}.${parent}`) ?? read(DISCOVERY_SCOPE_VAR);
 }
 
+/**
+ * Whether the flow's `harnessIntegrations` names one tool. Null when an entry
+ * for the API, with no binding or this binding, has no `toolNames` or lists
+ * the tool. Else the clause the surface's refusal ends with.
+ */
+export function checkHarnessDeclaration(
+  declared: readonly HarnessIntegrationDeclaration[] | undefined,
+  integrationId: string,
+  bindingId: string,
+  toolName: string,
+): string | null {
+  const hint =
+    'A harness run no agent called grants only what its flow names in `harnessIntegrations`. ' +
+    'Name it there, or start the run from an agent that can reach it.';
+  if (declared === undefined || declared.length === 0) {
+    return `the flow cannot grant: it declares no \`harnessIntegrations\`. ${hint}`;
+  }
+  const matches = declared.filter(
+    (entry) =>
+      entry.integrationId === integrationId &&
+      (entry.bindingId === undefined || entry.bindingId === bindingId),
+  );
+  if (matches.length === 0) {
+    return (
+      `the flow cannot grant: its \`harnessIntegrations\` names no entry for \`${integrationId}\` ` +
+      `on binding \`${bindingId}\`. ${hint}`
+    );
+  }
+  if (matches.some((entry) => entry.toolNames === undefined)) return null;
+  if (matches.some((entry) => entry.toolNames?.includes(toolName) === true)) return null;
+  return (
+    `the flow cannot grant: its \`harnessIntegrations\` entry for \`${integrationId}\` does not ` +
+    `list \`${toolName}\` in \`toolNames\`. ${hint}`
+  );
+}
+
 export interface DecideHarnessBridgeGatingArgs {
   readonly stepDef: StepDefinition;
   readonly grant: RunAccessGrant | null;
   readonly resolvedInput: unknown;
   readonly spaceId: string | undefined;
   readonly runtimeState: SessionHotState['runtimeState'] | undefined;
+  /** The `harnessIntegrations` of the flow the step belongs to. */
+  readonly harnessIntegrations: readonly HarnessIntegrationDeclaration[] | undefined;
   readonly allSteps?: readonly StepDefinition[];
   /** Reads the space's definitions and bindings for the granted APIs. */
   readonly loadInputs: (
@@ -136,11 +186,24 @@ export async function decideHarnessBridgeGating(
     [...new Set(integrations.map((grant) => grant.integrationId))],
     [...new Set(bindingIds)],
   );
-  const scope = callingAgentScope(args.stepDef, args.runtimeState);
   return deriveHarnessBridgeSurface({
     capabilities: read.capabilities,
     inputs,
-    scope: (integrationId, bindingId, toolName) =>
-      checkIntegrationScope(scope, 'api', integrationId, bindingId, toolName),
+    scope: bridgeScopeCheck(args),
   });
+}
+
+function bridgeScopeCheck(args: DecideHarnessBridgeGatingArgs): BridgeScopeCheck {
+  if (callingAgentStepId(args.stepDef) === undefined) {
+    return (integrationId, bindingId, toolName) =>
+      checkHarnessDeclaration(args.harnessIntegrations, integrationId, bindingId, toolName);
+  }
+  const scope = callingAgentScope(args.stepDef, args.runtimeState);
+  return (integrationId, bindingId, toolName) => {
+    const outOfScope = checkIntegrationScope(scope, 'api', integrationId, bindingId, toolName);
+    return outOfScope === null
+      ? null
+      : `the calling agent cannot reach itself (${outOfScope}). ` +
+          'A harness never holds a binding its caller could not call.';
+  };
 }

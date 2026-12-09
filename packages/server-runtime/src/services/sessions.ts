@@ -12,6 +12,7 @@ import {
   deriveResolverPolicy,
   isResolverAllowed,
   AgentDefinitionSchema,
+  type HarnessIntegrationDeclaration,
   MAX_INLINE_DEFINITION_BYTES,
   projectTargetColumns,
   SessionStatusSchema,
@@ -362,6 +363,7 @@ export interface InlineAgentConfig {
     onSuccess?: { next: Array<{ stepId: string; priority: number }> } | undefined;
     onFailure?: { next: Array<{ stepId: string; priority: number }> } | undefined;
   }>;
+  harnessIntegrations?: HarnessIntegrationDeclaration[] | undefined;
 }
 
 export function buildInlineAgentDefinition(config: InlineAgentConfig): AgentDefinition {
@@ -393,6 +395,9 @@ export function buildInlineAgentDefinition(config: InlineAgentConfig): AgentDefi
       if (!first) throw new Error('Flow config must have at least one step');
       return config.startStepId ?? first.stepId;
     })(),
+    ...(config.harnessIntegrations !== undefined
+      ? { harnessIntegrations: config.harnessIntegrations }
+      : {}),
   };
 
   for (let i = 0; i < flowDefinition.steps.length - 1; i++) {

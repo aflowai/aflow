@@ -116,6 +116,26 @@ export const SessionModeSchema = z.enum([
 export type SessionMode = z.infer<typeof SessionModeSchema>;
 
 // ============================================================================
+// Harness integration declaration
+// ============================================================================
+
+/**
+ * One API whose bound endpoints a `host.harness.run` step of this agent's own
+ * flow may grant through its `capabilities.integrations`. The bridge gate reads
+ * it for a run that no agent turn called, where no discovery scope exists.
+ */
+export const HarnessIntegrationDeclarationSchema = z.object({
+  /** The API's id, as a grant's `integrationId` names it. */
+  integrationId: z.string().min(1).max(256),
+  /** The one binding a grant may name. Absent admits any binding of the API. */
+  bindingId: z.string().min(1).max(256).optional(),
+  /** The endpoints a grant may name. Absent admits every endpoint of the API. */
+  toolNames: z.array(z.string().min(1).max(256)).min(1).optional(),
+});
+
+export type HarnessIntegrationDeclaration = z.infer<typeof HarnessIntegrationDeclarationSchema>;
+
+// ============================================================================
 // Agent Definition
 // ============================================================================
 
@@ -174,6 +194,17 @@ export const AgentDefinitionSchema = z.object({
 
   /** Operations allowed in this agent (for governance) */
   allowedOperations: z.array(OperationIdSchema).default([]),
+
+  /**
+   * The integrations a `host.harness.run` step of this flow may grant when no
+   * agent turn called it — a step the flow runs itself, as a schedule starts
+   * it. A grant this list does not name is refused. A harness run an agent
+   * called stays bound by that agent's discovery scope instead.
+   */
+  harnessIntegrations: z
+    .array(HarnessIntegrationDeclarationSchema)
+    .optional()
+    .describe('Integrations a host.harness.run step of this flow may grant with no agent caller'),
 
   /** Supported session modes */
   supportedModes: z
