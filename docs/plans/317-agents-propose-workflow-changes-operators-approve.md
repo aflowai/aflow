@@ -53,7 +53,26 @@ The operator's workflow routes are unchanged: the operator is the approver, and 
 
 `packages/memory-store` (governed workflow-definition paths), `packages/schemas` (the `workflow.manage.put` input and output, and both operations' usage), `apps/aflow-orchestrator` (the put and patch handlers, the patch-to-proposal refusals), `packages/platform-artifacts` (Helmsman's promotable set, the classic workflow agent's instructions), `packages/database` (the seeded copy of those instructions).
 
+For D7–D9, `packages/schemas` also carries the `workflow.manage.patch` input, the staged op schemas in `stagedChange.ts`, and `RecomposeDraftTaskSchema`. `apps/aflow-orchestrator` carries the patch lowering in `workflowPatchToStagedOps.ts`, `stageWorkflowDiff.ts`, `deriveTaskContracts.ts` and `recomposeTask.ts`.
+
 No stored data changes. The `put` operation's input narrows: an agent passing `writeMode`, `status`, `origin` or `expectedRevision` is refused by the schema.
+
+The `workflow.manage.patch` input changes in three places.
+
+- `operations` may be empty and defaults to `[]`. It held at least one op before.
+- `recompose.task` is new and optional. It takes one compose-skill draft task, which the handler parses against `RecomposeDraftTaskSchema`.
+- A patch with no operations and no `recompose` is refused with "The patch holds no change."
+
+`RecomposeDraftTaskSchema` is the compose-skill draft task with an agent goal capped at `TASK_GOAL_MAX_CHARS` (12,000). A goal past it is refused naming the field, its length and both limits. The compose-skill draft keeps its own 4,000-character goal cap.
+
+The staged op schemas widen to the stored caps (D9).
+
+- `update_task_goal.newGoal` takes 1 to `TASK_GOAL_MAX_CHARS` (12,000) characters. It took up to 4,000 before, and an empty goal is now refused.
+- `update_task_dependencies.dependsOn` takes any number of ids of up to 64 characters each. It took at most 20 ids before.
+- `update_activation_hint.newHint` reads its cap from `ProcedureActivationSchema.activationHint` (500).
+- `add_trigger_pattern.pattern` reads its cap from the `ProcedureActivationSchema.triggerPatterns` element (200).
+
+`TASK_GOAL_MAX_CHARS` is exported from `@aflow/schemas`, and `WorkflowTaskSchema.goal` reads it. Every op cap rose except the new empty-goal floor. A proposal stored before #429 therefore still parses unless it sets an empty goal.
 
 ## 5. How it is proven
 
