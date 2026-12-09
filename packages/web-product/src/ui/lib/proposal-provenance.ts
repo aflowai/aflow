@@ -40,6 +40,31 @@ export function proposalCardAnchor(proposalId: string): string {
   return `proposal-${proposalId}`;
 }
 
+/** The part of `document` that `scrollToProposalCard` reads. */
+export interface ProposalCardLookup {
+  getElementById(id: string): { scrollIntoView(options?: { block?: 'start' }): void } | null;
+}
+
+/**
+ * Bring the card a `#proposal-<id>` hash names into view. A list calls it once
+ * its cards have rendered, because the browser scrolls to a hash on load,
+ * before any fetched card exists. Returns whether a card was found.
+ */
+export function scrollToProposalCard(hash: string, doc: ProposalCardLookup): boolean {
+  if (!hash.startsWith('#')) return false;
+  let id: string;
+  try {
+    id = decodeURIComponent(hash.slice(1));
+  } catch {
+    return false;
+  }
+  if (!id.startsWith(proposalCardAnchor(''))) return false;
+  const card = doc.getElementById(id);
+  if (!card) return false;
+  card.scrollIntoView({ block: 'start' });
+  return true;
+}
+
 /**
  * Where a proposal's card is found: its skill's Proposals tab, which lists
  * resolved proposals too, scrolled to the card. Null without a target skill.

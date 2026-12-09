@@ -84,10 +84,12 @@ async function handleProposalList(
     await listStagedChanges(
       createStagedChangeDocLister(getDatabase(), tenantId),
       { tenantId, spaceId, reader: 'proposal.list' },
-      (sc) =>
-        (!pendingOnly || sc.status === 'proposed') &&
-        (!input.workflowSlug || sc.targetWorkflowSlug === input.workflowSlug) &&
-        (!routeFilter || sc.resolutionRoute === routeFilter),
+      {
+        ...(pendingOnly ? { statuses: ['proposed'] as const } : {}),
+        keep: (sc) =>
+          (!input.workflowSlug || sc.targetWorkflowSlug === input.workflowSlug) &&
+          (!routeFilter || sc.resolutionRoute === routeFilter),
+      },
     )
   )
     .map(({ staged }) => staged)

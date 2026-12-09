@@ -302,6 +302,12 @@ async function linkReplacement(
     }
   }
   if (replacement.supersedes === sc.id) return true;
+  // `supersedes` holds one id, so a second link would erase the first back-link.
+  if (replacement.supersedes !== undefined) {
+    return refuse(
+      `Staged change ${replacementId} already supersedes ${replacement.supersedes}, and a proposal records one earlier proposal only, so it cannot also supersede ${sc.id}. Nothing was withdrawn. Withdraw ${sc.id} without supersededBy, or name a proposal that supersedes nothing yet.`,
+    );
+  }
   await writeCoachJsonDoc(
     docRepo,
     dirRepo,

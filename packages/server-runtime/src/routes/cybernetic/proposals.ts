@@ -170,10 +170,12 @@ export const proposalRoutes: FastifyPluginAsync = async (fastify) => {
         await listStagedChanges(
           createStagedChangeDocLister(db, tenant.tenantId),
           { tenantId: tenant.tenantId, spaceId, reader: 'GET /spaces/:spaceId/proposals' },
-          (sc) =>
-            (!pendingOnly || sc.status === 'proposed') &&
-            (!workflowSlug || sc.targetWorkflowSlug === workflowSlug) &&
-            (!resolutionRoute || sc.resolutionRoute === resolutionRoute),
+          {
+            ...(pendingOnly ? { statuses: ['proposed'] as const } : {}),
+            keep: (sc) =>
+              (!workflowSlug || sc.targetWorkflowSlug === workflowSlug) &&
+              (!resolutionRoute || sc.resolutionRoute === resolutionRoute),
+          },
         )
       )
         .map(({ staged }) => staged)

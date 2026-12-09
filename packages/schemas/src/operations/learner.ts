@@ -461,6 +461,8 @@ export const LearnerProposeWithdrawInputSchema = z.object({
   /**
    * The still-proposed proposal that replaces this one, when one does. You
    * must be able to withdraw that one too. Its card then links to this one.
+   * A proposal supersedes one earlier proposal only, so a replacement that
+   * already supersedes another is refused.
    */
   supersededBy: z.string().uuid().optional(),
 });
@@ -563,6 +565,7 @@ export const LearnerOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         'Withdrawal is neutral — it does NOT teach via fingerprint suppression; re-propose properly when you know the right fix',
+        'A proposal supersedes one earlier proposal only. A supersededBy naming a proposal that already supersedes another is refused, so withdraw the second earlier one without supersededBy',
       ],
       minimalExampleInput: {
         stagedChangeId: '00000000-0000-0000-0000-000000000000',

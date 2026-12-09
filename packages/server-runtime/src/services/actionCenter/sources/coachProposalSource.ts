@@ -264,7 +264,7 @@ async function listPendingProposalDocs(
       spaceId: scope.spaceId,
       reader: 'coachProposalSource.listPendingProposalDocs',
     },
-    (staged) => staged.status === 'proposed',
+    { statuses: ['proposed'] },
   );
   return listed.map(({ staged }) => staged);
 }

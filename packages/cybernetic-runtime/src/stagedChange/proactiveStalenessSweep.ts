@@ -108,7 +108,7 @@ export async function proactiveStalenessSweep(
   const pending = await listStagedChanges(
     createStagedChangeDocLister(ctx.db, ctx.tenantId),
     { tenantId: ctx.tenantId, spaceId: ctx.spaceId, reader: 'proactiveStalenessSweep' },
-    (staged) => staged.status === 'proposed' && staged.id !== opts.excludeProposalId,
+    { statuses: ['proposed'], keep: (staged) => staged.id !== opts.excludeProposalId },
   );
   for (const { staged, path } of pending) {
     if (staged.rebaseState === 'stale') continue;

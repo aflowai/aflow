@@ -8,6 +8,7 @@ import {
   describeProposalProvenance,
   groupBySource,
   proposalCardAnchor,
+  scrollToProposalCard,
   type ProposalProvenance,
 } from './proposal-provenance';
 
@@ -139,6 +140,45 @@ describe('describeProposalProvenance', () => {
     for (const entry of lines(provenance({}))) {
       expect(['Created by', 'Source', 'Reason', 'When', 'Target']).toContain(entry.label);
     }
+  });
+});
+
+describe('scrollToProposalCard', () => {
+  const EARLIER = 'cccccccc-0000-4000-8000-000000000003';
+
+  /** A page whose cards render only once `render` runs, as the tab's fetch resolves. */
+  function page() {
+    const ids = new Set<string>();
+    const scrolled: Array<{ id: string; block: string | undefined }> = [];
+    const doc = {
+      getElementById: (id: string) =>
+        ids.has(id)
+          ? {
+              scrollIntoView: (options?: { block?: 'start' }) =>
+                scrolled.push({ id, block: options?.block }),
+            }
+          : null,
+    };
+    return { doc, scrolled, render: (id: string) => ids.add(id) };
+  }
+
+  it('brings the earlier card into view once it has rendered', () => {
+    const { doc, scrolled, render } = page();
+    const hash = `#${proposalCardAnchor(EARLIER)}`;
+    // Before the fetch resolves, no card exists and nothing scrolls.
+    expect(scrollToProposalCard(hash, doc)).toBe(false);
+    render(proposalCardAnchor(EARLIER));
+    expect(scrollToProposalCard(hash, doc)).toBe(true);
+    expect(scrolled).toEqual([{ id: proposalCardAnchor(EARLIER), block: 'start' }]);
+  });
+
+  it('ignores a hash that names no proposal card', () => {
+    const { doc, scrolled, render } = page();
+    render('top');
+    expect(scrollToProposalCard('#top', doc)).toBe(false);
+    expect(scrollToProposalCard('', doc)).toBe(false);
+    expect(scrollToProposalCard('#%E0%A4%A', doc)).toBe(false);
+    expect(scrolled).toEqual([]);
   });
 });
 

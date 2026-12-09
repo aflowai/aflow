@@ -51,11 +51,17 @@ function stagedChange(id: string, status: string, proposedAt: string): string {
 /** An in-memory store that pages as the memory repository does: by path, after a cursor. */
 function memoryLister(docs: Array<{ spaceId: string; path: string; content: string }>) {
   const reads: number[] = [];
+  const fetched: string[] = [];
   const lister: StagedChangeDocLister = {
-    list: async ({ pathPrefix, spaceId, limit, cursor }) => {
+    list: async ({ pathPrefix, spaceId, limit, cursor, statuses }) => {
       const page = docs
         .filter((d) => d.spaceId === spaceId && d.path.startsWith(pathPrefix))
         .filter((d) => cursor === undefined || d.path > cursor)
+        .filter((d) => {
+          if (statuses === undefined) return true;
+          const status = statusOf(d.content);
+          return status === undefined || (statuses as readonly unknown[]).includes(status);
+        })
         .sort((a, b) => a.path.localeCompare(b.path))
         .slice(0, limit)
         .map((d) => ({ id: `${d.spaceId}|${d.path}`, path: d.path }));
@@ -63,15 +69,25 @@ function memoryLister(docs: Array<{ spaceId: string; path: string; content: stri
       return page;
     },
     getById: async (id) => {
+      fetched.push(id);
       const doc = docs.find((d) => `${d.spaceId}|${d.path}` === id);
       return doc ? { inlineContent: doc.content } : null;
     },
   };
-  return { lister, reads };
+  return { lister, reads, fetched };
+}
+
+/** The top-level status, or undefined for content that is not JSON, as the store reads it. */
+function statusOf(content: string): unknown {
+  try {
+    return (JSON.parse(content) as { status?: unknown }).status;
+  } catch {
+    return undefined;
+  }
 }
 
 const ctx = { tenantId: TENANT_ID, spaceId: SPACE_ID, reader: 'test' };
-const isProposed = (sc: { status: string }) => sc.status === 'proposed';
+const proposedOnly = { statuses: ['proposed'] } as const;
 
 describe('listStagedChanges', () => {
   it('returns every proposed item when resolved ones fill more than one page', async () => {
@@ -96,14 +112,46 @@ describe('listStagedChanges', () => {
       path: `/coach/platform-issues/${platformIssue}.json`,
       content: stagedChange(platformIssue, 'proposed', '2026-02-01T00:00:00.000Z'),
     });
-    const { lister, reads } = memoryLister(docs);
+    const { lister, fetched } = memoryLister(docs);
 
-    const listed = await listStagedChanges(lister, ctx, isProposed);
+    const listed = await listStagedChanges(lister, ctx, proposedOnly);
 
     expect(listed.map((l) => l.staged.id).sort()).toEqual([...proposedIds].sort());
     expect(listed.every((l) => l.staged.status === 'proposed')).toBe(true);
-    // 650 documents read as four pages of the tenant folder, then the platform folder.
-    expect(reads.slice(0, 4)).toEqual([200, 200, 200, 50]);
+    // The store drops the 600 resolved documents, so only proposed ones are read in full.
+    expect(fetched).toHaveLength(proposedIds.length);
+  });
+
+  it('pages past full pages when no status is asked for', async () => {
+    const docs = Array.from({ length: 650 }, (_, i) => {
+      const id = uuid(i + 1);
+      const status = i % 2 === 0 ? 'ratified' : 'proposed';
+      return {
+        spaceId: SPACE_ID,
+        path: `/coach/staged/${id}.json`,
+        content: stagedChange(id, status, '2026-01-01T00:00:00.000Z'),
+      };
+    });
+    const { lister, reads } = memoryLister(docs);
+    expect(await listStagedChanges(lister, ctx)).toHaveLength(650);
+    // Four pages of the tenant folder, then the empty platform folder.
+    expect(reads).toEqual([200, 200, 200, 50, 0]);
+  });
+
+  it('applies a further keep test after the status', async () => {
+    const [kept, dropped] = [uuid(1), uuid(2)];
+    const { lister } = memoryLister(
+      [kept, dropped].map((id) => ({
+        spaceId: SPACE_ID,
+        path: `/coach/staged/${id}.json`,
+        content: stagedChange(id, 'proposed', '2026-01-01T00:00:00.000Z'),
+      })),
+    );
+    const listed = await listStagedChanges(lister, ctx, {
+      statuses: ['proposed'],
+      keep: (sc) => sc.id === kept,
+    });
+    expect(listed.map((l) => l.staged.id)).toEqual([kept]);
   });
 
   it('reads past a page that is exactly full', async () => {
@@ -116,7 +164,7 @@ describe('listStagedChanges', () => {
       };
     });
     const { lister } = memoryLister(docs);
-    expect(await listStagedChanges(lister, ctx, isProposed)).toHaveLength(400);
+    expect(await listStagedChanges(lister, ctx, proposedOnly)).toHaveLength(400);
   });
 
   it('skips another space, a sibling folder and a document that does not parse', async () => {
@@ -139,7 +187,7 @@ describe('listStagedChanges', () => {
       },
       { spaceId: SPACE_ID, path: `/coach/staged/${uuid(4)}.json`, content: '{not json' },
     ]);
-    const listed = await listStagedChanges(lister, ctx, isProposed);
+    const listed = await listStagedChanges(lister, ctx, proposedOnly);
     expect(listed.map((l) => l.staged.id)).toEqual([mine]);
   });
 
