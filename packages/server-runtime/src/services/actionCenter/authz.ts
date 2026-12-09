@@ -15,7 +15,9 @@ export type SpaceRole = 'admin' | 'editor' | 'viewer';
  * even applicable (e.g. you can't `ratify` a `human_input` item).
  */
 const KIND_ACTIONS: Record<ActionCenterItemKind, readonly ActionCenterAllowedAction[]> = {
-  human_input: ['submit'],
+  // dismiss = "not answering, stop asking". It ends the question declined and
+  // sits outside the question's schema, so an enum's choices never trap anyone.
+  human_input: ['submit', 'dismiss'],
   human_approval: ['approve', 'reject'],
   // Tenant ratifications take ratify / reject. `dismiss` is reserved for
   ratification: ['ratify', 'reject'],

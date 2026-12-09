@@ -6,6 +6,7 @@ import {
   planItemSummary,
   planItemTitle,
   type ActionCenterItemOrigin,
+  type ActionCenterResolution,
   type PlanNode,
   type TenantId,
 } from '@aflow/schemas';
@@ -105,19 +106,7 @@ export function createPlanDecisionSource(deps: ActionCenterSourceDeps): ActionCe
           'A decision is answered against the revision it was shown at: send the item’s origin as it was read.',
         );
       }
-      const answer = resolution.kind === 'submit' ? resolution.payload : undefined;
-      if (typeof answer !== 'string' || answer.trim().length === 0) {
-        throw new ActionCenterResolveError(
-          'INVALID_RESOLUTION',
-          'A decision is answered in words: submit the choice as text. It becomes the step’s outcome.',
-        );
-      }
-      if (answer.trim().length > PLAN_NODE_PROSE_MAX_CHARS) {
-        throw new ActionCenterResolveError(
-          'INVALID_RESOLUTION',
-          `A decision holds at most ${String(PLAN_NODE_PROSE_MAX_CHARS)} characters; this one has ${String(answer.trim().length)}.`,
-        );
-      }
+      const closing = decisionClosing(resolution);
 
       const store = storeFor(ctx.tenantId);
       const { nodeId, revision } = observed;
@@ -130,7 +119,7 @@ export function createPlanDecisionSource(deps: ActionCenterSourceDeps): ActionCe
           createdBy: ctx.actorUserId,
           actorKind: 'human',
         },
-        { nodeId, expectedRevision: revision, status: 'done', outcome: answer.trim() },
+        { nodeId, expectedRevision: revision, ...closing },
       );
       if (result.ok) {
         await requestResidentWake(
@@ -163,6 +152,40 @@ export function createPlanDecisionSource(deps: ActionCenterSourceDeps): ActionCe
       throw new ActionCenterResolveError('INVALID_RESOLUTION', result.message);
     },
   };
+}
+
+/**
+ * How a decision closes. An answer closes it done with the choice as its
+ * outcome. A dismissal drops it, and the outcome says no choice was made, so
+ * the Helmsman reads a refusal and not a decision.
+ */
+function decisionClosing(resolution: ActionCenterResolution): {
+  status: 'done' | 'dropped';
+  outcome: string;
+} {
+  if (resolution.kind === 'dismiss') {
+    const reason = resolution.reason?.trim();
+    return {
+      status: 'dropped',
+      outcome:
+        'The operator dismissed this decision without deciding it. Do not ask it again.' +
+        (reason ? ` The operator's reason: ${reason}` : ''),
+    };
+  }
+  const answer = resolution.kind === 'submit' ? resolution.payload : undefined;
+  if (typeof answer !== 'string' || answer.trim().length === 0) {
+    throw new ActionCenterResolveError(
+      'INVALID_RESOLUTION',
+      'A decision is answered in words: submit the choice as text. It becomes the step’s outcome.',
+    );
+  }
+  if (answer.trim().length > PLAN_NODE_PROSE_MAX_CHARS) {
+    throw new ActionCenterResolveError(
+      'INVALID_RESOLUTION',
+      `A decision holds at most ${String(PLAN_NODE_PROSE_MAX_CHARS)} characters; this one has ${String(answer.trim().length)}.`,
+    );
+  }
+  return { status: 'done', outcome: answer.trim() };
 }
 
 function toItem(node: PlanNode): ActionCenterSourceItem {

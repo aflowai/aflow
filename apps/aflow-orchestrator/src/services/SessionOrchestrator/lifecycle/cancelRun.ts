@@ -1,10 +1,18 @@
-import { type SessionId, type TraceId, type IdempotencyKey } from '@aflow/schemas';
+import {
+  type SessionId,
+  type TraceId,
+  type IdempotencyKey,
+  questionDeclined,
+} from '@aflow/schemas';
 import {
   isSessionCorrupt,
   getSessionStateSafe,
+  getStepState,
   addControlMessage,
   atomicCompleteStep,
   markRunInactive,
+  type SessionHotState,
+  type StepHotState,
 } from '@aflow/redis';
 import { getClearedDelegationStatePatch } from '../helpers/delegationState.js';
 import { generateEventId } from '../helpers/ids.js';
@@ -17,6 +25,29 @@ import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orches
 import type { SessionOrchestrator, SessionStatus } from '../types.js';
 import type { SessionOrchestratorBindings } from './context.js';
 import { ControlConflictError } from '../../../lib/controlConflict.js';
+
+/** Paused steps that hold a question for a person. */
+const QUESTION_OPERATIONS: ReadonlySet<string> = new Set([
+  'user.input.request',
+  'user.interaction.ask',
+  'user.interaction.approve',
+]);
+
+/**
+ * The question a paused run is waiting on, if it waits on one. Cancelling
+ * the run closes it as declined, so its step reads as refused rather than
+ * left paused under a cancelled run.
+ */
+async function openQuestionOf(
+  redis: Parameters<typeof getStepState>[0],
+  tenantId: string,
+  runState: Pick<SessionHotState, 'status' | 'currentStepExecutionId'>,
+): Promise<StepHotState | null> {
+  if (runState.status !== 'PAUSED' || !runState.currentStepExecutionId) return null;
+  const step = await getStepState(redis, tenantId, runState.currentStepExecutionId);
+  if (step?.status !== 'PAUSED' || !QUESTION_OPERATIONS.has(step.operationId)) return null;
+  return step;
+}
 
 export function createCancelRun(bindings: SessionOrchestratorBindings) {
   const { deps, forceCompleteInFlightStep } = bindings;
@@ -52,22 +83,54 @@ export function createCancelRun(bindings: SessionOrchestratorBindings) {
         'CANCELLED',
       );
 
+      const question = await openQuestionOf(redis, params.tenantId, runState);
+      const declinedError = question ? questionDeclined({ by: 'cancellation' }) : null;
+
       await atomicCompleteStep(
         redis,
         params.tenantId,
-        { stepExecutionId: runState.currentStepExecutionId ?? params.runId },
+        question && declinedError
+          ? {
+              stepExecutionId: question.stepExecutionId,
+              status: 'FAILED',
+              endedAt: now,
+              errorRef: `inline:${Buffer.from(JSON.stringify(declinedError)).toString('base64')}`,
+            }
+          : { stepExecutionId: runState.currentStepExecutionId ?? params.runId },
         {
           sessionId: params.runId,
           status: 'CANCELLED',
           endedAt: now,
           ...getClearedDelegationStatePatch(),
         },
-        {
-          eventId: generateEventId(),
-          eventType: 'SessionCancelled',
-          timestamp: now,
-          sessionId: params.runId,
-        },
+        [
+          ...(question && declinedError
+            ? [
+                {
+                  eventId: generateEventId(),
+                  eventType: 'StepFailed' as const,
+                  timestamp: now,
+                  sessionId: params.runId,
+                  stepId: question.stepId,
+                  stepExecutionId: question.stepExecutionId,
+                  stepType: question.stepType,
+                  attempt: question.attempt,
+                  metadata: {
+                    errorCode: declinedError.code,
+                    errorMessage: declinedError.message,
+                    classification: declinedError.classification,
+                    reason: 'cancelled',
+                  },
+                },
+              ]
+            : []),
+          {
+            eventId: generateEventId(),
+            eventType: 'SessionCancelled',
+            timestamp: now,
+            sessionId: params.runId,
+          },
+        ],
         undefined,
         cancelRecoveryEvents,
       );

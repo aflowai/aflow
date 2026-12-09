@@ -109,6 +109,8 @@ export interface UseActionCenterResult {
     notices: ActionCenterItem[];
     /** `needs_oauth_consent` items (Plan 185 §9.3 — "Connect {provider}"). */
     connections: ActionCenterItem[];
+    /** Open items whose work has ended without them. Not counted. */
+    stale: ActionCenterItem[];
   };
 
   /** Counts mirror of `lanes.length` plus high-priority subset. */

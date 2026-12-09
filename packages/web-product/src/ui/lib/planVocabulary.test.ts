@@ -101,7 +101,7 @@ it('changes the Workbench section', () => {
     audience: 'anyone',
   };
   const state = {
-    lanes: { connections: [], approvals: [item], inputs: [] },
+    lanes: { connections: [], approvals: [item], inputs: [], stale: [] },
     carrierFailures: [],
   } as unknown as UseActionCenterResult;
   const container = document.createElement('div');

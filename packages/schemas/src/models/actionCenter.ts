@@ -574,6 +574,12 @@ export const ActionCenterItemSchema = z.object({
 
   // Lifecycle
   status: ActionCenterItemStatusSchema,
+  /**
+   * Present when the work behind an open item has ended without it: its run
+   * was cancelled, or the schedules running its conversation are paused. The
+   * item stays answerable and dismissable, but it no longer claims attention.
+   */
+  stale: z.object({ reason: z.string().min(1).max(2_000) }).optional(),
   resolvedAt: z.string().datetime().optional(),
   resolvedBy: z.string().optional(),
   resolution: ActionCenterResolutionSchema.optional(),

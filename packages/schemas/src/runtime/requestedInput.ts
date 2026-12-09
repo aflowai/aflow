@@ -382,6 +382,37 @@ export function grantAnswersAsk(
   return grant.decidedAt !== undefined && Date.parse(grant.decidedAt) > Date.parse(decidedBefore);
 }
 
+/** The error code a declined question fails its paused step with. */
+export const QUESTION_DECLINED_CODE = 'QUESTION_DECLINED';
+
+/**
+ * The error a question fails its paused step with when it ends unanswered:
+ * the operator dismissed it, or the conversation asking it was cancelled.
+ * `permission` makes toAgentToolError report retry:false, so the agent reads
+ * a refusal it should not ask again, not a fault to retry. The message names
+ * both ways on, because the agent's own logic decides which one it takes.
+ */
+export function questionDeclined(args: {
+  by: 'operator' | 'cancellation';
+  reason?: string | undefined;
+}): AflowError {
+  // AflowError caps its message at 1000 characters.
+  const because = args.reason ? ` The operator's reason: "${args.reason.slice(0, 500)}".` : '';
+  const who =
+    args.by === 'operator'
+      ? 'The operator dismissed this question in the Action Center without answering it.'
+      : 'This question was closed unanswered because its conversation was cancelled.';
+  return {
+    code: QUESTION_DECLINED_CODE,
+    classification: 'permission',
+    retryable: false,
+    message:
+      `${who}${because} It is not a system error, and none of its choices was picked. ` +
+      'Do not ask it again. End the work it was for, or go on without the answer.',
+    timestamp: new Date().toISOString(),
+  };
+}
+
 /**
  * The error a denied approval fails its step or workflow task with — one
  * wording for both, since an agent and a workflow's own rules read the same

@@ -242,6 +242,8 @@ export interface ActionCenterItem {
   /** Who it is currently being asked of, when someone routed it. Attention, never authority. */
   assignee?: string;
   status: 'open' | 'resolving' | 'resolved' | 'expired' | 'cancelled';
+  /** Present when the work behind the item has ended: it no longer claims attention. */
+  stale?: { reason: string };
   resolvedAt?: string;
   resolvedBy?: string;
   resolutionError?: {

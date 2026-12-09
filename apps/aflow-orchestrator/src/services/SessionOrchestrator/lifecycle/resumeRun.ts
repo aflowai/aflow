@@ -7,6 +7,8 @@ import {
   type StepDefinition,
   mapResumeInput,
   type ResumeInputContract,
+  isDeclinedResumePayload,
+  questionDeclined,
 } from '@aflow/schemas';
 import {
   addStepResult,
@@ -740,35 +742,43 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         status: 'STARTED',
       });
 
-      // Resolve approval decision when this is an approve step. If the resume
-      // payload is malformed or absent, fall back to SUCCEEDED (safer to let
-      // the agent see the raw payload than to silently fail an approved call).
-      let approvalRejected = false;
-      let approvalComment: string | undefined;
-      if (targetStepDef.operation === 'user.interaction.approve' && params.inputRef) {
+      // A declined question fails its step whatever the step asked, so the
+      // agent hears a refusal rather than one of the question's choices. An
+      // approve step's rejection fails it too. If the resume payload is
+      // malformed or absent, fall back to SUCCEEDED (safer to let the agent
+      // see the raw payload than to silently fail an approved call).
+      let resumePayload: unknown;
+      if (params.inputRef) {
         try {
-          const data = await payloadStore.retrieve(params.inputRef);
-          if (data && typeof data === 'object' && 'decision' in data) {
-            const decision = (data as { decision?: unknown }).decision;
-            if (decision === 'rejected') {
-              approvalRejected = true;
-              const comment = (data as { comment?: unknown }).comment;
-              if (typeof comment === 'string') approvalComment = comment;
-            }
-          }
+          resumePayload = await payloadStore.retrieve(params.inputRef);
         } catch {
-          /* malformed payload — treat as approved (legacy behavior) */
+          /* malformed payload — treat as an answer (legacy behavior) */
         }
       }
-
-      if (approvalRejected) {
-        const errorPayload = {
+      let errorPayload: { code: string; message: string; timestamp: string } | null = null;
+      if (isDeclinedResumePayload(resumePayload)) {
+        errorPayload = questionDeclined({
+          by: resumePayload.declinedBy ? 'operator' : 'cancellation',
+          reason: resumePayload.reason,
+        });
+      } else if (
+        targetStepDef.operation === 'user.interaction.approve' &&
+        resumePayload &&
+        typeof resumePayload === 'object' &&
+        (resumePayload as { decision?: unknown }).decision === 'rejected'
+      ) {
+        const comment = (resumePayload as { comment?: unknown }).comment;
+        errorPayload = {
           code: 'approval_denied',
-          message: approvalComment
-            ? `User rejected approval: ${approvalComment}`
-            : 'User rejected approval',
+          message:
+            typeof comment === 'string'
+              ? `User rejected approval: ${comment}`
+              : 'User rejected approval',
           timestamp: new Date().toISOString(),
         };
+      }
+
+      if (errorPayload) {
         const errorRef = `inline:${Buffer.from(JSON.stringify(errorPayload)).toString('base64')}`;
         await addStepResult(redis, {
           messageVersion: 1,

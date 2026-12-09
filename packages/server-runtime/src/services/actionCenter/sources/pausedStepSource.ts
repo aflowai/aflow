@@ -20,6 +20,7 @@ import {
   localModelChangePhrase,
   type LocalModelWriteApprovalRequestPayload,
   type ResolverPolicy,
+  type UserDeclinedResumePayload,
   browserApprovalActionPhrase,
   derivePauseToken,
   humanRequestTitle,
@@ -37,12 +38,33 @@ import {
   ActionCenterResolveError,
 } from '../types.js';
 import { deriveResolverPolicy } from '@aflow/schemas';
+import type { PausedQuestion, PausedQuestionStandingReader } from './pausedQuestionStanding.js';
 
 const STEP_ITEM_ID_PREFIX = ACTION_CENTER_ITEM_ID_PREFIX.pausedStep;
 const GATE_ITEM_ID_PREFIX = 'gate:';
 
 export interface PausedStepSourceDeps extends ActionCenterSourceDeps {
   sessionService: SessionService;
+  /** Marks questions whose run was cancelled or whose schedules are paused. Absent reads none. */
+  readStanding?: PausedQuestionStandingReader;
+}
+
+/**
+ * The stale mark is advisory, so a failed standing read drops the marks and
+ * keeps the list: the aggregator fails the whole Action Center on any source
+ * that throws.
+ */
+async function readStandingOrNone(
+  readStanding: PausedQuestionStandingReader,
+  scope: ActionCenterScope,
+  questions: readonly PausedQuestion[],
+): Promise<Map<string, string>> {
+  try {
+    return await readStanding(scope, questions);
+  } catch (err) {
+    console.warn('[ActionCenter] paused-question standing read failed', err);
+    return new Map();
+  }
 }
 
 export function createPausedStepSource(deps: PausedStepSourceDeps): ActionCenterSource {
@@ -56,12 +78,21 @@ export function createPausedStepSource(deps: PausedStepSourceDeps): ActionCenter
       const payloads = await mapWithConcurrency(rows, PAYLOAD_READ_CONCURRENCY, (row) =>
         loadRequestedInputPayload(deps, row.requestedInputRef),
       );
-      const items: ActionCenterSourceItem[] = [];
+      const built: Array<{ row: PausedSessionSlim; item: ActionCenterSourceItem }> = [];
       rows.forEach((row, i) => {
         const item = buildItemFromPayload(scope, row, payloads[i] ?? null);
-        if (item) items.push(item);
+        if (item) built.push({ row, item });
       });
-      return items;
+      if (!deps.readStanding || built.length === 0) return built.map(({ item }) => item);
+      const stale = await readStandingOrNone(
+        deps.readStanding,
+        scope,
+        built.map(({ row, item }) => pausedQuestionOf(row, item)),
+      );
+      return built.map(({ row, item }) => {
+        const reason = stale.get(row.sessionId);
+        return reason ? { ...item, stale: { reason } } : item;
+      });
     },
 
     async getById(ctx, itemId): Promise<ActionCenterSourceItem | null> {
@@ -212,6 +243,30 @@ function isHarnessRoutedRun(snapshot: unknown): boolean {
   const runHotState = (snapshot as { runHotState?: unknown }).runHotState;
   if (!runHotState || typeof runHotState !== 'object') return false;
   return (runHotState as { workflowExecution?: unknown }).workflowExecution != null;
+}
+
+/** The facts a standing read needs about one paused row, from its flushed snapshot. */
+function pausedQuestionOf(row: PausedSessionSlim, item: ActionCenterSourceItem): PausedQuestion {
+  const snapshot = row.hotStateSnapshot;
+  const runHotState =
+    snapshot && typeof snapshot === 'object'
+      ? (snapshot as { runHotState?: unknown }).runHotState
+      : undefined;
+  const hot =
+    runHotState && typeof runHotState === 'object'
+      ? (runHotState as {
+          workflowExecution?: { runId?: unknown } | null;
+          planResidentScheduleId?: unknown;
+        })
+      : {};
+  const workflowRunId = hot.workflowExecution?.runId;
+  const residentScheduleId = hot.planResidentScheduleId;
+  return {
+    sessionId: row.sessionId,
+    requestedAt: item.requestedAt,
+    ...(typeof workflowRunId === 'string' ? { workflowRunId } : {}),
+    ...(typeof residentScheduleId === 'string' ? { residentScheduleId } : {}),
+  };
 }
 
 /**
@@ -817,10 +872,19 @@ function buildResumeInput(
     );
   }
   if (item.kind === 'human_input') {
+    if (resolution.kind === 'dismiss') {
+      const declined: UserDeclinedResumePayload = {
+        declined: true,
+        ...(resolution.reason ? { reason: resolution.reason } : {}),
+        declinedAt: now,
+        declinedBy: actorUserId,
+      };
+      return declined;
+    }
     if (resolution.kind !== 'submit') {
       throw new ActionCenterResolveError(
         'INVALID_RESOLUTION',
-        `Human-input items only accept 'submit' resolutions; got '${resolution.kind}'.`,
+        `Human-input items accept 'submit' or 'dismiss' resolutions; got '${resolution.kind}'.`,
         'permanent',
       );
     }

@@ -1291,17 +1291,23 @@ function createRealSessionService(ctx: AppContext): SessionService {
         throw new Error('Redis required for run execution. Set REDIS_URL.');
       }
 
-      // Guard: only cancel RUNNING or QUEUED runs (not PAUSED/WAITING_ON_CHILD/FAILED/terminal)
-      const stateResult = await getSessionStateSafe(redis, request.tenantId, request.sessionId);
+      // A PAUSED run is cancellable: a question nobody will answer must not
+      // hold its conversation open. Its hot state may have aged out of Redis
+      // while it waited, so it is restored first, as a resume restores it,
+      // or the orchestrator would refuse the cancel as a run it cannot find.
+      let stateResult = await getSessionStateSafe(redis, request.tenantId, request.sessionId);
+      if (!stateResult.ok) {
+        const rehydrated = await rehydratePausedRun(
+          redis,
+          dbTyped,
+          request.tenantId,
+          request.sessionId,
+        );
+        if (rehydrated) stateResult = { ok: true, state: rehydrated };
+      }
       if (stateResult.ok) {
         const s = stateResult.state.status;
-        if (
-          s === 'CANCELLED' ||
-          s === 'SUCCEEDED' ||
-          s === 'FAILED' ||
-          s === 'PAUSED' ||
-          s === 'WAITING_ON_CHILD'
-        ) {
+        if (s === 'CANCELLED' || s === 'SUCCEEDED' || s === 'FAILED' || s === 'WAITING_ON_CHILD') {
           const err = new Error(`Run ${request.sessionId} cannot be cancelled: status is ${s}`);
           Object.assign(err, { statusCode: 409, currentStatus: s });
           throw err;
