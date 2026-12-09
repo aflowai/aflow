@@ -343,6 +343,7 @@ export const SessionEventSchema = z.object({
     'SessionCancelled',
     'SessionResumed',
     'SessionRetried',
+    'SessionContinued',
     'ControlRejected',
     'RoomMessage',
     'WorkflowRunWakeup',

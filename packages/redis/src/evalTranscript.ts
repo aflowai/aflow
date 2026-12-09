@@ -206,6 +206,7 @@ export async function buildTranscript(
       case 'SessionPaused':
       case 'SessionResumed':
       case 'SessionRetried':
+      case 'SessionContinued':
       case 'SessionStalled':
       case 'RoomMessage':
       case 'WorkflowRunWakeup':
