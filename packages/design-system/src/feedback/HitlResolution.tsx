@@ -226,7 +226,18 @@ function HitlResolutionControls(props: ControlProps): ReactElement {
   if (props.item.kind !== 'human_input') {
     return <ApprovalButtons {...props} />;
   }
+  // A question can always be refused, whatever its schema offers: the
+  // dismissal is not one of its choices.
+  if (!props.item.allowedActions.includes('dismiss')) return <QuestionInput {...props} />;
+  return (
+    <Column gap="sm">
+      <QuestionInput {...props} />
+      <DismissQuestion {...props} />
+    </Column>
+  );
+}
 
+function QuestionInput(props: ControlProps): ReactElement {
   // human_input — pick by schema shape. Order matters:
   //   - boolean → Yes/No (most concrete affordance)
   //   - enum (short OR explicit `choices` mode) → button row
@@ -264,6 +275,69 @@ function HitlResolutionControls(props: ControlProps): ReactElement {
 // ============================================================================
 // Variants
 // ============================================================================
+
+/** "Not answering, stop asking": ends the question declined, with an optional reason. */
+function DismissQuestion({ onResolve, disabled }: ControlProps): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  if (!open) {
+    return (
+      <Row gap="sm">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Don’t answer
+        </Button>
+      </Row>
+    );
+  }
+  return (
+    <Column gap="sm">
+      <textarea
+        value={reason}
+        onChange={(e) => {
+          setReason(e.target.value);
+        }}
+        placeholder="Optional reason, passed to the agent"
+        disabled={disabled}
+        rows={2}
+        maxLength={500}
+        style={textareaStyle}
+        aria-label="Reason for not answering"
+      />
+      <Row gap="sm">
+        <Button
+          variant="danger"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            void onResolve({
+              kind: 'dismiss',
+              ...(reason.trim() ? { reason: reason.trim() } : {}),
+            });
+          }}
+        >
+          Stop asking
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            setOpen(false);
+          }}
+        >
+          Cancel
+        </Button>
+      </Row>
+    </Column>
+  );
+}
 
 function ApprovalButtons({ item, onResolve, disabled, submitting }: ControlProps): ReactElement {
   const [showRejectComment, setShowRejectComment] = useState(false);

@@ -15,6 +15,11 @@ export interface ActionCenterLanes {
   connections: ActionCenterItem[];
   /** Told, not asked. Rendered apart from anything that claims attention. */
   notices: ActionCenterItem[];
+  /**
+   * Open items whose work has ended without them — a cancelled run, paused
+   * schedules. Still answerable and dismissable, never counted.
+   */
+  stale: ActionCenterItem[];
 }
 
 export function partitionLanes(items: readonly ActionCenterItem[]): ActionCenterLanes {
@@ -24,7 +29,12 @@ export function partitionLanes(items: readonly ActionCenterItem[]): ActionCenter
   const platformIssues: ActionCenterItem[] = [];
   const connections: ActionCenterItem[] = [];
   const notices: ActionCenterItem[] = [];
+  const stale: ActionCenterItem[] = [];
   for (const it of items) {
+    if (it.stale) {
+      stale.push(it);
+      continue;
+    }
     switch (it.kind) {
       case 'human_input':
         inputs.push(it);
@@ -70,7 +80,7 @@ export function partitionLanes(items: readonly ActionCenterItem[]): ActionCenter
       }
     }
   }
-  return { approvals, coachProposals, inputs, platformIssues, connections, notices };
+  return { approvals, coachProposals, inputs, platformIssues, connections, notices, stale };
 }
 
 /**

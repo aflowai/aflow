@@ -6,6 +6,7 @@ import type { ActionCenterAuditRecorder } from './types.js';
 import { buildAggregator, type ActionCenterAggregator } from './aggregator.js';
 import { createDecisionPlaneStore } from './decisionPlane.js';
 import { createPausedStepSource } from './sources/pausedStepSource.js';
+import { createPausedQuestionStandingReader } from './sources/pausedQuestionStanding.js';
 import { createCoachProposalSource } from './sources/coachProposalSource.js';
 import { createComputeEgressSource } from './sources/computeEgressSource.js';
 import { createIntegrationHostRequestSource } from './sources/integrationHostRequestSource.js';
@@ -41,7 +42,11 @@ export function buildSpaceActionCenterAggregator(
     redis: deps.redis,
     decisionPlane: createDecisionPlaneStore(deps.db),
     sources: [
-      createPausedStepSource({ ...sourceDeps, sessionService: deps.sessionService }),
+      createPausedStepSource({
+        ...sourceDeps,
+        sessionService: deps.sessionService,
+        readStanding: createPausedQuestionStandingReader(deps.db),
+      }),
       createCoachProposalSource(sourceDeps),
       createComputeEgressSource(sourceDeps),
       createIntegrationHostRequestSource(sourceDeps),
