@@ -112,7 +112,8 @@ export function harnessBridgeRefusalError(reason: string): {
  * through here. A flow step names `capabilities` in its config, so only the
  * resolved input carries them, and the input judged is that one. An admitted
  * surface is bound here and rides the job. A refusal carries the gate's
- * reason, and nothing is bound.
+ * reason, and nothing is bound. A judgment or a bind that throws is a refusal
+ * too, so the caller fails the step instead of leaving the run without a job.
  */
 export async function bridgeHarnessStepAtDispatch(
   deps: { readonly redis: Redis; readonly payloadStore: PayloadStore },
@@ -156,13 +157,24 @@ export async function bridgeHarnessStepAtDispatch(
   }
   if (!decision.allowed) return { kind: 'refused', reason: decision.reason };
   if (decision.surface === null || args.spaceId === undefined) return { kind: 'none' };
-  const bridge = await openHarnessBridgeAtDispatch(deps, {
-    tenantId: args.tenantId,
-    sessionId: args.sessionId,
-    spaceId: args.spaceId,
-    harnessStepExecutionId: args.harnessStepExecutionId,
-    harnessStepId: args.stepDef.stepId,
-    surface: decision.surface,
-  });
-  return { kind: 'open', bridge };
+  // Each caller has committed the step's state by now, so a bind that throws
+  // must still fail the step through its refusal, or the run waits on no job.
+  try {
+    const bridge = await openHarnessBridgeAtDispatch(deps, {
+      tenantId: args.tenantId,
+      sessionId: args.sessionId,
+      spaceId: args.spaceId,
+      harnessStepExecutionId: args.harnessStepExecutionId,
+      harnessStepId: args.stepDef.stepId,
+      surface: decision.surface,
+    });
+    return { kind: 'open', bridge };
+  } catch (err) {
+    return {
+      kind: 'refused',
+      reason:
+        'host.harness.run could not bind its integration bridge, so it was refused: ' +
+        (err instanceof Error ? err.message : String(err)),
+    };
+  }
 }

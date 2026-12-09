@@ -86,7 +86,7 @@ A refusal is a non-retryable `permission` error naming the grant and the rule, a
 
 `scheduleStep` reads the parent execution with `readHarnessRunParent`. A retry reads it from the timer's `parentStepExecutionId`. A step that opens the flow has no parent, so `startRun` judges it as the flow's own run.
 
-**The gate judges the resolved input, at dispatch.** A flow step names its `capabilities` in its config, so only the resolved input carries them. `bridgeHarnessStepAtDispatch` (`harnessBridge/dispatch.ts`) judges that input and binds the admitted surface. The start step in `startRun`, a step in `scheduleStep` and a timer each dispatch through it. A refusal fails the step `GRANT_DENIED` with the gate's reason, and no job is sent. `flowStepHarnessBridge.test.ts` runs a flow step from the gate decision to the job the host receives.
+**The gate judges the resolved input, at dispatch.** A flow step names its `capabilities` in its config, so only the resolved input carries them. `bridgeHarnessStepAtDispatch` (`harnessBridge/dispatch.ts`) judges that input and binds the admitted surface. The start step in `startRun`, a step in `scheduleStep` and a timer each dispatch through it. A refusal fails the step `GRANT_DENIED` with the gate's reason, and no job is sent. A judgment or a bind that throws is a refusal too, because the step's state is committed by then. Without it the run would wait on a job that never left. `flowStepHarnessBridge.test.ts` runs a flow step from the gate decision to the job the host receives.
 
 The judged surface is recorded under the harness step's id when the step is dispatched (Plan 328 D3). Every later call is checked against that record, never against the input again.
 

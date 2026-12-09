@@ -41,15 +41,23 @@ import {
 const fake = vi.hoisted(() => ({
   jobs: [] as Array<Record<string, unknown>>,
   flow: null as unknown,
+  bindFailure: null as Error | null,
 }));
 
-vi.mock('@aflow/redis', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  addStepJob: (_redis: unknown, job: Record<string, unknown>) => {
-    fake.jobs.push(job);
-    return Promise.resolve('1-0');
-  },
-}));
+vi.mock('@aflow/redis', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@aflow/redis')>();
+  return {
+    ...actual,
+    addStepJob: (_redis: unknown, job: Record<string, unknown>) => {
+      fake.jobs.push(job);
+      return Promise.resolve('1-0');
+    },
+    bindHarnessBridge: (...args: Parameters<typeof actual.bindHarnessBridge>) =>
+      fake.bindFailure !== null
+        ? Promise.reject(fake.bindFailure)
+        : actual.bindHarnessBridge(...args),
+  };
+});
 
 // A live session: it is linked to no dry run, so the dry-run gate dispatches.
 vi.mock('@aflow/database', async (importOriginal) => ({
@@ -84,6 +92,7 @@ vi.mock('../scheduling/relayWorkflowTaskActivity.js', () => ({
 
 const { createStartRun } = await import('../lifecycle/startRun.js');
 const { createScheduleStep } = await import('../scheduling/scheduleStep.js');
+const { loadBridgeSurfaceInputs } = await import('../../harnessBridge/loadInputs.js');
 
 const TENANT = 'a0000000-0000-4000-8000-0000000000c1' as TenantId;
 const SPACE = '00000000-0000-4000-8000-0000000000c2';
@@ -227,9 +236,45 @@ async function expectBridgedJob(stepId: string): Promise<void> {
   expect(binding.surface.entries).toHaveLength(3);
 }
 
+async function scheduleFlowStep(definition: AgentDefinition): Promise<void> {
+  await build().scheduleStep({
+    context: {
+      tenantId: TENANT,
+      runId: RUN,
+      spaceId: SPACE,
+      traceId: 'trace-1',
+      agentDefinition: definition,
+    } as never,
+    stepId: 'run_desk_again',
+    inputRef: EMPTY,
+  });
+}
+
+/**
+ * The step fails through applyResult with the refusal error, so its
+ * onFailure routing runs. No job is sent and no bridge stays bound.
+ */
+async function expectRefusedStep(stepId: string, reason: string): Promise<void> {
+  expect(fake.jobs).toHaveLength(0);
+  expect(applyResult).toHaveBeenCalledTimes(1);
+  const refused = (applyResult.mock.calls[0]?.[0] as { result: Record<string, unknown> }).result;
+  expect(refused['stepId']).toBe(stepId);
+  expect(refused['status']).toBe('FAILED');
+  expect(refused['error']).toMatchObject({
+    code: 'GRANT_DENIED',
+    classification: 'permission',
+    retryable: false,
+  });
+  expect((refused['error'] as { message: string }).message).toContain(reason);
+  expect(decode(refused['errorRef'] as string)).toEqual(refused['error']);
+  const stepExecutionId = refused['stepExecutionId'] as string;
+  expect(await readHarnessBridgeBinding(redis, TENANT, stepExecutionId)).toBeNull();
+}
+
 beforeEach(async () => {
   fake.jobs = [];
   fake.flow = flow(declared);
+  fake.bindFailure = null;
   applyResult = vi.fn(() => Promise.resolve(undefined));
   redis = new RedisMock() as unknown as RedisType;
   await redis.flushall();
@@ -245,17 +290,7 @@ describe('a harness step of the flow itself, with capabilities in its config', (
 
   it('is scheduled by the flow, and its job carries the step token and the surface', async () => {
     await seedSession('RUNNING');
-    await build().scheduleStep({
-      context: {
-        tenantId: TENANT,
-        runId: RUN,
-        spaceId: SPACE,
-        traceId: 'trace-1',
-        agentDefinition: flow(declared),
-      } as never,
-      stepId: 'run_desk_again',
-      inputRef: EMPTY,
-    });
+    await scheduleFlowStep(flow(declared));
     await expectBridgedJob('run_desk_again');
   });
 
@@ -263,18 +298,49 @@ describe('a harness step of the flow itself, with capabilities in its config', (
     fake.flow = flow();
     await seedSession('QUEUED');
     await startFlow();
+    await expectRefusedStep('run_desk', 'declares no `harnessIntegrations`');
+  });
 
-    expect(fake.jobs).toHaveLength(0);
-    expect(applyResult).toHaveBeenCalledTimes(1);
-    const refused = (applyResult.mock.calls[0]?.[0] as { result: Record<string, unknown> }).result;
-    expect(refused['status']).toBe('FAILED');
-    expect(refused['error']).toMatchObject({
-      code: 'GRANT_DENIED',
-      classification: 'permission',
-      retryable: false,
-    });
-    expect((refused['error'] as { message: string }).message).toContain(
-      'declares no `harnessIntegrations`',
+  it('fails a scheduled step with the gate reason when its flow declares nothing, and sends no job', async () => {
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow());
+    await expectRefusedStep('run_desk_again', 'declares no `harnessIntegrations`');
+  });
+
+  it('fails the start step when its surface could not be judged, and sends no job', async () => {
+    vi.mocked(loadBridgeSurfaceInputs).mockRejectedValueOnce(new Error('bindings unreadable'));
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectRefusedStep(
+      'run_desk',
+      'could not be judged, so it was refused: bindings unreadable',
+    );
+  });
+
+  it('fails a scheduled step when its surface could not be judged, and sends no job', async () => {
+    vi.mocked(loadBridgeSurfaceInputs).mockRejectedValueOnce(new Error('bindings unreadable'));
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow(declared));
+    await expectRefusedStep(
+      'run_desk_again',
+      'could not be judged, so it was refused: bindings unreadable',
+    );
+  });
+
+  it('fails the start step when its bridge cannot be bound, and sends no job', async () => {
+    fake.bindFailure = new Error('redis went away');
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectRefusedStep('run_desk', 'could not bind its integration bridge');
+  });
+
+  it('fails a scheduled step when its bridge cannot be bound, and sends no job', async () => {
+    fake.bindFailure = new Error('redis went away');
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow(declared));
+    await expectRefusedStep(
+      'run_desk_again',
+      'could not bind its integration bridge, so it was refused: redis went away',
     );
   });
 });
