@@ -586,6 +586,7 @@ describe('a loopback server', () => {
 
 describe("a space's Local servers setting", () => {
   const SERVER_URL = 'http://127.0.0.1:8080/v1/items';
+  const INSTALL_PORTS = [3000, 3001, 3100, 5433, 6379];
   const REMEDY_SENTENCE =
     "To let this space call servers on this machine, an operator turns on Local servers in the space's settings (Settings → Autonomy → Local servers).";
 
@@ -597,7 +598,7 @@ describe("a space's Local servers setting", () => {
       acknowledgment: null,
       edition,
       deploymentHosts: [],
-      spaceAllowsLocalServers,
+      spaceLocalServers: { allowed: spaceAllowsLocalServers, installPorts: INSTALL_PORTS },
     });
   }
 
@@ -673,6 +674,36 @@ describe("a space's Local servers setting", () => {
     answers('169.254.10.20');
     expect(await refusal(validateUrl('http://printer.example/', [], policy))).toMatchObject({
       rangeLabel: 'link-local',
+    });
+  });
+
+  it("refuses the install's own ports, by address and by name", async () => {
+    const policy = spacePolicy('community-local', true);
+    for (const port of INSTALL_PORTS) {
+      const address = await refusal(validateUrl(`http://127.0.0.1:${port}/`, [], policy));
+      expect(address).toMatchObject({ kind: 'private-ip', rangeLabel: 'loopback', remedy: 'none' });
+      expect(address.message).toContain(
+        `Port ${port} is one of this install's own services, which Local servers never opens.`,
+      );
+      answers('127.0.0.1');
+      expect(
+        await refusal(validateUrl(`http://localhost:${port}/v1/spaces`, [], policy)),
+      ).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+    }
+    const redirected = pinOperatorLoopbackUrl(policy, 'http://127.0.0.1:3001/');
+    expect(await refusal(validateUrl('http://127.0.0.1:3001/', [], redirected))).toMatchObject({
+      rangeLabel: 'loopback',
+    });
+  });
+
+  it('refuses loopback to a caller that names no port', async () => {
+    const policy = spacePolicy('community-local', true);
+    expect(await refusal(resolveAndValidateHost('127.0.0.1', policy, 'http:'))).toMatchObject({
+      rangeLabel: 'loopback',
+      remedy: 'none',
+    });
+    expect(await resolveAndValidateHost('127.0.0.1', policy, 'http:', false, 8080)).toMatchObject({
+      ip: '127.0.0.1',
     });
   });
 

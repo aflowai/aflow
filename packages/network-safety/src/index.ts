@@ -276,6 +276,12 @@ export interface PrivateNetworkPolicy {
    * It picks the remedy a loopback refusal names. On its own it admits nothing.
    */
   readonly localServersSetting: boolean;
+  /**
+   * The loopback ports the install's own listeners may serve on: the web
+   * application, the API, the MCP server, Redis and Postgres. Local servers
+   * never opens one of them, because each acts with the owner's authority.
+   */
+  readonly installPorts: readonly number[];
 }
 
 function brandPolicy(
@@ -285,10 +291,12 @@ function brandPolicy(
   pinnedLoopbackUrl: string | null = null,
   managedServerUrl: string | null = null,
   localServers: boolean | null = null,
+  installPorts: readonly number[] = [],
 ): PrivateNetworkPolicy {
   return Object.freeze({
     localServers: localServers === true,
     localServersSetting: localServers !== null,
+    installPorts: Object.freeze([...new Set(installPorts)]),
     hosts: Object.freeze([...hosts]),
     withheld: Object.freeze([...withheld]),
     operatorLoopback: operatorLoopbackUrls !== null,
@@ -321,7 +329,19 @@ export interface PrivateNetworkPolicyInput {
    * operation writes the setting, which is what lets a stored value open
    * loopback when an agent can write the URL being called.
    */
-  spaceAllowsLocalServers?: boolean;
+  spaceLocalServers?: SpaceLocalServersInput;
+}
+
+export interface SpaceLocalServersInput {
+  /** The space's stored setting. */
+  readonly allowed: boolean;
+  /**
+   * Every port the install's own listeners may serve on here. The setting
+   * never opens these, because the web application's proxy, the API and the
+   * MCP server each act with the owner's authority. Required beside the
+   * setting, so no caller opens loopback without naming them.
+   */
+  readonly installPorts: readonly number[];
 }
 
 /**
@@ -347,7 +367,8 @@ export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): Priva
       [...new Set(loopbackUrls)],
       null,
       null,
-      input.spaceAllowsLocalServers ?? null,
+      input.spaceLocalServers?.allowed ?? null,
+      input.spaceLocalServers?.installPorts ?? [],
     );
   }
   if (acknowledged.length === 0) return DEFAULT_PRIVATE_NETWORK_POLICY;
@@ -390,7 +411,16 @@ export function pinOperatorLoopbackUrl(
     pinned,
     url,
     policy.localServersSetting ? policy.localServers : null,
+    policy.installPorts,
   );
+}
+
+/** The port an http or https URL dials, its scheme's default when it names none. */
+function portOf(parsed: URL): number | undefined {
+  if (parsed.port !== '') return Number(parsed.port);
+  if (parsed.protocol === 'http:') return 80;
+  if (parsed.protocol === 'https:') return 443;
+  return undefined;
 }
 
 /** The URL without its fragment, when its host is a loopback dotted quad over http or https. */
@@ -439,11 +469,18 @@ function rangeRefusal(
   label: string | undefined,
   policy: PrivateNetworkPolicy,
   managedConnect: boolean,
-): { admitted: boolean; remedy: PrivateNetworkRemedy } {
+  port: number | undefined,
+): { admitted: boolean; remedy: PrivateNetworkRemedy; installPort?: number } {
   if (label === 'loopback' && managedConnect && policy.operatorLoopback && isIPv4(hostname)) {
     return { admitted: false, remedy: 'list_loopback_server_url' };
   }
-  if (label === 'loopback' && policy.localServers) return { admitted: true, remedy: 'none' };
+  // A caller that names no port is refused, so the install's own listeners
+  // stay closed even where the port was not passed through.
+  if (label === 'loopback' && policy.localServers) {
+    return port !== undefined && !policy.installPorts.includes(port)
+      ? { admitted: true, remedy: 'none' }
+      : { admitted: false, remedy: 'none', ...(port !== undefined ? { installPort: port } : {}) };
+  }
   if (label === 'loopback' && policy.localServersSetting && !managedConnect) {
     return { admitted: false, remedy: 'allow_local_servers_in_space_settings' };
   }
@@ -460,7 +497,17 @@ function rangeRefusal(
   };
 }
 
-function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string {
+function remedySentence(
+  hostname: string,
+  remedy: PrivateNetworkRemedy,
+  verdict?: { installPort?: number },
+): string {
+  if (verdict?.installPort !== undefined) {
+    return (
+      `. Port ${verdict.installPort} is one of this install's own services,` +
+      ' which Local servers never opens.'
+    );
+  }
   if (remedy === 'deployment_must_list_host') {
     return ` The operator has set ${hostname} as a private network host, but this deployment does not list it.`;
   }
@@ -483,7 +530,9 @@ function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string 
  *
  * `policy` admits a `private-rfc1918` or `shared-address-space` address for the
  * hosts it lists, and loopback when it carries the space's Local servers
- * setting turned on, which only a local edition policy can. It moves no other
+ * setting turned on, which only a local edition policy can. That loopback
+ * admission needs the `port` the caller dials, and it never covers one of the
+ * policy's `installPorts`. A call that passes no port stays refused. It moves no other
  * refusal here, and the default refuses every range. Without that setting the
  * one loopback URL a policy reaches is the operator-listed URL that
  * `pinOperatorLoopbackUrl` pins in the local edition, which `validateUrl`
@@ -501,6 +550,7 @@ export async function resolveAndValidateHost(
   policy: PrivateNetworkPolicy = DEFAULT_PRIVATE_NETWORK_POLICY,
   protocol?: string,
   managedConnect = false,
+  port?: number,
 ): Promise<ResolvedHost> {
   if (protocol !== 'https:' && policy.hosts.includes(normalizeHostname(hostname))) {
     throw new SsrfBlockedError(
@@ -540,11 +590,11 @@ export async function resolveAndValidateHost(
   if (isIPv4(hostname)) {
     const check = isPrivateIp(hostname);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect, port);
       if (verdict.admitted) return { hostname, ip: hostname, family: 4 };
       throw new SsrfBlockedError(
         `Blocked: IP ${hostname} is in a private/reserved range (${check.label ?? 'unknown'})` +
-          remedySentence(hostname, verdict.remedy) +
+          remedySentence(hostname, verdict.remedy, verdict) +
           (check.label === 'loopback' &&
           policy.operatorLoopback &&
           !policy.localServersSetting &&
@@ -574,13 +624,13 @@ export async function resolveAndValidateHost(
     const result = await lookup(hostname, { family: 4 });
     const check = isPrivateIp(result.address);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect, port);
       if (verdict.admitted) {
         return { hostname, ip: result.address, family: result.family as 4 | 6 };
       }
       throw new SsrfBlockedError(
         `DNS rebinding blocked: ${hostname} resolved to private IP ${result.address} (${check.label ?? 'unknown'})` +
-          remedySentence(hostname, verdict.remedy),
+          remedySentence(hostname, verdict.remedy, verdict),
         hostname,
         {
           kind: 'private-ip',
@@ -703,6 +753,7 @@ export async function validateUrl(
     policy,
     parsed.protocol,
     policy.managedServerUrl !== null && loopbackUrlOf(parsed.href) === policy.managedServerUrl,
+    portOf(parsed),
   );
   return { url: parsed, resolvedHost };
 }

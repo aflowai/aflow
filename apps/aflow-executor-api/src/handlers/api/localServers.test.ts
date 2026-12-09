@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutorContext } from '@aflow/executor-runtime';
+import { DEFAULT_WEB_PORT, stackOwnPorts } from '@aflow/lib';
 import { SsrfBlockedError, privateNetworkPolicyFor } from '@aflow/network-safety';
 import type { ApiCallInput, EgressPolicy } from '@aflow/schemas';
 import { spacePrivateNetworkPolicy } from './spaceLoader.js';
@@ -51,7 +52,7 @@ function policy(edition: 'community-local' | 'enterprise', spaceAllowsLocalServe
     acknowledgment: null,
     edition,
     deploymentHosts: [],
-    spaceAllowsLocalServers,
+    spaceLocalServers: { allowed: spaceAllowsLocalServers, installPorts: [] },
   });
 }
 
@@ -142,6 +143,69 @@ describe("the policy built from a space's loaded slice", () => {
     if (allowed !== undefined) spaceLocalServersStore.set(spaceScopeKey(TENANT, SPACE), allowed);
     return { spaceLocalServersStore } as unknown as ApiHandlerStores;
   }
+
+  /**
+   * The local web application's proxy forwards any request to the API with
+   * the instance secret, so a call that reached it would act as the owner.
+   */
+  describe("with Local servers on, the install's own web proxy", () => {
+    const BFF_PROXY = `http://127.0.0.1:${DEFAULT_WEB_PORT}/api/v1/spaces/${SPACE}/local-servers`;
+    const OUTSIDE_SERVER = 'http://127.0.0.1:8787/v1/items';
+
+    async function refusedBeforeAnyRequest(
+      url: string,
+      privateNetwork: ReturnType<typeof spacePrivateNetworkPolicy>,
+    ): Promise<void> {
+      const fetched = stubFetch();
+      const outcome = await executeSingle(ctx, input, call(url), { privateNetwork }).catch(
+        (err: unknown) => err,
+      );
+      expect(outcome).toBeInstanceOf(SsrfBlockedError);
+      expect(outcome).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect((outcome as Error).message).toContain("this install's own services");
+      expect(fetched).toEqual([]);
+    }
+
+    it('is refused on its default port while an outside server is reached', async () => {
+      const privateNetwork = spacePrivateNetworkPolicy(
+        stores(true),
+        TENANT,
+        SPACE,
+        'community-local',
+      );
+      expect(privateNetwork.localServers).toBe(true);
+      await refusedBeforeAnyRequest(BFF_PROXY, privateNetwork);
+
+      const fetched = stubFetch();
+      const result = await executeSingle(ctx, input, call(OUTSIDE_SERVER), { privateNetwork });
+      expect(result.statusCode).toBe(200);
+      expect(fetched).toEqual([OUTSIDE_SERVER]);
+    });
+
+    it('is refused on the port the environment moved it to', async () => {
+      const movedWeb = 'http://127.0.0.1:50511/api/v1/spaces';
+      const installPorts = [...stackOwnPorts({ WEB_BASE_URL: 'http://localhost:50511' }).keys()];
+      await refusedBeforeAnyRequest(
+        movedWeb,
+        spacePrivateNetworkPolicy(stores(true), TENANT, SPACE, 'community-local', installPorts),
+      );
+    });
+
+    it('is refused as a redirect hop from a public server', async () => {
+      const privateNetwork = spacePrivateNetworkPolicy(
+        stores(true),
+        TENANT,
+        SPACE,
+        'community-local',
+      );
+      const fetched = stubFetch(BFF_PROXY);
+      const outcome = await executeSingle(ctx, input, call(PUBLIC_SERVER), {
+        privateNetwork,
+      }).catch((err: unknown) => err);
+      expect(outcome).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(fetched).toEqual([PUBLIC_SERVER]);
+    });
+  });
 
   it('admits loopback only for a space that turned the setting on, in the local edition', () => {
     expect(spacePrivateNetworkPolicy(stores(true), TENANT, SPACE, 'community-local')).toMatchObject(

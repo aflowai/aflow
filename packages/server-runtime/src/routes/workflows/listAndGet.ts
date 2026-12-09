@@ -11,7 +11,6 @@ import {
   SkillTombstoneSchema,
   type Workflow,
   type SkillTombstone,
-  type SkillManifest,
 } from '@aflow/schemas';
 import { loadWorkflowContentWithDiagnostic } from '../../services/workflowLoader.js';
 import {
@@ -23,6 +22,7 @@ import {
   spaceReadAuthz,
   createWorkflowRepo,
 } from './shared.js';
+import { loadManifestCampaign } from './loaders.js';
 
 export function registerListAndGetRoutes(fastify: FastifyInstance): void {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -348,57 +348,9 @@ export function registerListAndGetRoutes(fastify: FastifyInstance): void {
         runInputs: result.workflow.runInputs,
       });
 
-      // Surface the campaign contract from the SkillManifest (a separate doc,
-      // keyed by its own skillId — related to the workflow by `workflowSlug`,
-      // not by path) so the designer can render the Campaign node and give
-      // `$campaign` refs a definition.
-      // Returns the manifest's campaign when it both parses and belongs to this
-      // workflow; `matched` distinguishes "this skill's manifest, no campaign"
-      // from "not this skill's manifest" so the caller can stop scanning.
-      const readManifestCampaign = (
-        raw: string | null | undefined,
-      ): { matched: boolean; campaign: SkillManifest['campaign'] } => {
-        if (!raw) return { matched: false, campaign: undefined };
-        try {
-          const parsed = SkillManifestSchema.safeParse(JSON.parse(raw));
-          if (parsed.success && parsed.data.workflowSlug === slug) {
-            return { matched: true, campaign: parsed.data.campaign };
-          }
-        } catch {
-          // unparseable manifest — ignore this one
-        }
-        return { matched: false, campaign: undefined };
-      };
-
-      // Fast path: most skills store the manifest under their own slug
-      // (skillId === workflowSlug), so a direct lookup is O(1) and uncapped.
-      let campaign: SkillManifest['campaign'];
-      const directManifest = await repo
-        .getByPath(`/skills/${slug}/manifest.json`, spaceId)
-        .catch(() => null);
-      const direct = readManifestCampaign(directManifest?.inlineContent);
-      campaign = direct.campaign;
-
-      // Fallback: skillId differs from workflowSlug — scan and match by field.
-      if (!direct.matched) {
-        const manifestDocs = await repo
-          .list({
-            pathPrefix: '/skills/',
-            scope: { spaceId },
-            limit: 200,
-            filters: { docType: ['skill_manifest'] },
-          })
-          .catch(() => []);
-        for (const md of manifestDocs) {
-          if (!md.path.endsWith('/manifest.json')) continue;
-          const full = await repo.getById(md.id, spaceId).catch(() => null);
-          const { matched, campaign: found } = readManifestCampaign(full?.inlineContent);
-          if (matched) {
-            campaign = found;
-            break;
-          }
-        }
-      }
+      // Surface the campaign contract from the SkillManifest so the designer
+      // can render the Campaign node and give `$campaign` refs a definition.
+      const campaign = await loadManifestCampaign(repo, spaceId, slug);
 
       return reply.send({
         workflow: result.workflow,

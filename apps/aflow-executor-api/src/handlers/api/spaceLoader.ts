@@ -20,6 +20,7 @@ import {
   processEditionDescriptor,
 } from '@aflow/schemas';
 import type { ApiBinding, ApiDefinition, EditionId } from '@aflow/schemas';
+import { stackOwnPorts } from '@aflow/lib';
 import { privateNetworkPolicyFor, type PrivateNetworkPolicy } from '@aflow/network-safety';
 import { definitionStoreKey, spaceScopeKey, type ApiHandlerStores } from './types.js';
 
@@ -55,25 +56,38 @@ export function invalidateSpaceCache(
   stores.spaceLocalServersStore.delete(key);
 }
 
+/** Every port this install may serve on here, read once from the environment. */
+const INSTALL_PORTS: readonly number[] = [...stackOwnPorts(process.env).keys()];
+
 /**
  * The policy a space's plain API calls are checked under. The space's Local
  * servers setting is read from the loaded slice, and the edition rule is
  * applied at every call, so a `true` that arrived in a copied database opens
  * nothing in the hosted edition.
+ *
+ * The setting reaches outside services only. The install's own listeners
+ * stay refused under it: the web application, whose proxy forwards with the
+ * instance secret, the API, the MCP server, Redis and Postgres. An agent that
+ * reached one of them would act with the owner's authority, and could turn
+ * the setting on or resolve its own approvals.
  */
 export function spacePrivateNetworkPolicy(
   stores: ApiHandlerStores,
   tenantId: string,
   spaceId: string | undefined,
   edition: EditionId = processEditionDescriptor().edition,
+  installPorts: readonly number[] = INSTALL_PORTS,
 ): PrivateNetworkPolicy {
   return privateNetworkPolicyFor({
     acknowledgment: null,
     edition,
     deploymentHosts: [],
-    spaceAllowsLocalServers:
-      spaceId !== undefined &&
-      stores.spaceLocalServersStore.get(spaceScopeKey(tenantId, spaceId)) === true,
+    spaceLocalServers: {
+      allowed:
+        spaceId !== undefined &&
+        stores.spaceLocalServersStore.get(spaceScopeKey(tenantId, spaceId)) === true,
+      installPorts,
+    },
   });
 }
 
