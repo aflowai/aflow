@@ -14,12 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createAflowApi } from './aflowApi.js';
 import { CHANNEL_SLACK_STORE_FILENAME, channelSlackDir, loadChannelSlackConfig } from './config.js';
-import {
-  formatRecord,
-  measureThreadRouting,
-  p0ExitMet,
-  readStoreForMeasure,
-} from './measure.js';
+import { formatRecord, measureThreadRouting, p0ExitMet, readStoreForMeasure } from './measure.js';
 import { createSlackClient } from './slack.js';
 
 export const MEASURE_RECORD_FILENAME = 'channel-slack.p0.json';
