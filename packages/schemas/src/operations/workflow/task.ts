@@ -79,6 +79,13 @@ const OnMissingRefSchema = z
 export const PAUSE_INSTRUCTION_MAX_CHARS = 4000;
 
 /**
+ * The stored ceiling of a task's goal. Compose-skill and the platform's own
+ * skills use the goal as the runner's whole system prompt, which runs past
+ * 11,000 characters, so every surface that writes a goal takes this much.
+ */
+export const TASK_GOAL_MAX_CHARS = 12000;
+
+/**
  * Marks a guard that materialization derived from a source task's routes. A
  * workflow is stored materialized, so without the mark a re-read could not
  * tell the derived guard from an authored `when`: validation skips a marked
@@ -659,9 +666,7 @@ export const WorkflowTaskSchema = z
   .object({
     taskId: z.string().min(1).max(64),
     name: z.string().min(1).max(120),
-    // System-authored cybernetic workflows (compose-skill, bind-capability) use
-    // `goal` as the runner's full system prompt — already past 4000 chars
-    goal: z.string().min(1).max(12000),
+    goal: z.string().min(1).max(TASK_GOAL_MAX_CHARS),
 
     agent: z.string().optional(),
     operation: z.string().optional(),

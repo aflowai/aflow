@@ -98,6 +98,18 @@ function messageReason(message: string): string | undefined {
   const clause = cleaned.endsWith('...')
     ? `${cleaned.slice(0, -3).trimEnd()}…`
     : cleaned.replace(/[.!?]+$/, '');
+  return lowercaseSentenceStart(clause);
+}
+
+/**
+ * A capitalised ordinary word ("The", "Connect", "A") reads as the start of a
+ * sentence and is lowercased to follow "Stopped:". Any other opening word, such
+ * as "API", "OpenAI", "S3" or "I", keeps its case.
+ */
+const SENTENCE_START_WORD = /^(?:A|[A-Z][a-z]+(?:['’][a-z]+)?)(?![\p{L}\p{N}])/u;
+
+function lowercaseSentenceStart(clause: string): string {
+  if (!SENTENCE_START_WORD.test(clause)) return clause;
   return clause.charAt(0).toLowerCase() + clause.slice(1);
 }
 

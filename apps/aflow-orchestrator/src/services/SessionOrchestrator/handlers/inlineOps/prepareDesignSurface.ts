@@ -533,6 +533,7 @@ async function emitExistingSkillModificationPause(
     'Do not continue composing a replacement bundle. Read the target workflow with ' +
     '`workflow.manage.get`, then use `workflow.manage.patch` for the targeted change; ' +
     'definition patches are staged as `workflow_refinement` proposals for operator ratification. ' +
+    'To redesign one task, pass that patch a `recompose.task` draft task with its taskId. ' +
     `Intent: ${intent.intent}`;
 
   const pausePayload = {

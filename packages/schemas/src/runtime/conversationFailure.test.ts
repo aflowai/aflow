@@ -37,6 +37,23 @@ describe('describeConversationFailure', () => {
     ).toEqual({ reason: 'the provider timed out. Try again later', retryable: true });
   });
 
+  it('keeps the case of a message that opens with an acronym or a mixed-case name', () => {
+    for (const message of [
+      'API key rejected by the provider.',
+      'OpenAI returned a rate limit.',
+      'S3 bucket is not reachable.',
+      'I could not reach the mail server.',
+    ]) {
+      expect(describeConversationFailure({ errorCode: 'STEP_FAILED', message }).reason).toBe(
+        message.replace(/\.$/, ''),
+      );
+    }
+    expect(
+      describeConversationFailure({ errorCode: 'STEP_FAILED', message: 'A tool call failed.' })
+        .reason,
+    ).toBe('a tool call failed');
+  });
+
   it('shows up to 300 characters of the message and marks the cut', () => {
     const { reason } = describeConversationFailure({
       errorCode: 'STEP_FAILED',
