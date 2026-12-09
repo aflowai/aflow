@@ -16,7 +16,10 @@ function getBackoffMs(attempt: number): number {
 
 export interface ConnectionStatus {
   isConnected: boolean;
+  /** The last error. A retried subscribe and a reconcile set it, and the broker carries on. */
   error: Error | null;
+  /** True once the broker has given up retrying. A later connect attempt clears it. */
+  stopped?: boolean;
 }
 
 export interface BrokerContext {
@@ -125,7 +128,13 @@ export function createSessionEventsBroker(
 
   function setStatus(entry: BrokerEntry, partial: Partial<ConnectionStatus>): void {
     const next: ConnectionStatus = { ...entry.status, ...partial };
-    if (next.isConnected === entry.status.isConnected && next.error === entry.status.error) return;
+    if (
+      next.isConnected === entry.status.isConnected &&
+      next.error === entry.status.error &&
+      next.stopped === entry.status.stopped
+    ) {
+      return;
+    }
     entry.status = next;
     for (const listener of entry.statusListeners) {
       try {
@@ -218,6 +227,7 @@ export function createSessionEventsBroker(
       entry.wsSubscription = null;
     }
     entry.shouldReconnect = true;
+    if (entry.status.stopped === true) setStatus(entry, { stopped: false });
     const client = options.realtime();
     const cursor = entry.lastEventId ?? undefined;
     const subscription = client.subscribe(
@@ -274,6 +284,7 @@ export function createSessionEventsBroker(
           const attempt = entry.reconnectAttempt;
           if (attempt >= MAX_RECONNECT_ATTEMPTS) {
             entry.shouldReconnect = false;
+            setStatus(entry, { stopped: true });
             return;
           }
           entry.reconnectAttempt = attempt + 1;

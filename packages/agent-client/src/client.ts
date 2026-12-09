@@ -7,10 +7,12 @@ import {
 import type { AgentClientEvent, ClientCapabilities, LiveDeltaFrame } from '@aflow/schemas';
 
 import {
+  clientStatus,
   deriveClientEvents,
   deriveDeltaEvent,
   isTerminalRunStatus,
   openApprovals,
+  waitingStepExecutionId,
 } from './derive.js';
 import { AgentClientError } from './errors.js';
 import type { AgentRef, AgentTransport } from './transport.js';
@@ -184,25 +186,34 @@ class AttachedSession implements Session {
   }
 
   async send(request: { text: string }): Promise<void> {
-    this.assertLive('send a message');
-    const waiting = this.state.requiredInput;
-    const approvals = openApprovals(this.state);
-    if (this.state.status !== 'PAUSED' || waiting === null || waiting.stepExecutionId === '') {
+    this.assertAttached();
+    // The same reading `clientStatus` makes, so a host told `waiting_for_user` can always send.
+    const stepExecutionId = waitingStepExecutionId(this.state);
+    if (stepExecutionId === null) {
+      const status = clientStatus(this.state);
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        throw new AgentClientError(
+          'session_ended',
+          `Cannot send a message: session ${this.id} has ended (${String(this.state.status)}).`,
+          { details: { status: this.state.status } },
+        );
+      }
+      const approvals = openApprovals(this.state);
+      if (approvals.length > 0) {
+        throw new AgentClientError(
+          'session_not_waiting',
+          `Session ${this.id} waits on an approval. Answer it with respond().`,
+          { details: { approvalIds: approvals.map((a) => a.approvalId) } },
+        );
+      }
       throw new AgentClientError(
         'session_not_waiting',
         `Session ${this.id} is not waiting for a message (${String(this.state.status)}).`,
         { details: { status: this.state.status } },
       );
     }
-    if (approvals.length > 0) {
-      throw new AgentClientError(
-        'session_not_waiting',
-        `Session ${this.id} waits on an approval. Answer it with respond().`,
-        { details: { approvalIds: approvals.map((a) => a.approvalId) } },
-      );
-    }
     await this.transport.send(this.id, {
-      stepExecutionId: waiting.stepExecutionId,
+      stepExecutionId,
       text: request.text,
       clientMessageId: newMessageId(),
     });

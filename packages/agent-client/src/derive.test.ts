@@ -12,7 +12,13 @@ import {
 import type { AgentClientEvent } from '@aflow/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { clientStatus, deriveClientEvents, deriveDeltaEvent, openApprovals } from './derive.js';
+import {
+  clientStatus,
+  deriveClientEvents,
+  deriveDeltaEvent,
+  openApprovals,
+  waitingStepExecutionId,
+} from './derive.js';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const TURN = '22222222-2222-4222-8222-222222222222';
@@ -402,5 +408,38 @@ describe('lifecycle', () => {
       'status:waiting_for_user',
     ]);
     expect(announced.every((e) => e.cursor === 'tail')).toBe(true);
+  });
+});
+
+describe('a stalled session', () => {
+  it('waits for the user while it still holds the step a message answers', () => {
+    const { state, derived } = run([
+      event('SessionStarted'),
+      event('SessionPaused', {
+        data: { stepExecutionId: WAIT },
+        metadata: { pauseType: 'user_input', agentResponse: 'Done.' },
+      }),
+      event('SessionStalled', { data: { pauseReason: 'The delegated session went quiet.' } }),
+    ]);
+    expect(waitingStepExecutionId(state)).toBe(WAIT);
+    expect(clientStatus(state)).toBe('waiting_for_user');
+    expect(types(derived).at(-1)).toBe('notice');
+  });
+
+  it('has failed when it never started, and says why', () => {
+    const { state, derived } = run([
+      event('SessionQueued'),
+      event('SessionStalled', { data: { pauseReason: 'The orchestrator is not running.' } }),
+    ]);
+    expect(waitingStepExecutionId(state)).toBeNull();
+    expect(derived.at(-1)).toMatchObject({
+      type: 'status',
+      status: 'failed',
+      error: {
+        code: 'session_stalled',
+        message: 'The orchestrator is not running.',
+        retryable: null,
+      },
+    });
   });
 });

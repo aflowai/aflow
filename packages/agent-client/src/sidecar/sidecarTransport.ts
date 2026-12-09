@@ -273,10 +273,19 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       const unsubscribeDeltas = broker.subscribeLiveDeltas(sessionId, (frame) => {
         sink.delta(frame);
       });
-      let lastError: Error | null = null;
+      // A retried subscribe error and a reconcile are the broker carrying on, so
+      // only its giving up reaches the sink, once for each time it gives up.
+      let reported = false;
       const unsubscribeStatus = broker.subscribeStatus(sessionId, (status) => {
-        if (status.error !== null && status.error !== lastError) sink.error?.(status.error);
-        lastError = status.error;
+        if (status.stopped !== true) {
+          reported = false;
+          return;
+        }
+        if (reported) return;
+        reported = true;
+        sink.error?.(
+          status.error ?? new Error(`The stream for session ${sessionId} stopped retrying.`),
+        );
       });
       return () => {
         unsubscribeEvents();

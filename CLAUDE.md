@@ -67,7 +67,7 @@ packages/
   platform-artifacts/      # Code-backed platform agent/skill/workflow registry (Plan 106) and help articles (Plan 325)
   applet-runtime/          # Stateful-applet gateway: applyAppletCommand, patch bounding/templates, conformance gate (Plan 264)
   run-view/                # Pure run-view reducer + types (folded on both client and server for the chat snapshot+tail mount path — Plan 146)
-  agent-client/            # Public typed client for a host app beside its own UI: sessions, the sidecar transport, the session-events broker and realtime client, conformance suite (Plan 348)
+  agent-client/            # Typed client for a host app beside its own UI, unpublished until Plan 348's licence question is answered: sessions, the sidecar transport, the session-events broker and realtime client, conformance suite (Plan 348)
 docs/plans/                # Plans for larger changes — see docs/plans/README.md
 scripts/                   # Dev tools, test flows, seed data, integration tests
 ```

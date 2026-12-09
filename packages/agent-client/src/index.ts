@@ -9,6 +9,7 @@ export {
   deriveClientEvents,
   deriveDeltaEvent,
   openApprovals,
+  waitingStepExecutionId,
   type DeriveContext,
   type OpenApproval,
 } from './derive.js';

@@ -1,6 +1,7 @@
 {
   "name": "@aflow/agent-client",
   "version": "0.1.0",
+  "private": true,
   "description": "A typed client for an Aflow agent session, for a host app that mounts the agent beside its own UI.",
   "license": "AGPL-3.0-or-later",
   "homepage": "https://github.com/aflowai/aflow#readme",

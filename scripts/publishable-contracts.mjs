@@ -28,8 +28,16 @@ import process from 'node:process';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Declared, in dependency order. Adding one is a deliberate edit here. */
-export const CONTRACTS = ['@aflow/lib', '@aflow/schemas', '@aflow/agent-client'];
+/**
+ * Declared, in dependency order. Adding one is a deliberate edit here.
+ *
+ * `@aflow/agent-client` is held back, `private: true` in its manifest. It
+ * joins after `@aflow/schemas` once the operator answers Plan 348's open
+ * licence question (the licence a host links it under), and once Plan 348's
+ * M1 exit is met: the suite passing against a live sidecar, and a host page on
+ * a second origin streaming a session.
+ */
+export const CONTRACTS = ['@aflow/lib', '@aflow/schemas'];
 
 /** Every workspace whose manifest would let npm publish it. */
 export function publishableWorkspaces() {

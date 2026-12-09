@@ -150,6 +150,22 @@ export function openApprovals(state: RunViewState): OpenApproval[] {
   return approvals;
 }
 
+/**
+ * The paused step the user's next message answers, or null when the session
+ * is not waiting for one. `Session.send` and `clientStatus` both read this, so
+ * the status says `waiting_for_user` exactly when a send can be made.
+ *
+ * A stall the delegation drain reports leaves the session where it was, so a
+ * stalled fold that still holds a paused step takes a message. A stall the
+ * watchdog writes ends a run that never started, and it holds no step.
+ */
+export function waitingStepExecutionId(state: RunViewState): string | null {
+  if (state.status !== 'PAUSED' && state.status !== 'STALLED') return null;
+  const step = state.requiredInput?.stepExecutionId ?? '';
+  if (step === '' || openApprovals(state).length > 0) return null;
+  return step;
+}
+
 /** The status a host sees, or null before the session has folded any lifecycle event. */
 export function clientStatus(state: RunViewState): AgentClientStatus | null {
   switch (state.status) {
@@ -165,11 +181,20 @@ export function clientStatus(state: RunViewState): AgentClientStatus | null {
       break;
   }
   if (openApprovals(state).length > 0) return 'waiting_for_approval';
-  // A stalled session re-opens the composer: the next message is what moves it.
-  return state.status === 'PAUSED' || state.status === 'STALLED' ? 'waiting_for_user' : 'running';
+  if (waitingStepExecutionId(state) !== null) return 'waiting_for_user';
+  // A stall with no step to answer is a run that never started, and no message can move it.
+  return state.status === 'STALLED' ? 'failed' : 'running';
+}
+
+function stallReason(state: RunViewState): string {
+  const lines = state.messages.filter((m) => m.role === 'system' && m.id.startsWith('stalled-'));
+  return lines.at(-1)?.content ?? 'The session stalled before it started.';
 }
 
 function runError(state: RunViewState): AgentClientRunError | null {
+  if (state.status === 'STALLED' && clientStatus(state) === 'failed') {
+    return { code: 'session_stalled', message: stallReason(state), retryable: null };
+  }
   if (state.status !== 'FAILED') return null;
   const message = state.userError?.message ?? state.errorMessage ?? 'The session failed.';
   return {
