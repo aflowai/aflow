@@ -63,6 +63,7 @@ function fakeSlack(): FakeSlack {
     },
     updateMessage: () => Promise.resolve(),
     addReaction: () => Promise.resolve(),
+    parentOf: () => Promise.resolve(undefined),
     openSocketModeUrl: () => Promise.resolve('wss://example.invalid'),
   };
   return slack;
