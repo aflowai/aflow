@@ -101,6 +101,7 @@ export async function createTrialFixtureSpace(
         directives: home.directives,
         computePolicy: home.computePolicy,
         writePolicy: home.writePolicy,
+        allowLocalServers: home.allowLocalServers,
         metadata: { evalFixture: { batchId, caseRevisionId, trial, homeSpaceId } },
         expiresAt: params.expiresAt,
       })

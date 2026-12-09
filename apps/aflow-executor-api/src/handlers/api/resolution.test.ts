@@ -391,6 +391,7 @@ function stores(): ApiHandlerStores {
     },
     catalogGrantStore: new Map(),
     spaceWritePolicyStore: new Map(),
+    spaceLocalServersStore: new Map(),
     simulationStore: new Map(),
     simulationLoadPromises: new Map(),
     simulationSnapshotStore: new Map(),

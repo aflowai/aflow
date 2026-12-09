@@ -17,8 +17,10 @@ import {
   resolveSpaceAutonomyPolicy,
   SpaceWriteApprovalPolicySchema,
   TenantIdSchema,
+  processEditionDescriptor,
 } from '@aflow/schemas';
-import type { ApiBinding, ApiDefinition } from '@aflow/schemas';
+import type { ApiBinding, ApiDefinition, EditionId } from '@aflow/schemas';
+import { privateNetworkPolicyFor, type PrivateNetworkPolicy } from '@aflow/network-safety';
 import { definitionStoreKey, spaceScopeKey, type ApiHandlerStores } from './types.js';
 
 /**
@@ -50,6 +52,29 @@ export function invalidateSpaceCache(
   stores.credentialStore.delete(key);
   stores.catalogGrantStore.delete(key);
   stores.spaceWritePolicyStore.delete(key);
+  stores.spaceLocalServersStore.delete(key);
+}
+
+/**
+ * The policy a space's plain API calls are checked under. The space's Local
+ * servers setting is read from the loaded slice, and the edition rule is
+ * applied at every call, so a `true` that arrived in a copied database opens
+ * nothing in the hosted edition.
+ */
+export function spacePrivateNetworkPolicy(
+  stores: ApiHandlerStores,
+  tenantId: string,
+  spaceId: string | undefined,
+  edition: EditionId = processEditionDescriptor().edition,
+): PrivateNetworkPolicy {
+  return privateNetworkPolicyFor({
+    acknowledgment: null,
+    edition,
+    deploymentHosts: [],
+    spaceAllowsLocalServers:
+      spaceId !== undefined &&
+      stores.spaceLocalServersStore.get(spaceScopeKey(tenantId, spaceId)) === true,
+  });
 }
 
 export async function ensureTenantPolicyLoaded(
@@ -116,7 +141,7 @@ const ABSENT_RELATION_SQLSTATES = new Set(['42P01', '42703']);
  * the driver error, so the SQLSTATE sits on the cause chain rather than the
  * thrown object.
  *
- * All five reads share one transaction, so at most the last of them can be
+ * Every read shares one transaction, so at most the last of them can be
  * absent and still commit: an earlier one poisons the transaction and the next
  * statement raises `in_failed_sql_transaction`, which propagates.
  */
@@ -140,13 +165,14 @@ async function loadSpaceData(
 ): Promise<void> {
   const tenantCtx = createTenantContext(TenantIdSchema.parse(tenantId));
 
-  const { defRows, bindingRows, credRows, writePolicyRaw, autonomyPolicyRaw } =
+  const { defRows, bindingRows, credRows, writePolicyRaw, autonomyPolicyRaw, allowLocalServers } =
     await withTenantSchema(opts.db, tenantCtx, async (tx) => {
       let defRows: unknown[] = [];
       let bindingRows: unknown[] = [];
       let credRows: unknown[] = [];
       let writePolicyRaw: unknown;
       let autonomyPolicyRaw: unknown;
+      let allowLocalServers = false;
       try {
         defRows = await tx.select().from(apiDefinitions).where(eq(apiDefinitions.spaceId, spaceId));
       } catch (error) {
@@ -165,12 +191,14 @@ async function loadSpaceData(
       } catch (error) {
         if (!isAbsentRelationOrColumn(error)) throw error;
       }
-      // The write policy and the autonomy are read apart, the autonomy last:
-      // a schema short of migration 239 then keeps its stored write policy,
-      // and only the autonomy takes its default. A schema short of the
-      // write policy is short of the later autonomy column too, and its
-      // poisoned transaction would refuse the second read, so none is sent.
+      // The write policy, the autonomy and the Local servers setting are read
+      // apart, in the order their columns arrived: a schema short of a later
+      // column keeps what the earlier reads stored, and only the missing one
+      // takes its default. A schema short of one column is short of every
+      // later one too, and its poisoned transaction would refuse the next
+      // read, so none is sent.
       let writePolicyRead = false;
+      let autonomyPolicyRead = false;
       try {
         const rows = await tx
           .select({ writePolicy: spaces.writePolicy })
@@ -190,11 +218,31 @@ async function loadSpaceData(
             .where(eq(spaces.id, spaceId))
             .limit(1);
           autonomyPolicyRaw = rows[0]?.autonomyPolicy;
+          autonomyPolicyRead = true;
         } catch (error) {
           if (!isAbsentRelationOrColumn(error)) throw error;
         }
       }
-      return { defRows, bindingRows, credRows, writePolicyRaw, autonomyPolicyRaw };
+      if (autonomyPolicyRead) {
+        try {
+          const rows = await tx
+            .select({ allowLocalServers: spaces.allowLocalServers })
+            .from(spaces)
+            .where(eq(spaces.id, spaceId))
+            .limit(1);
+          allowLocalServers = rows[0]?.allowLocalServers === true;
+        } catch (error) {
+          if (!isAbsentRelationOrColumn(error)) throw error;
+        }
+      }
+      return {
+        defRows,
+        bindingRows,
+        credRows,
+        writePolicyRaw,
+        autonomyPolicyRaw,
+        allowLocalServers,
+      };
     });
 
   const parsedWritePolicy =
@@ -300,5 +348,6 @@ async function loadSpaceData(
       resolveSpaceAutonomyPolicy(autonomyPolicyRaw).autonomy,
     ),
   );
+  stores.spaceLocalServersStore.set(sliceKey, allowLocalServers);
   stores.loadedAtMs.set(sliceKey, Date.now());
 }

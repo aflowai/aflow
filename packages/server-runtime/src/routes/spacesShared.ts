@@ -200,8 +200,19 @@ export const SpaceResponseSchema = z.object({
   computePolicy: SpaceComputePolicySchema.nullable().optional(),
   codePolicy: SpaceCodePolicySchema.nullable().optional(),
   writePolicy: SpaceWriteApprovalPolicySchema.nullable().optional(),
+  allowLocalServers: z.boolean().optional(),
   directives: EntityDirectivesSchema.nullable().optional(),
 });
+
+/**
+ * Why an edition other than the local one refuses to turn a space's Local
+ * servers setting on: the executor there never honours it, so a stored `true`
+ * would read as reach the space does not have.
+ */
+export const LOCAL_SERVERS_EDITION_REFUSAL =
+  'Servers on this machine can only be reached by a local install, where the machine is ' +
+  "the operator's own. This deployment runs in the cloud, so the Local servers setting " +
+  'cannot be turned on here.';
 
 export const MemberResponseSchema = z.object({
   userId: z.string().uuid(),
@@ -273,6 +284,8 @@ export function toSpaceResponse(r: Record<string, unknown>): SpaceResponse {
       (r['writePolicy'] as z.infer<typeof SpaceWriteApprovalPolicySchema> | null | undefined) ??
       (r['write_policy'] as z.infer<typeof SpaceWriteApprovalPolicySchema> | null | undefined) ??
       null,
+    allowLocalServers:
+      ((r['allowLocalServers'] ?? r['allow_local_servers']) as boolean | undefined) ?? false,
     directives:
       (r['directives'] as z.infer<typeof EntityDirectivesSchema> | null | undefined) ?? null,
   };

@@ -25,10 +25,12 @@ import {
   SpaceCodePolicySchema,
   SpaceWriteApprovalPolicySchema,
   EntityDirectivesSchema,
+  isLocalEdition,
 } from '@aflow/schemas';
 import { databaseErrorText } from '../lib/databaseErrors.js';
 import {
   ErrorSchema,
+  LOCAL_SERVERS_EDITION_REFUSAL,
   SpaceResponseSchema,
   toSpaceResponse,
   getSpaceMemberCount,
@@ -616,6 +618,7 @@ export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
           computePolicy: SpaceComputePolicySchema.nullable().optional(),
           codePolicy: SpaceCodePolicySchema.nullable().optional(),
           writePolicy: SpaceWriteApprovalPolicySchema.nullable().optional(),
+          allowLocalServers: z.boolean().optional(),
           // Every space is cybernetic — directives cannot be cleared to null.
           directives: EntityDirectivesSchema.optional(),
           expectedDirectives: z.unknown().optional(),
@@ -700,6 +703,12 @@ export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      if (request.body.allowLocalServers === true && !isLocalEdition(fastify.edition)) {
+        return reply
+          .status(409)
+          .send({ error: 'Conflict', message: LOCAL_SERVERS_EDITION_REFUSAL });
+      }
+
       const embeddingRef = request.body.directives?.modelDefaults.embedding;
       if (embeddingRef !== undefined && !memoryEmbedding().embeddingModel(embeddingRef)) {
         return reply.status(400).send({
@@ -780,6 +789,8 @@ export const spaceCrudRoutes: FastifyPluginAsync = async (fastify) => {
         updates['computePolicy'] = request.body.computePolicy;
       if (request.body.codePolicy !== undefined) updates['codePolicy'] = request.body.codePolicy;
       if (request.body.writePolicy !== undefined) updates['writePolicy'] = request.body.writePolicy;
+      if (request.body.allowLocalServers !== undefined)
+        updates['allowLocalServers'] = request.body.allowLocalServers;
       if (request.body.directives !== undefined) updates['directives'] = request.body.directives;
 
       if (request.body.directives !== undefined) {

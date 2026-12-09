@@ -584,6 +584,107 @@ describe('a loopback server', () => {
   });
 });
 
+describe("a space's Local servers setting", () => {
+  const SERVER_URL = 'http://127.0.0.1:8080/v1/items';
+  const REMEDY_SENTENCE =
+    "To let this space call servers on this machine, an operator turns on Local servers in the space's settings (Settings → Autonomy → Local servers).";
+
+  function spacePolicy(
+    edition: 'community-local' | 'enterprise',
+    spaceAllowsLocalServers: boolean,
+  ): PrivateNetworkPolicy {
+    return privateNetworkPolicyFor({
+      acknowledgment: null,
+      edition,
+      deploymentHosts: [],
+      spaceAllowsLocalServers,
+    });
+  }
+
+  it('admits loopback over http in the local edition when the space turned it on', async () => {
+    const policy = spacePolicy('community-local', true);
+    expect(await validateUrl(SERVER_URL, ['127.0.0.1'], policy)).toMatchObject({
+      resolvedHost: { ip: '127.0.0.1' },
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    answers('127.0.0.1');
+    expect(await validateUrl('http://localhost:8080/v1/items', [], policy)).toMatchObject({
+      resolvedHost: { hostname: 'localhost', ip: '127.0.0.1' },
+    });
+  });
+
+  it('refuses loopback while the setting is off and names the setting', async () => {
+    const policy = spacePolicy('community-local', false);
+    const address = await refusal(validateUrl(SERVER_URL, [], policy));
+    expect(address).toMatchObject({
+      kind: 'private-ip',
+      rangeLabel: 'loopback',
+      remedy: 'allow_local_servers_in_space_settings',
+    });
+    expect(address.message).toBe(
+      `Blocked: IP 127.0.0.1 is in a private/reserved range (loopback). ${REMEDY_SENTENCE} An agent cannot turn it on.`,
+    );
+    expect(address.message).not.toContain('MCP_LOOPBACK_SERVER_URLS');
+    answers('127.0.0.1');
+    const named = await refusal(validateUrl('http://localhost:8080/', [], policy));
+    expect(named.remedy).toBe('allow_local_servers_in_space_settings');
+    expect(named.message).toContain(REMEDY_SENTENCE);
+  });
+
+  it('is dropped by the hosted edition, which refuses loopback and names no setting', async () => {
+    for (const allowed of [true, false]) {
+      const policy = spacePolicy('enterprise', allowed);
+      expect(policy.localServers).toBe(false);
+      const address = await refusal(validateUrl(SERVER_URL, [], policy));
+      expect(address).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+      expect(address.message).not.toContain('Local servers');
+      answers('127.0.0.1');
+      const named = await refusal(validateUrl('http://localhost:8080/', [], policy));
+      expect(named).toMatchObject({ rangeLabel: 'loopback', remedy: 'none' });
+    }
+  });
+
+  it('is not carried by a policy built without it', () => {
+    expect(DEFAULT_PRIVATE_NETWORK_POLICY).toMatchObject({
+      localServers: false,
+      localServersSetting: false,
+    });
+    expect(localPolicy([HOST])).toMatchObject({ localServers: false, localServersSetting: false });
+  });
+
+  it('admits no range other than loopback', async () => {
+    const policy = spacePolicy('community-local', true);
+    const refused: Array<[string, string]> = [
+      ['http://169.254.10.20/', 'link-local'],
+      ['http://169.254.169.254/latest/meta-data', 'cloud-metadata'],
+      ['http://metadata.google.internal/', 'cloud-metadata'],
+      ['http://10.1.2.3/', 'private-rfc1918'],
+      ['http://192.168.1.10/', 'private-rfc1918'],
+      ['http://0.0.0.0:8080/', 'current-network'],
+      ['http://[::1]:8080/', 'ipv6-literal'],
+    ];
+    for (const [url, rangeLabel] of refused) {
+      expect(await refusal(validateUrl(url, [], policy))).toMatchObject({ rangeLabel });
+    }
+    expect(await refusal(resolveAndValidateHost('0177.0.0.1', policy, 'http:'))).toMatchObject({
+      rangeLabel: 'non-canonical-numeric',
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    answers('169.254.10.20');
+    expect(await refusal(validateUrl('http://printer.example/', [], policy))).toMatchObject({
+      rangeLabel: 'link-local',
+    });
+  });
+
+  it('leaves a managed connect on the operator-listed URL', async () => {
+    const managed = pinOperatorLoopbackUrl(spacePolicy('community-local', false), SERVER_URL);
+    expect(await refusal(validateUrl(SERVER_URL, [], managed))).toMatchObject({
+      rangeLabel: 'loopback',
+      remedy: 'list_loopback_server_url',
+    });
+  });
+});
+
 describe('DnsBlockedError', () => {
   it('carries the unresolvable kind', async () => {
     vi.mocked(lookup).mockRejectedValue(new Error('getaddrinfo ENOTFOUND mcp.corp.example'));

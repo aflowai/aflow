@@ -121,6 +121,7 @@ export const McpEgressRefusalDetailsSchema = z.object({
       'acknowledge_private_network',
       'deployment_must_list_host',
       'list_loopback_server_url',
+      'allow_local_servers_in_space_settings',
       'none',
     ])
     .optional(),

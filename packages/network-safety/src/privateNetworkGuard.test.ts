@@ -74,7 +74,6 @@ describe('the private network decision has one owner', () => {
    */
   it('keeps the default policy at every agent-chosen and non-MCP caller', () => {
     const defaultCallers = [
-      'apps/aflow-executor-api/src/handlers/api/execution.ts',
       'apps/aflow-executor-api/src/handlers/api/oauth2.ts',
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/apiAdminOpenApiImport.ts',
       'packages/ai-client/src/providers/runware.ts',
@@ -98,7 +97,36 @@ describe('the private network decision has one owner', () => {
         if (/\bprivateNetworkPolicyFor\s*\(/.test(readFileSync(file, 'utf8'))) builders.push(rel);
       }
     }
-    expect(builders).toEqual(['packages/oauth/src/mcpBinding.ts']);
+    expect(builders).toEqual([
+      'apps/aflow-executor-api/src/handlers/api/spaceLoader.ts',
+      'packages/oauth/src/mcpBinding.ts',
+    ]);
+  });
+
+  /**
+   * An API call's URL is chosen by a run, so D1 holds for every private
+   * network range: the API executor's policy acknowledges no host and lists no
+   * loopback URL. What it carries is the space's Local servers setting, which
+   * an operator sets and which reaches loopback alone.
+   */
+  it('gives an API call the Local servers setting and no private network host', () => {
+    const loader = readFileSync(
+      join(REPO_ROOT, 'apps/aflow-executor-api/src/handlers/api/spaceLoader.ts'),
+      'utf8',
+    );
+    const built = /privateNetworkPolicyFor\(\{[\s\S]*?\}\);/.exec(loader)?.[0] ?? '';
+    expect(built).toContain('acknowledgment: null');
+    expect(built).toContain('deploymentHosts: []');
+    expect(built).toContain('spaceAllowsLocalServers');
+    expect(built).not.toContain('operatorLoopbackUrls');
+
+    const execution = readFileSync(
+      join(REPO_ROOT, 'apps/aflow-executor-api/src/handlers/api/execution.ts'),
+      'utf8',
+    );
+    expect(execution).not.toMatch(
+      /privateNetworkPolicyFor|pinOperatorLoopbackUrl|safeFetchFor|mcpPrivateNetworkPolicy/,
+    );
   });
 
   it('catches the shapes it names and lets a logged label through', () => {

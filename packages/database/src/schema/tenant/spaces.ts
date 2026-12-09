@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
 import type {
   ActiveMemoryRegister,
   EntityDirectives,
@@ -71,6 +71,13 @@ export const spaces = pgTable('spaces', {
   autonomyPolicy: jsonb('autonomy_policy').$type<SpaceAutonomyPolicy | null>(),
 
   writePolicy: jsonb('write_policy').$type<SpaceWriteApprovalPolicy | null>(),
+
+  /**
+   * Whether this space's API integrations may call servers on the machine the
+   * install runs on (loopback). Honoured only by the local edition, and
+   * written only over REST: an agent can write the URL a definition calls.
+   */
+  allowLocalServers: boolean('allow_local_servers').notNull().default(false),
 
   /**
    * The coding agent this space prefers on a connected machine, by the id the

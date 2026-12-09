@@ -265,6 +265,17 @@ export interface PrivateNetworkPolicy {
    */
   readonly pinnedLoopbackUrl: string | null;
   readonly managedServerUrl: string | null;
+  /**
+   * Whether a call under this policy may reach loopback (127.0.0.0/8), by
+   * address or by a name that resolves there. The space's Local servers
+   * setting, honoured only in the local edition.
+   */
+  readonly localServers: boolean;
+  /**
+   * Whether the space's Local servers setting governs calls under this policy.
+   * It picks the remedy a loopback refusal names. On its own it admits nothing.
+   */
+  readonly localServersSetting: boolean;
 }
 
 function brandPolicy(
@@ -273,8 +284,11 @@ function brandPolicy(
   operatorLoopbackUrls: readonly string[] | null,
   pinnedLoopbackUrl: string | null = null,
   managedServerUrl: string | null = null,
+  localServers: boolean | null = null,
 ): PrivateNetworkPolicy {
   return Object.freeze({
+    localServers: localServers === true,
+    localServersSetting: localServers !== null,
     hosts: Object.freeze([...hosts]),
     withheld: Object.freeze([...withheld]),
     operatorLoopback: operatorLoopbackUrls !== null,
@@ -301,6 +315,13 @@ export interface PrivateNetworkPolicyInput {
    * request carries, because an agent can write those.
    */
   operatorLoopbackUrls?: readonly string[];
+  /**
+   * The space's stored Local servers setting, passed only by a caller whose
+   * calls that setting governs. Read only in `community-local`. No agent
+   * operation writes the setting, which is what lets a stored value open
+   * loopback when an agent can write the URL being called.
+   */
+  spaceAllowsLocalServers?: boolean;
 }
 
 /**
@@ -308,8 +329,9 @@ export interface PrivateNetworkPolicyInput {
  * acknowledgment as set, because its operator runs the deployment. The hosted
  * edition honours a host only when the deployment also lists it, because there
  * a private address may be the platform's own network. Only a local edition
- * policy carries the operator's loopback URLs. The hosted edition drops them,
- * because there loopback is the platform's own processes.
+ * policy carries the operator's loopback URLs or the space's Local servers
+ * setting. The hosted edition drops both, because there loopback is the
+ * platform's own processes.
  */
 export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): PrivateNetworkPolicy {
   const acknowledged = [
@@ -319,7 +341,14 @@ export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): Priva
     const loopbackUrls = (input.operatorLoopbackUrls ?? [])
       .map(loopbackUrlOf)
       .filter((url): url is string => url !== null);
-    return brandPolicy(acknowledged, [], [...new Set(loopbackUrls)]);
+    return brandPolicy(
+      acknowledged,
+      [],
+      [...new Set(loopbackUrls)],
+      null,
+      null,
+      input.spaceAllowsLocalServers ?? null,
+    );
   }
   if (acknowledged.length === 0) return DEFAULT_PRIVATE_NETWORK_POLICY;
   const listed = new Set(input.deploymentHosts.map(normalizeHostname));
@@ -354,7 +383,14 @@ export function pinOperatorLoopbackUrl(
   const url = loopbackUrlOf(serverUrl);
   if (!policy.operatorLoopback || url === null) return policy;
   const pinned = policy.operatorLoopbackUrls.includes(url) ? url : null;
-  return brandPolicy(policy.hosts, policy.withheld, policy.operatorLoopbackUrls, pinned, url);
+  return brandPolicy(
+    policy.hosts,
+    policy.withheld,
+    policy.operatorLoopbackUrls,
+    pinned,
+    url,
+    policy.localServersSetting ? policy.localServers : null,
+  );
 }
 
 /** The URL without its fragment, when its host is a loopback dotted quad over http or https. */
@@ -385,9 +421,18 @@ function isPinnedLoopback(parsed: URL, policy: PrivateNetworkPolicy): boolean {
  * What the operator can do about a refused address. `none` means no setting
  * reaches it. `list_loopback_server_url` means the operator of a local install
  * can list the exact server URL in the environment.
+ * `allow_local_servers_in_space_settings` means the operator of a local install
+ * can turn on the space's Local servers setting.
  */
 export type PrivateNetworkRemedy =
-  'acknowledge_private_network' | 'deployment_must_list_host' | 'list_loopback_server_url' | 'none';
+  | 'acknowledge_private_network'
+  | 'deployment_must_list_host'
+  | 'list_loopback_server_url'
+  | 'allow_local_servers_in_space_settings'
+  | 'none';
+
+/** Where the operator finds the setting, as the space's settings name it. */
+export const LOCAL_SERVERS_SETTING_LOCATION = 'Settings → Autonomy → Local servers';
 
 function rangeRefusal(
   hostname: string,
@@ -397,6 +442,10 @@ function rangeRefusal(
 ): { admitted: boolean; remedy: PrivateNetworkRemedy } {
   if (label === 'loopback' && managedConnect && policy.operatorLoopback && isIPv4(hostname)) {
     return { admitted: false, remedy: 'list_loopback_server_url' };
+  }
+  if (label === 'loopback' && policy.localServers) return { admitted: true, remedy: 'none' };
+  if (label === 'loopback' && policy.localServersSetting && !managedConnect) {
+    return { admitted: false, remedy: 'allow_local_servers_in_space_settings' };
   }
   if (label === undefined || !LIFTABLE_RANGE_LABELS.has(label)) {
     return { admitted: false, remedy: 'none' };
@@ -415,6 +464,12 @@ function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string 
   if (remedy === 'deployment_must_list_host') {
     return ` The operator has set ${hostname} as a private network host, but this deployment does not list it.`;
   }
+  if (remedy === 'allow_local_servers_in_space_settings') {
+    return (
+      '. To let this space call servers on this machine, an operator turns on Local servers' +
+      ` in the space's settings (${LOCAL_SERVERS_SETTING_LOCATION}). An agent cannot turn it on.`
+    );
+  }
   return '';
 }
 
@@ -427,12 +482,13 @@ function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string 
  * to cover all RFC 4193 / RFC 6890 ranges.
  *
  * `policy` admits a `private-rfc1918` or `shared-address-space` address for the
- * hosts it lists. It moves no other refusal here, so this function refuses
- * loopback under every policy and in both editions. The default refuses every
- * range. The one loopback URL a policy reaches is the operator-listed URL
- * that `pinOperatorLoopbackUrl` pins in the local edition. `validateUrl`
- * admits that exact URL before it calls this function. A name that resolves
- * to loopback is refused in both editions.
+ * hosts it lists, and loopback when it carries the space's Local servers
+ * setting turned on, which only a local edition policy can. It moves no other
+ * refusal here, and the default refuses every range. Without that setting the
+ * one loopback URL a policy reaches is the operator-listed URL that
+ * `pinOperatorLoopbackUrl` pins in the local edition, which `validateUrl`
+ * admits before it calls this function, and a name that resolves to loopback
+ * is refused in both editions.
  *
  * `protocol` is the scheme of the URL the caller dials. A host the policy lists
  * is reached over https only (Plan 336 D2), so it is refused before resolution
@@ -489,7 +545,10 @@ export async function resolveAndValidateHost(
       throw new SsrfBlockedError(
         `Blocked: IP ${hostname} is in a private/reserved range (${check.label ?? 'unknown'})` +
           remedySentence(hostname, verdict.remedy) +
-          (check.label === 'loopback' && policy.operatorLoopback && !managedConnect
+          (check.label === 'loopback' &&
+          policy.operatorLoopback &&
+          !policy.localServersSetting &&
+          !managedConnect
             ? ' Listing this URL in MCP_LOOPBACK_SERVER_URLS cannot help because only a managed server connect can pin a loopback URL.'
             : ''),
         hostname,
