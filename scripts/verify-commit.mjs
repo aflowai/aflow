@@ -60,6 +60,7 @@ import {
   testsReaching,
   treeWideGuards,
 } from './test-selection.mjs';
+import { linkMissingWorkspaces } from './workspace-links.mjs';
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const binDir = path.join(repoRoot, 'node_modules', '.bin');
@@ -455,6 +456,21 @@ const place = (name) => {
   ordered.push(workspaces.byName.get(name));
 };
 for (const name of [...needed].sort()) place(name);
+
+// The installation copied into the checkout predates any workspace this commit
+// adds, so nothing resolves the new package until it is linked as an install
+// would link it (`workspace-links.mjs`).
+const links = linkMissingWorkspaces(repoRoot, [...workspaces.byName.values()]);
+for (const name of links.linked) {
+  console.log(`link ${name}: a workspace the installation predates`);
+}
+if (links.refused.length > 0) {
+  console.log(
+    `FAIL linking ${links.refused.join(', ')}: the installation resolves outside the checkout, ` +
+      'so a link written there would change the folder. Install the folder again.',
+  );
+  process.exit(1);
+}
 
 for (const workspace of ordered) {
   if (workspace.build === undefined) continue;

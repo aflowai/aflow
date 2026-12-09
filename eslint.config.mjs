@@ -53,7 +53,7 @@ export default [
             'apps/*/scripts/*.mjs',
           ],
           // Cap must exceed total allowDefaultProject matches or ESLint fails (see tail-run-events.ts).
-          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 104,
+          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 120,
         },
         tsconfigRootDir: import.meta.dirname,
       },

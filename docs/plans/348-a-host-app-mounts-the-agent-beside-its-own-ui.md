@@ -1,6 +1,6 @@
 # Plan 348 — A host app mounts the agent beside its own UI
 
-**Status:** proposed. Nothing is built. The first consumer's requirements have not arrived yet, and section 9 holds their place.
+**Status:** M1 slice 1 is built: `@aflow/agent-client` with the sidecar transport, without host context, and unpublished. M0 is not built. Section 10 records what each milestone holds and where slice 1 departed from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
 
 **Builds on:** Plan 146 (the snapshot and tail mount path), Plan 161 (client server-state and the brokers), Plan 170 (the realtime gateway), Plan 253 (write approvals), Plan 333 D2 (the writing rules), Plan 337 (the decision card), Plan 347 (the engine in the host's process).
 
@@ -449,11 +449,47 @@ Add `HostContextSchema`, `ProposalOutcomeSchema`, `HostProposalSchema`, the `hos
 
 _Exit:_ a session started with a host context has a `HostContext` block in each agent turn of its first cycle, and none in the second. A message whose `data` breaks the declared schema gets a 400 naming the path.
 
+_State:_ not built. M1 slice 1 landed first, so M1 slice 2 waits on M0.
+
 ### M1 — the client and the sidecar transport
 
 Build `packages/agent-client` with the surface of section 3, the event derivation and the sidecar transport. Move the broker and the realtime client into it, and point the web product at them.
 
 _Exit:_ the conformance suite passes against the sidecar in CI. The web product's broker tests pass with imports changed only. A host page on a second origin streams a session, or the refusal it meets is named and fixed.
+
+_State:_ M1 runs in two slices.
+
+- Slice 1 is built. It holds the client without host context, the event derivation, the sidecar transport, the moved broker and realtime client, and the conformance suite.
+- Slice 2 follows M0. It adds `hostContext` to `start` and `send`, `Session.hostContextKind`, `Session.settleProposal` and the `proposal` event, with their conformance scenarios.
+- The first exit condition is met against `ScriptedSidecar`, an in-process sidecar that folds with `runViewReducer` and speaks the gateway's protocol. A run against a live sidecar on CI's Redis and Postgres is still owed.
+- The second exit condition is met. The web product's broker and realtime client tests pass with no line changed, imports included.
+- The third exit condition is not met. No host page on a second origin has streamed a session yet.
+
+#### Slice 1, as built
+
+Slice 1 builds the client, the event model and the sidecar transport before M0, because none of them reads host context. Host context joins as an added parameter in slice 2, so no call a host writes against slice 1 changes. The alternative, M0 first, held the client behind a schema it does not use.
+
+Each place slice 1 departs from this design names the plan's choice, what slice 1 does instead, and why the planned choice lost.
+
+- **`deriveClientEvents` reads the folded event.** Section 3.2 derives every event from two `RunViewState` values. The fold keeps no step's operation, parent or outcome, so tool events read the `SessionEvent` beside the two states. The rejected alternative added those fields to `RunViewState`. It lost because that reducer is the web product's and the snapshot route's too, and every snapshot would carry fields only the client reads.
+- **`tool.started` derives from `StepScheduled`.** Section 3.2 names `StepStarted`, and the orchestrator emits none. `tool.started` derives from whichever of the two arrives first for a step. The rejected alternative made the orchestrator emit `StepStarted`. It lost because it changes the event stream every consumer reads, and `StepScheduled` already carries the operation, the step's name and its parent.
+- **A live frame enters the fold.** Section 3.2 keeps live frames out of the fold. Slice 1 folds them as `use-run-reducer.ts` does, and `deriveDeltaEvent` reads the reply from the folded state. The rejected alternative kept a reply-so-far beside the fold. It lost because `getState` would then lag the web product's view, and a second accumulator would repeat the reducer's offset handling.
+- **Reattach compares the conversation, not message ids.** Section 7 asks for the same `RunViewState` as an unbroken stream. A streamed reply keeps its `streaming-` id, and the same reply folded from a snapshot carries its event's id. The conformance scenario compares role, content, status and the paused step, and the unit reattach test, with no live frame, compares the whole state. The rejected alternative gave the streamed reply its event's id. It lost because the id is set in the shared reducer, which keeps it to hold the web product's React keys stable.
+- **A tool's `label` is the step's own name.** Section 3.2 reads labels from `op-labels.ts` in `@aflow/run-view`, which holds no operation names. The rejected alternative moved the web product's `op-labels.ts` into `@aflow/run-view`. It lost because those labels carry design-system icon names, and the move belongs to M2's split of the chat components.
+- **No `proposal` event.** Section 3.2 lists one. The rejected alternative defined a provisional proposal shape now. It lost because `HostProposalSchema` is M0's, and a second shape would need a migration when M0 lands.
+- **`respond` answers person approvals only.** Section 3.4 maps a write approval to the Action Center's resolve and an elicitation to its own route. Slice 1 answers `human_input` and `human_approval` through the resume route, and rejects the other two with `approval_kind_unsupported`. The rejected alternative called the resolve route from the transport. It lost because a resolve needs the item's compare-and-set origin, which only the Action Center's list carries, and the slice's scope was the session routes.
+- **A cursor is the gateway's reader position.** Section 3.2 says a sidecar cursor is the stream's event id. The rejected alternative used the event id. It lost because the gateway refuses to resume from an event id.
+- **The broker is a factory.** Section 4.3 moves the broker as it is, a module singleton. The sidecar transport makes one broker per subscription over one shared socket, and the web product holds one instance. The rejected alternative configured the singleton once. It lost because two handles on one session would then share one resume position, and two transports one tenant.
+- **The web product keeps two binding files.** Section 4.3 says no copy stays behind. `lib/realtimeClient.ts` and `hooks/session-events-broker.ts` remain, each holding only the web product's instance, its token mint and its environment reads. The rejected alternative pointed every importer at the package. It lost because the token mint and the environment reads need one home in the web product, and keeping the paths kept every test's mock path, so the M1 exit holds with no line changed.
+- **The transport carries no `hostContextKind`.** Section 3.3 returns it from `start` and `snapshot`. The rejected alternative returned a null placeholder now. It lost because the agent definition declares no host context before M0, so the field would carry nothing.
+
+These follow the design and are recorded for the reader.
+
+- `@aflow/run-view` is bundled into the package, code and declarations both, as section 2 expects. The package stays `private: true` and out of `CONTRACTS` until M4 and the open licence question.
+- A commit check copies in an installation made before the package existed. `scripts/verify-commit.mjs` links any workspace that installation lacks, as Yarn links one.
+- `@aflow/agent-client/sidecar` exports `SessionEvent` and `RunViewState`, so the web product's declarations can name what the broker returns.
+- `Session.send` and the derived status read one predicate, `waitingStepExecutionId`. A stalled session that still holds a paused step waits for the user and takes a message. A stall with no step is a run that never started, so its status is `failed`.
+- `TransportSink.error` reaches the client only when the broker stops retrying, not for a retried subscribe or a reconcile.
 
 ### M2 — the component library
 
@@ -461,10 +497,12 @@ Build `packages/agent-ui`. Move the Next-free modules, split the views from thei
 
 _Exit:_ a fixture app built by Vite, with no `next` installed, mounts `<AgentChat>` against the sidecar. It streams a reply, shows a tool row, answers an approval and renders a proposal through a slot. The web product's chat render tests pass with imports changed only.
 
+_State:_ not started. It moves the web product's `op-labels.ts`, which M1 slice 1 left in place.
+
 ### After M2
 
 - **M3 — the embedded transport.** Build `embeddedTransport` once Plan 347 M1 carries the wait for the next message. _Exit:_ the conformance suite passes against the engine, with the approval scenario rejecting as section 7 says.
-- **M4 — the first consumer and publication.** Add both packages to `CONTRACTS` and publish them. The qualia3d planner mounts `<AgentChat>` with its scene proposal slot. _Exit:_ a project outside this repository installs both packages from the registry and runs the conformance suite. Section 9 holds the planner's requirements as facts.
+- **M4 — the first consumer and publication.** Add both packages to `CONTRACTS` and publish them, once the operator has answered the licence question. The qualia3d planner mounts `<AgentChat>` with its scene proposal slot. _Exit:_ a project outside this repository installs both packages from the registry and runs the conformance suite. Section 9 holds the planner's requirements as facts. _State:_ not started. `@aflow/agent-client` exists, `private: true`, and `scripts/publishable-contracts.mjs` names what it waits on.
 - **M5 — approvals in the engine.** Follows Plan 347 M4. _Exit:_ the approval scenario passes against both transports.
 
 ## 11. How it is proven

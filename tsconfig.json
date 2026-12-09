@@ -98,6 +98,9 @@
       "path": "./packages/run-view"
     },
     {
+      "path": "./packages/agent-client"
+    },
+    {
       "path": "./packages/schemas"
     },
     {

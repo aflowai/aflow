@@ -195,11 +195,11 @@ export type {
 } from './hooks/use-action-center-focus.js';
 export { __resetRealtimeClientForTests, getRealtimeClient } from './lib/realtimeClient.js';
 export type {
-  ConnectionStatus,
+  RealtimeConnectionStatus as ConnectionStatus,
   StatusListener,
   TopicListener,
   TopicSubscriptionHandle,
-} from './lib/realtimeClient.js';
+} from '@aflow/agent-client/sidecar';
 // The brokers are module singletons with a wide surface, and callers reach for
 // the whole of one rather than a symbol from it — a registry, a subscribe, a
 // resume. A namespace keeps that shape through the barrel, which a flat

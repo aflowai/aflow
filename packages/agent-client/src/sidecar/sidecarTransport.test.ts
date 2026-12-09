@@ -1,0 +1,65 @@
+/**
+ * `TransportSink.error` means the subscription has stopped retrying. The
+ * broker retries a refused subscribe with backoff and reconnects after a
+ * reconcile, so neither reaches the sink until the broker gives up.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { CONFORMANCE_PROMPTS, ScriptedSidecar } from '../testing/scriptedSidecar.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('the sidecar transport reports a stream error', () => {
+  it('once, when the broker gives up, and not for the retries before it', async () => {
+    vi.useFakeTimers();
+    const sidecar = new ScriptedSidecar();
+    const errors: Error[] = [];
+    const unsubscribe = sidecar
+      .transport()
+      .subscribe('00000000-0000-4000-8000-0000000000ff', null, {
+        event: () => {},
+        delta: () => {},
+        error: (error) => errors.push(error),
+      });
+
+    // The first retries back off by a second, then two, then four.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toContain('subscribe_denied');
+    unsubscribe();
+  });
+
+  it('not at all for a reconcile, after which the broker resubscribes from the start', async () => {
+    const sidecar = new ScriptedSidecar();
+    const transport = sidecar.transport();
+    const { sessionId } = await transport.start({
+      agent: sidecar.agentId,
+      text: CONFORMANCE_PROMPTS.reply,
+    });
+    await vi.waitFor(() => {
+      expect(sidecar.eventsOf(sessionId).length).toBeGreaterThan(3);
+    });
+
+    const errors: Error[] = [];
+    const delivered: string[] = [];
+    const unsubscribe = transport.subscribe(sessionId, 'a-cursor-the-gateway-never-wrote', {
+      event: (event) => delivered.push(event.eventId),
+      delta: () => {},
+      error: (error) => errors.push(error),
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(delivered).toEqual(sidecar.eventsOf(sessionId).map(({ event }) => event.eventId));
+      },
+      { timeout: 4000 },
+    );
+    expect(errors).toEqual([]);
+    unsubscribe();
+  });
+});

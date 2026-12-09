@@ -1511,13 +1511,13 @@ const SCAN_EXCEPTIONS: readonly BackgroundScanExceptionInput[] = [
       'One interval per popup, started when the window opens and cleared when it closes or the component unmounts; nothing about its cost scales with anything this fleet holds.',
   },
   {
-    site: 'packages/web-product/src/ui/hooks/session-events-broker.ts',
+    site: 'packages/agent-client/src/sidecar/sessionEventsBroker.ts',
     discovery: [{ rule: 'recursive-timer', count: 2 }],
     owner: 'web',
     reason:
-      "A browser reconnect backoff, not background work on a server. It exists only while a tab holds a session open, and the registry above bounds processes — a timer in someone else's browser is bounded by that tab, not by this fleet.",
+      "A client's reconnect backoff, not background work on a server. It exists only while a tab or a host app holds a session open, and the registry above bounds processes — a timer in someone else's client is bounded by that client, not by this fleet.",
     bound:
-      'Armed only by a transport error or a reconcile, cleared on connect, and capped at MAX_RECONNECT_ATTEMPTS; one entry per session the tab is watching, torn down when the last subscriber releases it.',
+      'Armed only by a transport error or a reconcile, cleared on connect, and capped at MAX_RECONNECT_ATTEMPTS; one entry per session the client is watching, torn down when the last subscriber releases it.',
   },
   {
     site: 'packages/web-product/src/ui/hooks/use-session-presence.ts',
@@ -1547,13 +1547,13 @@ const SCAN_EXCEPTIONS: readonly BackgroundScanExceptionInput[] = [
       'Three widening delays per wave and then it gives up; a later task completing or a manual refresh starts a new one. Armed only while a mounted run has a terminal task whose usage is still missing.',
   },
   {
-    site: 'packages/web-product/src/ui/lib/realtimeClient.ts',
+    site: 'packages/agent-client/src/sidecar/realtimeClient.ts',
     discovery: ['setInterval'],
     owner: 'web',
     reason:
-      'The socket heartbeat a browser keeps while a tab is open. Same reasoning as the broker beside it: this is a client holding its own connection, not a process discovering work.',
+      'The socket heartbeat a client keeps while a tab or a host app holds its socket open. Same reasoning as the broker beside it: this is a client holding its own connection, not a process discovering work.',
     bound:
-      'One interval per tab, started with the socket and cleared when it closes; its cost does not grow with sessions, spaces, or anything the tab subscribes to.',
+      'One interval per socket, started with the socket and cleared when it closes; its cost does not grow with sessions, spaces, or anything the client subscribes to.',
   },
   {
     site: 'packages/redis/src/streams/shardTimers.ts',
