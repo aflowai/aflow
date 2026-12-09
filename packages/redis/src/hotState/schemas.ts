@@ -147,6 +147,14 @@ export const SessionHotStateSchema = z.object({
   // Stored as string 'true'/'false' in Redis, deserialized to boolean by deserializeFromHash
   voiceMode: z.boolean().optional(),
 
+  /**
+   * The host context of the reply cycle in progress (Plan 348 §5.4), as a
+   * payload ref. A resume of an agent turn writes the message's ref or clears
+   * the field, and every agent turn of the cycle renders it as untrusted data.
+   * Engine plumbing, not a state variable: `${state.*}` cannot read it.
+   */
+  hostContextRef: z.string().optional(),
+
   actorContextJson: z.string().optional(),
 
   /**

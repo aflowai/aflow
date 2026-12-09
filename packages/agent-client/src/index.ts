@@ -32,5 +32,6 @@ export type {
   AgentClientRunError,
   AgentClientStatus,
   ClientCapabilities,
+  HostContext,
   LiveDeltaFrame,
 } from '@aflow/schemas';

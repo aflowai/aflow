@@ -12,6 +12,7 @@ import {
   StepExecutionIdSchema,
   SessionBlockedOnSchema,
   ClientMessageIdSchema,
+  HostContextSchema,
   SimulationRunInputSchema,
   SessionMetadataSchema,
   type StepExecutionId,
@@ -138,6 +139,12 @@ const ResumeSessionRequestSchema = z.object({
   inputRef: z.string().optional(),
   /** Whether the user is interacting via voice (toggles voice-friendly LLM output) */
   voiceMode: z.boolean().optional(),
+  /**
+   * What the user is looking at as they send this message, from the host app
+   * (Plan 348 §5). It reaches the turns this message starts as untrusted data,
+   * and the engine never branches on it.
+   */
+  hostContext: HostContextSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
 });
 
@@ -1000,6 +1007,7 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
           idempotencyKey,
           ...(actorContext ? { actorContext } : {}),
           ...(body.voiceMode !== undefined ? { voiceMode: body.voiceMode } : {}),
+          ...(body.hostContext ? { hostContext: body.hostContext } : {}),
           ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
           activatedByPerson: isPersonPrincipal(request.authUser),
         });

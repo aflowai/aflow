@@ -16,6 +16,7 @@ const scenarios = conformanceSuite(() => {
   return {
     client: () => createAgentClient({ transport }),
     agent: sidecar.agentId,
+    turnContexts: (sessionId) => Promise.resolve(sidecar.turnContextsOf(sessionId)),
     close: () => {
       sidecar.dropConnections();
     },

@@ -11,6 +11,7 @@ import {
   RoomExchangeEntrySchema,
   RoomSpeakerSchema,
   WorkflowRunWakeupEntrySchema,
+  HostContextSchema,
 } from '@aflow/schemas';
 
 function nonEmptyPromptSchema() {
@@ -153,6 +154,13 @@ export const AgentTurnInputSchema = z.object({
   newRoomMessages: z.array(RoomExchangeEntrySchema).optional(),
   /** Outcomes of runs the session started without waiting, reported since. */
   newRunWakeups: z.array(WorkflowRunWakeupEntrySchema).optional(),
+  /**
+   * What the user is looking at, as the host app sent it with the message that
+   * started this reply cycle (Plan 348 §5). Rendered into every turn of the
+   * cycle as an untrusted data block, never into the system prompt, and never
+   * committed to history.
+   */
+  hostContext: HostContextSchema.optional(),
   newToolResults: z.array(AiToolResultEnvelopeV1Schema).optional(),
   activeMemoryInjection: ActiveMemoryInjectionSchema.optional(),
   contextBlocks: z

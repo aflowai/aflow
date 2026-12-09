@@ -57,6 +57,7 @@ import { createBuildAgentFlowContextDetails } from '../helpers/agentFlowContext.
 import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from './relayWorkflowTaskActivity.js';
 import { extractStepDetail } from './stepDetail.js';
+import { readHostContext } from '../helpers/hostContext.js';
 import { preferredHarnessFor } from '../../hostHarnessPreference.js';
 import {
   HOST_HARNESS_RUN_OPERATION_ID,
@@ -409,6 +410,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
     const sessionParticipants = isAgentTurnStep
       ? await loadSessionRoster(db, context.tenantId, context.runId)
       : [];
+    const hostContext = isAgentTurnStep
+      ? await readHostContext(payloadStore, runState?.hostContextRef)
+      : undefined;
     const agentFlowContextDetails =
       isAgentTurnStep && runState?.target
         ? await buildAgentFlowContextDetails({
@@ -423,6 +427,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
             ...(currentActorUserId ? { createdBy: currentActorUserId } : {}),
             ...(runState.trigger ? { trigger: runState.trigger } : {}),
             ...(runState.voiceMode === true ? { voiceMode: true } : {}),
+            ...(hostContext ? { hostContext } : {}),
             ...(sessionParticipants.length > 0 ? { participants: sessionParticipants } : {}),
           })
         : undefined;

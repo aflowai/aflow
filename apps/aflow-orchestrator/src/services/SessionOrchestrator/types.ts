@@ -154,6 +154,8 @@ export interface SessionOrchestrator {
     actorContext?: ActorContext;
     /** Whether the user is interacting via voice (mutable per-turn) */
     voiceMode?: boolean;
+    /** The stored host context the message carried (Plan 348 §5.2). */
+    hostContextRef?: PayloadRef;
     clientMessageId?: string;
     /**
      * Whether the run is attended from this command on — see

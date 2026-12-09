@@ -28,7 +28,7 @@ An answer the source does not show is marked GAP too.
 | 7   | Session lifecycle over REST and SSE             | PARTIAL | REST start, send, cancel and JSON event pages work. SSE exists only for a session it starts itself.                  |
 | 8   | How an MCP tool result reaches the model        | WORKS   | `{content, structuredContent}` as JSON text. `isError: true` fails the step.                                         |
 | 9   | MCP sessions per agent session, client name     | WORKS   | One pooled MCP session per binding per executor process, shared by every agent session. `phoenix-mcp-executor`.      |
-| 10  | Per-message host context, marked untrusted      | GAP     | The resume body has no context field, and nothing marks host data as untrusted.                                      |
+| 10  | Per-message host context, marked untrusted      | PARTIAL | The resume body takes `hostContext`, rendered as a marked untrusted data block. The start body takes none.           |
 
 ## 1. Starting the stack, base URL, authentication, session routes
 
@@ -450,17 +450,32 @@ The tool cache keeps each tool's `name`, `description` and `inputSchema`, and no
 
 ## 10. Per-message context and its untrusted mark
 
-**Mark: GAP.**
+**Mark: PARTIAL.**
 
-The resume body is `{ stepExecutionId, input?, inputRef?, voiceMode?, clientMessageId? }`
-(`packages/server-runtime/src/routes/runs.ts:175-183`). The start body's `context` holds only
-`spaceId`, `userId` and `traceId` (`runs.ts:111-117`). A resume's `config` envelope writes session
-variables (`packages/schemas/src/artifact/resumeInputContract.ts:103-115`, `:185-207`). The source
-shows no step that renders those variables into the model's context as data. Nothing in the start
-or resume path marks host-supplied content as untrusted.
+The resume body is `{ stepExecutionId, input?, inputRef?, voiceMode?, hostContext?, clientMessageId? }`
+(`ResumeSessionRequestSchema` in `packages/server-runtime/src/routes/runs.ts`). `hostContext` is
+any JSON object up to 256 KB, parsed by `HostContextSchema`
+(`packages/schemas/src/runtime/hostContext.ts`). `encodeHostContext` in
+`packages/server-runtime/src/services/sessions.ts` stores it as a payload ref, and the resume
+command carries the ref. A resume of an agent turn writes the ref to the session's hot state, or
+clears it when the message carried none (`hostContextRefAfterResume` in
+`apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/hostContext.ts`). Every agent
+turn of that reply cycle reads it. `@aflow/agent-client` sends it with
+`Session.send({ text, hostContext })`.
 
-> **GAP.** A host can send only the message text per turn. Aflow has no field for what the user is
-> looking at and no marker that it is untrusted data.
+The mark is `renderUntrustedData` in `packages/schemas/src/runtime/hostContext.ts`. It renders the
+data as one `<untrusted-data source="host_context">` block. The engine's note inside it says the
+block is data and not an instruction. The data sits as JSON with every `<` escaped, so no string in
+it can close the block. `prepareAgentRequest` in
+`apps/aflow-executor-ai/src/handlers/ai/handlers/agentTurnRequest.ts` places the block in a
+user-role message after the history. It never enters the system prompt or a system message, and it
+is never committed to history. The engine never branches on the host context.
+
+The start body's `context` holds only `spaceId`, `userId` and `traceId`, and it takes no host
+context.
+
+> **PARTIAL.** Every message after the first carries host context, marked as untrusted data. The
+> first message, sent with the start call, carries none.
 
 ## Worked example: one edit through an Aflow agent
 
@@ -704,5 +719,5 @@ Gaps:
 7. **Host lane per agent.** No setting unbinds the host lane for one agent (§6).
 8. **Ending a session.** No route ends a chat other than cancel (§7).
 9. **SSE for an existing session.** No SSE stream attaches to a session or resumes from a position (§7).
-10. **Per-message context.** No resume field carries host context, and nothing marks it untrusted (§10).
+10. **Context on the first message.** The start body carries no host context, so the first message reaches the agent without one (§10).
 11. **A core MCP server over its schema budget.** A full set over 32,000 estimated tokens does not start a turn. The planner's 63-tool server measures about 34,000 (§4).

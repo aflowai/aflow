@@ -973,6 +973,11 @@ export const ResumeRunCommandSchema = z.object({
   actorContext: ActorContextSchema.optional(),
   /** Whether the user is interacting via voice — mutable, can change per-turn */
   voiceMode: z.boolean().optional(),
+  /**
+   * The host context the resume body carried (Plan 348 §5.2), stored as a
+   * payload. Absent when the message carried none.
+   */
+  hostContextRef: PayloadRefSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
   /**
    * Whether the run is attended from this command on — the session's

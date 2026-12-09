@@ -50,6 +50,7 @@ import {
   type QueuedMessage,
 } from '../helpers/queuedMessage.js';
 import { buildRunStatusChangedRecoveryEvent } from '../helpers/recoveryEmitter.js';
+import { hostContextRefAfterResume } from '../helpers/hostContext.js';
 import { AuthorityLostError, ControlConflictError } from '../../../lib/controlConflict.js';
 import {
   buildAuthorityFromActor,
@@ -244,6 +245,7 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         traceId: params.traceId,
         idempotencyKey: `child-resume:${params.idempotencyKey}` as IdempotencyKey,
         requestedAtMs: Date.now(),
+        ...(params.hostContextRef ? { hostContextRef: params.hostContextRef } : {}),
         ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
         ...(params.activatedByPerson !== undefined
           ? { activatedByPerson: params.activatedByPerson }
@@ -395,6 +397,10 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         : {}),
       // Update voiceMode on every resume — allows toggling mid-conversation
       ...(params.voiceMode !== undefined ? { voiceMode: params.voiceMode } : {}),
+      ...hostContextRefAfterResume({
+        targetOperation: agentDef.steps.find((s) => s.stepId === targetStepId)?.operation,
+        hostContextRef: params.hostContextRef,
+      }),
     };
 
     let runtimeState = runState.runtimeState;
