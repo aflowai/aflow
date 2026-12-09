@@ -40,6 +40,13 @@ describe('loadManifestCampaign', () => {
     await expect(loadManifestCampaign(repo, SPACE_ID, 'my-skill')).rejects.toBe(storeError);
   });
 
+  it('fails with the store error when the direct manifest read fails', async () => {
+    const storeError = new Error('connection terminated');
+    const repo = repoWith({ getByPath: vi.fn().mockRejectedValue(storeError) });
+
+    await expect(loadManifestCampaign(repo, SPACE_ID, 'my-skill')).rejects.toBe(storeError);
+  });
+
   it('fails with the store error when a listed manifest cannot be read', async () => {
     const storeError = new Error('connection terminated');
     const repo = repoWith({

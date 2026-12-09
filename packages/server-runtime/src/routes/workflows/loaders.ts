@@ -46,11 +46,10 @@ export async function loadManifestCampaign(
   };
 
   // Most skills store the manifest under their own slug, so a direct lookup
-  // usually answers without the scan. A failed direct read falls through to
-  // the scan, which reads the same store and fails on its own.
-  const directManifest = await repo
-    .getByPath(`/skills/${slug}/manifest.json`, spaceId)
-    .catch(() => null);
+  // usually answers without the scan. A missing manifest resolves to null and
+  // falls through to the scan. A store error propagates, because the capped
+  // scan may never reach this skill's manifest to fail on its own.
+  const directManifest = await repo.getByPath(`/skills/${slug}/manifest.json`, spaceId);
   const direct = readManifestCampaign(directManifest?.inlineContent);
   if (direct.matched) return direct.campaign;
 

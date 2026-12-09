@@ -46,6 +46,7 @@ import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
 import { gateSessionStepInDryRun, orchestratorMayHoldInDryRun } from '../handlers/dryRunHold.js';
 import { processWorkflowCorrelatedTimer } from './workflowTimerDispatch.js';
 import { reopenHarnessBridgeForRetry } from '../../harnessBridge/retry.js';
+import { harnessBridgeRefusalError } from '../../harnessBridge/dispatch.js';
 import { wakeSessionForRunWakeups } from '../../cybernetic/harness/sessionWakeup.js';
 import {
   dispatchOrWaitOnExecutor,
@@ -826,13 +827,7 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             timerRunState,
           );
           if (bridgeRetry.kind === 'refused') {
-            const refusal = {
-              code: 'GRANT_DENIED',
-              message: bridgeRetry.reason,
-              classification: 'permission' as const,
-              retryable: false,
-              timestamp: new Date().toISOString(),
-            };
+            const refusal = harnessBridgeRefusalError(bridgeRetry.reason);
             await bindings.applyResult({
               result: {
                 messageVersion: 1,
@@ -845,8 +840,8 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
                 attempt: timer.attempt,
                 idempotencyKey,
                 status: 'FAILED',
-                errorRef: `inline:${Buffer.from(JSON.stringify(refusal)).toString('base64')}`,
-                error: refusal,
+                errorRef: refusal.errorRef,
+                error: refusal.error,
                 traceId: timer.traceId,
                 finishedAtMs: Date.now(),
               },

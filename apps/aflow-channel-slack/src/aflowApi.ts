@@ -140,11 +140,15 @@ export interface AflowApi {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<ReadSession | RouteRefusal>;
-  /** `POST /v1/sessions`: a Helmsman conversation, mode `api`, keyed on the Slack event. */
+  /**
+   * `POST /v1/sessions`: a conversation in mode `api`, keyed on the Slack event.
+   * It targets the Helmsman, or the space's agent `agentSlug` when one is named.
+   */
   startConversation(
     spaceId: string,
     text: string,
     idempotencyKey: string,
+    agentSlug?: string,
   ): Promise<StartedConversation | RouteRefusal>;
   /** `POST /v1/sessions/:id/resume`, guarded by the paused step's id. */
   resumeConversation(
@@ -358,10 +362,14 @@ export function createAflowApi(options: {
       return { ok: true, helmsmanRoot: isHelmsmanRoot(answer.json) };
     },
 
-    async startConversation(spaceId, text, idempotencyKey) {
+    async startConversation(spaceId, text, idempotencyKey, agentSlug) {
       const answer = await request(
         `/v1/sessions?spaceId=${encodeURIComponent(spaceId)}`,
-        { target: HELMSMAN_TARGET, mode: CONVERSATION_START_MODE, input: { input: text } },
+        {
+          ...(agentSlug === undefined ? { target: HELMSMAN_TARGET } : { targetRef: { agentSlug } }),
+          mode: CONVERSATION_START_MODE,
+          input: { input: text },
+        },
         undefined,
         idempotencyKey,
       );

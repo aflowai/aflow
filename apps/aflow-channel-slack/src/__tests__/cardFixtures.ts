@@ -111,6 +111,7 @@ export function recordingSlack(): RecordingSlack {
         ? Promise.resolve()
         : Promise.reject(slack.failReactions);
     },
+    parentOf: () => Promise.resolve(undefined),
     openSocketModeUrl: () => Promise.resolve('wss://example.invalid'),
   };
   return slack;

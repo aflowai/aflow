@@ -1,0 +1,346 @@
+/**
+ * Contract: a `host.harness.run` step of the flow itself names its
+ * `capabilities` in its config, so only its resolved input carries them. The
+ * gate judges that input against the flow's `harnessIntegrations`. The bridge
+ * is bound with the admitted surface, and the job the host receives carries
+ * the step token and the surface, exactly as an agent's call does. This runs
+ * the whole path: the start step through `startRun`, a later step through
+ * `scheduleStep`, gate decision, bridge bind and the dispatched payload.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import RedisMock from 'ioredis-mock';
+import type { Redis as RedisType } from 'ioredis';
+import {
+  harnessBridgeTokenMatches,
+  readHarnessBridgeBinding,
+  serializeRunAccessGrant,
+  setSessionState,
+} from '@aflow/redis';
+import type {
+  AgentDefinition,
+  HarnessBridgeJob,
+  HarnessBridgeManifest,
+  HarnessIntegrationDeclaration,
+  IdempotencyKey,
+  PayloadRef,
+  RunAccessGrant,
+  SessionId,
+  TenantId,
+  TraceId,
+} from '@aflow/schemas';
+import type { PayloadStore } from '@aflow/payload-store';
+import {
+  ACCOUNT_API,
+  ACCOUNT_BINDING,
+  capabilities,
+  inputs,
+  ORDERS_API,
+  ORDERS_BINDING,
+} from '../../harnessBridge/__tests__/fixtures.js';
+
+const fake = vi.hoisted(() => ({
+  jobs: [] as Array<Record<string, unknown>>,
+  flow: null as unknown,
+  bindFailure: null as Error | null,
+}));
+
+vi.mock('@aflow/redis', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@aflow/redis')>();
+  return {
+    ...actual,
+    addStepJob: (_redis: unknown, job: Record<string, unknown>) => {
+      fake.jobs.push(job);
+      return Promise.resolve('1-0');
+    },
+    bindHarnessBridge: (...args: Parameters<typeof actual.bindHarnessBridge>) =>
+      fake.bindFailure !== null
+        ? Promise.reject(fake.bindFailure)
+        : actual.bindHarnessBridge(...args),
+  };
+});
+
+// A live session: it is linked to no dry run, so the dry-run gate dispatches.
+vi.mock('@aflow/database', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readDryRunSession: vi.fn(() => Promise.resolve(null)),
+  readWorkflowRunDryRun: vi.fn(() => Promise.resolve(false)),
+  getDatabase: vi.fn(() => ({})),
+  createTenantContext: vi.fn(() => ({})),
+  withTenantSchema: vi.fn((_db: unknown, _ctx: unknown, work: (tx: unknown) => unknown) =>
+    Promise.resolve(work({})),
+  ),
+}));
+
+// The machine's half of the folder binding answers on the machine. The
+// appliance's half admits the step here.
+vi.mock('../../gates/hostBindingGate.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  checkHostBinding: vi.fn(() => Promise.resolve({ allowed: true })),
+}));
+
+vi.mock('../../harnessBridge/loadInputs.js', () => ({
+  loadBridgeSurfaceInputs: vi.fn(() => Promise.resolve(inputs())),
+}));
+
+vi.mock('../helpers/fetchAgentDef.js', () => ({
+  fetchAgentDef: () => Promise.resolve(structuredClone(fake.flow)),
+}));
+
+vi.mock('../scheduling/relayWorkflowTaskActivity.js', () => ({
+  createRelayWorkflowTaskActivity: () => () => Promise.resolve(undefined),
+}));
+
+const { createStartRun } = await import('../lifecycle/startRun.js');
+const { createScheduleStep } = await import('../scheduling/scheduleStep.js');
+const { loadBridgeSurfaceInputs } = await import('../../harnessBridge/loadInputs.js');
+
+const TENANT = 'a0000000-0000-4000-8000-0000000000c1' as TenantId;
+const SPACE = '00000000-0000-4000-8000-0000000000c2';
+const RUN = '00000000-0000-4000-8000-0000000000c3' as SessionId;
+const EMPTY = 'inline:e30=' as PayloadRef;
+const TARGET = { kind: 'custom-agent', agentId: '00000000-0000-4000-8000-0000000000c5' } as const;
+
+const declared: HarnessIntegrationDeclaration[] = [
+  { integrationId: ORDERS_API, bindingId: ORDERS_BINDING },
+  { integrationId: ACCOUNT_API, bindingId: ACCOUNT_BINDING },
+];
+
+function harnessStep(stepId: string) {
+  return {
+    stepId,
+    stepType: 'host',
+    operation: 'host.harness.run',
+    name: stepId,
+    config: { bindingId: 'hb', task: 'Read the account.', capabilities: capabilities() },
+    tags: [],
+    optional: false,
+    onSuccess: { next: [] },
+    onFailure: { next: [] },
+  };
+}
+
+function flow(harnessIntegrations?: HarnessIntegrationDeclaration[]): AgentDefinition {
+  return {
+    flowId: 'desk-harness',
+    version: '1',
+    startStepId: 'run_desk',
+    stateVariables: [],
+    steps: [harnessStep('run_desk'), harnessStep('run_desk_again')],
+    metadata: { name: 'desk-harness', description: '' },
+    ...(harnessIntegrations !== undefined ? { harnessIntegrations } : {}),
+  } as unknown as AgentDefinition;
+}
+
+function runGrant(): RunAccessGrant {
+  return {
+    spaceId: SPACE,
+    accessLevel: 'write',
+    grantedToUserId: '00000000-0000-4000-8000-0000000000c4',
+    tenantRole: 'member',
+    spaceRole: 'editor',
+    grantedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    capabilities: {
+      allowedCapabilities: [
+        { capabilityGroupId: 'host.harness', accessMode: 'write' },
+        { capabilityGroupId: 'api.http', accessMode: 'write' },
+      ],
+      deniedCapabilities: [],
+      allowedRiskModifiers: ['external_side_effect'] as never,
+      deniedRiskModifiers: [],
+      allowPrivileged: false,
+    },
+    grantReason: 'start',
+    resourceScopes: [],
+  };
+}
+
+function decode(ref: string): unknown {
+  return JSON.parse(Buffer.from(ref.slice('inline:'.length), 'base64').toString());
+}
+
+const payloadStore = {
+  retrieve: (ref: string) => Promise.resolve(decode(ref)),
+  store: (_ctx: unknown, data: unknown) =>
+    Promise.resolve(`inline:${Buffer.from(JSON.stringify(data)).toString('base64')}`),
+  shouldStore: () => false,
+} as unknown as PayloadStore;
+
+let redis: RedisType;
+let applyResult: ReturnType<typeof vi.fn>;
+
+function build() {
+  const bindings = {
+    deps: { db: {}, redis, payloadStore, consumerName: 'test' },
+    relayActivity: { throttle: new Map() },
+    applyResult,
+  } as unknown as Parameters<typeof createStartRun>[0];
+  bindings.scheduleStep = createScheduleStep(bindings);
+  return { startRun: createStartRun(bindings), scheduleStep: bindings.scheduleStep };
+}
+
+async function seedSession(status: 'QUEUED' | 'RUNNING'): Promise<void> {
+  await setSessionState(redis, {
+    sessionId: RUN,
+    tenantId: TENANT,
+    target: TARGET,
+    agentVersion: '1',
+    status,
+    createdAt: Date.now(),
+    lastUpdatedAt: Date.now(),
+    spaceId: SPACE,
+    grantJson: serializeRunAccessGrant(runGrant()),
+  } as never);
+}
+
+async function startFlow(): Promise<void> {
+  await build().startRun({
+    tenantId: TENANT,
+    runId: RUN,
+    target: TARGET,
+    agentVersion: '1',
+    inputRef: EMPTY,
+    traceId: 'trace-start' as TraceId,
+    idempotencyKey: 'start-1' as IdempotencyKey,
+    spaceId: SPACE,
+    trigger: 'schedule',
+    activatedByPerson: false,
+  } as never);
+}
+
+/** The job the host receives carries the token the bridge was bound with, and the surface. */
+async function expectBridgedJob(stepId: string): Promise<void> {
+  expect(applyResult).not.toHaveBeenCalled();
+  expect(fake.jobs).toHaveLength(1);
+  const job = fake.jobs[0] as {
+    stepId: string;
+    stepExecutionId: string;
+    bridge?: HarnessBridgeJob;
+  };
+  expect(job.stepId).toBe(stepId);
+  const bridge = job.bridge;
+  if (bridge === undefined) throw new Error('the job reached the host without its bridge');
+  expect(bridge.token).toMatch(/^hbt_/);
+
+  const manifest = decode(bridge.surfaceRef) as HarnessBridgeManifest;
+  expect(manifest.tools.map((tool) => tool.target)).toEqual([
+    `api:${ORDERS_BINDING}/get_orders_order_id`,
+    `api:${ORDERS_BINDING}/search_orders`,
+    `api:${ACCOUNT_BINDING}/get_account`,
+  ]);
+
+  const binding = await readHarnessBridgeBinding(redis, TENANT, job.stepExecutionId);
+  if (binding === null) throw new Error('no bridge was bound for the dispatched step');
+  expect(harnessBridgeTokenMatches(binding, bridge.token)).toBe(true);
+  expect(binding).toMatchObject({ sessionId: RUN, spaceId: SPACE, harnessStepId: stepId });
+  expect(binding.surface.entries).toHaveLength(3);
+}
+
+async function scheduleFlowStep(definition: AgentDefinition): Promise<void> {
+  await build().scheduleStep({
+    context: {
+      tenantId: TENANT,
+      runId: RUN,
+      spaceId: SPACE,
+      traceId: 'trace-1',
+      agentDefinition: definition,
+    } as never,
+    stepId: 'run_desk_again',
+    inputRef: EMPTY,
+  });
+}
+
+/**
+ * The step fails through applyResult with the refusal error, so its
+ * onFailure routing runs. No job is sent and no bridge stays bound.
+ */
+async function expectRefusedStep(stepId: string, reason: string): Promise<void> {
+  expect(fake.jobs).toHaveLength(0);
+  expect(applyResult).toHaveBeenCalledTimes(1);
+  const refused = (applyResult.mock.calls[0]?.[0] as { result: Record<string, unknown> }).result;
+  expect(refused['stepId']).toBe(stepId);
+  expect(refused['status']).toBe('FAILED');
+  expect(refused['error']).toMatchObject({
+    code: 'GRANT_DENIED',
+    classification: 'permission',
+    retryable: false,
+  });
+  expect((refused['error'] as { message: string }).message).toContain(reason);
+  expect(decode(refused['errorRef'] as string)).toEqual(refused['error']);
+  const stepExecutionId = refused['stepExecutionId'] as string;
+  expect(await readHarnessBridgeBinding(redis, TENANT, stepExecutionId)).toBeNull();
+}
+
+beforeEach(async () => {
+  fake.jobs = [];
+  fake.flow = flow(declared);
+  fake.bindFailure = null;
+  applyResult = vi.fn(() => Promise.resolve(undefined));
+  redis = new RedisMock() as unknown as RedisType;
+  await redis.flushall();
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+});
+
+describe('a harness step of the flow itself, with capabilities in its config', () => {
+  it('opens the flow, and its job carries the step token and the surface its flow declares', async () => {
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectBridgedJob('run_desk');
+  });
+
+  it('is scheduled by the flow, and its job carries the step token and the surface', async () => {
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow(declared));
+    await expectBridgedJob('run_desk_again');
+  });
+
+  it('fails the start step with the gate reason when its flow declares nothing, and sends no job', async () => {
+    fake.flow = flow();
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectRefusedStep('run_desk', 'declares no `harnessIntegrations`');
+  });
+
+  it('fails a scheduled step with the gate reason when its flow declares nothing, and sends no job', async () => {
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow());
+    await expectRefusedStep('run_desk_again', 'declares no `harnessIntegrations`');
+  });
+
+  it('fails the start step when its surface could not be judged, and sends no job', async () => {
+    vi.mocked(loadBridgeSurfaceInputs).mockRejectedValueOnce(new Error('bindings unreadable'));
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectRefusedStep(
+      'run_desk',
+      'could not be judged, so it was refused: bindings unreadable',
+    );
+  });
+
+  it('fails a scheduled step when its surface could not be judged, and sends no job', async () => {
+    vi.mocked(loadBridgeSurfaceInputs).mockRejectedValueOnce(new Error('bindings unreadable'));
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow(declared));
+    await expectRefusedStep(
+      'run_desk_again',
+      'could not be judged, so it was refused: bindings unreadable',
+    );
+  });
+
+  it('fails the start step when its bridge cannot be bound, and sends no job', async () => {
+    fake.bindFailure = new Error('redis went away');
+    await seedSession('QUEUED');
+    await startFlow();
+    await expectRefusedStep('run_desk', 'could not bind its integration bridge');
+  });
+
+  it('fails a scheduled step when its bridge cannot be bound, and sends no job', async () => {
+    fake.bindFailure = new Error('redis went away');
+    await seedSession('RUNNING');
+    await scheduleFlowStep(flow(declared));
+    await expectRefusedStep(
+      'run_desk_again',
+      'could not bind its integration bridge, so it was refused: redis went away',
+    );
+  });
+});

@@ -1,6 +1,6 @@
 # Slack threads route to their owning conversation
 
-**Status:** design. Nothing is built. This round commissions no code.
+**Status:** approved as §12 recommends. P0's measurement command is built, and its answers are not recorded yet. P1, P2 and P3 are not built.
 
 **Plan node:** Plan 327, node `321a6d50`.
 
@@ -257,6 +257,10 @@ No server route, orchestrator path or tenant table changes. The session route al
 - A custom agent started in mode `api` through `targetRef` pauses with `agentResponse` or a `chatInput` request.
 
 _Exit:_ each of the three has a recorded answer. A failed first or second item sends §4 back to the operator before P1 starts.
+
+_How to measure:_ run `yarn channel:slack measure --space <slug> --agent <slug>` on the machine that holds `~/.aflow/channel-slack.env`, with the stack running. The command posts one stamped message into the operator's direct message channel and reads it back with `parentOf`. It reads the author of the newest message the operator opened a thread with, from the store, which it never writes. It starts one conversation with the named custom agent through `targetRef` in mode `api`. It prints the three answers and writes them to `~/.aflow/channel-slack.p0.json`. It exits non-zero until P0 has met its exit.
+
+_Record:_ not measured yet. The build round that added the command had no Slack workspace, so P1 has not started.
 
 **P1 — Place or ask.** The stamp on every post, the three lookups, the question, the inbox and the narrowing of §5.3.
 
