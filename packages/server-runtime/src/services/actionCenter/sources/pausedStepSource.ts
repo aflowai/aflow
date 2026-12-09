@@ -49,6 +49,24 @@ export interface PausedStepSourceDeps extends ActionCenterSourceDeps {
   readStanding?: PausedQuestionStandingReader;
 }
 
+/**
+ * The stale mark is advisory, so a failed standing read drops the marks and
+ * keeps the list: the aggregator fails the whole Action Center on any source
+ * that throws.
+ */
+async function readStandingOrNone(
+  readStanding: PausedQuestionStandingReader,
+  scope: ActionCenterScope,
+  questions: readonly PausedQuestion[],
+): Promise<Map<string, string>> {
+  try {
+    return await readStanding(scope, questions);
+  } catch (err) {
+    console.warn('[ActionCenter] paused-question standing read failed', err);
+    return new Map();
+  }
+}
+
 export function createPausedStepSource(deps: PausedStepSourceDeps): ActionCenterSource {
   return {
     name: 'pausedStep',
@@ -66,7 +84,8 @@ export function createPausedStepSource(deps: PausedStepSourceDeps): ActionCenter
         if (item) built.push({ row, item });
       });
       if (!deps.readStanding || built.length === 0) return built.map(({ item }) => item);
-      const stale = await deps.readStanding(
+      const stale = await readStandingOrNone(
+        deps.readStanding,
         scope,
         built.map(({ row, item }) => pausedQuestionOf(row, item)),
       );

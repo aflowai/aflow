@@ -77,9 +77,13 @@ export function WorkbenchNeedsAttention({
             waitingOn={waitingOnLabel(item, personFor)}
           />
         ))}
-        {stale.map((item) => (
-          <StaleItem key={item.id} item={item} state={state} />
-        ))}
+        {stale.map((item) =>
+          canAnswer(item) ? (
+            <StaleItem key={item.id} item={item} state={state} />
+          ) : (
+            <ViewOnlyNotice key={item.id} item={item} state={state} spaceId={spaceId} />
+          ),
+        )}
       </Column>
     </WorkbenchSection>
   );
@@ -89,7 +93,8 @@ export function WorkbenchNeedsAttention({
  * An item whose work has ended without it. It sits below everything that is
  * waiting on someone, says why it no longer needs anyone, and is not counted.
  * The card stays whole, so the operator can still dismiss it and end the
- * paused conversation with a refusal.
+ * paused conversation with a refusal. A reader who cannot answer it gets the
+ * view-only notice instead, as with any other item.
  */
 function StaleItem({ item, state }: { item: ActionCenterItem; state: UseActionCenterResult }) {
   return (

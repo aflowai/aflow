@@ -192,6 +192,21 @@ describe('the trapped scheduled ask whose run was cancelled', () => {
     const [item] = await createPausedStepSource(makeDeps({ readStanding })).listOpen(ctx());
     expect(item?.stale).toBeUndefined();
   });
+
+  it('keeps the list, unmarked, when the standing read fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const readStanding = vi.fn(() =>
+      Promise.reject(new Error('relation "agent_schedules" does not exist')),
+    );
+    const items = await createPausedStepSource(makeDeps({ readStanding })).listOpen(ctx());
+
+    expect(readStanding).toHaveBeenCalledTimes(1);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.status).toBe('open');
+    expect(items[0]?.stale).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
 
 describe('staleReason', () => {
