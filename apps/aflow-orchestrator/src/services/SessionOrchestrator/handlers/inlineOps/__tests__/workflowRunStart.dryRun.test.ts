@@ -441,9 +441,7 @@ describe('workflow.run.start — a dry run and its campaign', () => {
     ['a subjective goal', { goal: { type: 'subjective', rubric: ['Reads clearly.'] } }],
     ['no goal', {}],
   ] as const)('runs a skill with %s with no campaign', async (_kind, manifest) => {
-    mockResolveSkillForWorkflow.mockResolvedValue({
-      manifest: { ...manifest, campaign: CONTRACT },
-    });
+    mockResolveSkillForWorkflow.mockResolvedValue({ manifest });
     mockListCampaigns.mockResolvedValue([]);
     await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG, dryRun: true }));
 
@@ -454,4 +452,21 @@ describe('workflow.run.start — a dry run and its campaign', () => {
     expect(run['dryRun']).toBe(true);
     expect(run['campaignId']).toBeUndefined();
   });
+
+  it.each([
+    ['a subjective goal', { goal: { type: 'subjective', rubric: ['Reads clearly.'] } }],
+    ['no goal', {}],
+  ] as const)(
+    'refuses a skill with %s under a campaign contract, which no run can bind',
+    async (_kind, manifest) => {
+      mockResolveSkillForWorkflow.mockResolvedValue({
+        manifest: { ...manifest, campaign: CONTRACT },
+      });
+      await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG, dryRun: true }));
+
+      expect(mockListCampaigns).not.toHaveBeenCalled();
+      expect(mockRecordRunStart).not.toHaveBeenCalled();
+      expect(failureCode()).toBe('CAMPAIGN_GOAL_NOT_NUMERIC_OR_OBJECTIVE');
+    },
+  );
 });

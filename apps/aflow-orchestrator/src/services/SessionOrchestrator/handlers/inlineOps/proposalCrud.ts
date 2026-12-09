@@ -1,12 +1,13 @@
-import { getDatabase, createTenantContext, createMemoryDocRepository } from '@aflow/database';
-import type { TenantId, StagedChange, ProposalListInput, ProposalGetInput } from '@aflow/schemas';
+import { getDatabase } from '@aflow/database';
+import type { ProposalListInput, ProposalGetInput } from '@aflow/schemas';
 import {
-  PROPOSAL_DIRS,
+  byProposedAtDesc,
+  createStagedChangeDocLister,
   createStagedChangeDocReader,
+  listStagedChanges,
   describeStagedChangeReadFailure,
   readStagedChange,
   stagedChangeReadFailureDetails,
-  tryParseStagedChangeDoc,
 } from '@aflow/cybernetic-runtime';
 import type { InlineHandlerArgs } from './types.js';
 import { emitStepSuccess, emitStepError } from './helpers.js';
@@ -75,46 +76,25 @@ async function handleProposalList(
 ): Promise<void> {
   const spaceId = requireSpaceId(args.context);
   const tenantId = args.context.tenantId as string;
-  const db = getDatabase();
-  const tenantCtx = createTenantContext(tenantId as TenantId);
-  const docRepo = createMemoryDocRepository(db, tenantCtx);
-
   const pendingOnly = (input.pendingOnly as boolean | undefined) ?? true;
   const limit = (input.limit as number | undefined) ?? 50;
   const routeFilter = input.resolutionRoute;
 
-  const docArrays = await Promise.all(
-    PROPOSAL_DIRS.map((dir) =>
-      docRepo.list({
-        pathPrefix: dir,
-        scope: { spaceId },
-        filters: { docType: ['json'] },
-        limit,
-      }),
-    ),
-  );
-  const docs = docArrays.flat();
+  const matching = (
+    await listStagedChanges(
+      createStagedChangeDocLister(getDatabase(), tenantId),
+      { tenantId, spaceId, reader: 'proposal.list' },
+      (sc) =>
+        (!pendingOnly || sc.status === 'proposed') &&
+        (!input.workflowSlug || sc.targetWorkflowSlug === input.workflowSlug) &&
+        (!routeFilter || sc.resolutionRoute === routeFilter),
+    )
+  )
+    .map(({ staged }) => staged)
+    .sort(byProposedAtDesc);
 
   const proposals: Array<Record<string, unknown>> = [];
-  for (const d of docs) {
-    if (!d.path.endsWith('.json')) continue;
-    const full = await docRepo.getById(d.id, spaceId);
-    if (!full?.inlineContent) continue;
-
-    const parsed = tryParseStagedChangeDoc(full.inlineContent, {
-      tenantId,
-      spaceId,
-      docId: d.id,
-      docPath: d.path,
-      reader: 'proposal.list',
-    });
-    if (!parsed.ok) continue;
-    const sc: StagedChange = parsed.staged;
-
-    if (pendingOnly && sc.status !== 'proposed') continue;
-    if (input.workflowSlug && sc.targetWorkflowSlug !== input.workflowSlug) continue;
-    if (routeFilter && sc.resolutionRoute !== routeFilter) continue;
-
+  for (const sc of matching.slice(0, limit)) {
     proposals.push({
       id: sc.id,
       kind: sc.kind,
@@ -150,11 +130,7 @@ async function handleProposalList(
     });
   }
 
-  // Stable sort: most recent first across both dirs.
-  proposals.sort((a, b) => String(b['proposedAt']).localeCompare(String(a['proposedAt'])));
-  if (proposals.length > limit) proposals.length = limit;
-
-  await emitStepSuccess(args, { proposals }, startTime);
+  await emitStepSuccess(args, { proposals, total: matching.length }, startTime);
 }
 
 // ============================================================================

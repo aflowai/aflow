@@ -19,9 +19,7 @@ import {
   evaluateProposalPreconditions,
   isInScopeForPinning,
 } from './preconditions.js';
-import { tryParseStagedChangeDoc } from './tryParseStagedChangeDoc.js';
-
-const PROPOSAL_DIRS = ['/coach/staged', '/coach/platform-issues'];
+import { createStagedChangeDocLister, listStagedChanges } from './listStagedChanges.js';
 
 export interface ProactiveSweepContext {
   tenantId: TenantId;
@@ -107,88 +105,70 @@ export async function proactiveStalenessSweep(
 
   const result: ProactiveSweepResult = { inspected: 0, newlyStale: [] };
 
-  for (const dir of PROPOSAL_DIRS) {
-    const docs = await docRepo.list({
-      scope: { spaceId: ctx.spaceId },
-      pathPrefix: dir,
-      limit: 200,
+  const pending = await listStagedChanges(
+    createStagedChangeDocLister(ctx.db, ctx.tenantId),
+    { tenantId: ctx.tenantId, spaceId: ctx.spaceId, reader: 'proactiveStalenessSweep' },
+    (staged) => staged.status === 'proposed' && staged.id !== opts.excludeProposalId,
+  );
+  for (const { staged, path } of pending) {
+    if (staged.rebaseState === 'stale') continue;
+    if (!isInScopeForPinning(staged.kind)) continue;
+    if (staged.targetWorkflowSlug !== opts.slug) {
+      // Check eval skill slug overlap (rare: cross-suite proposals).
+      if (!collectEvalSkillSlugs(staged).includes(opts.slug)) continue;
+    }
+    if (!staged.preconditions) continue; // legacy — leave to ratify-time refusal
+
+    result.inspected += 1;
+    // Evaluate manifest pins against the proposal's OWN skill manifest, not
+    // the swept slug's — they are not slug-keyed in readTargetHash.
+    const proposalManifest = staged.targetWorkflowSlug
+      ? await manifestForSlug(staged.targetWorkflowSlug)
+      : null;
+    const conflicts = evaluateProposalPreconditions(staged, {
+      workflow,
+      evalSuites,
+      manifest: proposalManifest,
     });
-    for (const summary of docs) {
-      if (opts.excludeProposalId && summary.path.endsWith(`/${opts.excludeProposalId}.json`)) {
-        continue;
-      }
-      const full = await docRepo.getByPath(summary.path, ctx.spaceId);
-      if (!full?.inlineContent) continue;
+    if (!conflicts || conflicts.length === 0) continue;
 
-      const parsed = tryParseStagedChangeDoc(full.inlineContent, {
-        tenantId: ctx.tenantId,
-        spaceId: ctx.spaceId,
-        docPath: summary.path,
-        reader: 'proactiveStalenessSweep',
+    const updated: StagedChange = {
+      ...staged,
+      rebaseState: 'stale',
+      staleDetails: {
+        detectedAt: new Date().toISOString(),
+        conflictingOpIndices: conflicts.map((c) => c.opIndex),
+        conflicts,
+      },
+    };
+    const updatedJson = JSON.stringify(updated, null, 2);
+    try {
+      await docRepo.put({
+        path,
+        writeMode: 'upsert',
+        docType: 'json',
+        mimeType: 'application/json',
+        inlineContent: updatedJson,
+        payloadRef: null,
+        sizeBytes: Buffer.byteLength(updatedJson, 'utf8'),
+        contentHash: '',
+        preview: updatedJson.substring(0, 200),
+        tags:
+          updated.resolutionRoute === 'platform_issue'
+            ? ['coach', 'platform-issue']
+            : ['coach', 'staged'],
+        summary: updated.proposal.summary,
+        semanticType: 'staged_change',
+        indexing: 'disabled',
+        scope: { spaceId: ctx.spaceId },
+        provenance: { actor: 'system:proactive-staleness-sweep' },
       });
-      if (!parsed.ok) continue;
-      const staged: StagedChange = parsed.staged;
-
-      if (staged.status !== 'proposed') continue;
-      if (staged.rebaseState === 'stale') continue;
-      if (!isInScopeForPinning(staged.kind)) continue;
-      if (staged.targetWorkflowSlug !== opts.slug) {
-        // Check eval skill slug overlap (rare: cross-suite proposals).
-        if (!collectEvalSkillSlugs(staged).includes(opts.slug)) continue;
-      }
-      if (!staged.preconditions) continue; // legacy — leave to ratify-time refusal
-
-      result.inspected += 1;
-      // Evaluate manifest pins against the proposal's OWN skill manifest, not
-      // the swept slug's — they are not slug-keyed in readTargetHash.
-      const proposalManifest = staged.targetWorkflowSlug
-        ? await manifestForSlug(staged.targetWorkflowSlug)
-        : null;
-      const conflicts = evaluateProposalPreconditions(staged, {
-        workflow,
-        evalSuites,
-        manifest: proposalManifest,
-      });
-      if (!conflicts || conflicts.length === 0) continue;
-
-      const updated: StagedChange = {
-        ...staged,
-        rebaseState: 'stale',
-        staleDetails: {
-          detectedAt: new Date().toISOString(),
-          conflictingOpIndices: conflicts.map((c) => c.opIndex),
-          conflicts,
-        },
-      };
-      const updatedJson = JSON.stringify(updated, null, 2);
-      try {
-        await docRepo.put({
-          path: summary.path,
-          writeMode: 'upsert',
-          docType: 'json',
-          mimeType: 'application/json',
-          inlineContent: updatedJson,
-          payloadRef: null,
-          sizeBytes: Buffer.byteLength(updatedJson, 'utf8'),
-          contentHash: '',
-          preview: updatedJson.substring(0, 200),
-          tags:
-            updated.resolutionRoute === 'platform_issue'
-              ? ['coach', 'platform-issue']
-              : ['coach', 'staged'],
-          summary: updated.proposal.summary,
-          semanticType: 'staged_change',
-          indexing: 'disabled',
-          scope: { spaceId: ctx.spaceId },
-          provenance: { actor: 'system:proactive-staleness-sweep' },
-        });
-        result.newlyStale.push(staged.id);
-      } catch (err) {
-        logger.warn(
-          `[proactiveStalenessSweep] failed to persist staleness for ${staged.id}; ` +
-            `sweep continues: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+      result.newlyStale.push(staged.id);
+    } catch (err) {
+      logger.warn(
+        `[proactiveStalenessSweep] failed to persist staleness for ${staged.id}; ` +
+          `sweep continues: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

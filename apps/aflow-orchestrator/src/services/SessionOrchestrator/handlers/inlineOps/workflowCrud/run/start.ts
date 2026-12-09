@@ -54,7 +54,10 @@ import {
   resolveSessionDryRun,
   type SessionDryRun,
 } from '@aflow/cybernetic-runtime';
-import { getOrchestratorLogger } from '../../../../../../lib/orchestratorLogger.js';
+import {
+  getOrchestratorLogger,
+  logOrchestratorError,
+} from '../../../../../../lib/orchestratorLogger.js';
 import type { InlineHandlerArgs } from '../../types.js';
 import { emitStepError, emitStepSuccess, parkInlineStepForWorkflowWait } from '../../helpers.js';
 import { requireSpaceId } from '../../spaceScope.js';
@@ -307,13 +310,27 @@ export async function handleWorkflowRunStart(
   // Retained for the P3c coding-run connection pin: the resolved campaign's
   // `config.repo` coordinate is what the GitHub connection is resolved from.
   let campaign: Campaign | undefined;
-  {
+  try {
     const rawGoal = skill?.manifest.goal;
     const campaignContract = skill?.manifest.campaign;
     // Campaigns track a NUMERIC goal (the Kaggle bar) OR an OBJECTIVE goal (a
     // process campaign scored on completion). A subjective goal — and a skill
     // with no goal — has nothing to campaign over, so no campaign machinery runs.
     const goal = rawGoal !== undefined && rawGoal.type !== 'subjective' ? rawGoal : undefined;
+    // Staging refuses this pair, but a skill stored before that rule still
+    // carries it: its runs would start with no campaign and fail at the first
+    // campaign_input. It stops here instead, in one sentence.
+    if (campaignContract !== undefined && goal === undefined) {
+      await emitStepError(
+        args,
+        'CAMPAIGN_GOAL_NOT_NUMERIC_OR_OBJECTIVE',
+        campaignUnbindableSentence(slug, 'it declares a campaign contract on a subjective goal'),
+        startTime,
+        'validation',
+        false,
+      );
+      return;
+    }
     // A contract makes campaign membership mandatory for EVERY run; an explicit
     // campaignId also routes through the create-on-identity / select-active path.
     // Both numeric and objective go through it — only the score columns differ
@@ -459,6 +476,24 @@ export async function handleWorkflowRunStart(
         campaignId = ensured.campaignId;
       }
     }
+  } catch (err) {
+    logOrchestratorError(`[handleWorkflowRunStart] campaign binding for "${slug}" threw`, err, {
+      tenantId: tenantIdStr,
+      spaceId,
+      slug,
+    });
+    await emitStepError(
+      args,
+      'CAMPAIGN_BIND_FAILED',
+      campaignUnbindableSentence(
+        slug,
+        `its campaign could not be read or created (${firstLine(err)})`,
+      ),
+      startTime,
+      'transient',
+      true,
+    );
+    return;
   }
 
   // Plan 222 P3c — resolve + PIN the GitHub connection for a coding/campaign run.
@@ -1118,6 +1153,18 @@ export async function handleWorkflowRunStart(
   }
 
   await launch();
+}
+
+/** A run refused because it cannot bind its campaign is told why in one sentence. */
+function campaignUnbindableSentence(slug: string, why: string): string {
+  return `Run of "${slug}" did not start because ${why}.`;
+}
+
+/** The first line of a thrown value's message, without its trailing period, so it fits one sentence. */
+function firstLine(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const line = text.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return line.replace(/\.+$/, '') || 'no reason given';
 }
 
 async function resolveCallerDryRun(args: InlineHandlerArgs, db: Database): Promise<SessionDryRun> {

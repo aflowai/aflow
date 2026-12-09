@@ -30,22 +30,8 @@ export async function handleWithdrawProposal(
   const spaceId = requireSpaceId(args.context);
   const { docRepo, dirRepo } = getCoachCrudRepos(args.context.tenantId);
 
-  const PROPOSAL_DIRS = ['/coach/staged', '/coach/platform-issues'] as const;
-  let doc: Awaited<ReturnType<typeof docRepo.getByPath>> | null = null;
-  let docDir: (typeof PROPOSAL_DIRS)[number] = PROPOSAL_DIRS[0];
-  for (const dir of PROPOSAL_DIRS) {
-    try {
-      const found = await docRepo.getByPath(`${dir}/${input.stagedChangeId}.json`, spaceId);
-      if (found) {
-        doc = found;
-        docDir = dir;
-        break;
-      }
-    } catch {
-      /* try next dir */
-    }
-  }
-  if (!doc) {
+  const found = await findProposalDoc(docRepo, spaceId, input.stagedChangeId);
+  if (!found) {
     await emitStepError(
       args,
       'PROPOSAL_NOT_FOUND',
@@ -55,7 +41,7 @@ export async function handleWithdrawProposal(
     );
     return;
   }
-  const sc = parseStagedChange(doc.inlineContent);
+  const sc = parseStagedChange(found.doc.inlineContent);
   if (!sc) {
     await emitStepError(
       args,
@@ -71,8 +57,7 @@ export async function handleWithdrawProposal(
   // operator intent and must never be retractable by an agent. Cross-SESSION
   // Coach withdrawal stays allowed by design: the Coach is one logical entity
   // per space, and boundary reviews clean up stale prior-session proposals.
-  const COACH_SESSION_SENTINEL = '00000000-0000-0000-0000-000000000000';
-  if (sc.kind === 'directive_amendment' || sc.coachSessionId === COACH_SESSION_SENTINEL) {
+  if (isOperatorAuthored(sc)) {
     await emitStepError(
       args,
       'PROPOSAL_NOT_WITHDRAWABLE',
@@ -108,12 +93,7 @@ export async function handleWithdrawProposal(
     );
     return;
   }
-  if (sc.status === 'withdrawn') {
-    // Idempotent: withdrawing an already-withdrawn proposal is a no-op success.
-    await emitStepSuccess(args, { stagedChangeId: sc.id, status: 'withdrawn' }, startTime);
-    return;
-  }
-  if (sc.status !== 'proposed') {
+  if (sc.status !== 'proposed' && sc.status !== 'withdrawn') {
     await emitStepError(
       args,
       'PROPOSAL_NOT_WITHDRAWABLE',
@@ -121,6 +101,25 @@ export async function handleWithdrawProposal(
       startTime,
       'validation',
     );
+    return;
+  }
+
+  // The link is written before the withdrawal, so a retry after a failed
+  // withdrawal writes the same link again and then withdraws.
+  const supersededBy = input.supersededBy;
+  if (supersededBy !== undefined) {
+    const linked = await linkReplacement(args, spaceId, sc, supersededBy, byCoach, startTime);
+    if (!linked) return;
+  }
+  const success = {
+    stagedChangeId: sc.id,
+    status: 'withdrawn' as const,
+    ...(supersededBy !== undefined ? { supersededBy } : {}),
+  };
+
+  if (sc.status === 'withdrawn') {
+    // Idempotent: withdrawing an already-withdrawn proposal is a no-op success.
+    await emitStepSuccess(args, success, startTime);
     return;
   }
 
@@ -140,7 +139,7 @@ export async function handleWithdrawProposal(
   await writeCoachJsonDoc(
     docRepo,
     dirRepo,
-    `${docDir}/${sc.id}.json`,
+    `${found.dir}/${sc.id}.json`,
     updated,
     'json',
     spaceId,
@@ -172,7 +171,7 @@ export async function handleWithdrawProposal(
     // Best-effort event emission
   }
 
-  await emitStepSuccess(args, { stagedChangeId: sc.id, status: 'withdrawn' }, startTime);
+  await emitStepSuccess(args, success, startTime);
 }
 
 /**
@@ -207,4 +206,111 @@ async function proposedInCallersConversation(
     );
     return 'unknown';
   }
+}
+
+const PROPOSAL_DIRS = ['/coach/staged', '/coach/platform-issues'] as const;
+const COACH_SESSION_SENTINEL = '00000000-0000-0000-0000-000000000000';
+
+type CoachDocRepo = ReturnType<typeof getCoachCrudRepos>['docRepo'];
+
+async function findProposalDoc(
+  docRepo: CoachDocRepo,
+  spaceId: string,
+  proposalId: string,
+): Promise<{
+  doc: NonNullable<Awaited<ReturnType<CoachDocRepo['getByPath']>>>;
+  dir: (typeof PROPOSAL_DIRS)[number];
+} | null> {
+  for (const dir of PROPOSAL_DIRS) {
+    try {
+      const doc = await docRepo.getByPath(`${dir}/${proposalId}.json`, spaceId);
+      if (doc) return { doc, dir };
+    } catch {
+      /* try next dir */
+    }
+  }
+  return null;
+}
+
+/**
+ * Operator-authored StagedChanges — directive amendments, written with the
+ * zero-sentinel coachSessionId — are operator intent. No agent retracts one
+ * or writes a link onto one.
+ */
+function isOperatorAuthored(sc: StagedChange): boolean {
+  return sc.kind === 'directive_amendment' || sc.coachSessionId === COACH_SESSION_SENTINEL;
+}
+
+/**
+ * Record on the replacement that it supersedes `sc`. The replacement must be
+ * still proposed and one the caller could withdraw, so no agent writes a link
+ * onto a proposal it does not own. Emits the refusal and returns false when
+ * the link cannot be written.
+ */
+async function linkReplacement(
+  args: InlineHandlerArgs,
+  spaceId: string,
+  sc: StagedChange,
+  replacementId: string,
+  byCoach: boolean,
+  startTime: number,
+): Promise<boolean> {
+  const refuse = async (message: string): Promise<false> => {
+    await emitStepError(args, 'SUPERSEDING_PROPOSAL_INVALID', message, startTime, 'validation');
+    return false;
+  };
+  if (replacementId === sc.id) {
+    return refuse(
+      `Staged change ${sc.id} cannot supersede itself. Name the proposal that replaces it.`,
+    );
+  }
+  const { docRepo, dirRepo } = getCoachCrudRepos(args.context.tenantId);
+  const found = await findProposalDoc(docRepo, spaceId, replacementId);
+  const replacement = found ? parseStagedChange(found.doc.inlineContent) : null;
+  if (!found || !replacement) {
+    return refuse(
+      `No readable staged change ${replacementId} exists in this space, so nothing was withdrawn. Name the id the replacing proposal returned.`,
+    );
+  }
+  if (replacement.status !== 'proposed') {
+    return refuse(
+      `Staged change ${replacementId} has status '${replacement.status}', so it cannot supersede ${sc.id}. Nothing was withdrawn.`,
+    );
+  }
+  if (isOperatorAuthored(replacement)) {
+    return refuse(
+      `Staged change ${replacementId} is operator-authored, so no agent links it. Nothing was withdrawn.`,
+    );
+  }
+  if (!byCoach) {
+    const ownership = await proposedInCallersConversation(args, spaceId, replacement);
+    if (ownership === 'unknown') {
+      await emitStepError(
+        args,
+        'PROPOSAL_OWNER_UNREADABLE',
+        `The conversations behind staged change ${replacementId} could not be read, so whether this conversation proposed it is unknown. Nothing was withdrawn. Retry the call.`,
+        startTime,
+        'transient',
+        true,
+      );
+      return false;
+    }
+    if (ownership === 'other') {
+      return refuse(
+        `Staged change ${replacementId} was proposed by another conversation, so it cannot be recorded as replacing ${sc.id}. Nothing was withdrawn.`,
+      );
+    }
+  }
+  if (replacement.supersedes === sc.id) return true;
+  await writeCoachJsonDoc(
+    docRepo,
+    dirRepo,
+    `${found.dir}/${replacement.id}.json`,
+    { ...replacement, supersedes: sc.id },
+    'json',
+    spaceId,
+    'overwrite',
+    'staged_change',
+  );
+  return true;
 }

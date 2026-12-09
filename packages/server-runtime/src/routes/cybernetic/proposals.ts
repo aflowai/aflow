@@ -22,12 +22,13 @@ import { EntityDirectivesSchema } from '@aflow/schemas';
 import { appendEntityEvent } from '@aflow/redis';
 import { deriveCoachProposalProjection } from '../../services/cybernetic/coachProposalProjection.js';
 import {
-  PROPOSAL_DIRS,
+  byProposedAtDesc,
+  createStagedChangeDocLister,
+  listStagedChanges,
   resolveProposalProvenance,
   triggerCoachReview,
   loadRunById,
   getRunStatistics,
-  tryParseStagedChangeDoc,
 } from '@aflow/cybernetic-runtime';
 import {
   dismissProposal,
@@ -153,7 +154,11 @@ export const proposalRoutes: FastifyPluginAsync = async (fastify) => {
           limit: z.coerce.number().int().min(1).max(200).default(50),
         }),
         response: {
-          200: z.object({ proposals: z.array(ProposalSummarySchema) }),
+          200: z.object({
+            proposals: z.array(ProposalSummarySchema),
+            // How many match the filters. Above the length of `proposals` when `limit` cut the list.
+            total: z.number().int().nonnegative(),
+          }),
         },
       },
     },
@@ -161,42 +166,19 @@ export const proposalRoutes: FastifyPluginAsync = async (fastify) => {
       const tenant = await request.requireTenant();
       const { spaceId } = request.params;
       const { pendingOnly, workflowSlug, resolutionRoute, limit } = request.query;
-      const tenantCtx = createTenantContext(tenant.tenantId);
-      const docRepo = createMemoryDocRepository(db, tenantCtx);
-
-      const docArrays = await Promise.all(
-        PROPOSAL_DIRS.map((dir) =>
-          docRepo.list({
-            pathPrefix: dir,
-            scope: { spaceId },
-            filters: { docType: ['json'] },
-            limit,
-          }),
-        ),
-      );
-      const docs = docArrays.flat();
-
-      const matching: StagedChange[] = [];
-      for (const d of docs) {
-        if (!d.path.endsWith('.json')) continue;
-        const full = await docRepo.getById(d.id, spaceId);
-        if (!full?.inlineContent) continue;
-
-        const parsed = tryParseStagedChangeDoc(full.inlineContent, {
-          tenantId: tenant.tenantId,
-          spaceId,
-          docId: d.id,
-          docPath: d.path,
-          reader: 'GET /spaces/:spaceId/proposals',
-        });
-        if (!parsed.ok) continue;
-        const sc: StagedChange = parsed.staged;
-
-        if (pendingOnly && sc.status !== 'proposed') continue;
-        if (workflowSlug && sc.targetWorkflowSlug !== workflowSlug) continue;
-        if (resolutionRoute && sc.resolutionRoute !== resolutionRoute) continue;
-        matching.push(sc);
-      }
+      const allMatching = (
+        await listStagedChanges(
+          createStagedChangeDocLister(db, tenant.tenantId),
+          { tenantId: tenant.tenantId, spaceId, reader: 'GET /spaces/:spaceId/proposals' },
+          (sc) =>
+            (!pendingOnly || sc.status === 'proposed') &&
+            (!workflowSlug || sc.targetWorkflowSlug === workflowSlug) &&
+            (!resolutionRoute || sc.resolutionRoute === resolutionRoute),
+        )
+      )
+        .map(({ staged }) => staged)
+        .sort(byProposedAtDesc);
+      const matching = allMatching.slice(0, limit);
 
       const provenance = await resolveProposalProvenance(db, tenant.tenantId, spaceId, matching);
       const proposals: Array<z.infer<typeof ProposalSummarySchema>> = [];
@@ -235,11 +217,7 @@ export const proposalRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      // Most recent first across both dirs.
-      proposals.sort((a, b) => b.proposedAt.localeCompare(a.proposedAt));
-      if (proposals.length > limit) proposals.length = limit;
-
-      return { proposals };
+      return { proposals, total: allMatching.length };
     },
   );
 

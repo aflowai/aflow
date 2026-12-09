@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   describeProposalProvenance,
   groupBySource,
+  proposalCardAnchor,
   type ProposalProvenance,
 } from './proposal-provenance';
 
@@ -23,6 +24,7 @@ function provenance(overrides: Partial<ProposalProvenance>): ProposalProvenance 
     authorId: SESSION,
     target: { slug: 'coastal-weather-alerts', name: 'Coastal weather alerts' },
     withdrawnBy: null,
+    supersedes: null,
     ...overrides,
   };
 }
@@ -103,6 +105,34 @@ describe('describeProposalProvenance', () => {
       { label: 'Withdrawal reason', text: 'Superseded by a fix.' },
     ]);
     expect(lines(p).some((entry) => entry.label === 'Withdrawn by')).toBe(false);
+  });
+
+  it('leads with the proposal id when the card passes one', () => {
+    const PROPOSAL = 'bbbbbbbb-0000-4000-8000-000000000002';
+    const withId = describeProposalProvenance({
+      id: PROPOSAL,
+      provenance: provenance({}),
+      proposedAt: WHEN,
+      formatWhen,
+    });
+    expect(withId[0]).toEqual({ label: 'ID', text: PROPOSAL });
+    expect(withId.find((entry) => entry.label === 'When')).toEqual({
+      label: 'When',
+      text: `at ${WHEN}`,
+    });
+  });
+
+  it("links the proposal it supersedes to that card on its skill's Proposals tab", () => {
+    const EARLIER = 'cccccccc-0000-4000-8000-000000000003';
+    const superseding = lines(provenance({ supersedes: EARLIER }));
+    expect(superseding.at(-1)).toEqual({
+      label: 'Supersedes',
+      text: EARLIER,
+      path: `/skills?skill=coastal-weather-alerts&tab=proposals#${proposalCardAnchor(EARLIER)}`,
+    });
+    const noTarget = lines(provenance({ supersedes: EARLIER, target: null }));
+    expect(noTarget.at(-1)).toEqual({ label: 'Supersedes', text: EARLIER });
+    expect(lines(provenance({})).some((entry) => entry.label === 'Supersedes')).toBe(false);
   });
 
   it('writes no sentence about the proposal, only labelled fields', () => {

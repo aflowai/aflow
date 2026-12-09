@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { AgentDefinitionSchema, buildCoreToolSpec } from '@aflow/schemas';
-import { CYBERNETIC_AGENTS } from '../cyberneticAgents.js';
+import { CYBERNETIC_AGENTS, HELMSMAN_DISCOVERY_PRESET } from '../cyberneticAgents.js';
 
 describe('platform-artifacts cybernetic ensemble — runtime source of truth', () => {
   it('Runner grants NO ambient tools — the base catalog is empty (Plan 233)', () => {
@@ -235,6 +235,19 @@ describe('platform-artifacts cybernetic ensemble — runtime source of truth', (
     // The fallback stays a stub — the heavy operating prose is not duplicated
     // here (it would drift from the live assembler).
     expect(prompt).not.toContain('## Register mapping');
+  });
+
+  it('Coach and Helmsman each hold learner.propose.withdraw, so an agent withdraws from its own side', () => {
+    const coach = CYBERNETIC_AGENTS.find((a) => a.flowId === 'cybernetic-coach');
+    const reviewStep = (coach!.steps as Array<Record<string, unknown>>).find(
+      (s) => s['stepId'] === 'review',
+    );
+    const catalog = (reviewStep!['config'] as Record<string, unknown>)['catalog'] as Record<
+      string,
+      unknown
+    >;
+    expect(catalog['coreOperations']).toContain('learner.propose.withdraw');
+    expect(HELMSMAN_DISCOVERY_PRESET).toContain('learner.propose.withdraw');
   });
 
   it('Coach catalog includes ui.artifact.generate + learner.propose.artifact_update (Plan 158 §6.1)', () => {

@@ -219,6 +219,7 @@ describe('coach proposal source — who proposed it', () => {
         authorId: RUN_ID,
         target: { slug: 'coastal-weather-alerts', name: 'Coastal weather alerts' },
         withdrawnBy: null,
+        supersedes: null,
       },
       rationale: WHY,
     });

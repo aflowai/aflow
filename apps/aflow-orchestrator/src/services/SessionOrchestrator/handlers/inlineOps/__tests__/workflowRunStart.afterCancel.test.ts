@@ -230,10 +230,10 @@ beforeEach(() => {
       cancelReason: 'stopped for the day',
     },
   ]);
-  // A campaign-contracted skill with no numeric goal, so the start needs no
-  // campaign-selection mocks.
+  // A skill with a subjective goal and no campaign contract, so the start
+  // needs no campaign-selection mocks.
   mockResolveSkillForWorkflow.mockResolvedValue({
-    manifest: { campaign: { fields: { slug: {} } } },
+    manifest: { goal: { type: 'subjective', rubric: ['Reads clearly.'] } },
   });
   mockGetSessionState.mockResolvedValue(sessionState('user'));
 });

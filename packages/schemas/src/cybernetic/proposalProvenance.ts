@@ -30,6 +30,8 @@ export const ProposalProvenanceSchema = z.object({
   target: z.object({ slug: z.string(), name: z.string().nullable() }).nullable(),
   /** The role name of the agent that withdrew it, once withdrawn. */
   withdrawnBy: z.string().nullable(),
+  /** The id of the proposal this one replaces, or null when it replaces none. */
+  supersedes: z.string().nullable(),
 });
 
 export type ProposalProvenance = z.infer<typeof ProposalProvenanceSchema>;

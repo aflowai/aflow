@@ -115,7 +115,14 @@ describe('provenanceOf', () => {
       authorId: HELMSMAN,
       target: { slug: 'coastal-weather-alerts', name: 'Coastal weather alerts' },
       withdrawnBy: null,
+      supersedes: null,
     });
+  });
+
+  it('names the proposal it supersedes, from the record alone', () => {
+    const earlier = 'dddddddd-0000-4000-8000-000000000001';
+    const sc = staged({ source: 'agent_patch', proposedBy: 'Helmsman', supersedes: earlier });
+    expect(provenanceOf(sc, null).supersedes).toBe(earlier);
   });
 
   it("labels another agent's patch by that agent, not the Helmsman", () => {
