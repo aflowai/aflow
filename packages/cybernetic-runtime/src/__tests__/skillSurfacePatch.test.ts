@@ -71,7 +71,7 @@ function manifestObj(over: Record<string, unknown> = {}): Record<string, unknown
   return {
     skillId: 'my-skill',
     name: 'My Skill',
-    goal: { type: 'subjective', rubric: ['be good'] },
+    goal: { type: 'objective', criteria: [{ id: 'good', description: 'Be good.' }] },
     origin: 'operator',
     workflowSlug: 'my-skill',
     campaign: { fields: { targetScore: { schema: { type: 'number' }, label: 'Target' } } },
@@ -175,7 +175,7 @@ describe('applySkillSurfacePatch — manifest edit', () => {
     const r = await applySkillSurfacePatch(CTX, {
       slug: 'my-skill',
       tokens: { manifestHash: 'stale-hash' },
-      manifest: { goal: { type: 'subjective', rubric: ['new'] } },
+      manifest: { goal: { type: 'objective', criteria: [{ id: 'new', description: 'New.' }] } },
     });
     expect(r).toMatchObject({ ok: false, status: 409, code: 'stale' });
     expect(mockPut).not.toHaveBeenCalled();
@@ -186,13 +186,27 @@ describe('applySkillSurfacePatch — manifest edit', () => {
     const r = await applySkillSurfacePatch(CTX, {
       slug: 'my-skill',
       tokens: { manifestHash: currentToken },
-      manifest: { goal: { type: 'subjective', rubric: ['sharper goal'] } },
+      manifest: {
+        goal: { type: 'objective', criteria: [{ id: 'sharper', description: 'Sharper goal.' }] },
+      },
     });
     expect(r).toMatchObject({ ok: true });
     const manifestPut = mockPut.mock.calls.find((c) => c[0].path.includes('/skills/'));
     expect(manifestPut).toBeDefined();
     const written = JSON.parse(manifestPut![0].inlineContent);
-    expect(written.goal.rubric).toEqual(['sharper goal']);
+    expect(written.goal.criteria).toEqual([{ id: 'sharper', description: 'Sharper goal.' }]);
     expect(written.skillId).toBe('my-skill'); // server field preserved
+  });
+
+  it('refuses a subjective goal on a campaign-bound skill, and writes nothing', async () => {
+    const currentToken = manifestAuthoringToken(manifestObj() as never);
+    const r = await applySkillSurfacePatch(CTX, {
+      slug: 'my-skill',
+      tokens: { manifestHash: currentToken },
+      manifest: { goal: { type: 'subjective', rubric: ['Reads well.'] } },
+    });
+    expect(r).toMatchObject({ ok: false, status: 422 });
+    expect(JSON.stringify(r)).toContain('campaign_contract_subjective_goal');
+    expect(mockPut).not.toHaveBeenCalled();
   });
 });

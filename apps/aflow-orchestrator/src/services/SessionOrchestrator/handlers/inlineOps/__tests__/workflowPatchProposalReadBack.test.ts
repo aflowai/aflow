@@ -26,6 +26,25 @@ vi.mock('@aflow/database', async () => {
         const doc = store.get(key(spaceId, path));
         return doc && !doc.deletedAt ? { id: path, path, ...doc } : null;
       },
+      // Pages as the repository does: by path, after a cursor. A doc's id is its path here.
+      list: async (opts: {
+        pathPrefix: string;
+        scope: { spaceId: string };
+        limit: number;
+        cursor?: string;
+      }) =>
+        [...store.entries()]
+          .filter(([k, doc]) => k.startsWith(`${opts.scope.spaceId}|`) && !doc.deletedAt)
+          .map(([k]) => k.slice(opts.scope.spaceId.length + 1))
+          .filter((path) => path.startsWith(opts.pathPrefix))
+          .filter((path) => opts.cursor === undefined || path > opts.cursor)
+          .sort()
+          .slice(0, opts.limit)
+          .map((path) => ({ id: path, path })),
+      getById: async (id: string, spaceId: string) => {
+        const doc = store.get(key(spaceId, id));
+        return doc && !doc.deletedAt ? { id, path: id, ...doc } : null;
+      },
       put: async (params: {
         path: string;
         inlineContent: string;
@@ -540,6 +559,59 @@ describe('proposal.get names why a proposal cannot be read', () => {
   });
 });
 
+describe('proposal.list filtered to status=proposed', () => {
+  it('returns every proposed item when resolved ones outnumber a page and the limit', async () => {
+    const template = JSON.parse(
+      store.get(
+        key(
+          SPACE,
+          `/coach/staged/${await patch([
+            { op: 'replace', path: '/tasks/answer/name', value: 'Answer directly' },
+          ])}.json`,
+        ),
+      )!.inlineContent!,
+    ) as Record<string, unknown>;
+    store.clear();
+    const proposedIds: string[] = [];
+    for (let n = 1; n <= 520; n++) {
+      const id = `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+      const status = n % 10 === 0 ? 'proposed' : 'ratified';
+      if (status === 'proposed') proposedIds.push(id);
+      const doc = {
+        ...template,
+        id,
+        status,
+        proposedAt: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(),
+      };
+      store.set(key(SPACE, `/coach/staged/${id}.json`), {
+        inlineContent: JSON.stringify(doc),
+        deletedAt: null,
+      });
+    }
+
+    await handleProposalCrudInline(
+      args('proposal.list', 'proposal', { pendingOnly: true, limit: 200 }),
+    );
+    const all = lastResult();
+    expect(all.status).toBe('SUCCEEDED');
+    const listed = all.output as {
+      proposals: Array<{ id: string; status: string }>;
+      total: number;
+    };
+    expect(listed.total).toBe(proposedIds.length);
+    expect(listed.proposals.map((p) => p.id).sort()).toEqual([...proposedIds].sort());
+    expect(listed.proposals.every((p) => p.status === 'proposed')).toBe(true);
+
+    await handleProposalCrudInline(
+      args('proposal.list', 'proposal', { pendingOnly: true, limit: 5 }),
+    );
+    const capped = lastResult().output as { proposals: Array<{ id: string }>; total: number };
+    expect(capped.total).toBe(proposedIds.length);
+    // The newest five, since ids and times both rise with n.
+    expect(capped.proposals.map((p) => p.id)).toEqual(proposedIds.slice(-5).reverse());
+  });
+});
+
 describe('the conversation that proposed a patch can withdraw it', () => {
   const OTHER_CONVERSATION = '88888888-2222-3333-4444-555555555555';
 
@@ -547,21 +619,20 @@ describe('the conversation that proposed a patch can withdraw it', () => {
     stagedChangeId: string,
     runId: string,
     systemRole: 'cybernetic-helmsman' | 'cybernetic-coach',
+    supersededBy?: string,
   ) {
-    const call = args('learner.propose.withdraw', 'learner', {
+    const input = {
       stagedChangeId,
       reason: 'The operator changed the plan.',
-    });
+      ...(supersededBy !== undefined ? { supersededBy } : {}),
+    };
+    const call = args('learner.propose.withdraw', 'learner', input);
     const context = {
       ...(call.context as unknown as Record<string, unknown>),
       runId,
       agentDefinition: { steps: [], systemRole },
     };
-    await handleWithdrawProposal(
-      { ...call, context: context as never },
-      { stagedChangeId, reason: 'The operator changed the plan.' },
-      Date.now(),
-    );
+    await handleWithdrawProposal({ ...call, context: context as never }, input, Date.now());
     return lastResult();
   }
 
@@ -620,6 +691,68 @@ describe('the conversation that proposed a patch can withdraw it', () => {
     });
     expect(String(result.error?.['message'])).not.toContain('another conversation');
     expect(storedStatus(proposalId)['status']).toBe('proposed');
+  });
+
+  it('withdraws a proposal and records on its replacement that it supersedes it', async () => {
+    const earlier = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer directly' },
+    ]);
+    const replacement = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer in one line' },
+    ]);
+    const result = await withdraw(earlier, RUN_ID, 'cybernetic-helmsman', replacement);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.output).toMatchObject({ status: 'withdrawn', supersededBy: replacement });
+    expect(storedStatus(earlier)['status']).toBe('withdrawn');
+    expect(storedStatus(replacement)).toMatchObject({ status: 'proposed', supersedes: earlier });
+  });
+
+  it('refuses a replacement another conversation made, and withdraws nothing', async () => {
+    const earlier = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer directly' },
+    ]);
+    const theirs = await patch(
+      [{ op: 'replace', path: '/tasks/answer/name', value: 'Answer in one line' }],
+      { runId: OTHER_CONVERSATION },
+    );
+    const result = await withdraw(earlier, RUN_ID, 'cybernetic-helmsman', theirs);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.['code']).toBe('SUPERSEDING_PROPOSAL_INVALID');
+    expect(storedStatus(earlier)['status']).toBe('proposed');
+    expect(storedStatus(theirs)['supersedes']).toBeUndefined();
+  });
+
+  it('refuses a replacement that already supersedes another proposal, naming both, and withdraws nothing', async () => {
+    const first = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer directly' },
+    ]);
+    const second = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer briefly' },
+    ]);
+    const replacement = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer in one line' },
+    ]);
+    expect((await withdraw(first, RUN_ID, 'cybernetic-helmsman', replacement)).status).toBe(
+      'SUCCEEDED',
+    );
+
+    const result = await withdraw(second, RUN_ID, 'cybernetic-helmsman', replacement);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.['code']).toBe('SUPERSEDING_PROPOSAL_INVALID');
+    const message = String(result.error?.['message']);
+    expect(message).toContain(first);
+    expect(message).toContain(second);
+    expect(storedStatus(second)['status']).toBe('proposed');
+    expect(storedStatus(replacement)['supersedes']).toBe(first);
+  });
+
+  it('refuses a proposal as its own replacement', async () => {
+    const earlier = await patch([
+      { op: 'replace', path: '/tasks/answer/name', value: 'Answer directly' },
+    ]);
+    const result = await withdraw(earlier, RUN_ID, 'cybernetic-helmsman', earlier);
+    expect(result.error?.['code']).toBe('SUPERSEDING_PROPOSAL_INVALID');
+    expect(storedStatus(earlier)['status']).toBe('proposed');
   });
 
   it('lets the Coach withdraw a Helmsman patch, and records the Coach as who withdrew it', async () => {

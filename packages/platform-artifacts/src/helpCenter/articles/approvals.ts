@@ -129,7 +129,7 @@ On the local edition, the same card asks before the agent acts in a browser prof
     theme: 'approvals',
     question: 'Why do changes from the Coach or the Helmsman need my approval?',
     summary:
-      'Agents propose changes to what a space runs; a person decides. The Coach reviews completed skill runs and proposes improvements, and the Helmsman proposes new skills and integrations it drafts in chat. Each proposal waits in the Workbench, under its source, until you Ratify, Reject or Dismiss it. Its card lists who created it, its source, the reason, when, and the skill it changes. Ratifying applies the whole change or none of it. Rejecting, with a reason, tells the Coach not to keep proposing the same change. The Helmsman asks you before it ratifies anything for you.',
+      'Agents propose changes to what a space runs; a person decides. The Coach reviews completed skill runs and proposes improvements, and the Helmsman proposes new skills and integrations it drafts in chat. Each proposal waits in the Workbench, under its source, until you Ratify, Reject or Dismiss it. Its card lists its id, who created it, its source, the reason, when, and the skill it changes. A proposal that replaces an earlier one links to it. Ratifying applies the whole change or none of it. Rejecting, with a reason, tells the Coach not to keep proposing the same change. The Helmsman asks you before it ratifies anything for you.',
     body: `## Where
 
 The **Workbench** in **Chat**, opened from the yellow indicator in the page header. Each proposal sits under a heading that names its source, such as **Coach review** or **Helmsman patch**. The Helmsman can also show a proposal in the chat itself.
@@ -147,11 +147,13 @@ A proposal names its kind, for example:
 
 Under its title, a card lists where the proposal came from, one field to a line:
 
+- **ID**: the proposal's id, which an agent names when it acts on the proposal.
 - **Created by**: the conversation it came from, linked by its title. Without a title, the agent's role name or its id.
 - **Source**: **Coach review**, **Helmsman patch**, **Composed skill**, **Capability binding**, **Operator amendment** or **Platform issue**. A patch another agent made names that agent.
 - **Reason**: the reason, in the words of whoever proposed it.
 - **When**: when it was proposed.
 - **Target**: the skill it changes.
+- **Supersedes**: the earlier proposal this one replaces, linked to its card on the skill's **Proposals & Feedback** tab. It shows only when an agent withdrew the earlier proposal and named this one as its replacement.
 
 While a proposal is pending, the conversation that proposed it can withdraw it. The Coach can withdraw any proposal an agent made, including a Helmsman patch. No other conversation can withdraw it. A withdrawn card adds **Withdrawn by**, naming the agent that withdrew it, and the reason it gave.
 

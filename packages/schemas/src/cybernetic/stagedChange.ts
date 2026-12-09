@@ -22,6 +22,11 @@ import { StagedChangeKindSchema, type StagedChangeKind } from './directives.js';
 import { SkillGoalSchema, CampaignContractFieldSchema } from './skill.js';
 import { SkillDiagnosticSchema, SkillValiditySchema } from './skillValidity.js';
 import { ReflectionFieldSchema } from './runnerReflection.js';
+import {
+  kindIsWorkflowChange,
+  kindRequiresApplyPreview,
+  kindRequiresWarrant,
+} from './stagedChangeKinds.js';
 
 export {
   ComposedManifestSchema,
@@ -1376,6 +1381,9 @@ export const StagedChangeSchema = z.object({
   /** The role name of the agent that withdrew it (`agentRoleName`). The Coach may withdraw a proposal it did not write. */
   withdrawnBy: z.string().min(1).max(120).optional(),
 
+  /** The proposal this one replaces. An agent names it when it withdraws that one (`supersededBy`). */
+  supersedes: z.string().uuid().optional(),
+
   /** When this proposal expires if unresolved (ISO 8601). */
   expiresAt: z.string().datetime(),
 
@@ -1523,15 +1531,6 @@ export function validateCoachAuthoredProposal(sc: StagedChange): CoachProposalVa
 // ============================================================================
 
 /**
- * A graph/goal/task edit to the skill itself — the kinds where an unconfirmed
- * causal guess would durably mutate the workflow. Eval-suite, block, and
- * informational kinds are out of scope: they don't rewrite the procedure.
- */
-export function kindIsWorkflowChange(kind: StagedChange['kind']): boolean {
-  return kind === 'workflow_refinement' || kind === 'context_strategy';
-}
-
-/**
  * Detects the cause-status downgrade condition: a graph/goal/task edit whose
  * warrant asserts an `inferred` cause with no `confirmation` step. Such a
  * proposal must be recorded as an observation, not created as a change — an
@@ -1552,37 +1551,4 @@ export function detectInferredCauseDowngrade(sc: StagedChange): { message: strin
       'An unconfirmed causal guess must not become a change proposal. ' +
       'Confirm the cause cheaply (a test, a try-and-revert step), add it as warrant.confirmation, then propose the change.',
   };
-}
-
-export function kindRequiresWarrant(kind: StagedChange['kind']): boolean {
-  switch (kind) {
-    case 'workflow_refinement':
-    case 'eval_criterion_change':
-    case 'context_strategy':
-    case 'learning_merge':
-      return true;
-    case 'pattern_flag':
-    case 'platform_issue':
-    case 'workflow_block':
-    case 'directive_amendment':
-    case 'skill_compose':
-    case 'capability_binding':
-    case 'store_install':
-    case 'artifact_update':
-    case 'eval_case_draft':
-      // A drafted case states what it requires and carries checks that must
-      // survive the authoring gate. That IS its evidence; a causal warrant is
-      // what a Coach-inferred change to a running skill needs, and this is not
-      // one.
-      return false;
-    default: {
-      const exhaustive: never = kind;
-      void exhaustive;
-      return false;
-    }
-  }
-}
-
-export function kindRequiresApplyPreview(kind: StagedChange['kind']): boolean {
-  return kind === 'workflow_refinement' || kind === 'eval_criterion_change';
 }

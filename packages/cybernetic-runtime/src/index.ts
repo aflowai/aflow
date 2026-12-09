@@ -131,6 +131,7 @@ export {
   type StagedChangeParseResult,
 } from './stagedChange/tryParseStagedChangeDoc.js';
 export * from './stagedChange/readStagedChange.js';
+export * from './stagedChange/listStagedChanges.js';
 export * from './stagedChange/proposalValidations.js';
 export * from './stagedChange/loadCapabilitySnapshot.js';
 export * from './operationTaskApiRefs.js';

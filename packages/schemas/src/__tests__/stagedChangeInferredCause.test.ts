@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectInferredCauseDowngrade,
-  kindIsWorkflowChange,
   StagedChangeSchema,
   type StagedChange,
 } from '../cybernetic/stagedChange.js';
+import { kindIsWorkflowChange } from '../cybernetic/stagedChangeKinds.js';
 
 const RUN_ID = '00000000-0000-0000-0000-000000000001';
 

@@ -820,6 +820,54 @@ describe('Plan 203 — optimization archetype coherence', () => {
   });
 });
 
+describe('a campaign-bound skill with a subjective goal is refused at staging', () => {
+  const contract = {
+    fields: { topic: { schema: { type: 'string' }, identity: true, label: 'Topic' } },
+  };
+  const subjective = { type: 'subjective', rubric: ['Reads well.'] } as const;
+
+  it('refuses a campaign contract on a subjective goal', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: { contract, goal: subjective, outcomes: [] },
+    });
+    expect(validity.status).toBe('invalid');
+    const refused = validity.diagnostics.find(
+      (d) => d.code === 'campaign_contract_subjective_goal',
+    );
+    expect(refused).toBeDefined();
+    expect(refused!.severity).toBe('error');
+    expect(refused!.fixHint).toContain('manifest.campaign');
+  });
+
+  it('accepts a subjective goal with no contract', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: { goal: subjective, outcomes: [] },
+    });
+    expect(validity.diagnostics.map((d) => d.code)).not.toContain(
+      'campaign_contract_subjective_goal',
+    );
+  });
+
+  it('accepts a contract on an objective goal', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: {
+        contract,
+        goal: { type: 'objective', criteria: [{ id: 'done', description: 'Done.' }] },
+        outcomes: [],
+      },
+    });
+    expect(validity.diagnostics.map((d) => d.code)).not.toContain(
+      'campaign_contract_subjective_goal',
+    );
+  });
+});
+
 describe('Plan 301 — a declared run input a caller cannot pass', () => {
   const skill = (runInputs: { id: string; required: boolean }[]) => ({
     tasks: [
