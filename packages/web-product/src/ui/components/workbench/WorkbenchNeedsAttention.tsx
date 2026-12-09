@@ -42,8 +42,9 @@ export function WorkbenchNeedsAttention({
     [state.lanes.connections, state.lanes.approvals, state.lanes.inputs],
   );
   const personFor = useSpacePeople(spaceId);
+  const stale = state.lanes.stale;
 
-  if (items.length === 0 && !state.carrierFailures?.length) return null;
+  if (items.length === 0 && stale.length === 0 && !state.carrierFailures?.length) return null;
 
   const mine = items.filter((i) => i.audience !== 'someone_else');
   const theirs = items.filter((i) => i.audience === 'someone_else');
@@ -76,8 +77,33 @@ export function WorkbenchNeedsAttention({
             waitingOn={waitingOnLabel(item, personFor)}
           />
         ))}
+        {stale.map((item) =>
+          canAnswer(item) ? (
+            <StaleItem key={item.id} item={item} state={state} />
+          ) : (
+            <ViewOnlyNotice key={item.id} item={item} state={state} spaceId={spaceId} />
+          ),
+        )}
       </Column>
     </WorkbenchSection>
+  );
+}
+
+/**
+ * An item whose work has ended without it. It sits below everything that is
+ * waiting on someone, says why it no longer needs anyone, and is not counted.
+ * The card stays whole, so the operator can still dismiss it and end the
+ * paused conversation with a refusal. A reader who cannot answer it gets the
+ * view-only notice instead, as with any other item.
+ */
+function StaleItem({ item, state }: { item: ActionCenterItem; state: UseActionCenterResult }) {
+  return (
+    <Column gap="xs" style={{ opacity: 0.75 }}>
+      <Text size="xs" color="muted">
+        No longer needed: {item.stale?.reason}
+      </Text>
+      <ActionCenterItemCard item={item} state={state} />
+    </Column>
   );
 }
 

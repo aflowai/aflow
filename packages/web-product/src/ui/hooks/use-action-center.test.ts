@@ -104,7 +104,18 @@ describe('partitionLanes — Plan 156 §7A.2 Coach lane split', () => {
       platformIssues: [],
       connections: [],
       notices: [],
+      stale: [],
     });
+  });
+
+  it('routes a stale item to the stale lane, which the attention count leaves out', () => {
+    const lanes = partitionLanes([
+      item('human_input', { id: 'step:live' }),
+      item('human_input', { id: 'step:gone', stale: { reason: 'The run was cancelled.' } }),
+    ]);
+    expect(lanes.inputs.map((it) => it.id)).toEqual(['step:live']);
+    expect(lanes.stale.map((it) => it.id)).toEqual(['step:gone']);
+    expect(attentionCount(lanes)).toBe(1);
   });
 
   it('puts an armed trigger in notices, where nothing counts it as attention', () => {

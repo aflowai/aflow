@@ -60,14 +60,14 @@ describe('computeAllowedActions', () => {
     }
   });
 
-  it('editor can submit a human_input item', () => {
+  it('editor can submit or dismiss a human_input item', () => {
     expect(
       computeAllowedActions({
         itemKind: 'human_input',
         authority: { kind: 'space' },
         reader: reader('editor', { actorUserId: 'u' }),
       }),
-    ).toEqual(['submit', 'reassign']);
+    ).toEqual(['submit', 'dismiss', 'reassign']);
   });
 
   it('admin can approve and reject a human_approval item', () => {

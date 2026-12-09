@@ -41,7 +41,7 @@ it('keeps a carrier failure visible after the approved item disappears', () => {
   const carrierFailure = 'Carrier failed for closed node. Read its linked findings.';
   const state = {
     carrierFailures: [carrierFailure],
-    lanes: { connections: [], approvals: [], inputs: [] },
+    lanes: { connections: [], approvals: [], inputs: [], stale: [] },
     clearCarrierFailures: vi.fn(),
   } as unknown as UseActionCenterResult;
   const html = renderToStaticMarkup(
