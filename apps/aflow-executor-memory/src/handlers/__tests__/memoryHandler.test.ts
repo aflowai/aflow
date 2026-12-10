@@ -934,3 +934,74 @@ describe('memory search by meaning', () => {
     expect(output['lexicalOnly']).toBe('no key here');
   });
 });
+
+describe('memory.store.query on an unreadable store', () => {
+  const unreachable = () => new Error('connect ECONNREFUSED 127.0.0.1:5433');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRepo = createMockRepo();
+    mockDirRepo.listDir.mockResolvedValue([]);
+  });
+
+  async function query(input: Record<string, unknown>) {
+    const handler = new MemoryHandler({} as never, createMockRedis(), createMockPayloadStore());
+    const ctx = createMockContext('memory.store.query', input);
+    const result = await handler.execute(ctx);
+    return { result, output: writtenOutput(ctx) };
+  }
+
+  it('fails a directory listing whose read errors', async () => {
+    mockDirRepo.listDir.mockRejectedValueOnce(unreachable());
+    const { result } = await query({ mode: 'list', pathPrefix: '/notes/' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a recursive listing whose read errors', async () => {
+    mockRepo = createMockRepo({ list: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'list', pathPrefix: '/notes/', recursive: true });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a grep whose full-text read errors, rather than answering from the fallback', async () => {
+    mockRepo = createMockRepo({ searchFts: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'grep', query: 'budget' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a search whose read errors, rather than answering from the fallback', async () => {
+    mockRepo = createMockRepo({ searchHybrid: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'search', query: 'budget' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('answers an empty list for a directory that holds nothing', async () => {
+    const { result, output } = await query({ mode: 'list', pathPrefix: '/empty/' });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('answers an empty list for a recursive listing that finds nothing', async () => {
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/empty/',
+      recursive: true,
+    });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('answers an empty list for a grep and a search that match nothing', async () => {
+    mockRepo = createMockRepo({ searchHybrid: vi.fn().mockResolvedValue([]) });
+    const grep = await query({ mode: 'grep', query: 'absent' });
+    expect(grep.result.status).toBe('SUCCEEDED');
+    expect(grep.output['items']).toEqual([]);
+    const search = await query({ mode: 'search', query: 'absent' });
+    expect(search.result.status).toBe('SUCCEEDED');
+    expect(search.output['items']).toEqual([]);
+  });
+});

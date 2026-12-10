@@ -343,7 +343,7 @@ export interface MemoryDocRepository {
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * Falls back to whichever backend(s) are available. No vector: FTS matches any word.
+   * No vector: FTS matches any word. A leg whose read fails rejects the search.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -1234,7 +1234,9 @@ export function createMemoryDocRepository(
       const limit = options.limit ?? 20;
       const K = 60; // RRF constant — standard value from the original RRF paper
 
-      const [vectorHits, ftsHits] = await Promise.allSettled([
+      // Either leg failing is a store read that failed, so it rejects the
+      // search. Settling it to [] would report an unreadable store as no match.
+      const [vectorResults, ftsResults] = await Promise.all([
         options.queryEmbedding
           ? this.searchVector({
               ...options,
@@ -1249,9 +1251,6 @@ export function createMemoryDocRepository(
           match: options.queryEmbedding ? 'phrase' : 'anyTerm',
         }),
       ]);
-
-      const vectorResults = vectorHits.status === 'fulfilled' ? vectorHits.value : [];
-      const ftsResults = ftsHits.status === 'fulfilled' ? ftsHits.value : [];
 
       if (vectorResults.length === 0 && ftsResults.length === 0) {
         return [];
