@@ -1005,3 +1005,113 @@ describe('memory.store.query on an unreadable store', () => {
     expect(search.output['items']).toEqual([]);
   });
 });
+
+describe('memory.store.query list modes on a failing store', () => {
+  const unreachable = () => new Error('connect ECONNREFUSED 127.0.0.1:5433');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRepo = createMockRepo();
+    mockDirRepo.listDir.mockResolvedValue([]);
+  });
+
+  async function query(input: Record<string, unknown>, redis: Redis = createMockRedis()) {
+    const handler = new MemoryHandler({} as never, redis, createMockPayloadStore());
+    const ctx = createMockContext('memory.store.query', input);
+    const result = await handler.execute(ctx);
+    return { result, output: writtenOutput(ctx) };
+  }
+
+  function redisAnswering(hget: () => Promise<string | null>): Redis {
+    return { hget: vi.fn(hget) } as unknown as Redis;
+  }
+
+  it('fails a recursive prefix listing whose store read errors, never answering []', async () => {
+    mockRepo = createMockRepo({ list: vi.fn().mockRejectedValue(unreachable()) });
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/portfolio/theses/cycles/2026-12',
+      recursive: true,
+    });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+    expect(output['items']).toBeUndefined();
+  });
+
+  it('fails a directory listing whose store read errors, never answering []', async () => {
+    mockDirRepo.listDir.mockRejectedValueOnce(unreachable());
+    const { result, output } = await query({ mode: 'list', pathPrefix: '/portfolio/theses/' });
+    expect(result.status).toBe('FAILED');
+    expect(output['items']).toBeUndefined();
+  });
+
+  it('fails a links listing whose store read errors', async () => {
+    mockLinkRepo.getLinkTargets.mockRejectedValueOnce(unreachable());
+    const { result } = await query({ mode: 'links', pathPrefix: '/portfolio/' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a /run/outputs listing whose run state cannot be read', async () => {
+    const { result } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.reject(unreachable())),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a /run/outputs listing whose run state does not parse', async () => {
+    const { result } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.resolve('{"variables":')),
+    );
+    expect(result.status).toBe('FAILED');
+  });
+
+  it('answers an empty /run/outputs listing for a run with no tool outputs yet', async () => {
+    const { result, output } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.resolve(null)),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('pages a healthy recursive listing as before', async () => {
+    const rows = ['a', 'b', 'c'].map((name) => ({
+      id: `doc-${name}`,
+      path: `/portfolio/theses/cycles/2026-12-08/${name}.json`,
+      docType: 'json',
+      mimeType: 'application/json',
+      sizeBytes: 10,
+      updatedAt: new Date('2026-12-08T19:00:00Z'),
+      preview: null,
+      tags: [],
+      semanticType: null,
+      spaceId: SPACE_ID,
+      userId: null,
+      agentId: null,
+      sessionId: null,
+      deletedAt: null,
+    }));
+    mockRepo = createMockRepo({ list: vi.fn().mockResolvedValue(rows) });
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/portfolio/theses/cycles/2026-12',
+      recursive: true,
+      budget: { limit: 2 },
+    });
+    expect(result.status).toBe('SUCCEEDED');
+    const items = output['items'] as Array<{ path: string }>;
+    expect(items.map((i) => i.path)).toEqual([rows[0]!.path, rows[1]!.path]);
+    expect(output['nextCursor']).toBe(rows[1]!.path);
+    expect(mockRepo.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pathPrefix: '/portfolio/theses/cycles/2026-12',
+        limit: 3,
+        scope: { spaceId: SPACE_ID },
+      }),
+    );
+  });
+});

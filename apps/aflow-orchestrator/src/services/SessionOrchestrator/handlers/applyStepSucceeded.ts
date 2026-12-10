@@ -43,12 +43,12 @@ import type { PayloadStore } from '@aflow/payload-store';
 import type { Database } from '@aflow/database';
 import { detectOutputFields, type ToolOutputEntry } from '@aflow/memory-paths';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
-import { createMessage, type AiToolResult } from '@aflow/schemas';
+import { createMessage, type AgentToolError, type AiToolResult } from '@aflow/schemas';
 import type { ScheduleStepParams, ToolResultSummary } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
 import { routeSessionPauseToSubscribers } from './pausedSessionRouting.js';
-import { recordToolSuccess } from './toolFailureAccounting.js';
+import { recordToolFailure, recordToolSuccess } from './toolFailureAccounting.js';
 import {
   accumulateUsageSummary,
   applyOutputMapping,
@@ -88,6 +88,23 @@ import {
 
 function eventId(): string {
   return crypto.randomUUID();
+}
+
+const OUTPUT_READ_ATTEMPTS = 2;
+
+/**
+ * The agent's answer when a step succeeded but its output could not be read
+ * back. The result is unknown, so it fails the call and asks for the same call
+ * again. Reporting a success with no content would read as an empty result.
+ */
+export function unreadOutputToolError(operationId: string): AgentToolError {
+  return {
+    error: 'unavailable',
+    message:
+      `${operationId} ran, but its result could not be read back from the payload store, ` +
+      'so what it returned is unknown. It is not an empty result. Retry the same call.',
+    retry: true,
+  };
 }
 
 function extractPresentation(output: unknown): StepOutputPresentation | undefined {
@@ -308,13 +325,17 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let resolvedOutputForDisplay: unknown = undefined;
   let presentationForEvent: StepOutputPresentation | undefined;
   let retrievedOutput: unknown = undefined;
-  if (result.outputRef) {
+  // An output the step wrote and this read could not return is unknown. An
+  // agent told the call succeeded with no content reads it as "nothing found".
+  let outputReadError: unknown = undefined;
+  for (let attempt = 0; result.outputRef && attempt < OUTPUT_READ_ATTEMPTS; attempt++) {
     try {
       retrievedOutput = await payloadStore.retrieve(result.outputRef);
       presentationForEvent = extractPresentation(retrievedOutput);
-    } catch {
-      /* best-effort — missing presentation just means the reducer treats
-         the output as `summarize` (the default). */
+      outputReadError = undefined;
+      break;
+    } catch (err) {
+      outputReadError = err;
     }
   }
 
@@ -398,13 +419,20 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         toolCallIdFromRuntimeMap(updatedState, result.stepExecutionId);
       let matchedToolCallId = preResolvedToolCallId ?? result.stepExecutionId;
 
-      let resolvedOutput: unknown = undefined;
-      if (result.outputRef) {
-        try {
-          resolvedOutput = await payloadStore.retrieve(result.outputRef);
-        } catch {
-          /* ignore */
-        }
+      const resolvedOutput: unknown = retrievedOutput;
+      const unreadError =
+        outputReadError !== undefined ? unreadOutputToolError(actualOperationId) : undefined;
+      if (outputReadError !== undefined) {
+        logOrchestratorError(
+          '[SessionOrchestrator] Could not read a tool output back for the agent',
+          outputReadError,
+          {
+            tenantId: result.tenantId,
+            sessionId: result.sessionId,
+            stepExecutionId: result.stepExecutionId,
+            stepId: result.stepId,
+          },
+        );
       }
 
       if (displayedToUser && resolvedOutput != null) {
@@ -450,11 +478,11 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
           const toolCallId = preResolvedToolCallId ?? historyMatchedId;
           matchedToolCallId = toolCallId;
 
-          const historySummary = summarizeOutput()?.text;
+          const historySummary = unreadError?.message ?? summarizeOutput()?.text;
           const historyToolResult: AiToolResult = {
             toolCallId,
             name: attributionStepId,
-            status: 'SUCCEEDED',
+            status: unreadError ? 'FAILED' : 'SUCCEEDED',
             summary: historySummary ? { text: historySummary } : undefined,
             resultMeta: {
               operationId: actualOperationId,
@@ -462,7 +490,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
               displayedToUser,
               ...(durationMs != null ? { durationMs } : {}),
             },
-            ...(result.outputRef ? { outputRef: result.outputRef } : {}),
+            ...(result.outputRef && !unreadError ? { outputRef: result.outputRef } : {}),
           };
           agentConversation.messages.push(
             createMessage('tool', undefined, {
@@ -507,7 +535,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         }
       }
 
-      if (result.outputRef && matchedToolCallId) {
+      if (result.outputRef && matchedToolCallId && !unreadError) {
         const indexVarKey = '_tool_outputs';
         const currentIndex = readInlineVar<Record<string, string | ToolOutputEntry>>(
           updatedState,
@@ -611,18 +639,42 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         if (steps.length > 0) toolResult.nextSteps = steps;
       }
 
-      toolResultsForAgent = [toolResult];
-
-      const clearedFailureVars = recordToolSuccess(updatedState, nextStepId, attributionStepId, {
-        nowMs: now,
-        stepExecutionId: result.stepExecutionId,
-        stepId: result.stepId,
-      });
-      if (clearedFailureVars) {
+      if (unreadError) {
+        toolResultsForAgent = [
+          {
+            toolCallId: matchedToolCallId,
+            toolId: attributionStepId,
+            name: attributionStepId,
+            status: 'FAILED',
+            operationId: actualOperationId,
+            error: unreadError,
+            ...(durationMs != null ? { durationMs } : {}),
+          },
+        ];
         updatedState = {
           ...updatedState,
-          variables: clearedFailureVars,
+          variables: recordToolFailure(
+            updatedState,
+            nextStepId,
+            attributionStepId,
+            unreadError.message,
+            { nowMs: now, stepExecutionId: result.stepExecutionId, stepId: result.stepId },
+          ),
         };
+      } else {
+        toolResultsForAgent = [toolResult];
+
+        const clearedFailureVars = recordToolSuccess(updatedState, nextStepId, attributionStepId, {
+          nowMs: now,
+          stepExecutionId: result.stepExecutionId,
+          stepId: result.stepId,
+        });
+        if (clearedFailureVars) {
+          updatedState = {
+            ...updatedState,
+            variables: clearedFailureVars,
+          };
+        }
       }
     }
   }

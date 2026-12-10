@@ -369,6 +369,7 @@ async function toolResultFor(
   operation: string,
   stepType: string,
   output: unknown,
+  retrieve: () => Promise<unknown> = async () => output,
 ): Promise<ToolResultSummary> {
   const runtimeState = { version: 1, variables: {}, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
@@ -390,7 +391,7 @@ async function toolResultFor(
   const agentStep = step('agent_loop', 'ai', 'ai.agent.turn', []);
   const params: ApplyStepSucceededParams = {
     redis: {} as never,
-    payloadStore: { retrieve: vi.fn(async () => output) } as never,
+    payloadStore: { retrieve: vi.fn(retrieve) } as never,
     db: {} as never,
     result: {
       tenantId: TENANT,
@@ -674,5 +675,54 @@ describe('applyStepSucceeded — observations in a tool result (Plan 320 D9)', (
     const { pageId: _pageId, ...keyless } = acted;
     const result = await toolResultFor('browser.page.act', 'browser', keyless);
     expect(result.observation).toBeUndefined();
+  });
+});
+
+describe('applyStepSucceeded — a tool output the payload store cannot return', () => {
+  const listed = {
+    items: [{ entryType: 'document', path: '/portfolio/theses/cycles/2026-12-08/a.json' }],
+    nextCursor: '/portfolio/theses/cycles/2026-12-08/a.json',
+  };
+  const unreachable = () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:6379'));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+    mockBuildToolResultSummaryWithMeta.mockReturnValue({
+      text: 'summary-text',
+      meta: { kind: 'generic', chars: 12, continuationEmitted: false },
+    });
+  });
+
+  it('fails the agent’s call instead of reporting a success with no content', async () => {
+    const result = await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+    expect(result.status).toBe('FAILED');
+    expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
+    expect(result.error?.message).toMatch(/not an empty result/);
+    expect(result.summary).toBeUndefined();
+    expect(result.hasOutputRef).toBeUndefined();
+    expect(mockBuildToolResultSummaryWithMeta).not.toHaveBeenCalled();
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope?.nextExpectedFromAgent?.[0]?.action).toBe('retry');
+  });
+
+  it('answers from a second read when the first one fails', async () => {
+    let reads = 0;
+    const result = await toolResultFor('memory.store.query', 'memory', listed, async () => {
+      reads++;
+      if (reads === 1) throw new Error('connect ECONNREFUSED 127.0.0.1:6379');
+      return listed;
+    });
+    expect(reads).toBe(2);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.summary).toBe('summary-text');
+  });
+
+  it('reports a listing it can read as a success, as before', async () => {
+    const result = await toolResultFor('memory.store.query', 'memory', listed);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.error).toBeUndefined();
+    expect(result.summary).toBe('summary-text');
+    expect(result.hasOutputRef).toBe(true);
   });
 });
