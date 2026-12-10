@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import {
+  getSessionState,
   harnessBridgeTokenMatches,
   readHarnessBridgeBinding,
   serializeRunAccessGrant,
@@ -342,5 +343,83 @@ describe('a harness step of the flow itself, with capabilities in its config', (
       'run_desk_again',
       'could not bind its integration bridge, so it was refused: redis went away',
     );
+  });
+});
+
+const HARNESS_INPUT = { bindingId: 'hb', task: 'Read the account.', capabilities: capabilities() };
+
+/**
+ * A flow that runs one operation through an authored `agent.control.run_step`,
+ * as the `mcp-runner` role does when a schedule starts it.
+ */
+function oneOperationFlow(harnessIntegrations?: HarnessIntegrationDeclaration[]): AgentDefinition {
+  return {
+    flowId: 'desk-one-op',
+    version: '1',
+    startStepId: 'run',
+    stateVariables: [],
+    steps: [
+      {
+        stepId: 'run',
+        stepType: 'agent',
+        operation: 'agent.control.run_step',
+        name: 'Execute Operation',
+        config: { operationId: 'host.harness.run', inputs: HARNESS_INPUT },
+        tags: [],
+        optional: false,
+        onSuccess: { next: [] },
+        onFailure: { next: [] },
+      },
+    ],
+    metadata: { name: 'desk-one-op', description: '' },
+    ...(harnessIntegrations !== undefined ? { harnessIntegrations } : {}),
+  } as unknown as AgentDefinition;
+}
+
+/**
+ * Starts the flow as a schedule does, then schedules the harness step its
+ * run_step created, as routing on the run_step's success does.
+ */
+async function startOneOperationFlow(definition: AgentDefinition): Promise<string> {
+  fake.flow = definition;
+  await seedSession('QUEUED');
+  await startFlow();
+  const state = await getSessionState(redis, TENANT, RUN);
+  const dynamicSteps = JSON.parse(state?.dynamicSteps ?? '[]') as AgentDefinition['steps'];
+  const harness = dynamicSteps.find((step) => step.operation === 'host.harness.run');
+  if (harness === undefined) throw new Error('the run_step created no harness step');
+  await build().scheduleStep({
+    context: {
+      tenantId: TENANT,
+      runId: RUN,
+      spaceId: SPACE,
+      traceId: 'trace-1',
+      agentDefinition: { ...definition, steps: [...definition.steps, harness] },
+    } as never,
+    stepId: harness.stepId,
+    inputRef: `inline:${Buffer.from(JSON.stringify(HARNESS_INPUT)).toString('base64')}` as never,
+  });
+  return harness.stepId;
+}
+
+describe('a schedule that starts one operation, a harness run, through run_step', () => {
+  it('starts the harness with the capabilities its flow declares, with no agent turn', async () => {
+    const stepId = await startOneOperationFlow(oneOperationFlow(declared));
+    await expectBridgedJob(stepId);
+  });
+
+  it('is refused past the declaration, with out_of_scope naming what is missing', async () => {
+    const stepId = await startOneOperationFlow(
+      oneOperationFlow([{ integrationId: ORDERS_API, bindingId: ORDERS_BINDING }]),
+    );
+    await expectRefusedStep(
+      stepId,
+      `out_of_scope: its \`harnessIntegrations\` names no entry for \`${ACCOUNT_API}\` on binding \`${ACCOUNT_BINDING}\``,
+    );
+  });
+
+  it('is refused as before when its flow declares nothing', async () => {
+    const stepId = await startOneOperationFlow(oneOperationFlow());
+    await expectRefusedStep(stepId, 'out_of_scope: it declares no `harnessIntegrations`');
   });
 });

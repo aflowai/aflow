@@ -3,9 +3,12 @@
  * against its flow's `harnessIntegrations`, read through `fetchAgentDef`. The
  * declaration admits the tools it names. A flow that declares nothing, or
  * that cannot be read, refuses the retry, and no bridge opens. A retry whose
- * timer names an agent turn as its parent is held to that agent's scope.
+ * timer names an agent turn as its parent is held to that agent's scope. A
+ * run_step's child is read through the `_routing:` tag its timer keeps, and
+ * takes the caller of that run_step.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DISCOVERY_SCOPE_VAR } from '../../SessionOrchestrator/helpers/agentTurn.js';
 import type { SessionHotState } from '@aflow/redis';
 import type {
   HarnessIntegrationDeclaration,
@@ -33,7 +36,11 @@ const fake = vi.hoisted(() => ({
   flow: null as { harnessIntegrations?: unknown } | Error | null,
   grant: null as unknown,
   bound: [] as Array<{ stepExecutionId: string; binding: unknown }>,
-  parentStep: null as { stepExecutionId: string; stepId: string } | null,
+  /** Step states by execution id, as `getStepState` reads them. */
+  steps: {} as Record<
+    string,
+    { stepId: string; operationId: string; parentStepExecutionId?: string }
+  >,
 }));
 
 vi.mock('@aflow/redis', async (importOriginal) => ({
@@ -41,9 +48,9 @@ vi.mock('@aflow/redis', async (importOriginal) => ({
   getRunAccessGrant: vi.fn(() => Promise.resolve(fake.grant)),
   getStepState: vi.fn((_redis: unknown, _tenant: string, stepExecutionId: string) =>
     Promise.resolve(
-      fake.parentStep?.stepExecutionId === stepExecutionId
-        ? { ...fake.parentStep, operationId: 'ai.agent.turn' }
-        : null,
+      fake.steps[stepExecutionId] === undefined
+        ? null
+        : { stepExecutionId, ...fake.steps[stepExecutionId] },
     ),
   ),
   bindHarnessBridge: vi.fn(
@@ -154,7 +161,7 @@ beforeEach(() => {
   fake.flow = { harnessIntegrations: declared };
   fake.grant = runGrant();
   fake.bound = [];
-  fake.parentStep = null;
+  fake.steps = {};
   vi.mocked(fetchAgentDef).mockClear();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
@@ -205,7 +212,7 @@ describe('the retry of a harness run its flow started', () => {
 
 describe('the retry of a static harness step an agent called as a tool', () => {
   it("is refused when the agent's discovery scope does not reach the declared APIs", async () => {
-    fake.parentStep = { stepExecutionId: AGENT_EXEC, stepId: 'desk_agent' };
+    fake.steps[AGENT_EXEC] = { stepId: 'desk_agent', operationId: 'ai.agent.turn' };
     const decision = await reopenHarnessBridgeForRetry(
       deps,
       { ...retryTimer(), parentStepExecutionId: AGENT_EXEC } as TimerItem,
@@ -214,6 +221,122 @@ describe('the retry of a static harness step an agent called as a tool', () => {
 
     if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
     expect(decision.reason).toContain('the calling agent cannot reach itself');
+    expect(fake.bound).toHaveLength(0);
+  });
+});
+
+/**
+ * The retry timer of a harness step an `agent.control.run_step` created. The
+ * timer keeps the step's tags, `_routing:` with them, and carries no parent
+ * execution: the step was routed to on the run_step's success.
+ */
+const RUN_STEP_EXEC = '77777777-7777-4777-9777-777777777777';
+
+function runStepChildRetryTimer(): TimerItem {
+  return {
+    ...retryTimer(),
+    stepId: 'dynamic_host_harness_run_1',
+    harnessStepTags: ['dynamic', 'run_step', 'parent:run', `_routing:${RUN_STEP_EXEC}`],
+  } as unknown as TimerItem;
+}
+
+/** A run whose desk agent's own discovery scope reaches what `integrations` names. */
+function runStateWithAgentScope(integrations: unknown): SessionHotState {
+  const state = runState();
+  state.runtimeState = {
+    schemaVersion: 1,
+    version: 0,
+    updatedAtMs: 0,
+    variables: {
+      [`${DISCOVERY_SCOPE_VAR}.desk_agent`]: {
+        ref: { kind: 'inline', value: { allowedStepTypes: ['api'], integrations } },
+      },
+    },
+  } as never;
+  return state;
+}
+
+function boundEntries(): string[][] {
+  return (fake.bound[0] as BoundSurface).binding.surface.entries.map((entry) => [
+    entry.apiId,
+    entry.bindingId,
+    entry.endpointId,
+  ]);
+}
+
+describe('the retry of a harness run an agent.control.run_step created', () => {
+  it('takes the flow as caller through the _routing: tag, and reopens on the declared tools', async () => {
+    fake.steps[RUN_STEP_EXEC] = { stepId: 'run', operationId: 'agent.control.run_step' };
+    const decision = await reopenHarnessBridgeForRetry(deps, runStepChildRetryTimer(), runState());
+
+    if (decision.kind !== 'open') throw new Error(`expected an open bridge, got ${decision.kind}`);
+    expect(fetchAgentDef).toHaveBeenCalledTimes(1);
+    expect(boundEntries()).toEqual([
+      [ORDERS_API, ORDERS_BINDING, 'get_orders_order_id'],
+      [ORDERS_API, ORDERS_BINDING, 'search_orders'],
+      [ACCOUNT_API, ACCOUNT_BINDING, 'get_account'],
+    ]);
+  });
+
+  it('is refused past the declaration with out_of_scope naming what is missing', async () => {
+    fake.steps[RUN_STEP_EXEC] = { stepId: 'run', operationId: 'agent.control.run_step' };
+    fake.flow = { harnessIntegrations: [{ integrationId: ORDERS_API }] };
+    const decision = await reopenHarnessBridgeForRetry(deps, runStepChildRetryTimer(), runState());
+
+    if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
+    expect(decision.reason).toContain(
+      `out_of_scope: its \`harnessIntegrations\` names no entry for \`${ACCOUNT_API}\``,
+    );
+    expect(decision.reason).not.toContain('the calling agent');
+    expect(fake.bound).toHaveLength(0);
+  });
+
+  it("stays the agent's call when an agent turn scheduled the run_step, and reopens within its scope", async () => {
+    fake.steps[AGENT_EXEC] = { stepId: 'desk_agent', operationId: 'ai.agent.turn' };
+    fake.steps[RUN_STEP_EXEC] = {
+      stepId: 'run',
+      operationId: 'agent.control.run_step',
+      parentStepExecutionId: AGENT_EXEC,
+    };
+    const decision = await reopenHarnessBridgeForRetry(
+      deps,
+      runStepChildRetryTimer(),
+      runStateWithAgentScope({ mode: 'all', sourceKinds: ['api'] }),
+    );
+
+    if (decision.kind !== 'open') throw new Error(`expected an open bridge, got ${decision.kind}`);
+    expect(boundEntries().map(([apiId]) => apiId)).toEqual([ORDERS_API, ORDERS_API, ACCOUNT_API]);
+  });
+
+  it("is refused past the agent's scope though the flow declares the API", async () => {
+    fake.steps[AGENT_EXEC] = { stepId: 'desk_agent', operationId: 'ai.agent.turn' };
+    fake.steps[RUN_STEP_EXEC] = {
+      stepId: 'run',
+      operationId: 'agent.control.run_step',
+      parentStepExecutionId: AGENT_EXEC,
+    };
+    const decision = await reopenHarnessBridgeForRetry(
+      deps,
+      runStepChildRetryTimer(),
+      runStateWithAgentScope({
+        mode: 'allowlist',
+        sourceKinds: ['api'],
+        allowed: [{ sourceKind: 'api', integrationId: ORDERS_API }],
+      }),
+    );
+
+    if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
+    expect(decision.reason).toContain('the calling agent cannot reach itself');
+    expect(decision.reason).toContain(`"${ACCOUNT_API}"`);
+    expect(fake.bound).toHaveLength(0);
+  });
+
+  it('is refused when the run_step its timer names cannot be read', async () => {
+    const decision = await reopenHarnessBridgeForRetry(deps, runStepChildRetryTimer(), runState());
+
+    if (decision.kind !== 'refused') throw new Error(`expected a refusal, got ${decision.kind}`);
+    expect(decision.reason).toContain(`\`${RUN_STEP_EXEC}\``);
+    expect(decision.reason).toContain('its caller is unknown');
     expect(fake.bound).toHaveLength(0);
   });
 });

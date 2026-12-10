@@ -13,6 +13,13 @@
  * execution that scheduled it, as with a graph step the agent calls as a tool.
  * That run is held to the agent's discovery scope, and to the flow's
  * declaration as well when the flow has one. Any other scheduler is refused.
+ *
+ * A run an `agent.control.run_step` starts is called by whatever scheduled
+ * that run_step. Its `parent:` tag names the run_step, which is no agent, so
+ * the caller is read from the run_step's own execution. A run_step the flow
+ * runs itself (the `mcp-runner` role a schedule or `run_operation` starts, or
+ * an authored run_step) makes the flow the caller. A run_step an agent turn
+ * scheduled makes that agent the caller.
  */
 import {
   buildOperationId,
@@ -47,7 +54,8 @@ const AGENT_TURN_OPERATION_ID = 'ai.agent.turn';
 /**
  * The execution that scheduled the harness step, as its step state records
  * it. An agent's tool call is scheduled with the agent turn's execution as
- * its parent. A step the flow routes to, or a schedule starts, has none.
+ * its parent. A step the flow routes to, or a schedule starts, has none. For
+ * a run_step's child it is the execution that scheduled the run_step.
  */
 export type HarnessRunParent =
   | { readonly kind: 'none' }
@@ -56,9 +64,40 @@ export type HarnessRunParent =
 
 export const NO_HARNESS_RUN_PARENT: HarnessRunParent = { kind: 'none' };
 
+const ROUTING_TAG_PREFIX = '_routing:';
+
+/**
+ * The execution of the `agent.control.run_step` whose child this step is, or
+ * undefined for any other step. `runStep.ts` tags each child `run_step` and
+ * `_routing:<the run_step's execution>`.
+ */
+export function runStepExecutionOf(stepDef: StepDefinition): string | undefined {
+  if (!stepDef.tags.includes('run_step')) return undefined;
+  return stepDef.tags
+    .find((tag) => tag.startsWith(ROUTING_TAG_PREFIX))
+    ?.slice(ROUTING_TAG_PREFIX.length);
+}
+
+async function readParentStep(
+  redis: Redis,
+  tenantId: string,
+  stepExecutionId: string,
+): Promise<HarnessRunParent> {
+  try {
+    const parent = await getStepState(redis, tenantId, stepExecutionId);
+    return parent === null
+      ? { kind: 'unread', stepExecutionId }
+      : { kind: 'step', stepId: parent.stepId, operationId: parent.operationId };
+  } catch {
+    return { kind: 'unread', stepExecutionId };
+  }
+}
+
 /**
  * Reads the parent execution of a harness step. The read is skipped for any
  * other operation and for a step whose `parent:` tag already names its agent.
+ * A run_step's child is read through the run_step: its parent is the
+ * execution that scheduled the run_step, and none when the flow ran it.
  */
 export async function readHarnessRunParent(
   redis: Redis,
@@ -66,22 +105,28 @@ export async function readHarnessRunParent(
   stepDef: StepDefinition,
   parentStepExecutionId: string | null | undefined,
 ): Promise<HarnessRunParent> {
+  if (stepDef.operation !== HOST_HARNESS_RUN_OPERATION_ID) return NO_HARNESS_RUN_PARENT;
+  const runStepExecutionId = runStepExecutionOf(stepDef);
+  if (runStepExecutionId !== undefined) {
+    let runStep;
+    try {
+      runStep = await getStepState(redis, tenantId, runStepExecutionId);
+    } catch {
+      return { kind: 'unread', stepExecutionId: runStepExecutionId };
+    }
+    if (runStep === null) return { kind: 'unread', stepExecutionId: runStepExecutionId };
+    return runStep.parentStepExecutionId === undefined
+      ? NO_HARNESS_RUN_PARENT
+      : await readParentStep(redis, tenantId, runStep.parentStepExecutionId);
+  }
   if (
-    stepDef.operation !== HOST_HARNESS_RUN_OPERATION_ID ||
     callingAgentStepId(stepDef) !== undefined ||
     parentStepExecutionId === undefined ||
     parentStepExecutionId === null
   ) {
     return NO_HARNESS_RUN_PARENT;
   }
-  try {
-    const parent = await getStepState(redis, tenantId, parentStepExecutionId);
-    return parent === null
-      ? { kind: 'unread', stepExecutionId: parentStepExecutionId }
-      : { kind: 'step', stepId: parent.stepId, operationId: parent.operationId };
-  } catch {
-    return { kind: 'unread', stepExecutionId: parentStepExecutionId };
-  }
+  return await readParentStep(redis, tenantId, parentStepExecutionId);
 }
 
 export type HarnessRunCaller =
@@ -94,11 +139,23 @@ export function harnessRunCaller(
   stepDef: StepDefinition,
   parent: HarnessRunParent,
 ): HarnessRunCaller {
+  const viaRunStep = runStepExecutionOf(stepDef) !== undefined;
   const tagged = callingAgentStepId(stepDef);
-  if (tagged !== undefined) return { kind: 'agent', agentStepId: tagged };
+  if (tagged !== undefined && !viaRunStep) return { kind: 'agent', agentStepId: tagged };
   switch (parent.kind) {
     case 'none':
-      return { kind: 'flow' };
+      // A run_step lowered from an agent's tool call is always scheduled by
+      // that agent's turn, and its child copies the call's id. Such a child
+      // that resolves to no scheduler is never the flow's own run.
+      return viaRunStep && stepDef.tags.some((tag) => tag.startsWith('_toolCallId:'))
+        ? {
+            kind: 'refused',
+            reason:
+              'host.harness.run with `capabilities` is not authorized: an agent tool call ' +
+              'started it, and the agent turn that made the call could not be read. Nothing ' +
+              'was checked out.',
+          }
+        : { kind: 'flow' };
     case 'step':
       return parent.operationId === AGENT_TURN_OPERATION_ID
         ? { kind: 'agent', agentStepId: parent.stepId }
@@ -178,8 +235,10 @@ export function checkHarnessDeclaration(
         'Name it there, or start the run from an agent that can reach it.'
       : 'A harness run an agent called grants only what the agent can reach and its flow names ' +
         'in `harnessIntegrations`. Name it there as well.';
+  const refuse = (missing: string): string =>
+    `the flow cannot grant (out_of_scope: ${missing}). ${hint}`;
   if (declared === undefined || declared.length === 0) {
-    return `the flow cannot grant: it declares no \`harnessIntegrations\`. ${hint}`;
+    return refuse('it declares no `harnessIntegrations`');
   }
   const matches = declared.filter(
     (entry) =>
@@ -187,16 +246,14 @@ export function checkHarnessDeclaration(
       (entry.bindingId === undefined || entry.bindingId === bindingId),
   );
   if (matches.length === 0) {
-    return (
-      `the flow cannot grant: its \`harnessIntegrations\` names no entry for \`${integrationId}\` ` +
-      `on binding \`${bindingId}\`. ${hint}`
+    return refuse(
+      `its \`harnessIntegrations\` names no entry for \`${integrationId}\` on binding \`${bindingId}\``,
     );
   }
   if (matches.some((entry) => entry.toolNames === undefined)) return null;
   if (matches.some((entry) => entry.toolNames?.includes(toolName) === true)) return null;
-  return (
-    `the flow cannot grant: its \`harnessIntegrations\` entry for \`${integrationId}\` does not ` +
-    `list \`${toolName}\` in \`toolNames\`. ${hint}`
+  return refuse(
+    `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``,
   );
 }
 
