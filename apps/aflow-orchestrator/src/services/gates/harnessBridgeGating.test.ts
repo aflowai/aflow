@@ -212,6 +212,20 @@ describe('a harness run no agent called', () => {
     }
   });
 
+  it('keeps the refusal it gave before when its flow declares nothing', async () => {
+    const decision = await decideForFlow(deskFlow());
+    expect(decision).toEqual({
+      allowed: false,
+      reason:
+        'host.harness.run with `capabilities` is not authorized: the grant ' +
+        `\`${ORDERS_BINDING}\` reaches \`${ORDERS_API}/get_orders_order_id\`, which the flow ` +
+        'cannot grant (out_of_scope: it declares no `harnessIntegrations`). A harness run no ' +
+        'agent called grants only what its flow names in `harnessIntegrations`. Name it there, ' +
+        'or start the run from an agent that can reach it. Nothing was checked out. Send the ' +
+        'run again without that grant, or with one the rule admits.',
+    });
+  });
+
   it('holds the bound API tools its flow declares, with no agent turn between', async () => {
     const decision = await decideForFlow(
       deskFlow([
@@ -244,13 +258,24 @@ describe('a harness run no agent called', () => {
     if (!decision.allowed) {
       expect(decision.reason).toContain(`reaches \`${ORDERS_API}/search_orders\``);
       expect(decision.reason).toContain('does not list `search_orders`');
+      expect(decision.reason).toContain(
+        "Add `search_orders` to the `toolNames` of the agent definition's " +
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\``,
+      );
     }
   });
 
   it('refuses an API or a binding the declaration does not name', async () => {
     const missingApi = await decideForFlow(deskFlow([{ integrationId: ORDERS_API }]));
     expect(missingApi.allowed).toBe(false);
-    if (!missingApi.allowed) expect(missingApi.reason).toContain(`no entry for \`${ACCOUNT_API}\``);
+    if (!missingApi.allowed) {
+      expect(missingApi.reason).toContain(`no entry for \`${ACCOUNT_API}\``);
+      expect(missingApi.reason).toContain(
+        `Add \`{"integrationId":"${ACCOUNT_API}","bindingId":"${ACCOUNT_BINDING}",` +
+          `"toolNames":["get_account"]}\` to the agent definition's \`harnessIntegrations\`, ` +
+          'or start the run from an agent that can reach it.',
+      );
+    }
 
     const otherBinding = await decideForFlow(
       deskFlow([

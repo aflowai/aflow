@@ -220,7 +220,9 @@ export function callingAgentScope(
 /**
  * Whether the flow's `harnessIntegrations` names one tool. Null when an entry
  * for the API, with no binding or this binding, has no `toolNames` or lists
- * the tool. Else the clause the surface's refusal ends with.
+ * the tool. Else the clause the surface's refusal ends with. Where the agent
+ * definition declares integrations but not this one, the clause names the
+ * declaration to add, scoped to the one binding and tool the step grants.
  */
 export function checkHarnessDeclaration(
   declared: readonly HarnessIntegrationDeclaration[] | undefined,
@@ -229,16 +231,16 @@ export function checkHarnessDeclaration(
   toolName: string,
   caller: 'flow' | 'agent' = 'flow',
 ): string | null {
-  const hint =
+  const hint = (remedy: string): string =>
     caller === 'flow'
       ? 'A harness run no agent called grants only what its flow names in `harnessIntegrations`. ' +
-        'Name it there, or start the run from an agent that can reach it.'
+        `${remedy}, or start the run from an agent that can reach it.`
       : 'A harness run an agent called grants only what the agent can reach and its flow names ' +
-        'in `harnessIntegrations`. Name it there as well.';
-  const refuse = (missing: string): string =>
-    `the flow cannot grant (out_of_scope: ${missing}). ${hint}`;
+        `in \`harnessIntegrations\`. ${remedy} as well.`;
+  const refuse = (missing: string, remedy: string): string =>
+    `the flow cannot grant (out_of_scope: ${missing}). ${hint(remedy)}`;
   if (declared === undefined || declared.length === 0) {
-    return refuse('it declares no `harnessIntegrations`');
+    return refuse('it declares no `harnessIntegrations`', 'Name it there');
   }
   const matches = declared.filter(
     (entry) =>
@@ -246,14 +248,18 @@ export function checkHarnessDeclaration(
       (entry.bindingId === undefined || entry.bindingId === bindingId),
   );
   if (matches.length === 0) {
+    const entry = JSON.stringify({ integrationId, bindingId, toolNames: [toolName] });
     return refuse(
       `its \`harnessIntegrations\` names no entry for \`${integrationId}\` on binding \`${bindingId}\``,
+      `Add \`${entry}\` to the agent definition's \`harnessIntegrations\``,
     );
   }
   if (matches.some((entry) => entry.toolNames === undefined)) return null;
   if (matches.some((entry) => entry.toolNames?.includes(toolName) === true)) return null;
   return refuse(
     `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``,
+    `Add \`${toolName}\` to the \`toolNames\` of the agent definition's ` +
+      `\`harnessIntegrations\` entry for \`${integrationId}\``,
   );
 }
 
