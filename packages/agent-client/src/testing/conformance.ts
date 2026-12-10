@@ -516,6 +516,45 @@ export function conformanceSuite(
       rec.stop();
       session.detach();
     }),
+
+    scenario('an approval in a chat’s session', async (harness, check, wait) => {
+      const client = harness.client();
+      if (!client.capabilities.approvals) return;
+      const chatB = await client.start({
+        agent: harness.agent,
+        text: CONFORMANCE_PROMPTS.approval,
+        chatId: 'conformance-chat-b',
+      });
+      const rec = record(chatB);
+      await wait('the approval', () => rec.events.some((e) => e.type === 'approval.requested'));
+      const requested = rec.events.find((e) => e.type === 'approval.requested')!;
+
+      // A handle for chat A on chat B's session answers for chat A, and the transport refuses it.
+      const chatA = await harness.client().resume(chatB.id, { chatId: 'conformance-chat-a' });
+      await wait(
+        'chat A’s handle to see the approval',
+        () => clientStatusOf(chatA) === 'waiting_for_approval',
+      );
+      await rejectsWith(check, "chat A's handle answering chat B's approval", 'chat_mismatch', () =>
+        chatA.respond(requested.approvalId, { decision: 'approved' }),
+      );
+      chatA.detach();
+      check(
+        "chat B's approval is still open after chat A's refused answer",
+        clientStatusOf(chatB) === 'waiting_for_approval',
+      );
+
+      await chatB.respond(requested.approvalId, { decision: 'approved' });
+      await wait('the approval to settle', () =>
+        rec.events.some((e) => e.type === 'approval.settled'),
+      );
+      await wait(
+        'the reply after the approval',
+        () => lastStatus(rec.events) === 'waiting_for_user',
+      );
+      rec.stop();
+      chatB.detach();
+    }),
   ];
 }
 

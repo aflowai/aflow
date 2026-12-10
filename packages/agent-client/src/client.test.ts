@@ -28,6 +28,10 @@ function event(eventType: string, sequence: number, fields: Partial<SessionEvent
 async function sessionAfter(events: SessionEvent[], options: { chatId?: string } = {}) {
   let sink: TransportSink | null = null;
   const send = vi.fn(() => Promise.resolve());
+  const respond = vi.fn(
+    (_sessionId: string, _approval: unknown, _response: unknown, _options?: { chatId?: string }) =>
+      Promise.resolve(),
+  );
   const start = vi.fn((_request: TransportStartRequest) =>
     Promise.resolve({ sessionId: 'session-1' }),
   );
@@ -42,7 +46,7 @@ async function sessionAfter(events: SessionEvent[], options: { chatId?: string }
     },
     start,
     send,
-    respond: () => Promise.resolve(),
+    respond,
     interrupt: () => Promise.resolve(),
     stop: () => Promise.resolve(),
     snapshot: () => Promise.resolve({ state: initialRunViewState, cursor: null }),
@@ -55,7 +59,7 @@ async function sessionAfter(events: SessionEvent[], options: { chatId?: string }
   const client = createAgentClient({ transport });
   const session: Session = await client.start({ agent: 'agent', ...options });
   for (const [index, e] of events.entries()) sink!.event(e, `c-${String(index)}`);
-  return { session, send, start, client };
+  return { session, send, respond, start, client };
 }
 
 describe('sending to a stalled session', () => {
@@ -182,5 +186,39 @@ describe('a session started for a chat', () => {
     });
     expect(send).not.toHaveBeenCalled();
     reattached.detach();
+  });
+});
+
+describe('answering an approval in a chat’s session', () => {
+  const ASK = '55555555-5555-4555-8555-555555555555';
+  const asked = [
+    event('SessionStarted', 1),
+    event('SessionPaused', 2, {
+      data: { stepExecutionId: ASK },
+      metadata: { pauseType: 'approval', placement: 'chat_inline', kind: 'approval' },
+    } as Partial<SessionEvent>),
+  ];
+
+  it('hands the transport the handle’s chat with the answer', async () => {
+    const { session, respond } = await sessionAfter(asked, { chatId: 'chat-a' });
+
+    await session.respond(ASK, { decision: 'approved' });
+
+    expect(respond).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({ stepExecutionId: ASK }),
+      { decision: 'approved' },
+      { chatId: 'chat-a' },
+    );
+    session.detach();
+  });
+
+  it('hands the transport no chat when the handle names none', async () => {
+    const { session, respond } = await sessionAfter(asked);
+
+    await session.respond(ASK, { decision: 'approved' });
+
+    expect(respond.mock.calls[0]?.[3]).toEqual({});
+    session.detach();
   });
 });

@@ -68,6 +68,39 @@ describe('the sidecar transport sends the chat', () => {
       'chat-a',
     ]);
   });
+
+  it('with an answer to an approval, and maps a refusal to chat_mismatch', async () => {
+    const sidecar = new ScriptedSidecar();
+    const transport = sidecar.transport();
+    const { sessionId } = await transport.start({
+      agent: sidecar.agentId,
+      text: CONFORMANCE_PROMPTS.approval,
+      chatId: 'chat-b',
+    });
+    await vi.waitFor(() => {
+      expect(sidecar.foldOf(sessionId).requiredInput?.stepExecutionId).toBeTruthy();
+    });
+    const approval = {
+      approvalId: sidecar.foldOf(sessionId).requiredInput!.stepExecutionId,
+      kind: 'human_approval' as const,
+      stepExecutionId: sidecar.foldOf(sessionId).requiredInput!.stepExecutionId,
+    };
+
+    await expect(
+      transport.respond(sessionId, approval, { decision: 'approved' }, { chatId: 'chat-a' }),
+    ).rejects.toMatchObject({ code: 'chat_mismatch', status: 409 });
+    await expect(
+      transport.respond(sessionId, approval, { decision: 'approved' }),
+    ).rejects.toMatchObject({ code: 'chat_mismatch', status: 409 });
+
+    await transport.respond(sessionId, approval, { decision: 'approved' }, { chatId: 'chat-b' });
+    const answers = sidecar.requests.filter((r) => r.path.endsWith('/resume'));
+    expect(answers.map((r) => (r.body as { chatId?: string }).chatId)).toEqual([
+      'chat-a',
+      undefined,
+      'chat-b',
+    ]);
+  });
 });
 
 describe('the sidecar transport reports a stream error', () => {

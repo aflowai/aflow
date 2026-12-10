@@ -200,7 +200,12 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       });
     },
 
-    async respond(sessionId: string, approval: PendingApproval, response: unknown) {
+    async respond(
+      sessionId: string,
+      approval: PendingApproval,
+      response: unknown,
+      respondOptions?: { chatId?: string },
+    ) {
       if (approval.kind !== 'human_input' && approval.kind !== 'human_approval') {
         // Answering these needs the Action Center's resolve and the elicitation
         // route, which this transport does not speak yet.
@@ -213,6 +218,8 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       await request('POST', `/sessions/${encodeURIComponent(sessionId)}/resume`, {
         stepExecutionId: approval.stepExecutionId,
         input: response,
+        // The route reads an answer as it reads a message, so it names the chat too.
+        ...(respondOptions?.chatId === undefined ? {} : { chatId: respondOptions.chatId }),
       });
     },
 

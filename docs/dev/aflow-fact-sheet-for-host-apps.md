@@ -218,9 +218,13 @@ credential.
 - The resume body takes `chatId` too. A session that carries a chat refuses a message naming
   another chat, or naming none, with a 409 `{ "error": "chat_mismatch" }` before anything is
   dispatched (`refuseChatMismatch` in `packages/server-runtime/src/services/chatScope.ts`). So every
-  message to a chat's session names its chat. A session with no chat takes a message naming none.
+  message to a chat's session names its chat, and so does every answer to its approvals. A session
+  with no chat takes a message naming none.
+- `POST /v1/sessions/:sessionId/messages` takes `chatId` and holds every room post to the same
+  rule, waking or not, before the message enters the room.
 - `@aflow/agent-client` takes it as `AgentClient.start({ agent, text, chatId })`. `Session.send`
-  sends for the handle's chat and refuses another with `chat_mismatch`.
+  and `Session.respond` send for the handle's chat, and `send` refuses another with
+  `chat_mismatch`.
 
 So a host stores one credential on the binding, starts each chat's session with that chat's id, and
 reads the chat from `_meta` in its own MCP server. It scopes a budget or a mode per chat there. A

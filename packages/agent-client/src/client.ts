@@ -287,6 +287,8 @@ class AttachedSession implements Session {
       this.id,
       { approvalId, kind: approval.kind, stepExecutionId: approval.stepExecutionId },
       response,
+      // The host answers for the chat it opened the handle with, as it sends.
+      this.chatId === null ? {} : { chatId: this.chatId },
     );
   }
 

@@ -67,7 +67,16 @@ export interface AgentTransport {
   readonly capabilities: ClientCapabilities;
   start(request: TransportStartRequest): Promise<{ sessionId: string }>;
   send(sessionId: string, request: TransportSendRequest): Promise<void>;
-  respond(sessionId: string, approval: PendingApproval, response: unknown): Promise<void>;
+  /**
+   * `chatId` is the chat the handle sends for. A session of a chat refuses an
+   * answer that names another chat or none, as it refuses a message.
+   */
+  respond(
+    sessionId: string,
+    approval: PendingApproval,
+    response: unknown,
+    options?: { chatId?: string },
+  ): Promise<void>;
   interrupt(sessionId: string): Promise<void>;
   stop(sessionId: string): Promise<void>;
   snapshot(sessionId: string, options?: { signal?: AbortSignal }): Promise<TransportSnapshot>;
