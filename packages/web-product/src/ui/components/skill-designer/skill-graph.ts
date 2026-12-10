@@ -395,6 +395,20 @@ export function literalValueFromText(text: string): unknown {
   }
 }
 
+/**
+ * True when the field's text is a complete value in the form the field shows
+ * it, so the inspector can save it while the operator types. `0.50`, `3 ` or
+ * `true ` parse to a value that shows as other text, so they wait for blur.
+ */
+export function literalTextIsStable(text: string): boolean {
+  return literalValueText(literalValueFromText(text)) === text;
+}
+
+/** True when the field's text shows the stored literal value as it is. */
+export function literalTextShowsValue(text: string, value: unknown): boolean {
+  return literalValueText(value) === text;
+}
+
 /** A `task_failure` edge: the consumer reads why an optional producer failed. */
 export const TASK_FAILURE_EDGE_COLOR = 'var(--color-error-default, #ef4444)';
 

@@ -7,6 +7,8 @@ import {
   isProducerBindingKind,
   literalValueFromText,
   literalValueText,
+  literalTextIsStable,
+  literalTextShowsValue,
   TASK_FAILURE_EDGE_COLOR,
   taskFailureEdgeLabel,
   whenClausesBySource,
@@ -260,5 +262,26 @@ describe('literal binding in the inspector', () => {
     }
     expect(literalValueText('SPY')).toBe('SPY');
     expect(literalValueText('3')).toBe('"3"');
+  });
+
+  it('saves while typing only text that reads back as itself', () => {
+    for (const text of ['', '0', '0.', '0.5', '3 apples', 'true story', 'null value', '"3"']) {
+      expect(literalTextIsStable(text)).toBe(true);
+      expect(literalValueText(literalValueFromText(text))).toBe(text);
+    }
+    expect(literalValueFromText('0.5')).toBe(0.5);
+    expect(literalValueFromText('3 apples')).toBe('3 apples');
+    expect(literalValueFromText('true story')).toBe('true story');
+    for (const text of ['0.50', '3 ', 'true ', 'null ', '1e3', ' 3']) {
+      expect(literalTextIsStable(text)).toBe(false);
+    }
+  });
+
+  it('flags a field whose text and saved value disagree', () => {
+    expect(literalTextShowsValue('0.5', 0.5)).toBe(true);
+    expect(literalTextShowsValue('3 apples', '3 apples')).toBe(true);
+    expect(literalTextShowsValue('0.50', 0.5)).toBe(false);
+    expect(literalTextShowsValue('3 ', 3)).toBe(false);
+    expect(literalTextShowsValue('3', '3')).toBe(false);
   });
 });
