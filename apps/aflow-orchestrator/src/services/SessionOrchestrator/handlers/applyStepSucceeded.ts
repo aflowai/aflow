@@ -57,6 +57,7 @@ import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers
 import {
   buildSucceededToolResult,
   readStepOutput,
+  unreadOutputStepMetadata,
   unreadOutputToolError,
 } from './succeededToolResult.js';
 import {
@@ -293,6 +294,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let toolResultsForAgent: ToolResultSummary[] | undefined;
   let toolSummaryMeta: ToolSummaryMeta | undefined;
   let resolvedOutputForDisplay: unknown = undefined;
+  let unreadOutputMetadata: ReturnType<typeof unreadOutputStepMetadata> | undefined;
   const {
     output: retrievedOutput,
     presentation: presentationForEvent,
@@ -383,6 +385,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       const unreadError =
         outputReadError !== undefined ? unreadOutputToolError(actualOperationId) : undefined;
       if (outputReadError !== undefined) {
+        unreadOutputMetadata = unreadOutputStepMetadata(actualOperationId);
         logOrchestratorError(
           '[SessionOrchestrator] Could not read a tool output back for the agent',
           outputReadError,
@@ -813,6 +816,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       ...(hasDisplayTag ? { displayOutput: true } : {}),
       ...(stepUsage ? { costJson: stepUsage } : {}),
       ...(toolSummaryMeta ? { toolSummary: toolSummaryMeta } : {}),
+      ...(unreadOutputMetadata ?? {}),
       ...fulfillmentMeta,
       ...(hasDisplayTag && resolvedOutputForDisplay != null
         ? (() => {

@@ -113,7 +113,14 @@ vi.mock('@aflow/database', async (importOriginal) => {
 import { toolResultMessage } from '@aflow/schemas';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import { buildToolResultEnvelopes } from '../../helpers/toolResultEnvelope.js';
-import { unreadOutputToolError } from '../succeededToolResult.js';
+import {
+  OUTPUT_READ_RETRY_BASE_MS,
+  OUTPUT_READ_RETRY_MAX_MS,
+  outputReadRetryDelayMs,
+  readStepOutput,
+  unreadOutputStepMetadata,
+  unreadOutputToolError,
+} from '../succeededToolResult.js';
 import {
   MAX_CONSECUTIVE_TOOL_FAILURES,
   toolFailureVarKeys,
@@ -833,5 +840,113 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
     expect(result.error).toBeUndefined();
     expect(result.summary).toBe('summary-text');
     expect(result.hasOutputRef).toBe(true);
+  });
+
+  const committedEvent = (): { eventType: string; metadata: Record<string, unknown> } =>
+    mockAtomicCompleteStep.mock.calls[0]![4] as {
+      eventType: string;
+      metadata: Record<string, unknown>;
+    };
+
+  it('marks the step’s own event so the run view does not show a clean success', async () => {
+    await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+
+    const event = committedEvent();
+    expect(event.eventType).toBe('StepSucceeded');
+    expect(event.metadata).toMatchObject(unreadOutputStepMetadata('memory.store.query'));
+    expect(event.metadata['errorMessage']).toMatch(/could not be read back/);
+  });
+
+  it('leaves the event of a step with a readable output unmarked', async () => {
+    await toolResultFor('memory.store.query', 'memory', listed);
+
+    const { metadata } = committedEvent();
+    expect(metadata).not.toHaveProperty('outputUnread');
+    expect(metadata).not.toHaveProperty('errorMessage');
+  });
+});
+
+describe('readStepOutput — the wait between reads', () => {
+  const ref = 'gs://aflow-payloads/output.json';
+  const fault = () => new Error('connect ECONNREFUSED 127.0.0.1:6379');
+
+  it('waits before the second read, not before the first', async () => {
+    const order: string[] = [];
+    let reads = 0;
+    const store = {
+      retrieve: vi.fn(async () => {
+        order.push(`read ${String(++reads)}`);
+        if (reads === 1) throw fault();
+        return { ok: true };
+      }),
+    };
+    const wait = vi.fn(async (ms: number) => {
+      order.push(`wait ${String(ms)}`);
+    });
+
+    const read = await readStepOutput(store as never, ref, wait);
+
+    expect(read.output).toEqual({ ok: true });
+    expect(read.readError).toBeUndefined();
+    expect(order).toEqual(['read 1', `wait ${String(OUTPUT_READ_RETRY_BASE_MS)}`, 'read 2']);
+  });
+
+  it('does not wait when the first read succeeds', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn(async () => ({ ok: true })) };
+
+    await readStepOutput(store as never, ref, wait);
+
+    expect(wait).not.toHaveBeenCalled();
+    expect(store.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the error after two reads and one wait', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn(() => Promise.reject(fault())) };
+
+    const read = await readStepOutput(store as never, ref, wait);
+
+    expect(read.readError).toBeInstanceOf(Error);
+    expect(store.retrieve).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads nothing and waits for nothing without an output ref', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn() };
+
+    const read = await readStepOutput(store as never, undefined, wait);
+
+    expect(read).toEqual({ output: undefined, presentation: undefined, readError: undefined });
+    expect(store.retrieve).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it('doubles the wait per failure up to a ceiling', () => {
+    expect(outputReadRetryDelayMs(1)).toBe(OUTPUT_READ_RETRY_BASE_MS);
+    expect(outputReadRetryDelayMs(2)).toBe(2 * OUTPUT_READ_RETRY_BASE_MS);
+    expect(outputReadRetryDelayMs(50)).toBe(OUTPUT_READ_RETRY_MAX_MS);
+  });
+
+  it('waits for real by default', async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const store = {
+        retrieve: vi.fn(async () => {
+          if (++reads === 1) throw fault();
+          return { ok: true };
+        }),
+      };
+      const pending = readStepOutput(store as never, ref);
+      await vi.advanceTimersByTimeAsync(OUTPUT_READ_RETRY_BASE_MS - 1);
+      expect(store.retrieve).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({ output: { ok: true } });
+      expect(store.retrieve).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

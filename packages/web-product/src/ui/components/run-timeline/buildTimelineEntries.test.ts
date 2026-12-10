@@ -143,6 +143,59 @@ describe('a step waiting for its executor', () => {
   });
 });
 
+describe('a step whose output could not be read back', () => {
+  const unread = {
+    outputUnread: true,
+    errorMessage: 'memory.store.query ran, but its result could not be read back.',
+  };
+
+  it('shows as failed with the reason, not as a clean success', () => {
+    const [step] = stepGroups([
+      event('StepScheduled', 'query', 'memory.store.query'),
+      event('StepSucceeded', 'query', 'memory.store.query', unread),
+    ]);
+
+    expect(step?.status).toBe('failed');
+    expect(step?.errorMessage).toBe(unread.errorMessage);
+  });
+
+  it("shows a delegate's step the same way, through the event its session forwarded", () => {
+    seq += 1;
+    const forwarded = {
+      eventId: `evt-${String(seq)}`,
+      eventType: 'SubflowEventForwarded',
+      sessionId: 'session-1',
+      timestamp: new Date(1_700_000_000_000 + seq * 1000).toISOString(),
+      sequenceNumber: seq,
+      eventVersion: 1,
+      data: {},
+      metadata: {
+        sourceEventType: 'StepSucceeded',
+        sourceRunId: 'child-1',
+        sourceStepId: 'query',
+        sourceStepExecutionId: 'exec-child-query',
+        operationId: 'memory.store.query',
+        ...unread,
+      },
+    } as unknown as SessionEvent;
+
+    const [step] = stepGroups([forwarded]);
+
+    expect(step?.status).toBe('failed');
+    expect(step?.errorMessage).toBe(unread.errorMessage);
+  });
+
+  it('leaves a step with a readable output succeeded', () => {
+    const [step] = stepGroups([
+      event('StepScheduled', 'query', 'memory.store.query'),
+      event('StepSucceeded', 'query', 'memory.store.query'),
+    ]);
+
+    expect(step?.status).toBe('succeeded');
+    expect(step?.errorMessage).toBeUndefined();
+  });
+});
+
 describe('a run on a model on this computer', () => {
   const step = (provider: string, totalCostUsd: number): TimelineEntry =>
     ({

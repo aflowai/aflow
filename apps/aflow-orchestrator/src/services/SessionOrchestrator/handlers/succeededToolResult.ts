@@ -23,6 +23,23 @@ import {
 import { checkPlatformOpScope } from './inlineOps/catalogToolPromote.js';
 
 const OUTPUT_READ_ATTEMPTS = 2;
+export const OUTPUT_READ_RETRY_BASE_MS = 100;
+export const OUTPUT_READ_RETRY_MAX_MS = 1_000;
+
+/**
+ * The wait before the next read, after this many failed reads in a row. A
+ * store fault that failed one read usually fails a read made at once.
+ */
+export function outputReadRetryDelayMs(failures: number): number {
+  return Math.min(
+    OUTPUT_READ_RETRY_BASE_MS * 2 ** Math.max(0, failures - 1),
+    OUTPUT_READ_RETRY_MAX_MS,
+  );
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * A repeat of the call is safe only when it reads. The step that wrote this
@@ -64,6 +81,23 @@ export function unreadOutputToolError(operationId: string): AgentToolError {
   };
 }
 
+/**
+ * What a succeeded step's own event carries when the agent's call failed on
+ * an unread output. The step ran, so its status stays SUCCEEDED. The run view
+ * reads these fields to show that its output is unknown.
+ */
+export function unreadOutputStepMetadata(operationId: string): {
+  outputUnread: true;
+  errorMessage: string;
+} {
+  return {
+    outputUnread: true,
+    errorMessage:
+      `${operationId} ran, but its result could not be read back from the payload store. ` +
+      'The agent was told the call failed, because what it returned is unknown.',
+  };
+}
+
 function extractPresentation(output: unknown): StepOutputPresentation | undefined {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return undefined;
   const candidate = (output as Record<string, unknown>)['presentation'];
@@ -80,16 +114,18 @@ export interface StepOutputRead {
 }
 
 /**
- * Reads a step's output back, retrying once. An output the step wrote and this
- * read could not return is unknown. An agent told the call succeeded with no
- * content reads it as "nothing found".
+ * Reads a step's output back, retrying once after a short wait. An output the
+ * step wrote and this read could not return is unknown. An agent told the call
+ * succeeded with no content reads it as "nothing found".
  */
 export async function readStepOutput(
   payloadStore: PayloadStore,
   outputRef: string | null | undefined,
+  wait: (ms: number) => Promise<void> = waitMs,
 ): Promise<StepOutputRead> {
   let readError: unknown = undefined;
   for (let attempt = 0; outputRef && attempt < OUTPUT_READ_ATTEMPTS; attempt++) {
+    if (attempt > 0) await wait(outputReadRetryDelayMs(attempt));
     try {
       const output = await payloadStore.retrieve(outputRef);
       return { output, presentation: extractPresentation(output), readError: undefined };

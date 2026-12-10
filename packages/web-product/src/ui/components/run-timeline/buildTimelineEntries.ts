@@ -284,7 +284,12 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
           group.status = 'waiting_on_executor';
         } else if (sourceEventType === 'StepSucceeded' || sourceEventType === 'StepCompleted') {
           group.completedAt = event.timestamp;
-          group.status = 'succeeded';
+          if (meta['outputUnread'] === true) {
+            group.status = 'failed';
+            group.errorMessage = meta['errorMessage'] as string | undefined;
+          } else {
+            group.status = 'succeeded';
+          }
           if (meta['agentMessage']) group.agentAction = 'complete';
         } else if (sourceEventType === 'StepFailed') {
           group.completedAt = event.timestamp;
@@ -418,7 +423,10 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
       group.status = 'running';
     } else if (event.eventType === 'StepSucceeded' || event.eventType === 'StepCompleted') {
       group.completedAt = event.timestamp;
-      group.status = 'succeeded';
+      // A step whose output could not be read back ran, but the agent's call
+      // failed on it, so it shows as failed with the reason.
+      group.status = ef.outputUnread ? 'failed' : 'succeeded';
+      if (ef.outputUnread) group.errorMessage = ef.errorMessage ?? group.errorMessage;
       group.outputRef = ef.outputRef ?? group.outputRef;
 
       // Extract variable changes
