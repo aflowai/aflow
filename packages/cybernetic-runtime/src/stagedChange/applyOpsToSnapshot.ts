@@ -138,33 +138,18 @@ export function applyOpsToSnapshot(input: ApplyOpsInput): ApplyOpsResult {
         ...(firstOp ? { failedOpIndex: ops.indexOf(firstOp) } : {}),
       };
     }
-    for (const op of manifestOps) {
-      try {
-        applyManifestOp(candidateManifest, op);
-        appliedOps.push(op.op);
-        manifestChanged = true;
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          failureCode: deriveOpFailureCode(op),
-          failureDetail: detail,
-          failedOpIndex: ops.indexOf(op),
-        };
-      }
-    }
-    // Stamp updatedAt so ratified manifest edits match the operator direct-edit
-    // authority (applySkillSurfacePatch), which freshens it for the same fields.
-    candidateManifest.updatedAt = new Date().toISOString();
-    const parsed = SkillManifestSchema.safeParse(candidateManifest);
-    if (!parsed.success) {
+    const applied = applyManifestOps(candidateManifest, manifestOps);
+    if (!applied.ok) {
       return {
         ok: false,
-        failureCode: 'manifest_post_validation',
-        failureDetail: `Mutated manifest fails schema: ${parsed.error.message}`,
+        failureCode: applied.failureCode,
+        failureDetail: applied.failureDetail,
+        ...(applied.failedOp ? { failedOpIndex: ops.indexOf(applied.failedOp) } : {}),
       };
     }
-    candidateManifest = parsed.data;
+    appliedOps.push(...manifestOps.map((op) => op.op));
+    manifestChanged = true;
+    candidateManifest = applied.manifest;
   }
 
   // Effective campaign params for validation — the post-edit manifest is the
@@ -586,6 +571,9 @@ function applyWorkflowOp(workflow: Workflow, op: StagedChangeOp): void {
       if (op.stateVariables !== undefined) {
         workflow.stateVariables = op.stateVariables;
       }
+      if (op.runInputs !== undefined) {
+        workflow.runInputs = op.runInputs;
+      }
       if (op.output !== undefined) {
         if (op.output === null) {
           delete workflow.output;
@@ -665,6 +653,47 @@ type ManifestChangeOp = Extract<
   | { op: 'campaign.field.update' }
   | { op: 'campaign.field.remove' }
 >;
+
+export type ApplyManifestOpsResult =
+  | { ok: true; manifest: SkillManifest }
+  | { ok: false; failureCode: string; failureDetail: string; failedOp?: StagedChangeOp };
+
+/**
+ * Apply manifest ops (`update_goal`, `campaign.field.*`) to a copy of the
+ * manifest and parse the result. Staging and ratification both derive the
+ * post-edit manifest here, so a patch is validated against the manifest its
+ * ratification would write.
+ */
+export function applyManifestOps(
+  manifest: SkillManifest,
+  ops: readonly StagedChangeOp[],
+): ApplyManifestOpsResult {
+  const candidate = JSON.parse(JSON.stringify(manifest)) as SkillManifest;
+  for (const op of ops) {
+    try {
+      applyManifestOp(candidate, op);
+    } catch (err) {
+      return {
+        ok: false,
+        failureCode: deriveOpFailureCode(op),
+        failureDetail: err instanceof Error ? err.message : String(err),
+        failedOp: op,
+      };
+    }
+  }
+  // Stamp updatedAt so ratified manifest edits match the operator direct-edit
+  // authority (applySkillSurfacePatch), which freshens it for the same fields.
+  candidate.updatedAt = new Date().toISOString();
+  const parsed = SkillManifestSchema.safeParse(candidate);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      failureCode: 'manifest_post_validation',
+      failureDetail: `Mutated manifest fails schema: ${parsed.error.message}`,
+    };
+  }
+  return { ok: true, manifest: parsed.data };
+}
 
 /**
  * Apply a single manifest op (mutates `manifest.goal` / `manifest.campaign`).

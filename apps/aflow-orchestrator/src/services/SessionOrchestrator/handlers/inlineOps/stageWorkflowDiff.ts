@@ -24,7 +24,14 @@ const METADATA_FIELDS = new Set([
 const STAMPED_FIELDS = new Set(['id', 'slug', 'revision', 'createdAt', 'updatedAt']);
 
 /** Fields lowered below, each to its own op. */
-const STAGED_FIELDS = new Set(['tasks', 'outcomes', 'iteration', 'stateVariables', 'output']);
+const STAGED_FIELDS = new Set([
+  'tasks',
+  'outcomes',
+  'iteration',
+  'stateVariables',
+  'output',
+  'runInputs',
+]);
 
 /** Task fields that each have an op narrower than replacing the whole task. */
 const NARROW_TASK_FIELDS = new Set(['goal', 'dependsOn', 'context', 'routes']);
@@ -69,7 +76,7 @@ function otherDefinitionChanges(before: Workflow, after: Workflow): string[] {
     const b = (after as Record<string, unknown>)[field];
     if (!sameJson(a, b)) {
       out.push(
-        `The patch changes /${field}, and a proposal holds no op for it. A proposal stages tasks, routes, outcome thresholds, stateVariables, output and the iteration policy. Leave /${field} as it is.`,
+        `The patch changes /${field}, and a proposal holds no op for it. A proposal stages tasks, routes, outcome thresholds, stateVariables, output, runInputs and the iteration policy. Leave /${field} as it is.`,
       );
     }
   }
@@ -258,12 +265,14 @@ function iterationOps(before: Workflow, after: Workflow, unstageable: string[]):
 function contractOps(before: Workflow, after: Workflow): StagedChangeOp[] {
   const stateChanged = !sameJson(before.stateVariables, after.stateVariables);
   const outputChanged = !sameJson(before.output, after.output);
-  if (!stateChanged && !outputChanged) return [];
+  const runInputsChanged = !sameJson(before.runInputs, after.runInputs);
+  if (!stateChanged && !outputChanged && !runInputsChanged) return [];
   return [
     {
       op: 'update_workflow_contract',
       ...(stateChanged ? { stateVariables: after.stateVariables } : {}),
       ...(outputChanged ? { output: after.output ?? null } : {}),
+      ...(runInputsChanged ? { runInputs: after.runInputs } : {}),
     },
   ];
 }

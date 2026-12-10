@@ -77,6 +77,7 @@ export function resolveInputBinding(
     taskId?: string;
     metric?: string;
     variableId?: string;
+    value?: unknown;
   },
   context: WorkflowRunContext,
 ): ResolveResult {
@@ -117,6 +118,9 @@ export function resolveInputBinding(
       return extractByPath(context.campaignConfig, binding.path ?? '');
     }
 
+    case 'literal':
+      return { ok: true, value: binding.value };
+
     default:
       return { ok: false, reason: `Unknown binding kind: ${binding.kind}` };
   }
@@ -133,7 +137,14 @@ export function resolveInputBinding(
 export function resolveTaskInputBindings(
   bindings: Record<
     string,
-    { kind: string; path?: string; taskId?: string; metric?: string; variableId?: string }
+    {
+      kind: string;
+      path?: string;
+      taskId?: string;
+      metric?: string;
+      variableId?: string;
+      value?: unknown;
+    }
   >,
   context: WorkflowRunContext,
   baseInputs?: Record<string, unknown>,
