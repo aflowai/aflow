@@ -533,6 +533,8 @@ interface CampaignRefSite {
   where: string;
   dimension: 'ref' | 'eval_linkage';
   taskId?: string | undefined;
+  /** The eval-suite criterion holding the ref, when the site is one. */
+  criterion?: { name: string; slot: 'operator' | 'target' } | undefined;
 }
 
 function thresholdCriterionRefSites(
@@ -550,6 +552,7 @@ function thresholdCriterionRefSites(
       where: `${whereBase}.operator`,
       dimension,
       taskId,
+      criterion: { name: criterion.name, slot: 'operator' },
     });
   }
   if (isCampaignRef(criterion.target)) {
@@ -559,6 +562,7 @@ function thresholdCriterionRefSites(
       where: `${whereBase}.target`,
       dimension,
       taskId,
+      criterion: { name: criterion.name, slot: 'target' },
     });
   }
 }
@@ -675,6 +679,139 @@ function appendCampaignGoalDiagnostics(
   });
 }
 
+function siteLocation(site: CampaignRefSite): { taskId?: string; criterionName?: string } {
+  return {
+    ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
+    ...(site.criterion ? { criterionName: site.criterion.name } : {}),
+  };
+}
+
+function unknownCampaignFieldDiagnostic(
+  site: CampaignRefSite,
+  contract: SkillCampaignContract | undefined,
+): SkillDiagnostic {
+  const key = site.ref.$campaign;
+  const missing = contract
+    ? `the campaign contract declares no field "${key}" ` +
+      `(declared: ${Object.keys(contract.fields).join(', ') || '(none)'})`
+    : 'the skill declares no campaign contract';
+  const base = {
+    code: 'campaign_ref_unknown_field',
+    dimension: site.dimension,
+    severity: 'error' as const,
+    field: key,
+    ...siteLocation(site),
+  };
+  if (site.criterion) {
+    const scope =
+      site.taskId !== undefined
+        ? `task '${site.taskId}'`
+        : site.where.startsWith('goalCriteria')
+          ? 'goal criteria'
+          : 'trajectory criteria';
+    return {
+      ...base,
+      criterionName: site.criterion.name,
+      detail:
+        `Eval criterion '${site.criterion.name}' (${scope}) reads its ${site.criterion.slot} ` +
+        `from campaign field "${key}", but ${missing}.`,
+      fixHint:
+        `Remove criterion '${site.criterion.name}' from the eval suite (eval.criterion.remove), ` +
+        `or point its ${site.criterion.slot} at a declared field or a literal ` +
+        `(eval.criterion.update), or declare "${key}" in the campaign contract again.`,
+    };
+  }
+  return {
+    ...base,
+    detail: `${site.where} references "$campaign": "${key}", but ${missing}.`,
+    fixHint: contract
+      ? 'Reference a declared contract field, or add the field to manifest.campaign.fields.'
+      : 'Declare manifest.campaign with the referenced field, or replace the ref with a literal.',
+  };
+}
+
+/** One eval-suite criterion whose `$campaign` ref names a field the contract does not declare. */
+export interface DanglingCampaignRefCriterion {
+  name: string;
+  scope: 'goal' | 'trajectory' | 'task';
+  taskId?: string | undefined;
+  /** The undeclared field keys the criterion reads. */
+  fields: string[];
+  /** The operator authored it, so an apply sourced from an agent may not remove it. */
+  operatorOwned: boolean;
+}
+
+/**
+ * Every suite criterion that reads a campaign field the contract does not
+ * declare. A contract edit that drops a field either refuses or carries the
+ * removal of exactly these criteria, so no suite is left reading a field that
+ * is gone.
+ */
+export function findDanglingCampaignRefCriteria(
+  contract: SkillCampaignContract | undefined,
+  suite: {
+    goalCriteria?: readonly EvalCriterion[] | undefined;
+    trajectoryCriteria?: readonly EvalCriterion[] | undefined;
+    taskCriteria?: Readonly<Record<string, readonly EvalCriterion[]>> | undefined;
+  },
+): DanglingCampaignRefCriterion[] {
+  const declared = new Set(Object.keys(contract?.fields ?? {}));
+  const out: DanglingCampaignRefCriterion[] = [];
+  const visit = (
+    criterion: EvalCriterion,
+    scope: DanglingCampaignRefCriterion['scope'],
+    taskId?: string,
+  ): void => {
+    if (criterion.type !== 'threshold') return;
+    const slots: unknown[] = [criterion.operator, criterion.target];
+    const fields = slots
+      .filter((slot): slot is CampaignRef => isCampaignRef(slot))
+      .map((ref) => ref.$campaign)
+      .filter((key) => !declared.has(key));
+    if (fields.length === 0) return;
+    out.push({
+      name: criterion.name,
+      scope,
+      ...(taskId !== undefined ? { taskId } : {}),
+      fields: [...new Set(fields)],
+      operatorOwned: criterion.source === 'operator',
+    });
+  };
+  for (const c of suite.goalCriteria ?? []) visit(c, 'goal');
+  for (const c of suite.trajectoryCriteria ?? []) visit(c, 'trajectory');
+  for (const [taskId, criteria] of Object.entries(suite.taskCriteria ?? {})) {
+    for (const c of criteria) visit(c, 'task', taskId);
+  }
+  return out;
+}
+
+/**
+ * The refusal an operator reads when a `$campaign` ref does not resolve: which
+ * criterion, in which suite, and what clears it. The first diagnostic leads,
+ * because the stored copy of a ratification error is clamped.
+ */
+export function renderCampaignRefRefusal(
+  diagnostics: readonly SkillDiagnostic[],
+  opts: { suitePath?: string | undefined } = {},
+): string {
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  const first = errors[0];
+  if (!first) return renderSkillDiagnostics(diagnostics);
+  const where =
+    first.criterionName !== undefined && opts.suitePath !== undefined
+      ? ` The criterion is in ${opts.suitePath}.`
+      : '';
+  const fix = first.fixHint ? ` To clear it: ${first.fixHint}` : '';
+  const more =
+    errors.length > 1
+      ? ` ${String(errors.length - 1)} more: ${errors
+          .slice(1)
+          .map((d) => (d.criterionName !== undefined ? `criterion '${d.criterionName}'` : d.code))
+          .join(', ')}.`
+      : '';
+  return `${first.detail}${where}${fix}${more}`;
+}
+
 function appendCampaignRefDiagnostics(
   campaign: SkillCampaignChecks,
   taskCriteria: Readonly<Record<string, readonly EvalCriterion[]>>,
@@ -686,22 +823,7 @@ function appendCampaignRefDiagnostics(
   for (const site of sites) {
     const field = contract?.fields[site.ref.$campaign];
     if (!field) {
-      out.push({
-        code: 'campaign_ref_unknown_field',
-        dimension: site.dimension,
-        severity: 'error',
-        field: site.ref.$campaign,
-        ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-        detail:
-          `${site.where} references "$campaign": "${site.ref.$campaign}", but ` +
-          (contract
-            ? `the manifest campaign contract declares no field "${site.ref.$campaign}" ` +
-              `(declared: ${Object.keys(contract.fields).join(', ') || '(none)'}).`
-            : 'the manifest declares no campaign contract at all.'),
-        fixHint: contract
-          ? 'Reference a declared contract field, or add the field to manifest.campaign.fields.'
-          : 'Declare manifest.campaign with the referenced field, or replace the ref with a literal.',
-      });
+      out.push(unknownCampaignFieldDiagnostic(site, contract));
       continue;
     }
 
@@ -714,7 +836,7 @@ function appendCampaignRefDiagnostics(
           dimension: site.dimension,
           severity: 'error',
           field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
+          ...siteLocation(site),
           detail:
             `${site.where} uses an enum-mapped ref on "$campaign": "${site.ref.$campaign}", but the ` +
             'field schema declares no string enum — a map is only checkable (and resolvable) over an enum.',
@@ -729,7 +851,7 @@ function appendCampaignRefDiagnostics(
           dimension: site.dimension,
           severity: 'error',
           field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
+          ...siteLocation(site),
           detail:
             `${site.where}: map on "$campaign": "${site.ref.$campaign}" does not cover the field's ` +
             `enum — missing [${missing.join(', ')}]. An uncovered value fails resolution at read time.`,
@@ -748,7 +870,7 @@ function appendCampaignRefDiagnostics(
           dimension: site.dimension,
           severity: 'error',
           field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
+          ...siteLocation(site),
           detail:
             `${site.where} requires a number, but contract field "${site.ref.$campaign}" has ` +
             `schema type ${JSON.stringify(type)} — resolution would fail on every run.`,
@@ -765,7 +887,7 @@ function appendCampaignRefDiagnostics(
           dimension: site.dimension,
           severity: 'error',
           field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
+          ...siteLocation(site),
           detail:
             `${site.where} requires one of [${allowed.join(', ')}], but contract field ` +
             `"${site.ref.$campaign}" ` +

@@ -310,6 +310,7 @@ const updateSkillCatalogEntry = vi.hoisted(() =>
     activationStatus: 'active',
     missingCapabilities: [] as string[],
     droppedFieldAdvisories: [],
+    removedEvalCriteria: [],
   })),
 );
 vi.mock('../stagedChange/skillCatalogUpdate.js', async (importOriginal) => {
@@ -811,6 +812,7 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
       activationStatus: 'active',
       missingCapabilities: [],
       droppedFieldAdvisories: [advisory],
+      removedEvalCriteria: [],
     });
 
     const result = await update({
@@ -854,6 +856,7 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
       activationStatus: 'active',
       missingCapabilities: [],
       droppedFieldAdvisories: [],
+      removedEvalCriteria: [],
     });
     installSkillCatalogEntry.mockResolvedValueOnce({
       outcome: 'slug_conflict',

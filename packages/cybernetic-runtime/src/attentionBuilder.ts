@@ -4,12 +4,15 @@ import type {
   AppletAttention,
   AppletInstanceStatus,
   AppletStateVersion,
+  CyberneticEvalSuite,
   TenantId,
   SkillDiagnostic,
 } from '@aflow/schemas';
+import { CyberneticEvalSuiteSchema } from '@aflow/schemas';
 import {
   type Database,
   createAppletPersistence,
+  createMemoryDocRepository,
   createTenantContext,
   withTenantSchema,
   memoryDocs,
@@ -22,7 +25,9 @@ import { listSkillsForSpace, type ResolvedSkill } from './skill.js';
 import { resolveUserLabels } from './userLabels.js';
 import {
   cachedOrRecomputeValidity,
+  renderCampaignRefRefusal,
   renderSkillDiagnostics,
+  validateCampaignParameterization,
 } from './skillValidity/skillValidity.js';
 import {
   listActiveRunsWithLiveness,
@@ -559,7 +564,67 @@ function degradedHeadline(diagnostics: readonly SkillDiagnostic[]): string {
   return `[${first.code}] ${first.detail}${extra}`;
 }
 
-function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurfaceResult {
+/**
+ * Each space skill whose `$campaign` refs do not resolve against its campaign
+ * contract — in its goal, its outcomes or its eval suite — keyed by slug, with
+ * the refusal a ratification would meet. The workflow's contract verdict never
+ * reads the suite, so without this a dangling criterion stays silent until a
+ * ratification fails on it.
+ */
+export async function readCampaignRefIssues(
+  db: Database,
+  tenantId: string,
+  spaceId: string,
+  resolvedSkills: readonly ResolvedSkill[],
+): Promise<Map<string, string>> {
+  const repo = createMemoryDocRepository(db, createTenantContext(tenantId as TenantId));
+  const issues = new Map<string, string>();
+  for (const skill of resolvedSkills) {
+    const slug = skill.manifest.skillId;
+    if (isPlatformSkillId(slug)) continue;
+    const suitePath = skill.evalSuiteRef;
+    let suite: CyberneticEvalSuite | null = null;
+    if (suitePath) {
+      try {
+        const doc = await repo.getByPath(suitePath, spaceId);
+        const parsed = doc?.inlineContent
+          ? CyberneticEvalSuiteSchema.safeParse(JSON.parse(doc.inlineContent))
+          : null;
+        suite = parsed?.success ? parsed.data : null;
+      } catch {
+        suite = null;
+      }
+    }
+    const diagnostics = campaignRefIssueDiagnostics(skill, suite);
+    if (diagnostics.length > 0) {
+      issues.set(slug, renderCampaignRefRefusal(diagnostics, suitePath ? { suitePath } : {}));
+    }
+  }
+  return issues;
+}
+
+/** Pure half of {@link readCampaignRefIssues}. Exported for tests. */
+export function campaignRefIssueDiagnostics(
+  skill: Pick<ResolvedSkill, 'manifest' | 'workflow'>,
+  suite: Pick<CyberneticEvalSuite, 'goalCriteria' | 'trajectoryCriteria' | 'taskCriteria'> | null,
+): SkillDiagnostic[] {
+  return validateCampaignParameterization(
+    {
+      contract: skill.manifest.campaign,
+      goal: skill.manifest.goal,
+      ...(skill.workflow ? { outcomes: skill.workflow.outcomes } : {}),
+      ...(suite
+        ? { goalCriteria: suite.goalCriteria, trajectoryCriteria: suite.trajectoryCriteria }
+        : {}),
+    },
+    suite?.taskCriteria ?? {},
+  ).filter((d) => d.severity === 'error');
+}
+
+export function deriveSkillValiditySurfaces(
+  resolvedSkills: ResolvedSkill[],
+  campaignRefIssues: ReadonlyMap<string, string> = new Map(),
+): SkillSurfaceResult {
   const degraded: DegradedSkillEntry[] = [];
   const qualityFlags: SkillQualityFlag[] = [];
 
@@ -574,6 +639,14 @@ function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurf
         degraded.push({ slug, validationError: degradedHeadline(validity.diagnostics) });
       }
       continue; // an invalid skill is not also quality-flagged
+    }
+
+    const campaignRefIssue = campaignRefIssues.get(slug);
+    if (campaignRefIssue !== undefined) {
+      if (degraded.length < DEGRADED_SKILL_SURFACE_LIMIT) {
+        degraded.push({ slug, validationError: `[campaign_ref] ${campaignRefIssue}` });
+      }
+      continue;
     }
 
     if (
@@ -708,7 +781,20 @@ export async function buildHelmsmanAttention(params: {
       }),
     ]);
 
-    const skillScan = deriveSkillValiditySurfaces(resolvedSkills);
+    const campaignRefIssues = await readCampaignRefIssues(
+      db,
+      tenantId,
+      spaceId,
+      resolvedSkills,
+    ).catch((err: unknown) => {
+      getCyberneticLogger().warn('helmsmanAttention: campaign-ref check failed', {
+        error: err instanceof Error ? err.message : String(err),
+        tenantId,
+        spaceId,
+      });
+      return new Map<string, string>();
+    });
+    const skillScan = deriveSkillValiditySurfaces(resolvedSkills, campaignRefIssues);
     const activePlan = activePlanRead?.tree;
 
     const placements = await placeInPlan(planStore, spaceId, [
@@ -1001,7 +1087,7 @@ export function renderAttentionContext(
     lines.push('');
     lines.push(`## Skills needing repair (${String(attention.degradedSkills.length)})`);
     lines.push(
-      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke.',
+      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke. A [campaign_ref] entry is an eval criterion or outcome reading a campaign field the contract no longer declares: stage its removal or update with eval.criterion.propose for the operator to ratify, and tell the operator, because every ratification that touches that suite fails until it is fixed.',
     );
     for (const d of attention.degradedSkills) {
       lines.push(`- ${d.slug}: ${d.validationError}`);

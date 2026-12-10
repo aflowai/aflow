@@ -36,6 +36,7 @@ import {
   handleResumeInline,
   handleSkillComposeInline,
   handleEvalCaseProposeInline,
+  handleEvalCriterionProposeInline,
   handleSkillManageInline,
   handlePrepareDesignSurfaceInline,
   handleAssembleWorkflowInline,
@@ -826,6 +827,20 @@ export async function dispatchInlineOp(
     });
   } else if (stepDef.operation === 'eval.dataset.list') {
     await handleEvalDatasetListInline({
+      redis,
+      payloadStore,
+      context,
+      stepDef,
+      stepExecutionId,
+      idempotencyKey,
+      resolvedInputRef,
+      attempt,
+      scheduledAtMs: now,
+      ...(parentStepExecutionId ? { parentStepExecutionId } : {}),
+      ...workflowExecutionFields,
+    });
+  } else if (stepDef.operation === 'eval.criterion.propose') {
+    await handleEvalCriterionProposeInline({
       redis,
       payloadStore,
       context,

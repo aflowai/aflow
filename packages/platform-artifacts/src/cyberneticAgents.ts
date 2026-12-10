@@ -236,6 +236,9 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'eval.dataset.get',
   'eval.dataset.list',
   'eval.case.promote',
+  // eval-suite criterion changes, staged for the operator to ratify. Only
+  // ratification changes the suite, so the eval plane stays operator-owned.
+  'eval.criterion.propose',
   // eval batches — frozen-replay measurement over the golden dataset.
   // batch.run spends money: invoked only on explicit operator request.
   'eval.batch.run',

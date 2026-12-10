@@ -10,6 +10,7 @@ import type {
 import { WorkflowSchema, CyberneticEvalSuiteSchema, SkillManifestSchema } from '@aflow/schemas';
 import {
   materializeAndValidateSkillConfig,
+  renderCampaignRefRefusal,
   validateCampaignParameterization,
   type SkillCampaignManifestParams,
 } from '../skillValidity/skillValidity.js';
@@ -271,32 +272,6 @@ export function applyOpsToSnapshot(input: ApplyOpsInput): ApplyOpsResult {
         };
       }
     }
-    // Goal / outcome / eval-criterion `$campaign` refs. The graph validator never
-    // sees eval criteria, and goal refs must be checked even for a workflow-less
-    // (eval-only) skill — so this runs regardless of whether a workflow exists.
-    const targetSuite = input.targetSlug ? candidateEvalSuites.get(input.targetSlug) : undefined;
-    const refDiagnostics = validateCampaignParameterization(
-      {
-        ...effectiveCampaign,
-        ...(candidateWorkflow ? { outcomes: candidateWorkflow.outcomes } : {}),
-        ...(targetSuite
-          ? {
-              goalCriteria: targetSuite.goalCriteria,
-              trajectoryCriteria: targetSuite.trajectoryCriteria,
-            }
-          : {}),
-      },
-      targetSuite?.taskCriteria ?? {},
-    );
-    const firstRefError = refDiagnostics.find((d) => d.severity === 'error');
-    if (firstRefError) {
-      return {
-        ok: false,
-        failureCode: `campaign_ref:${firstRefError.code}`,
-        failureDetail: refDiagnostics.map((d) => `${d.code}: ${d.detail}`).join('; '),
-        diagnostics: refDiagnostics,
-      };
-    }
   }
 
   // Apply eval ops, grouped by slug.
@@ -378,26 +353,27 @@ export function applyOpsToSnapshot(input: ApplyOpsInput): ApplyOpsResult {
       }
 
       if (effectiveCampaign && slug === input.targetSlug) {
-        const campaignDiagnostics = validateCampaignParameterization(
-          {
-            ...effectiveCampaign,
-            goalCriteria: parseResult.data.goalCriteria,
-            trajectoryCriteria: parseResult.data.trajectoryCriteria,
-          },
-          parseResult.data.taskCriteria,
-        );
-        const firstError = campaignDiagnostics.find((d) => d.severity === 'error');
-        if (firstError) {
-          return {
-            ok: false,
-            failureCode: `campaign_ref:${firstError.code}`,
-            failureDetail: campaignDiagnostics.map((d) => `${d.code}: ${d.detail}`).join('; '),
-            diagnostics: campaignDiagnostics,
-          };
-        }
+        const refused = campaignRefFailure(effectiveCampaign, null, parseResult.data, slug);
+        if (refused) return refused;
       }
       candidateEvalSuites.set(slug, parseResult.data);
     }
+  }
+
+  // A manifest (goal / contract) edit can leave a `$campaign` ref dangling in
+  // the goal, an outcome or the target suite. This runs after the eval ops, so
+  // a proposal that drops a field and removes the criteria reading it applies
+  // as one change. Goal refs are checked even for a workflow-less skill.
+  if (manifestChanged && effectiveCampaign) {
+    const slug = input.targetSlug;
+    const targetSuite = slug ? candidateEvalSuites.get(slug) : undefined;
+    const refused = campaignRefFailure(
+      effectiveCampaign,
+      candidateWorkflow,
+      targetSuite ?? null,
+      slug ?? null,
+    );
+    if (refused) return refused;
   }
 
   return {
@@ -409,6 +385,44 @@ export function applyOpsToSnapshot(input: ApplyOpsInput): ApplyOpsResult {
     appliedOps,
     skippedOps,
   };
+}
+
+/**
+ * Check every `$campaign` ref against the effective contract. The detail names
+ * the criterion, the suite that holds it and what clears it, because it reaches
+ * the operator as the reason a ratification failed.
+ */
+function campaignRefFailure(
+  campaign: SkillCampaignManifestParams,
+  workflow: Workflow | null,
+  suite: CyberneticEvalSuite | null,
+  slug: string | null,
+): Extract<ApplyOpsResult, { ok: false }> | null {
+  const diagnostics = validateCampaignParameterization(
+    {
+      ...campaign,
+      ...(workflow ? { outcomes: workflow.outcomes } : {}),
+      ...(suite
+        ? { goalCriteria: suite.goalCriteria, trajectoryCriteria: suite.trajectoryCriteria }
+        : {}),
+    },
+    suite?.taskCriteria ?? {},
+  );
+  const firstError = diagnostics.find((d) => d.severity === 'error');
+  if (!firstError) return null;
+  return {
+    ok: false,
+    failureCode: `campaign_ref:${firstError.code}`,
+    failureDetail: renderCampaignRefRefusal(
+      diagnostics,
+      slug ? { suitePath: evalSuitePath(slug) } : {},
+    ),
+    diagnostics,
+  };
+}
+
+function evalSuitePath(slug: string): string {
+  return `/evals/${slug}/suite.json`;
 }
 
 // ============================================================================

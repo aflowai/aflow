@@ -31,9 +31,10 @@ const INVALIDATION_EVENT_TYPES = new Set([
 
 /**
  * For `entity.memory.mutation`, only invalidate if the path prefix is
- * in the attention-relevant set.
+ * in the attention-relevant set. `/evals` is in it because a suite that reads
+ * a campaign field the contract dropped lists its skill as needing repair.
  */
-const ATTENTION_RELEVANT_PATH_PREFIXES = ['/identity', '/learnings', '/skills'];
+const ATTENTION_RELEVANT_PATH_PREFIXES = ['/identity', '/learnings', '/skills', '/evals'];
 
 // ============================================================================
 // Pub/Sub channel pattern
