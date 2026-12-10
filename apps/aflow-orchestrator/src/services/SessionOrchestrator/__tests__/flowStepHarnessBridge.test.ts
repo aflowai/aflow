@@ -7,14 +7,17 @@
  * the whole path: the start step through `startRun`, a later step through
  * `scheduleStep`, gate decision, bridge bind and the dispatched payload.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import {
   getSessionState,
+  HARNESS_BRIDGE_TTL_SECONDS,
+  harnessBridgeBindingKey,
   harnessBridgeTokenMatches,
   readHarnessBridgeBinding,
   serializeRunAccessGrant,
+  setRunAccessGrant,
   setSessionState,
 } from '@aflow/redis';
 import type {
@@ -381,6 +384,15 @@ function oneOperationFlow(harnessIntegrations?: HarnessIntegrationDeclaration[])
  * run_step created, as routing on the run_step's success does.
  */
 async function startOneOperationFlow(definition: AgentDefinition): Promise<string> {
+  const harness = await startWithHeldHarness(definition);
+  await dispatchHeldHarness(definition, harness);
+  return harness.stepId;
+}
+
+/** Starts the flow. Its harness step exists and waits on routing, with no job sent. */
+async function startWithHeldHarness(
+  definition: AgentDefinition,
+): Promise<AgentDefinition['steps'][number]> {
   fake.flow = definition;
   await seedSession('QUEUED');
   await startFlow();
@@ -388,6 +400,13 @@ async function startOneOperationFlow(definition: AgentDefinition): Promise<strin
   const dynamicSteps = JSON.parse(state?.dynamicSteps ?? '[]') as AgentDefinition['steps'];
   const harness = dynamicSteps.find((step) => step.operation === 'host.harness.run');
   if (harness === undefined) throw new Error('the run_step created no harness step');
+  return harness;
+}
+
+async function dispatchHeldHarness(
+  definition: AgentDefinition,
+  harness: AgentDefinition['steps'][number],
+): Promise<void> {
   await build().scheduleStep({
     context: {
       tenantId: TENANT,
@@ -399,7 +418,6 @@ async function startOneOperationFlow(definition: AgentDefinition): Promise<strin
     stepId: harness.stepId,
     inputRef: `inline:${Buffer.from(JSON.stringify(HARNESS_INPUT)).toString('base64')}` as never,
   });
-  return harness.stepId;
 }
 
 describe('a schedule that starts one operation, a harness run, through run_step', () => {
@@ -421,5 +439,33 @@ describe('a schedule that starts one operation, a harness run, through run_step'
   it('is refused as before when its flow declares nothing', async () => {
     const stepId = await startOneOperationFlow(oneOperationFlow());
     await expectRefusedStep(stepId, 'out_of_scope: it declares no `harnessIntegrations`');
+  });
+});
+
+describe("a bridge binding's lifetime", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('binds nothing while the harness step waits after the run starts, and a full lifetime at dispatch', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const startedAt = Date.UTC(2026, 0, 1);
+    vi.setSystemTime(startedAt);
+    const definition = oneOperationFlow(declared);
+    const harness = await startWithHeldHarness(definition);
+
+    expect(fake.jobs).toHaveLength(0);
+    expect(await redis.keys('aflow:harness-bridge-binding:*')).toEqual([]);
+
+    // Held past the whole lifetime: a clock anchored at the run's start would have run out.
+    vi.setSystemTime(startedAt + HARNESS_BRIDGE_TTL_SECONDS * 1000 + 60_000);
+    await setRunAccessGrant(redis, TENANT, RUN, runGrant());
+    await dispatchHeldHarness(definition, harness);
+
+    await expectBridgedJob(harness.stepId);
+    const job = fake.jobs[0] as { stepExecutionId: string };
+    expect(await redis.ttl(harnessBridgeBindingKey(TENANT, job.stepExecutionId))).toBe(
+      HARNESS_BRIDGE_TTL_SECONDS,
+    );
   });
 });
