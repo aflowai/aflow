@@ -3,7 +3,7 @@ import type {
   WorkflowRunDetailOutput,
   WorkflowRunResult,
 } from '@aflow/schemas';
-import { WorkflowResumeContractSchema, isTerminalRunStatus } from '@aflow/schemas/agent-client';
+import { WorkflowResumeContractSchema, isTerminalRunStatus } from '@aflow/schemas';
 import { HARNESS_RUN_OPERATION } from './op-labels.js';
 import type { WorkflowRunSurfaceState, WorkflowSurfaceTaskState } from './types.js';
 

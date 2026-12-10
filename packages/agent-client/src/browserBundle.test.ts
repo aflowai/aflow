@@ -204,3 +204,13 @@ describe('the built client in a browser host', () => {
     }
   }, 60_000);
 });
+
+// The web product ships the schemas root and zod already. This entry keeps
+// both out of the client's build, so the web product carries one copy of each.
+describe('the sidecar entry for a host that ships @aflow/schemas', () => {
+  it.each(['index.js', 'index.cjs'])('imports the schemas root and nothing else (%s)', (file) => {
+    const source = readFileSync(path.join(distRoot, 'sidecar', 'external-schemas', file), 'utf8');
+    const specifiers = [...source.matchAll(/(?:from |require\()"([^"]+)"/g)].map((m) => m[1]);
+    expect(specifiers).toEqual(['@aflow/schemas']);
+  });
+});

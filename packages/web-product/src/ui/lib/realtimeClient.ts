@@ -4,7 +4,7 @@ import {
   createRealtimeClient,
   type RealtimeClient,
   type RealtimeToken,
-} from '@aflow/agent-client/sidecar';
+} from '@aflow/agent-client/sidecar/external-schemas';
 
 /**
  * Mints through the web application's own route, which passes the request to

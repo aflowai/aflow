@@ -8,7 +8,7 @@ import {
   type PresenceParticipant,
 } from '@aflow/schemas';
 import { getRealtimeClient } from '../lib/realtimeClient.js';
-import type { TopicSubscriptionHandle } from '@aflow/agent-client/sidecar';
+import type { TopicSubscriptionHandle } from '@aflow/agent-client/sidecar/external-schemas';
 
 /** How long after the last keystroke someone stops counting as typing. */
 const TYPING_IDLE_MS = 4_000;

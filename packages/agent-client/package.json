@@ -32,6 +32,12 @@
       "import": "./dist/sidecar/index.js",
       "require": "./dist/sidecar/index.cjs"
     },
+    "./sidecar/external-schemas": {
+      "ts-source": "./src/sidecar/index.ts",
+      "types": "./dist/sidecar/index.d.ts",
+      "import": "./dist/sidecar/external-schemas/index.js",
+      "require": "./dist/sidecar/external-schemas/index.cjs"
+    },
     "./testing": {
       "ts-source": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",

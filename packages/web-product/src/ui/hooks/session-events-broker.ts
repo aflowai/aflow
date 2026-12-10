@@ -1,6 +1,6 @@
 'use client';
 
-import { createSessionEventsBroker } from '@aflow/agent-client/sidecar';
+import { createSessionEventsBroker } from '@aflow/agent-client/sidecar/external-schemas';
 import { getRealtimeClient } from '../lib/realtimeClient.js';
 
 export type {
@@ -11,7 +11,7 @@ export type {
   LiveDeltaCallback,
   LiveDeltaFrame,
   StatusCallback,
-} from '@aflow/agent-client/sidecar';
+} from '@aflow/agent-client/sidecar/external-schemas';
 
 /**
  * The web product's one broker, over the tab's shared socket. Both
