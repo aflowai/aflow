@@ -17,14 +17,27 @@ interface StoredDoc {
 const store = new Map<string, StoredDoc>();
 const key = (spaceId: string, path: string) => `${spaceId}|${path}`;
 
-/** The top-level status of JSON content, or undefined for content that is not JSON. */
-function statusOf(content: string): unknown {
+/**
+ * The repository's jsonField rule (`buildJsonFieldCondition`): content that is
+ * not JSON passes, so its reader can report it. JSON content passes only when
+ * its top-level `key` is one of `anyOf`, so JSON with no such key is excluded.
+ */
+function passesJsonField(content: string, field: { key: string; anyOf: string[] }): boolean {
+  let parsed: unknown;
   try {
-    return (JSON.parse(content) as { status?: unknown }).status;
+    parsed = JSON.parse(content);
   } catch {
-    return undefined;
+    return true;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const value = (parsed as Record<string, unknown>)[field.key];
+  if (value === undefined || value === null) return false;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return field.anyOf.includes(text);
 }
+
+/** Every id the listing read in full, in order. */
+const fetchedIds: string[] = [];
 
 vi.mock('@aflow/database', async () => {
   const actual = await vi.importActual<typeof import('@aflow/database')>('@aflow/database');
@@ -57,14 +70,13 @@ vi.mock('@aflow/database', async () => {
           )
           .filter(({ doc }) => {
             const field = opts.filters?.jsonField;
-            if (field === undefined) return true;
-            const status = statusOf(doc.inlineContent);
-            return status === undefined || field.anyOf.includes(status as string);
+            return field === undefined || passesJsonField(doc.inlineContent, field);
           })
           .sort((a, b) => a.path.localeCompare(b.path))
           .slice(0, opts.limit)
           .map(({ path }) => ({ id: path, path })),
       getById: async (id: string, spaceId: string) => {
+        fetchedIds.push(id);
         const doc = store.get(key(spaceId, id));
         return doc ? { id, path: id, ...doc } : null;
       },
@@ -197,7 +209,11 @@ async function stageByPatch(): Promise<string> {
   return stagedId();
 }
 
-/** A skill's task drafts golden cases. This is the workflow-run path. */
+/**
+ * A conversation drafts golden cases with eval.case.propose. The call carries
+ * no workflowExecution, so it runs from the Helmsman's conversation, not from
+ * a skill run's task.
+ */
 async function stageByEvalCase(): Promise<string> {
   await handleEvalCaseProposeInline(
     args('eval.case.propose', 'eval', {
@@ -259,6 +275,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   store.clear();
+  fetchedIds.length = 0;
   mockAddStepResult.mockReset();
   store.set(key(SPACE, `/workflows/${SLUG}/workflow.json`), {
     inlineContent: JSON.stringify(workflow()),
@@ -274,5 +291,23 @@ describe('proposal.list filtered to status=proposed sees every staging path', ()
     expect(listed.total).toBe(ids.length);
     expect(listed.proposals.map((p) => p.id).sort()).toEqual([...ids].sort());
     expect(listed.proposals.every((p) => p.status === 'proposed')).toBe(true);
+  });
+
+  it('leaves out JSON with no top-level status in the store, and reads content that is not JSON', async () => {
+    const id = await stageByPatch();
+    const noStatus = '/coach/staged/00000000-0000-4000-8000-000000000001.json';
+    const notJson = '/coach/staged/00000000-0000-4000-8000-000000000002.json';
+    store.set(key(SPACE, noStatus), {
+      inlineContent: JSON.stringify({ id: '00000000-0000-4000-8000-000000000001' }),
+      docType: 'json',
+    });
+    store.set(key(SPACE, notJson), { inlineContent: '{not json', docType: 'json' });
+
+    const listed = await listPending();
+    expect(listed.proposals.map((p) => p.id)).toEqual([id]);
+    // The store drops the document with no status before the listing reads it.
+    // Content that is not JSON passes, so the listing reads it and reports it unparseable.
+    expect(fetchedIds).not.toContain(noStatus);
+    expect(fetchedIds).toContain(notJson);
   });
 });
