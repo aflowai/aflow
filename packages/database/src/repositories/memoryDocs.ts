@@ -17,6 +17,7 @@ import { memoryDocs, memoryDocVersions, memoryChunks, spaces } from '../schema/t
 import type { MemoryDocRow, NewMemoryDocRow, MemoryDerivation } from '../schema/tenant.js';
 import { createMemoryLinkRepository, type MemoryLinkRepository } from './memoryLinks.js';
 import { buildJsonFieldCondition, buildPropertyCondition } from './memoryDocConditions.js';
+import { isVectorSchemaAbsent } from './vectorSchemaState.js';
 
 // ============================================================================
 // Types
@@ -343,7 +344,8 @@ export interface MemoryDocRepository {
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * No vector: FTS matches any word. A leg whose read fails rejects the search.
+   * No vector: FTS matches any word. A leg whose read fails rejects the search,
+   * except a vector leg on a schema without pgvector, which leaves FTS to answer.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -1234,9 +1236,11 @@ export function createMemoryDocRepository(
       const limit = options.limit ?? 20;
       const K = 60; // RRF constant — standard value from the original RRF paper
 
-      // Either leg failing is a store read that failed, so it rejects the
-      // search. Settling it to [] would report an unreadable store as no match.
-      const [vectorResults, ftsResults] = await Promise.all([
+      // A failed read rejects the search: settling it to [] would report an
+      // unreadable store as no match. The one exception is a vector leg on a
+      // Postgres without pgvector or the model's column, a supported schema
+      // state in which full text alone answers.
+      const [vectorHits, ftsHits] = await Promise.allSettled([
         options.queryEmbedding
           ? this.searchVector({
               ...options,
@@ -1251,6 +1255,17 @@ export function createMemoryDocRepository(
           match: options.queryEmbedding ? 'phrase' : 'anyTerm',
         }),
       ]);
+
+      if (ftsHits.status === 'rejected') throw ftsHits.reason;
+      const ftsResults = ftsHits.value;
+      let vectorResults: MemorySearchHit[];
+      if (vectorHits.status === 'fulfilled') {
+        vectorResults = vectorHits.value;
+      } else if (isVectorSchemaAbsent(vectorHits.reason)) {
+        vectorResults = [];
+      } else {
+        throw vectorHits.reason;
+      }
 
       if (vectorResults.length === 0 && ftsResults.length === 0) {
         return [];

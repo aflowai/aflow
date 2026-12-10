@@ -66,6 +66,42 @@ describe('searchHybrid', () => {
     ).rejects.toThrow(/ECONNREFUSED/);
   });
 
+  it.each([
+    ['the embedding column', '42703', 'column c.embedding_1536 does not exist'],
+    ['the vector type', '42704', 'type "vector" does not exist'],
+    ['the distance operator', '42883', 'operator does not exist: vector <=> unknown'],
+  ])('answers from full text on a Postgres without %s', async (_absent, code, message) => {
+    // Drizzle wraps the driver's error, so the SQLSTATE sits on the cause.
+    const driverError = Object.assign(new Error(message), { code });
+    const repo = repoWithLegs({
+      searchVector: () => Promise.reject(new Error('Failed query', { cause: driverError })),
+      searchFts: async () => [hit('a')],
+    });
+    const hits = await repo.searchHybrid({
+      scope: { spaceId: SPACE_ID },
+      query: 'budget',
+      queryEmbedding: EMBEDDING,
+    });
+    expect(hits.map((h) => h.chunkId)).toEqual(['a']);
+  });
+
+  it('rejects when the full-text read fails on a Postgres without pgvector', async () => {
+    const driverError = Object.assign(new Error('type "vector" does not exist'), {
+      code: '42704',
+    });
+    const repo = repoWithLegs({
+      searchVector: () => Promise.reject(driverError),
+      searchFts: unreachable,
+    });
+    await expect(
+      repo.searchHybrid({
+        scope: { spaceId: SPACE_ID },
+        query: 'budget',
+        queryEmbedding: EMBEDDING,
+      }),
+    ).rejects.toThrow(/ECONNREFUSED/);
+  });
+
   it('answers an empty list when both reads succeed and match nothing', async () => {
     const repo = repoWithLegs({ searchVector: async () => [], searchFts: async () => [] });
     await expect(
