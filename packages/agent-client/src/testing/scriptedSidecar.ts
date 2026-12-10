@@ -4,6 +4,12 @@ import {
   type RunViewState,
   type SessionEvent,
 } from '@aflow/run-view';
+import type {
+  ClientRealtimeMessage,
+  HostContext,
+  LiveDeltaChannel,
+  RealtimeTopicSubscribe,
+} from '@aflow/schemas';
 import {
   CHAT_MISMATCH_CODE,
   ChatIdSchema,
@@ -11,11 +17,7 @@ import {
   appendHostContextMessage,
   chatMismatch,
   hostContextAfterResume,
-  type ClientRealtimeMessage,
-  type HostContext,
-  type LiveDeltaChannel,
-  type RealtimeTopicSubscribe,
-} from '@aflow/schemas';
+} from '@aflow/schemas/agent-client';
 
 import type { WebSocketConstructor } from '../sidecar/realtimeClient.js';
 import { sidecarTransport, type SidecarTransportOptions } from '../sidecar/sidecarTransport.js';

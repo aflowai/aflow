@@ -2,7 +2,7 @@ import {
   getFailedRunFallbackMessage,
   SessionBlockedOnSchema,
   shouldExposeFailedRunUserError,
-} from '@aflow/schemas';
+} from '@aflow/schemas/agent-client';
 import type { SessionBlockedOn } from '@aflow/schemas';
 import type {
   InlineHitlPayload,

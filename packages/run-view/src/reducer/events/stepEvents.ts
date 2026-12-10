@@ -1,7 +1,7 @@
 import {
   HumanActionCenterFocusOutputSchema,
   SURFACE_GENERATION_EMPTY_ERROR_CODE,
-} from '@aflow/schemas';
+} from '@aflow/schemas/agent-client';
 
 import type {
   InlineAppletItem,

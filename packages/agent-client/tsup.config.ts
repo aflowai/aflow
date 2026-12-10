@@ -3,9 +3,16 @@ import { defineConfig } from 'tsup';
 /**
  * `@aflow/run-view` is bundled, code and types both, because it is not
  * published (Plan 348 §2): a host installing this package from the registry
- * gets the reducer inside it. `@aflow/schemas` is published, so it stays an
- * import. Both builds read the reducer from its source, so this one does not
- * wait on that package's own.
+ * gets the reducer inside it. Both builds read the reducer from its source, so
+ * this one does not wait on that package's own.
+ *
+ * The code bundles every runtime import, so the built files import nothing a
+ * host resolves. A browser host gets no Node built-in: values come from
+ * `@aflow/schemas/agent-client` and only types from the schemas root. `zod`
+ * is bundled at the version schemas is written against, so a host's own zod
+ * major never stands in for it. The declarations still name `@aflow/schemas`
+ * for types, which is why it stays a dependency.
+ * `src/browserBundle.test.ts` loads the built files as a browser host would.
  *
  * The declaration build maps the package to its source by path. Resolved as a
  * package, its own relative imports survive into the bundle as imports of
@@ -28,11 +35,13 @@ export default defineConfig({
       noUncheckedIndexedAccess: false,
     },
   },
-  splitting: false,
+  // The entries share chunks, so a host loading two of them gets one zod and
+  // one `AgentClientError`, which `instanceof` needs across entries.
+  splitting: true,
   clean: true,
   sourcemap: true,
-  noExternal: ['@aflow/run-view'],
-  external: ['@aflow/schemas'],
+  noExternal: ['@aflow/run-view', '@aflow/schemas', 'zod'],
+  platform: 'browser',
   esbuildOptions(options) {
     options.conditions = ['ts-source'];
   },

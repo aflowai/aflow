@@ -1,4 +1,4 @@
-import { WaiterNotifiedOutcomeSchema } from '@aflow/schemas';
+import { WaiterNotifiedOutcomeSchema } from '@aflow/schemas/agent-client';
 import type { Message, RunWakeupPayload, SessionEvent } from '../../types.js';
 import type { RunViewState } from '../state.js';
 import { toISOTimestamp } from '../helpers.js';

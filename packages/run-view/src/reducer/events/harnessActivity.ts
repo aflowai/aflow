@@ -1,4 +1,5 @@
-import { HarnessActivityLineSchema, type HarnessActivityLine } from '@aflow/schemas';
+import { HarnessActivityLineSchema } from '@aflow/schemas/agent-client';
+import type { HarnessActivityLine } from '@aflow/schemas';
 import type { Message, SessionEvent } from '../../types.js';
 import type { HarnessActivityState, LiveDeltaAction, RunViewState } from '../state.js';
 

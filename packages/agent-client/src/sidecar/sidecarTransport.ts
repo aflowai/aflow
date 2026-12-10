@@ -1,9 +1,6 @@
 import type { RunViewState } from '@aflow/run-view';
-import {
-  CHAT_MISMATCH_CODE,
-  RealtimeTokenResponseSchema,
-  type ClientCapabilities,
-} from '@aflow/schemas';
+import type { ClientCapabilities } from '@aflow/schemas';
+import { CHAT_MISMATCH_CODE, RealtimeTokenResponseSchema } from '@aflow/schemas/agent-client';
 
 import { AgentClientError } from '../errors.js';
 import type {

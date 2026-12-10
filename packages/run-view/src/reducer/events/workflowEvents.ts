@@ -6,7 +6,7 @@ import type {
   WorkflowRunSurfaceState,
   WorkflowSurfaceTaskState,
 } from '../../types.js';
-import { isTerminalRunStatus } from '@aflow/schemas';
+import { isTerminalRunStatus } from '@aflow/schemas/agent-client';
 import { THINKING_CLASS_OPS } from '../../op-labels.js';
 import type { RunViewState } from '../state.js';
 import { splitRunResult } from '../../workflowRunDetail.js';

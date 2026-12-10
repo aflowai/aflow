@@ -739,6 +739,12 @@ Works today:
 - Mapping MCP `content`, `structuredContent` and `isError` into what the model reads.
 - Reusing one pooled MCP session per binding, sent as `phoenix-mcp-executor`.
 - Telling chats apart under one binding: a session's `chatId` reaches each MCP call's `_meta`.
+- Loading the built `@aflow/agent-client` in a browser host on its own. Its `dist` imports no
+  module a host resolves, and it bundles its own zod, so a host's zod of another major does not
+  reach it. `packages/agent-client/src/browserBundle.test.ts` bundles it with Vite beside such a
+  zod, with every Node built-in refused, and runs the conformance suite from that bundle. No host
+  app embeds the chat yet: the package is unpublished and `@aflow/agent-ui` is not built (Plan 348
+  M2 and M4).
 
 Gaps:
 

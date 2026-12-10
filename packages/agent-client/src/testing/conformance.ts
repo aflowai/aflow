@@ -1,5 +1,6 @@
 import type { RunViewState } from '@aflow/run-view';
-import { renderUntrustedData, type AgentClientEvent, type HostContext } from '@aflow/schemas';
+import type { AgentClientEvent, HostContext } from '@aflow/schemas';
+import { renderUntrustedData } from '@aflow/schemas/agent-client';
 
 import type { AgentClient, Session } from '../client.js';
 import { clientStatus } from '../derive.js';
