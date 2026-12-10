@@ -28,3 +28,23 @@ export function isVectorSchemaAbsent(error: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * The hits of hybrid search's two settled reads. A failed read rejects the
+ * search, because settling it to [] would report an unreadable store as no
+ * match. The one exception is a vector read on a schema without vector
+ * support, a supported state in which full text alone answers.
+ */
+export function hybridLegResults<Hit>(
+  vectorHits: PromiseSettledResult<Hit[]>,
+  ftsHits: PromiseSettledResult<Hit[]>,
+): { vectorResults: Hit[]; ftsResults: Hit[] } {
+  if (ftsHits.status === 'rejected') throw ftsHits.reason;
+  if (vectorHits.status === 'fulfilled') {
+    return { vectorResults: vectorHits.value, ftsResults: ftsHits.value };
+  }
+  if (isVectorSchemaAbsent(vectorHits.reason)) {
+    return { vectorResults: [], ftsResults: ftsHits.value };
+  }
+  throw vectorHits.reason;
+}
