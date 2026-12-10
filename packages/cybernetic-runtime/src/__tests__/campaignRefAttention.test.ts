@@ -124,6 +124,18 @@ describe('a suite reading an undeclared campaign field', () => {
     expect(rendered).toContain('eval.criterion.propose');
   });
 
+  it('reads the suite at the workflow path when the manifest names no evalSuiteRef', async () => {
+    seedSuite({ $campaign: 'maxGrossExposurePct' });
+    const base = skill();
+    const manifest: SkillManifest = { ...base.manifest };
+    delete manifest.evalSuiteRef;
+    const unreferenced: ResolvedSkill = { ...base, manifest, evalSuiteRef: undefined };
+    const issues = await readCampaignRefIssues({} as never, 'tenant-1', 'space-1', [unreferenced]);
+
+    expect(issues.get(SLUG)).toContain("Eval criterion 'gross-exposure-within-cap'");
+    expect(issues.get(SLUG)).toContain(SUITE_PATH);
+  });
+
   it('lists nothing while every ref resolves', async () => {
     seedSuite({ $campaign: 'riskPerTradePct' });
     const skills = [skill()];

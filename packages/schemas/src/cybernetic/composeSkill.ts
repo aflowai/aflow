@@ -8,6 +8,7 @@ import {
 } from '../operations/workflow.js';
 import { analyzeInputTemplate, TEMPLATE_BIND_KEY } from '../operations/workflow/taskTemplate.js';
 import { WorkflowTaskRouteSchema } from '../operations/workflow/task.js';
+import { LiteralBindingValueSchema } from '../operations/workflow/taskBindings.js';
 import {
   DecisionTaskFieldsSchema,
   DraftWhenSchema,
@@ -325,10 +326,23 @@ const RunInputConsumptionSchema = z.object({
     .describe('What the caller passes under this name. Shown to whoever starts the run.'),
 });
 
+/**
+ * Literal consume — a fixed value the task reads under `bindAs`, the same on
+ * every run. Lowered to a `literal` runtime binding, the binding a
+ * workflow.manage.patch writes for the same purpose.
+ */
+const LiteralConsumptionSchema = z.object({
+  literal: LiteralBindingValueSchema.describe(
+    'The fixed value, any JSON value. Use it for a value that does not change between runs.',
+  ),
+  bindAs: z.string().min(1).max(64),
+});
+
 const TaskInputConsumptionSchema = z.union([
   TaskOutputConsumptionSchema,
   CampaignFieldConsumptionSchema,
   RunInputConsumptionSchema,
+  LiteralConsumptionSchema,
 ]);
 type TaskInputConsumption = z.infer<typeof TaskInputConsumptionSchema>;
 
@@ -344,6 +358,13 @@ export function isRunInputConsume(
   c: TaskInputConsumption,
 ): c is z.infer<typeof RunInputConsumptionSchema> {
   return 'runInput' in c;
+}
+
+/** Narrow a consume to the literal variant. */
+export function isLiteralConsume(
+  c: TaskInputConsumption,
+): c is z.infer<typeof LiteralConsumptionSchema> {
+  return 'literal' in c;
 }
 
 /** Narrow a consume to the variant that reads an upstream task's port. */

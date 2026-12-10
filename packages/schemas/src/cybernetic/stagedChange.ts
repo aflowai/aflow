@@ -10,6 +10,7 @@ import {
 import { ProcedureActivationSchema, TaskContextSpecSchema } from './context.js';
 import {
   WorkflowOutputDeclarationSchema,
+  WorkflowRunInputSchema,
   WorkflowStateVariableSchema,
   WorkflowTaskSchema,
   WorkflowTaskRouteSchema,
@@ -318,6 +319,8 @@ const UpdateWorkflowContractOpSchema = z
     op: z.literal('update_workflow_contract'),
     stateVariables: z.array(WorkflowStateVariableSchema).max(20).optional(),
     output: WorkflowOutputDeclarationSchema.nullable().optional(),
+    /** The whole declared run-input list, replacing the stored one. */
+    runInputs: z.array(WorkflowRunInputSchema).max(20).optional(),
   })
   .strict();
 

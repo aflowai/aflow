@@ -58,6 +58,7 @@ export const BINDING_KIND_OPTIONS: SelectOption[] = [
   { value: 'task_failure', label: 'Task failure' },
   { value: 'run_input', label: 'Run input' },
   { value: 'campaign_input', label: 'Campaign field' },
+  { value: 'literal', label: 'Fixed value' },
 ];
 export const DISPATCH_OPTIONS: SelectOption[] = [
   { value: 'agent', label: 'Agent (ai.agent.turn)' },

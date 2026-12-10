@@ -15,6 +15,7 @@ import type {
   SessionId,
   WorkflowResumeContract,
   WorkflowRunStartInput,
+  WorkflowTask,
 } from '@aflow/schemas';
 import {
   normalizeInstructionsForStorage,
@@ -492,6 +493,26 @@ export async function handleWorkflowRunStart(
       startTime,
       'transient',
       true,
+    );
+    return;
+  }
+
+  // A campaign_input binding resolves from the run's campaign at dispatch. A
+  // run that bound none would start and fail at the first such task, so the
+  // binding itself decides here, whatever the goal or contract say.
+  const campaignInput = firstCampaignInputBinding(materializedTasks);
+  if (campaignId === undefined && campaignInput !== undefined) {
+    await emitStepError(
+      args,
+      'CAMPAIGN_INPUT_UNBOUND',
+      campaignUnbindableSentence(
+        slug,
+        `task "${campaignInput.taskId}" binds campaign_input.${campaignInput.path} and no campaign is bound to the run`,
+      ),
+      startTime,
+      'validation',
+      false,
+      { taskId: campaignInput.taskId, bindAs: campaignInput.bindAs },
     );
     return;
   }
@@ -1158,6 +1179,19 @@ export async function handleWorkflowRunStart(
 /** A run refused because it cannot bind its campaign is told why in one sentence. */
 function campaignUnbindableSentence(slug: string, why: string): string {
   return `Run of "${slug}" did not start because ${why}.`;
+}
+
+function firstCampaignInputBinding(
+  tasks: readonly WorkflowTask[],
+): { taskId: string; bindAs: string; path: string } | undefined {
+  for (const task of tasks) {
+    for (const [bindAs, binding] of Object.entries(task.inputBindings ?? {})) {
+      if (binding.kind === 'campaign_input') {
+        return { taskId: task.taskId, bindAs, path: binding.path };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** The first line of a thrown value's message, without its trailing period, so it fits one sentence. */

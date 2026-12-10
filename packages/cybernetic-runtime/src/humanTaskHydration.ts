@@ -180,7 +180,7 @@ export function resolveActionPreview(
       : undefined;
 
   const result = resolveTaskInputBindings(
-    bindings as Record<string, { kind: string; path?: string; taskId?: string }>,
+    bindings as Record<string, { kind: string; path?: string; taskId?: string; value?: unknown }>,
     runContext,
     baseInputs,
   );

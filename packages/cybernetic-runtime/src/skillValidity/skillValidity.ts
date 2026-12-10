@@ -273,9 +273,15 @@ export function materializeAndValidateSkillConfig(
   }
 
   if (input.campaign) {
-    appendCampaignGoalDiagnostics(input.campaign, diagnostics);
+    appendCampaignGoalDiagnostics(input.campaign, materializedTasks, diagnostics);
     appendCampaignRefDiagnostics(input.campaign, input.bundle?.taskCriteria ?? {}, diagnostics);
-    appendCampaignInputBindingDiagnostics(materializedTasks, input.campaign.contract, diagnostics);
+    if (input.campaign.goal?.type !== 'subjective') {
+      appendCampaignInputBindingDiagnostics(
+        materializedTasks,
+        input.campaign.contract,
+        diagnostics,
+      );
+    }
   }
 
   if (input.mode === 'optimization') {
@@ -657,26 +663,49 @@ export function validateCampaignParameterization(
 }
 
 /**
- * A campaign contract binds every run to a campaign, and a campaign tracks a
- * numeric or objective goal. Under a subjective goal no run could bind one,
- * so the pair is refused where the skill is staged rather than at run start.
+ * A campaign contract or a campaign_input binding binds every run to a
+ * campaign, and a campaign tracks a numeric or objective goal. Under a
+ * subjective goal no run could bind one, so each is refused where the skill
+ * is staged rather than at run start. The rule reads the contract and the
+ * bindings, never the goal's text.
  */
 function appendCampaignGoalDiagnostics(
   campaign: SkillCampaignChecks,
+  tasks: readonly WorkflowTask[],
   out: SkillDiagnostic[],
 ): void {
-  if (campaign.contract === undefined || campaign.goal?.type !== 'subjective') return;
-  out.push({
-    code: 'campaign_contract_subjective_goal',
-    dimension: 'graph',
-    severity: 'error',
-    detail:
-      'The skill declares a campaign contract (manifest.campaign) on a subjective goal. ' +
-      'A campaign tracks a numeric or objective goal, so no run of this skill could bind one.',
-    fixHint:
-      'Give the skill a numeric goal (metricKey + direction) or an objective goal (criteria), ' +
-      'or remove manifest.campaign.',
-  });
+  if (campaign.goal?.type !== 'subjective') return;
+  if (campaign.contract !== undefined) {
+    out.push({
+      code: 'campaign_contract_subjective_goal',
+      dimension: 'graph',
+      severity: 'error',
+      detail:
+        'The skill declares a campaign contract (manifest.campaign) on a subjective goal. ' +
+        'A campaign tracks a numeric or objective goal, so no run of this skill could bind one.',
+      fixHint:
+        'Give the skill a numeric goal (metricKey + direction) or an objective goal (criteria), ' +
+        'or remove manifest.campaign.',
+    });
+  }
+  for (const task of tasks) {
+    for (const [bindAs, binding] of Object.entries(task.inputBindings ?? {})) {
+      if (binding.kind !== 'campaign_input') continue;
+      out.push({
+        code: 'campaign_input_subjective_goal',
+        dimension: 'graph',
+        severity: 'error',
+        taskId: task.taskId,
+        field: bindAs,
+        detail:
+          `Task '${task.taskId}' input "${bindAs}" binds campaign_input.${binding.path} on a skill with a subjective goal. ` +
+          'A campaign tracks a numeric or objective goal, so no run of this skill has a campaign config to read.',
+        fixHint:
+          'Give the skill a numeric or objective goal, or rebind the input in the same patch: ' +
+          '{ "kind": "literal", "value": … } for a fixed value, or run_input with a declared /runInputs entry.',
+      });
+    }
+  }
 }
 
 function siteLocation(site: CampaignRefSite): { taskId?: string; criterionName?: string } {

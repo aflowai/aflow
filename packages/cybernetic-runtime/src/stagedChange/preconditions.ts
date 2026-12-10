@@ -264,6 +264,7 @@ export function readTargetHash(
         hash: hashCanonical({
           stateVariables: artifacts.workflow.stateVariables,
           output: artifacts.workflow.output ?? null,
+          runInputs: artifacts.workflow.runInputs,
         }),
         present: true,
       };

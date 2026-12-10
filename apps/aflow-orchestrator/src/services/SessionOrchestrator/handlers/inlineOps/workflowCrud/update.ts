@@ -24,17 +24,17 @@ import {
   computeProposalPreconditions,
   resolveProposalRoute,
   listActiveRuns,
-  resolveCampaignManifestParams,
   resolveSkillForWorkflow,
   describeZodIssues,
   findDanglingCampaignRefCriteria,
   previewProposalApply,
+  applyManifestOps,
+  type SkillCampaignManifestParams,
 } from '@aflow/cybernetic-runtime';
 import {
   convertWorkflowPatchToStagedOps,
   convertManifestPatchToStagedOps,
   isManifestPatchOp,
-  type ManifestConversionResult,
   type ManifestPatchDoc,
 } from '../workflowPatchToStagedOps.js';
 import { evalSuiteDocPath } from '../evalCriterionPropose.js';
@@ -157,10 +157,62 @@ export async function handleWorkflowPatch(
   // operator ratifies.
   // ------------------------------------------------------------------------
 
-  const campaign = await resolveCampaignManifestParams(
+  const skill = await resolveSkillForWorkflow(
     { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
     slug,
   );
+
+  // Goal/campaign edits lower to manifest ops against the live manifest.
+  const manifest: SkillManifest | null =
+    manifestRfcOps.length > 0 ? (skill?.manifest ?? null) : null;
+  if (manifestRfcOps.length > 0 && !manifest) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
+
+  const manifestConversion = manifest
+    ? convertManifestPatchToStagedOps(manifestRfcOps, {
+        goal: manifest.goal,
+        ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
+      } satisfies ManifestPatchDoc)
+    : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
+  if (manifestConversion.unsupported.length > 0) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `One or more goal or campaign ops cannot be expressed as a workflow_refinement proposal:\n${manifestConversion.unsupported.join('\n')}`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
+
+  // The patch is validated against the manifest it leaves, as ratification
+  // validates it. A patch that drops a campaign contract and the bindings that
+  // read it is one repair, checked as one.
+  let campaign: SkillCampaignManifestParams | undefined = skill
+    ? { contract: skill.manifest.campaign, goal: skill.manifest.goal }
+    : undefined;
+  if (manifest && manifestConversion.ops.length > 0) {
+    const edited = applyManifestOps(manifest, manifestConversion.ops);
+    if (!edited.ok) {
+      await emitStepError(
+        args,
+        'WORKFLOW_PATCH_INVALID',
+        `The goal or campaign edits cannot be applied: ${edited.failureDetail}`,
+        startTime,
+        'validation',
+      );
+      return;
+    }
+    campaign = { contract: edited.manifest.campaign, goal: edited.manifest.goal };
+  }
 
   const outcome = convertWorkflowPatchToStagedOps(
     workflowRfcOps,
@@ -180,44 +232,6 @@ export async function handleWorkflowPatch(
     return;
   }
 
-  // Goal/campaign edits lower to manifest ops against the live manifest.
-  let manifest: SkillManifest | null = null;
-  if (manifestRfcOps.length > 0) {
-    const skill = await resolveSkillForWorkflow(
-      { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
-      slug,
-    );
-    manifest = skill?.manifest ?? null;
-    if (!manifest) {
-      await emitStepError(
-        args,
-        'WORKFLOW_PATCH_UNSUPPORTED',
-        `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
-        startTime,
-        'validation',
-      );
-      return;
-    }
-  }
-
-  const manifestConversion: Pick<ManifestConversionResult, 'ops' | 'unsupported'> &
-    Partial<Pick<ManifestConversionResult, 'manifest'>> =
-    manifest && manifestRfcOps.length > 0
-      ? convertManifestPatchToStagedOps(manifestRfcOps, {
-          goal: manifest.goal,
-          ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
-        } satisfies ManifestPatchDoc)
-      : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
-  if (manifestConversion.unsupported.length > 0) {
-    await emitStepError(
-      args,
-      'WORKFLOW_PATCH_UNSUPPORTED',
-      `One or more goal or campaign ops cannot be expressed as a workflow_refinement proposal:\n${manifestConversion.unsupported.join('\n')}`,
-      startTime,
-      'validation',
-    );
-    return;
-  }
   // A goal or contract edit is checked against the eval suite at ratification.
   // A criterion reading a campaign field the edited contract does not declare
   // would fail it, so the proposal carries that criterion's removal, where the
@@ -225,12 +239,12 @@ export async function handleWorkflowPatch(
   // is theirs to change, so the patch is refused instead.
   const evalSuites = new Map<string, CyberneticEvalSuite>();
   const carriedEvalOps: StagedChangeOp[] = [];
-  if (manifestConversion.ops.length > 0 && manifestConversion.manifest) {
+  if (manifestConversion.ops.length > 0) {
     const rawSuite = await readJsonDoc<unknown>(docRepo, evalSuiteDocPath(slug), spaceId);
     const suite = rawSuite === null ? null : CyberneticEvalSuiteSchema.safeParse(rawSuite);
     if (suite?.success) {
       evalSuites.set(slug, suite.data);
-      const editedContract = manifestConversion.manifest.campaign;
+      const editedContract = campaign?.contract;
       const dangling = findDanglingCampaignRefCriteria(
         editedContract && Object.keys(editedContract.fields).length > 0
           ? editedContract
@@ -265,13 +279,14 @@ export async function handleWorkflowPatch(
 
   const conversion = { ops: [...outcome.ops, ...manifestConversion.ops, ...carriedEvalOps] };
   if (manifestConversion.ops.length > 0) {
-    // Run the transform ratification runs, so a goal or contract edit that it
-    // would refuse is refused now, with the same reason. The workflow ops were
-    // validated whole above.
+    // Run the transform ratification runs, over every op it would apply, so a
+    // goal or contract edit that it would refuse is refused now, with the same
+    // reason. A contract edit and the workflow edits that stop reading the
+    // field are one repair, checked as one.
     const preview = previewProposalApply({
       workflow: existing,
       evalSuites,
-      ops: [...manifestConversion.ops, ...carriedEvalOps],
+      ops: conversion.ops,
       targetSlug: slug,
       ...(manifest ? { manifest } : {}),
       ...(campaign ? { campaign } : {}),

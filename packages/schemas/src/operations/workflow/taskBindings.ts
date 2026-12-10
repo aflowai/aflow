@@ -1,5 +1,18 @@
 import { z } from 'zod';
 
+/**
+ * The value a `literal` binding carries. Any JSON value, and never absent, so
+ * a binding written without its value is refused rather than resolved empty.
+ */
+export const LiteralBindingValueSchema = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(z.unknown()),
+  z.record(z.unknown()),
+]);
+
 // ============================================================================
 // Task Input Binding Schema (104j §6.2)
 // ============================================================================
@@ -43,6 +56,12 @@ export const WorkflowTaskInputBindingSchema = z.discriminatedUnion('kind', [
     /** Dot path into the campaign config (e.g. "competitionSlug"). The head
      *  segment must name a declared campaign-contract field. */
     path: z.string().min(1).max(200),
+  }),
+  z.object({
+    /** Resolves to `value` itself, the same for every run. A fixed input an
+     *  author sets on the task, such as a value a campaign used to supply. */
+    kind: z.literal('literal'),
+    value: LiteralBindingValueSchema,
   }),
   z.object({
     kind: z.literal('system_feedback'),

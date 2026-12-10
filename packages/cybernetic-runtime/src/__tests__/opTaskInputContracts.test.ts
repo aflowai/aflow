@@ -316,6 +316,16 @@ describe('Finding 3 — literal contract failures carry a real Ajv diagnostic', 
     expect(incompatible!.detail).toContain('object');
     expect(incompatible!.detail).not.toContain('value does not satisfy the operation input schema');
   });
+
+  it('a literal binding is checked by the same rule as an inputs literal', () => {
+    const render = opTask('render', 'ui.artifact.render', {
+      inputBindings: { data: { kind: 'literal', value: 'not-an-object' } },
+    });
+    const errors = validateWorkflowGraph([render]);
+    const incompatible = errors.find((e) => e.kind === 'op_input_incompatible');
+    expect(incompatible?.detail).toContain('input "data" (literal)');
+    expect(incompatible?.detail).toContain('object');
+  });
 });
 
 describe('§5.6 case 7 — op_unknown', () => {

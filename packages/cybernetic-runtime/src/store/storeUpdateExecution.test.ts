@@ -846,6 +846,53 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
     expect(bundleRow?.installed_version).toBe(2);
   });
 
+  it('tells the operator of each eval criterion the update removed with its campaign field', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+    updateSkillCatalogEntry.mockResolvedValueOnce({
+      outcome: 'updated',
+      skillId: 'test-skill-a',
+      revision: 2,
+      activationStatus: 'active',
+      missingCapabilities: [],
+      droppedFieldAdvisories: [],
+      removedEvalCriteria: [
+        {
+          name: 'gross-exposure-within-cap',
+          scope: 'task',
+          taskId: 'record',
+          fields: ['maxGrossExposurePct'],
+          operatorOwned: false,
+        },
+      ],
+    });
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.advisories).toEqual([
+      {
+        code: 'eval_criterion_removed_with_field',
+        dimension: 'eval_linkage',
+        severity: 'advisory',
+        criterionName: 'gross-exposure-within-cap',
+        taskId: 'record',
+        field: 'maxGrossExposurePct',
+        detail:
+          "The update removed eval criterion 'gross-exposure-within-cap' from /evals/test-skill-a/suite.json. " +
+          'It read campaign field "maxGrossExposurePct", which this version no longer declares.',
+        fixHint:
+          'Add a criterion that reads a declared field where the check still matters, through eval.criterion.propose.',
+      },
+    ]);
+  });
+
   it('refuses to overwrite a user-authored same-slug skill the store never installed', async () => {
     store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
     store.installs.push(installedRow('_test-skill-a', 1));

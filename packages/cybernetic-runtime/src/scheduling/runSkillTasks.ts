@@ -69,8 +69,8 @@ function derive(input: Record<string, unknown>): TaskAnswer {
  * `workflow.run.decide` decided and every `workflow.run.derive` derived as the
  * orchestrator does it, and the state promoted under the skill's
  * `stateVariables` where they are given. A `run_id` binding resolves to
- * `context.runId`, and a `campaign_input` binding to its path in
- * `context.campaign`. It runs in memory, with no store, executor or model, so
+ * `context.runId`, a `campaign_input` binding to its path in
+ * `context.campaign`, and a `literal` binding to its fixed value. It runs in memory, with no store, executor or model, so
  * skill tests and the Store bundle smoke run (`yarn store:smoke`) share it.
  */
 export function runSkillTasks(
@@ -123,7 +123,9 @@ export function runSkillTasks(
                   ? failures.get(binding.taskId)
                   : binding.kind === 'campaign_input'
                     ? readPath(context.campaign, binding.path)
-                    : undefined;
+                    : binding.kind === 'literal'
+                      ? binding.value
+                      : undefined;
         if (value !== undefined) bound[name] = value;
       }
       const input =

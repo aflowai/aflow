@@ -3,6 +3,7 @@ import { CyberneticEvalSuiteSchema } from '@aflow/schemas';
 import { type Database, createMemoryDocRepository, createTenantContext } from '@aflow/database';
 import { isPlatformSkillId } from '@aflow/platform-artifacts';
 import type { ResolvedSkill } from './skill.js';
+import { evalSuiteDocPath } from './stagedChange/skillComposeApply.js';
 import {
   renderCampaignRefRefusal,
   validateCampaignParameterization,
@@ -26,22 +27,23 @@ export async function readCampaignRefIssues(
   for (const skill of resolvedSkills) {
     const slug = skill.manifest.skillId;
     if (isPlatformSkillId(slug)) continue;
-    const suitePath = skill.evalSuiteRef;
+    // Ratification reads the suite at the workflow's path, whatever the
+    // manifest's evalSuiteRef says. A suite eval.criterion.add creates after
+    // compose never sets the ref.
+    const suitePath = evalSuiteDocPath(skill.manifest.workflowSlug);
     let suite: CyberneticEvalSuite | null = null;
-    if (suitePath) {
-      try {
-        const doc = await repo.getByPath(suitePath, spaceId);
-        const parsed = doc?.inlineContent
-          ? CyberneticEvalSuiteSchema.safeParse(JSON.parse(doc.inlineContent))
-          : null;
-        suite = parsed?.success ? parsed.data : null;
-      } catch {
-        suite = null;
-      }
+    try {
+      const doc = await repo.getByPath(suitePath, spaceId);
+      const parsed = doc?.inlineContent
+        ? CyberneticEvalSuiteSchema.safeParse(JSON.parse(doc.inlineContent))
+        : null;
+      suite = parsed?.success ? parsed.data : null;
+    } catch {
+      suite = null;
     }
     const diagnostics = campaignRefIssueDiagnostics(skill, suite);
     if (diagnostics.length > 0) {
-      issues.set(slug, renderCampaignRefRefusal(diagnostics, suitePath ? { suitePath } : {}));
+      issues.set(slug, renderCampaignRefRefusal(diagnostics, suite ? { suitePath } : {}));
     }
   }
   return issues;
