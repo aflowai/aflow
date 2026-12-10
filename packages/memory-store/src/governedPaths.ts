@@ -18,10 +18,18 @@ export function isGovernedEvalSuitePath(path: string | null | undefined): path i
   return canonical !== null && EVAL_SUITE_PATH_RE.test(canonical);
 }
 
+/**
+ * The operation an agent stages an eval-suite change through. The refusal
+ * below names it, so it must stay a registered agent tool. The Coach's
+ * `learner.propose.workflow_change` carries the same ops from a review.
+ */
+export const EVAL_SUITE_STAGING_OPERATION = 'eval.criterion.propose';
+
 function governedEvalSuiteMutationMessage(path: string): string {
   return (
     `Direct changes to ${path} are blocked. ` +
-    'Update eval suites via learner.propose.workflow_change with eval.criterion.* ops, then ratify.'
+    `Stage the change with ${EVAL_SUITE_STAGING_OPERATION} (eval.criterion.add, .remove or .update ops) ` +
+    'for the operator to ratify. A Coach review stages the same ops with learner.propose.workflow_change.'
   );
 }
 

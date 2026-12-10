@@ -281,10 +281,11 @@ export const CAPABILITY_BUNDLES: readonly CapabilityBundle[] = [
     hint: 'Read a skill’s golden dataset and run measurement batches over it.',
     tier: 'on_demand',
     // The agent-permitted slice only (Plan 269 D7): dataset reads, draft
-    // promotion, batch launch and comparison. Every dataset or label WRITE is
+    // promotion, staging criterion changes for ratification, batch launch and
+    // comparison. Every dataset or label WRITE is
     // an operator-only server route with no operation behind it, so there is
     // nothing here for a bundle to offer.
-    capabilityGroupIds: ['eval.dataset', 'eval.case', 'eval.batch'],
+    capabilityGroupIds: ['eval.dataset', 'eval.case', 'eval.criterion', 'eval.batch'],
   },
   {
     id: 'guardrails',

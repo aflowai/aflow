@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureLogging } from '@aflow/observability';
-import type { Workflow } from '@aflow/schemas';
+import type { SkillManifest, Workflow } from '@aflow/schemas';
 import type { InlineHandlerArgs } from '../types.js';
 
 /**
@@ -73,6 +73,7 @@ vi.mock('@aflow/cybernetic-runtime', async () => {
     listActiveRuns: vi.fn(async () => []),
     resolveCampaignManifestParams: vi.fn(async () => undefined),
     resolveSkillForWorkflow: vi.fn(async () => null),
+    previewProposalApply: vi.fn(actual.previewProposalApply),
     createStagedChangeDocReader: () => ({
       getByPath: async (path: string, spaceId: string) => store.get(key(spaceId, path)) ?? null,
     }),
@@ -102,7 +103,11 @@ vi.mock('@aflow/redis', () => ({
 import { handleWorkflowCrudInline } from '../workflowCrud.js';
 import { handleProposalCrudInline } from '../proposalCrud.js';
 import { handleWithdrawProposal } from '../coachWithdrawProposal.js';
-import { loadConversationLookup } from '@aflow/cybernetic-runtime';
+import {
+  loadConversationLookup,
+  previewProposalApply,
+  resolveSkillForWorkflow,
+} from '@aflow/cybernetic-runtime';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
 const SPACE = '41be431d-6011-495b-a4f2-6de539a6a0df';
@@ -510,6 +515,102 @@ describe('a proposal a patch returns is readable through proposal.get', () => {
     const message = String(result.error?.['message']);
     expect(message).toContain('recompose.task "answer" sets goal to 12001 characters');
     expect(message).toContain('It is also not a compose-skill draft task: dependsOn:');
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+});
+
+describe('a patch that removes a campaign field an eval criterion reads', () => {
+  const SUITE = `/evals/${SLUG}/suite.json`;
+
+  function seedSkillReading(source: 'operator' | 'coach'): void {
+    const manifest = {
+      schemaVersion: 2,
+      skillId: SLUG,
+      name: 'CX chatbot invoke direct',
+      goal: { type: 'objective', criteria: [{ id: 'ok', description: 'Answer correctly.' }] },
+      campaign: {
+        fields: {
+          minScore: { schema: { type: 'number' }, label: 'Minimum score' },
+          maxLatencyMs: { schema: { type: 'number' }, label: 'Latency cap' },
+        },
+      },
+      origin: 'cloned',
+      workflowSlug: SLUG,
+      requiredCapabilities: [],
+      createdAt: '2026-10-01T00:00:00.000Z',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    } as unknown as SkillManifest;
+    vi.mocked(resolveSkillForWorkflow).mockResolvedValueOnce({
+      manifest,
+      projection: null,
+      workflow: composedWorkflow(),
+      evalSuiteRef: undefined,
+      activationRef: undefined,
+    });
+    store.set(key(SPACE, SUITE), {
+      inlineContent: JSON.stringify({
+        createdAt: '2026-10-01T00:00:00.000Z',
+        updatedAt: '2026-10-01T00:00:00.000Z',
+        createdBy: 'coach',
+        taskCriteria: {
+          answer: [
+            {
+              type: 'threshold',
+              name: 'latency-within-cap',
+              metric: 'latencyMs',
+              operator: 'lte',
+              target: { $campaign: 'maxLatencyMs' },
+              ...(source === 'operator' ? { source: 'operator' } : {}),
+            },
+          ],
+        },
+      }),
+      deletedAt: null,
+    });
+  }
+
+  it('refuses the patch while an operator-authored criterion reads the field, naming it, and stores nothing', async () => {
+    seedSkillReading('operator');
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        operations: [{ op: 'remove', path: '/campaign/fields/maxLatencyMs' }],
+      }),
+    );
+    const result = lastResult();
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.['code']).toBe('WORKFLOW_PATCH_EVAL_CRITERION_READS_FIELD');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('\'latency-within-cap\' reads "maxLatencyMs"');
+    expect(message).toContain(SUITE);
+    expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
+  });
+
+  it('refuses the patch ratification would refuse, with its reason, and stores nothing', async () => {
+    seedSkillReading('coach');
+    vi.mocked(previewProposalApply).mockReturnValueOnce({
+      ok: false,
+      failureCode: 'campaign_ref:unknown_field',
+      failureDetail: 'Goal criterion reads campaign field "maxLatencyMs", which is not declared.',
+    });
+    await handleWorkflowCrudInline(
+      args('workflow.manage.patch', 'workflow', {
+        slug: SLUG,
+        why: WHY,
+        operations: [{ op: 'remove', path: '/campaign/fields/maxLatencyMs' }],
+      }),
+    );
+    const result = lastResult();
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.['code']).toBe('WORKFLOW_PATCH_WOULD_NOT_APPLY');
+    const message = String(result.error?.['message']);
+    expect(message).toContain('ratification would refuse this patch');
+    expect(message).toContain('which is not declared');
+    const previewed = vi.mocked(previewProposalApply).mock.calls.at(-1)![0];
+    expect(previewed.ops).toContainEqual(
+      expect.objectContaining({ op: 'eval.criterion.remove', criterionId: 'latency-within-cap' }),
+    );
     expect([...store.keys()].some((k) => k.includes('/coach/'))).toBe(false);
   });
 });

@@ -45,6 +45,8 @@ export const SkillDiagnosticSchema = z.object({
   producerTaskId: z.string().max(128).optional(),
   /** The operation the offending task calls, when it is an operation task. */
   operationId: z.string().max(256).optional(),
+  /** The eval-suite criterion the diagnostic sits in, by name, when it localises to one. */
+  criterionName: z.string().max(200).optional(),
   /** Human-readable description (today's `GraphValidationError.detail`). */
   detail: z.string().min(1).max(2000),
   /** The "declare the shape / add a literal fallback" remediation half. */

@@ -4,7 +4,12 @@
  * canonical path and a directory removal takes every document beneath it.
  */
 import { describe, it, expect } from 'vitest';
-import { governedPathRefusal, governedSubtreeRefusal } from './governedPaths.js';
+import { getOperation } from '@aflow/schemas';
+import {
+  EVAL_SUITE_STAGING_OPERATION,
+  governedPathRefusal,
+  governedSubtreeRefusal,
+} from './governedPaths.js';
 
 const RUN = '9c1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8';
 
@@ -22,9 +27,17 @@ describe('governedPathRefusal', () => {
   it.each(['/evals/skill-1/suite.json', '//evals/skill-1/suite.json', '/evals/./s/suite.json'])(
     'refuses an eval suite however the caller spells its path: %s',
     (path) => {
-      expect(governedPathRefusal(path)).toContain('learner.propose.workflow_change');
+      expect(governedPathRefusal(path)).toContain(EVAL_SUITE_STAGING_OPERATION);
     },
   );
+
+  it('names a staging path an agent can call: a registered agent tool, never an op task', () => {
+    const op = getOperation(EVAL_SUITE_STAGING_OPERATION);
+    expect(op, EVAL_SUITE_STAGING_OPERATION).toBeDefined();
+    expect(op?.agentTool).toBe(true);
+    expect(op?.opTaskOnly).toBe(false);
+    expect(op?.mutates).toBe(true);
+  });
 
   it('names the row the refusal is about, not the spelling that reached it', () => {
     expect(governedPathRefusal(`//media/${RUN}/take-1-0`)).toContain(`/media/${RUN}/take-1-0`);

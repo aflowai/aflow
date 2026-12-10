@@ -1,17 +1,13 @@
 import { createDefaultModelCatalog } from '@aflow/ai-client';
 import {
   deriveRouteGuards,
-  CAMPAIGN_GOAL_DIRECTIONS,
   DECISION_OPERATION_ID,
   getOperation,
-  isCampaignRef,
   stableHash,
   StepTypeSchema,
-  THRESHOLD_OPERATORS,
   validateEvalSuiteDiscipline,
   validateSkillUiOutputShape,
   WorkflowSchema,
-  type CampaignRef,
   type EvalCriterion,
   type EvalSuiteDisciplineInput,
   type Outcome,
@@ -42,6 +38,18 @@ import { CONTAINS_RESERVED_FIELDS } from '../evalRunnerCriterion.js';
 import { outputBudgetDiagnostics } from '../scheduling/outputBudget.js';
 import { deterministicInputDiagnostics } from '../scheduling/deterministicInputs.js';
 import { designPitfallDiagnostics } from '../scheduling/designPitfalls.js';
+import {
+  appendCampaignGoalDiagnostics,
+  appendCampaignRefDiagnostics,
+} from './campaignRefValidity.js';
+
+export {
+  findDanglingCampaignRefCriteria,
+  renderCampaignRefRefusal,
+  validateCampaignParameterization,
+  type DanglingCampaignRefCriterion,
+} from './campaignRefValidity.js';
+export { renderSkillDiagnostics } from './renderDiagnostics.js';
 
 // ============================================================================
 // Inputs / outputs
@@ -523,337 +531,6 @@ function appendBundleDiagnostics(
           `Task '${task.taskId}' declares context strategy 'curated', which is reserved for V3 (105). ` +
           `Use 'static' or 'scoped'.`,
       });
-    }
-  }
-}
-
-// ============================================================================
-
-/** One parameterizable slot a `$campaign` ref may occupy. */
-type CampaignSlot = { kind: 'number' } | { kind: 'enum'; allowed: readonly string[] };
-
-interface CampaignRefSite {
-  ref: CampaignRef;
-  slot: CampaignSlot;
-  /** Human-readable slot location for the diagnostic detail. */
-  where: string;
-  dimension: 'ref' | 'eval_linkage';
-  taskId?: string | undefined;
-}
-
-function thresholdCriterionRefSites(
-  criterion: EvalCriterion,
-  whereBase: string,
-  dimension: 'ref' | 'eval_linkage',
-  taskId: string | undefined,
-  sites: CampaignRefSite[],
-): void {
-  if (criterion.type !== 'threshold') return;
-  if (isCampaignRef(criterion.operator)) {
-    sites.push({
-      ref: criterion.operator,
-      slot: { kind: 'enum', allowed: THRESHOLD_OPERATORS },
-      where: `${whereBase}.operator`,
-      dimension,
-      taskId,
-    });
-  }
-  if (isCampaignRef(criterion.target)) {
-    sites.push({
-      ref: criterion.target,
-      slot: { kind: 'number' },
-      where: `${whereBase}.target`,
-      dimension,
-      taskId,
-    });
-  }
-}
-
-function collectCampaignRefSites(
-  campaign: SkillCampaignChecks,
-  taskCriteria: Readonly<Record<string, readonly EvalCriterion[]>>,
-): CampaignRefSite[] {
-  const sites: CampaignRefSite[] = [];
-
-  if (campaign.goal?.type === 'numeric' && isCampaignRef(campaign.goal.direction)) {
-    sites.push({
-      ref: campaign.goal.direction,
-      slot: { kind: 'enum', allowed: CAMPAIGN_GOAL_DIRECTIONS },
-      where: 'manifest.goal.direction',
-      dimension: 'ref',
-      taskId: undefined,
-    });
-  }
-
-  for (const outcome of campaign.outcomes ?? []) {
-    const ev = outcome.evaluator;
-    if (ev.type !== 'threshold') continue;
-    if (isCampaignRef(ev.operator)) {
-      sites.push({
-        ref: ev.operator,
-        slot: { kind: 'enum', allowed: THRESHOLD_OPERATORS },
-        where: `outcome '${outcome.id}'.evaluator.operator`,
-        dimension: 'ref',
-        taskId: undefined,
-      });
-    }
-    if (isCampaignRef(ev.target)) {
-      sites.push({
-        ref: ev.target,
-        slot: { kind: 'number' },
-        where: `outcome '${outcome.id}'.evaluator.target`,
-        dimension: 'ref',
-        taskId: undefined,
-      });
-    }
-  }
-
-  for (const criterion of campaign.goalCriteria ?? []) {
-    thresholdCriterionRefSites(
-      criterion,
-      `goalCriteria '${criterion.name}'`,
-      'eval_linkage',
-      undefined,
-      sites,
-    );
-  }
-  for (const criterion of campaign.trajectoryCriteria ?? []) {
-    thresholdCriterionRefSites(
-      criterion,
-      `trajectoryCriteria '${criterion.name}'`,
-      'eval_linkage',
-      undefined,
-      sites,
-    );
-  }
-  for (const [taskId, criteria] of Object.entries(taskCriteria)) {
-    for (const criterion of criteria) {
-      thresholdCriterionRefSites(
-        criterion,
-        `taskCriteria['${taskId}'] '${criterion.name}'`,
-        'eval_linkage',
-        taskId,
-        sites,
-      );
-    }
-  }
-
-  return sites;
-}
-
-/** Pull the string-enum values out of a contract field's JSON Schema, if any. */
-function fieldSchemaEnum(schema: Record<string, unknown>): string[] | null {
-  const raw = schema['enum'];
-  if (!Array.isArray(raw)) return null;
-  const values = raw.filter((v): v is string => typeof v === 'string');
-  return values.length === raw.length ? values : null;
-}
-
-export function validateCampaignParameterization(
-  campaign: SkillCampaignChecks,
-  taskCriteria: Readonly<Record<string, readonly EvalCriterion[]>> = {},
-): SkillDiagnostic[] {
-  const out: SkillDiagnostic[] = [];
-  appendCampaignRefDiagnostics(campaign, taskCriteria, out);
-  return out;
-}
-
-/**
- * A campaign contract or a campaign_input binding binds every run to a
- * campaign, and a campaign tracks a numeric or objective goal. Under a
- * subjective goal no run could bind one, so each is refused where the skill
- * is staged rather than at run start. The rule reads the contract and the
- * bindings, never the goal's text.
- */
-function appendCampaignGoalDiagnostics(
-  campaign: SkillCampaignChecks,
-  tasks: readonly WorkflowTask[],
-  out: SkillDiagnostic[],
-): void {
-  if (campaign.goal?.type !== 'subjective') return;
-  if (campaign.contract !== undefined) {
-    out.push({
-      code: 'campaign_contract_subjective_goal',
-      dimension: 'graph',
-      severity: 'error',
-      detail:
-        'The skill declares a campaign contract (manifest.campaign) on a subjective goal. ' +
-        'A campaign tracks a numeric or objective goal, so no run of this skill could bind one.',
-      fixHint:
-        'Give the skill a numeric goal (metricKey + direction) or an objective goal (criteria), ' +
-        'or remove manifest.campaign.',
-    });
-  }
-  for (const task of tasks) {
-    for (const [bindAs, binding] of Object.entries(task.inputBindings ?? {})) {
-      if (binding.kind !== 'campaign_input') continue;
-      out.push({
-        code: 'campaign_input_subjective_goal',
-        dimension: 'graph',
-        severity: 'error',
-        taskId: task.taskId,
-        field: bindAs,
-        detail:
-          `Task '${task.taskId}' input "${bindAs}" binds campaign_input.${binding.path} on a skill with a subjective goal. ` +
-          'A campaign tracks a numeric or objective goal, so no run of this skill has a campaign config to read.',
-        fixHint:
-          'Give the skill a numeric or objective goal, or rebind the input in the same patch: ' +
-          '{ "kind": "literal", "value": … } for a fixed value, or run_input with a declared /runInputs entry.',
-      });
-    }
-  }
-}
-
-function appendCampaignRefDiagnostics(
-  campaign: SkillCampaignChecks,
-  taskCriteria: Readonly<Record<string, readonly EvalCriterion[]>>,
-  out: SkillDiagnostic[],
-): void {
-  const contract = campaign.contract;
-  const sites = collectCampaignRefSites(campaign, taskCriteria);
-
-  for (const site of sites) {
-    const field = contract?.fields[site.ref.$campaign];
-    if (!field) {
-      out.push({
-        code: 'campaign_ref_unknown_field',
-        dimension: site.dimension,
-        severity: 'error',
-        field: site.ref.$campaign,
-        ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-        detail:
-          `${site.where} references "$campaign": "${site.ref.$campaign}", but ` +
-          (contract
-            ? `the manifest campaign contract declares no field "${site.ref.$campaign}" ` +
-              `(declared: ${Object.keys(contract.fields).join(', ') || '(none)'}).`
-            : 'the manifest declares no campaign contract at all.'),
-        fixHint: contract
-          ? 'Reference a declared contract field, or add the field to manifest.campaign.fields.'
-          : 'Declare manifest.campaign with the referenced field, or replace the ref with a literal.',
-      });
-      continue;
-    }
-
-    const refMap = site.ref.map;
-    if (refMap !== undefined) {
-      const enumValues = fieldSchemaEnum(field.schema);
-      if (enumValues === null) {
-        out.push({
-          code: 'campaign_ref_map_incomplete',
-          dimension: site.dimension,
-          severity: 'error',
-          field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-          detail:
-            `${site.where} uses an enum-mapped ref on "$campaign": "${site.ref.$campaign}", but the ` +
-            'field schema declares no string enum — a map is only checkable (and resolvable) over an enum.',
-          fixHint: `Give "${site.ref.$campaign}" an enum schema (e.g. { "type": "string", "enum": [...] }).`,
-        });
-        continue;
-      }
-      const missing = enumValues.filter((v) => !Object.prototype.hasOwnProperty.call(refMap, v));
-      if (missing.length > 0) {
-        out.push({
-          code: 'campaign_ref_map_incomplete',
-          dimension: site.dimension,
-          severity: 'error',
-          field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-          detail:
-            `${site.where}: map on "$campaign": "${site.ref.$campaign}" does not cover the field's ` +
-            `enum — missing [${missing.join(', ')}]. An uncovered value fails resolution at read time.`,
-          fixHint: `Add map entries for [${missing.join(', ')}].`,
-        });
-      }
-      continue;
-    }
-
-    // Value ref — the field's schema must produce a slot-compatible value.
-    if (site.slot.kind === 'number') {
-      const type = field.schema['type'];
-      if (type !== 'number' && type !== 'integer') {
-        out.push({
-          code: 'campaign_ref_type_mismatch',
-          dimension: site.dimension,
-          severity: 'error',
-          field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-          detail:
-            `${site.where} requires a number, but contract field "${site.ref.$campaign}" has ` +
-            `schema type ${JSON.stringify(type)} — resolution would fail on every run.`,
-          fixHint: `Make "${site.ref.$campaign}" numeric, or reference a numeric field.`,
-        });
-      }
-    } else {
-      const enumValues = fieldSchemaEnum(field.schema);
-      const allowed = site.slot.allowed;
-      const invalid = enumValues?.filter((v) => !allowed.includes(v)) ?? null;
-      if (enumValues === null || (invalid !== null && invalid.length > 0)) {
-        out.push({
-          code: 'campaign_ref_type_mismatch',
-          dimension: site.dimension,
-          severity: 'error',
-          field: site.ref.$campaign,
-          ...(site.taskId !== undefined ? { taskId: site.taskId } : {}),
-          detail:
-            `${site.where} requires one of [${allowed.join(', ')}], but contract field ` +
-            `"${site.ref.$campaign}" ` +
-            (enumValues === null
-              ? 'declares no string enum.'
-              : `allows incompatible value(s) [${invalid!.join(', ')}].`),
-          fixHint:
-            `Add a "map" translating the field's enum to [${allowed.join(', ')}], or constrain the ` +
-            'field schema enum to slot-compatible values.',
-        });
-      }
-    }
-  }
-
-  // Placeholder-constant rule — only meaningful when a contract exists. On
-  // the OUTCOME side it is scoped to the goal metric, mirroring
-  // `resolveCampaignTargetBar`: the campaign bar is the threshold outcome ON
-  // `goal.metricKey`, so a literal there is the §1b placeholder failure — but
-  // a constant threshold on a NON-goal metric (e.g. `errorRate lte 0.01`) is
-  // a legitimate fixed check and must not be blocked. Without a numeric goal
-  // there is no bar to protect, so the outcome-side rule stays silent.
-  if (contract) {
-    const goalMetricKey = campaign.goal?.type === 'numeric' ? campaign.goal.metricKey : null;
-    for (const outcome of campaign.outcomes ?? []) {
-      const ev = outcome.evaluator;
-      if (
-        ev.type === 'threshold' &&
-        typeof ev.target === 'number' &&
-        goalMetricKey !== null &&
-        ev.metric === goalMetricKey
-      ) {
-        out.push({
-          code: 'placeholder_constant_in_parameterized_skill',
-          dimension: 'ref',
-          severity: 'error',
-          detail:
-            `Outcome '${outcome.id}' carries a literal numeric target (${String(ev.target)}) on the ` +
-            `goal metric "${goalMetricKey}" of a campaign-contracted skill. The bar lives on the ` +
-            'campaign — a literal here is a placeholder that every instance would be scored against ' +
-            '(the Plan 195 §1b failure).',
-          fixHint:
-            'Replace with a $campaign reference, e.g. "target": { "$campaign": "<numericField>" }.',
-        });
-      }
-    }
-    for (const criterion of campaign.goalCriteria ?? []) {
-      if (criterion.type === 'threshold' && typeof criterion.target === 'number') {
-        out.push({
-          code: 'placeholder_constant_in_parameterized_skill',
-          dimension: 'eval_linkage',
-          severity: 'error',
-          detail:
-            `Goal-tier criterion "${criterion.name}" carries a literal numeric target ` +
-            `(${String(criterion.target)}) on a campaign-contracted skill. The bar lives on the ` +
-            'campaign — reference it instead of baking a constant into the suite.',
-          fixHint:
-            'Replace with a $campaign reference, e.g. "target": { "$campaign": "<numericField>" }.',
-        });
-      }
     }
   }
 }
@@ -1394,12 +1071,4 @@ function appendCapabilityDiagnostics(tasks: WorkflowTask[], out: SkillDiagnostic
       });
     }
   }
-}
-
-// ============================================================================
-// Rendering helper (for legacy string-message call sites)
-// ============================================================================
-
-export function renderSkillDiagnostics(diagnostics: readonly SkillDiagnostic[]): string {
-  return diagnostics.map((d) => `[${d.code}] ${d.detail}`).join('\n');
 }

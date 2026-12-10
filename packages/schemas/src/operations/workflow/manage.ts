@@ -176,6 +176,12 @@ export const WorkflowPatchOutputSchema = z.object({
   warning: z.string().optional(),
   /** The reason the call gave, returned by a metadata patch, which stages no proposal to hold it. */
   why: z.string().optional(),
+  carriedEvalCriterionRemovals: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'The eval criteria the proposal removes with the campaign fields it drops, by name. Each one reads a field the contract would no longer declare. Ratifying the proposal removes them from the eval suite. Absent when the patch drops no field a criterion reads.',
+    ),
 });
 export type WorkflowPatchOutput = z.infer<typeof WorkflowPatchOutputSchema>;
 

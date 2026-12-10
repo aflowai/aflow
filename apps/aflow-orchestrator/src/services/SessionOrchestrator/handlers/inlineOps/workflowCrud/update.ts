@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { getDatabase, workflowDocPath } from '@aflow/database';
 import type {
+  CyberneticEvalSuite,
   Workflow,
   WorkflowPatchInput,
+  WorkflowPatchOutput,
   StagedChange,
   StagedChangeOp,
   SkillManifest,
 } from '@aflow/schemas';
-import { agentRoleName, StagedChangeSchema, WorkflowSchema } from '@aflow/schemas';
+import {
+  agentRoleName,
+  CyberneticEvalSuiteSchema,
+  StagedChangeSchema,
+  WorkflowSchema,
+} from '@aflow/schemas';
 import { applyJsonPatch, JsonPatchError } from '@aflow/lib';
 import {
   runWorkflowProposalValidations,
@@ -20,6 +27,8 @@ import {
   listActiveRuns,
   resolveSkillForWorkflow,
   describeZodIssues,
+  findDanglingCampaignRefCriteria,
+  previewProposalApply,
   applyManifestOps,
   type SkillCampaignManifestParams,
 } from '@aflow/cybernetic-runtime';
@@ -29,6 +38,7 @@ import {
   isManifestPatchOp,
   type ManifestPatchDoc,
 } from '../workflowPatchToStagedOps.js';
+import { evalSuiteDocPath } from '../evalCriterionPropose.js';
 import { recomposeTaskOp } from '../recomposeTask.js';
 import type { InlineHandlerArgs } from '../types.js';
 import { emitStepSuccess, emitStepError } from '../helpers.js';
@@ -222,7 +232,83 @@ export async function handleWorkflowPatch(
     );
     return;
   }
-  const conversion = { ops: [...outcome.ops, ...manifestConversion.ops] };
+
+  // A goal or contract edit is checked against the eval suite at ratification.
+  // A criterion reading a campaign field the edited contract does not declare
+  // would fail it, so the proposal carries that criterion's removal, where the
+  // operator sees it beside the field change. An operator-authored criterion
+  // is theirs to change, so the patch is refused instead.
+  const evalSuites = new Map<string, CyberneticEvalSuite>();
+  const carriedEvalOps: StagedChangeOp[] = [];
+  if (manifestConversion.ops.length > 0) {
+    const rawSuite = await readJsonDoc<unknown>(docRepo, evalSuiteDocPath(slug), spaceId);
+    const suite = rawSuite === null ? null : CyberneticEvalSuiteSchema.safeParse(rawSuite);
+    if (suite?.success) {
+      evalSuites.set(slug, suite.data);
+      const editedContract = campaign?.contract;
+      const dangling = findDanglingCampaignRefCriteria(
+        editedContract && Object.keys(editedContract.fields).length > 0
+          ? editedContract
+          : undefined,
+        suite.data,
+      );
+      const operatorOwned = dangling.filter((c) => c.operatorOwned);
+      if (operatorOwned.length > 0) {
+        await emitStepError(
+          args,
+          'WORKFLOW_PATCH_EVAL_CRITERION_READS_FIELD',
+          `The patch leaves operator-authored eval criteria in ${evalSuiteDocPath(slug)} reading campaign fields the contract would no longer declare: ${operatorOwned
+            .map((c) => `'${c.name}' reads ${c.fields.map((f) => `"${f}"`).join(', ')}`)
+            .join(
+              '; ',
+            )}. Ask the operator to remove or retarget those criteria, or keep the fields, then patch again.`,
+          startTime,
+          'validation',
+        );
+        return;
+      }
+      for (const c of dangling) {
+        carriedEvalOps.push({
+          op: 'eval.criterion.remove',
+          skillSlug: slug,
+          criterionId: c.name,
+          rationale: `Reads campaign field ${c.fields.map((f) => `"${f}"`).join(', ')}, which the campaign contract would no longer declare.`,
+        });
+      }
+    }
+  }
+
+  const conversion = { ops: [...outcome.ops, ...manifestConversion.ops, ...carriedEvalOps] };
+  const carriedEvalCriterionRemovals: NonNullable<
+    WorkflowPatchOutput['carriedEvalCriterionRemovals']
+  > = carriedEvalOps.flatMap((op) => (op.op === 'eval.criterion.remove' ? [op.criterionId] : []));
+  if (manifestConversion.ops.length > 0) {
+    // Run the transform ratification runs, over every op it would apply, so a
+    // goal or contract edit that it would refuse is refused now, with the same
+    // reason. A contract edit and the workflow edits that stop reading the
+    // field are one repair, checked as one.
+    const preview = previewProposalApply({
+      workflow: existing,
+      evalSuites,
+      ops: conversion.ops,
+      targetSlug: slug,
+      ...(manifest ? { manifest } : {}),
+      ...(campaign ? { campaign } : {}),
+      source: 'coach',
+    });
+    if (!preview.ok) {
+      await emitStepError(
+        args,
+        'WORKFLOW_PATCH_WOULD_NOT_APPLY',
+        `Nothing was proposed, because ratification would refuse this patch. ${preview.failureDetail}`,
+        startTime,
+        'validation',
+        false,
+        preview.diagnostics ? { diagnostics: preview.diagnostics } : undefined,
+      );
+      return;
+    }
+  }
   if (conversion.ops.length === 0) {
     await emitStepError(
       args,
@@ -283,7 +369,7 @@ export async function handleWorkflowPatch(
   };
   const preconditions = computeProposalPreconditions(proposalShape, {
     workflow: existing,
-    evalSuites: new Map(),
+    evalSuites,
     manifest,
   });
 
@@ -390,6 +476,7 @@ export async function handleWorkflowPatch(
         warningCount: proposalReadinessWarningCount(validations),
       },
       ...(activeRunWarning ? { warning: activeRunWarning } : {}),
+      ...(carriedEvalCriterionRemovals.length > 0 ? { carriedEvalCriterionRemovals } : {}),
     },
     startTime,
   );

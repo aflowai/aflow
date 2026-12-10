@@ -1,7 +1,8 @@
 /**
  * Golden-dataset operations (Plan 269 D7) — the agent-permitted slice of the
- * eval plane. Reads (`eval.dataset.get/list`) and draft promotion
- * (`eval.case.promote`) are Helmsman tools; every dataset WRITE (case
+ * eval plane. Reads (`eval.dataset.get/list`), draft promotion
+ * (`eval.case.promote`) and staging criterion changes for ratification
+ * (`eval.criterion.propose`) are Helmsman tools; every dataset WRITE (case
  * add/update/remove, label submit, draft ratification) is an operator-only
  * server route, deliberately absent from this registry. Skill runs never see
  * any `eval.*` operation — the subject under measurement must not see the
@@ -12,6 +13,11 @@ import { z } from 'zod';
 import { GoldenCaseContentSchema } from '../eval/goldenCase.js';
 import type { OperationRegistration } from '../catalog/operationCatalog.js';
 import { GoldenDatasetSchema, GoldenCaseRevisionSchema } from '../eval/goldenDataset.js';
+import {
+  EvalCriterionAddOpSchema,
+  EvalCriterionRemoveOpSchema,
+  EvalCriterionUpdateOpSchema,
+} from '../cybernetic/stagedChange.js';
 
 export const EvalDatasetGetInputSchema = z.object({
   workflowSlug: z.string().min(1).max(128).describe('The skill whose golden dataset to read.'),
@@ -147,6 +153,46 @@ export const EvalCaseProposeOutputSchema = z.object({
 export type EvalCaseProposeOutput = z.infer<typeof EvalCaseProposeOutputSchema>;
 
 // ============================================================================
+// Staging eval-criterion changes for operator ratification
+// ============================================================================
+
+/** One staged eval-criterion change. The skill comes from `workflowSlug`. */
+export const ProposedEvalCriterionOpSchema = z.discriminatedUnion('op', [
+  EvalCriterionAddOpSchema.omit({ skillSlug: true }),
+  EvalCriterionRemoveOpSchema.omit({ skillSlug: true }),
+  EvalCriterionUpdateOpSchema.omit({ skillSlug: true }),
+]);
+export type ProposedEvalCriterionOp = z.infer<typeof ProposedEvalCriterionOpSchema>;
+
+export const EvalCriterionProposeInputSchema = z.object({
+  workflowSlug: z.string().min(1).max(128).describe('The skill whose eval suite the change edits.'),
+  ops: z
+    .array(ProposedEvalCriterionOpSchema)
+    .min(1)
+    .max(20)
+    .describe(
+      'The criterion changes, applied in order at ratification. A criterion is named by its `name` (criterionId).',
+    ),
+  why: z
+    .string()
+    .min(1)
+    .max(8000)
+    .describe('Why the suite should change, for the operator who ratifies it.'),
+});
+export type EvalCriterionProposeInput = z.infer<typeof EvalCriterionProposeInputSchema>;
+
+export const EvalCriterionProposeOutputSchema = z.object({
+  proposalId: z.string().uuid(),
+  slug: z.string(),
+  status: z
+    .literal('proposed')
+    .describe('Always proposed. The suite is unchanged until the operator ratifies the proposal.'),
+  kind: z.literal('eval_criterion_change'),
+  opCount: z.number().int().positive(),
+});
+export type EvalCriterionProposeOutput = z.infer<typeof EvalCriterionProposeOutputSchema>;
+
+// ============================================================================
 
 export const EvalOperationRegistrations: OperationRegistration[] = [
   {
@@ -179,6 +225,51 @@ export const EvalOperationRegistrations: OperationRegistration[] = [
     // proposes cases through its own final task, under a contract.
     agentTool: false,
     opTaskOnly: true,
+  },
+  {
+    stepType: 'eval',
+    group: 'criterion',
+    verb: 'propose',
+    name: 'Propose Eval Criterion Change',
+    actionLabel: 'Proposing an eval suite change…',
+    groupDisplayName: 'Eval Criteria',
+    groupDescription:
+      'Stage changes to a skill’s eval-suite criteria for the operator to ratify. The suite changes only at ratification.',
+    semanticDescription:
+      'Stage eval.criterion.add, eval.criterion.remove and eval.criterion.update changes to a skill’s eval suite as an eval_criterion_change proposal. The operator ratifies it, and only ratification changes the suite.',
+    tags: ['eval', 'criterion', 'proposal', 'cybernetic'],
+    idempotency: 'non_idempotent',
+    mutates: true,
+    usage: {
+      oneLine: 'Stage eval-suite criterion changes for operator ratification.',
+      whenToUse: [
+        'Stage an eval-suite criterion change for the operator to ratify, such as removing a criterion that reads a campaign field the contract no longer declares.',
+        'A skill is listed as needing repair with a [campaign_ref] entry, which names the criterion to remove or update.',
+      ],
+      whenNotToUse: [
+        'Changing the workflow, its goal or its campaign contract — use workflow.manage.patch.',
+        'Changing an operator-authored criterion — no proposal can change it. Ask the operator to edit it in the Skill Designer.',
+        'Adding golden cases — use eval.case.promote.',
+      ],
+      pitfalls: [
+        'Report the result as a proposal awaiting the operator. The suite is unchanged until they ratify it.',
+        'The proposal is checked as ratification would apply it. A change that leaves any criterion reading an undeclared campaign field is refused, so carry every such criterion in one proposal.',
+      ],
+      minimalExampleInput: {
+        workflowSlug: 'daily-metrics',
+        ops: [
+          {
+            op: 'eval.criterion.remove',
+            criterionId: 'within-cap',
+            rationale: 'The campaign contract no longer declares the cap this criterion reads.',
+          },
+        ],
+        why: 'Remove the criterion that reads the dropped cap field.',
+      },
+    },
+    accessMode: 'write',
+    inputZod: EvalCriterionProposeInputSchema,
+    outputZod: EvalCriterionProposeOutputSchema,
   },
   {
     stepType: 'eval',

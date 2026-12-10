@@ -8,16 +8,23 @@
  */
 import { createMemoryDocRepository, createTenantContext } from '@aflow/database';
 import {
+  CyberneticEvalSuiteSchema,
   SkillCampaignContractSchema,
+  type SkillCampaignContract,
   SkillComposeBundleSchema,
   WorkflowSchema,
+  type CyberneticEvalSuite,
   type SkillDiagnostic,
   type SkillManifest,
   type TenantId,
 } from '@aflow/schemas';
 import { getCyberneticLogger } from '../logger.js';
 import { upsertSkillManifest } from '../skill.js';
-import { renderSkillDiagnostics } from '../skillValidity/skillValidity.js';
+import {
+  findDanglingCampaignRefCriteria,
+  renderSkillDiagnostics,
+  type DanglingCampaignRefCriterion,
+} from '../skillValidity/skillValidity.js';
 import { rebuildSkillProjection } from '../skillProjectionReconciler.js';
 import type { ApplyContext } from './applyRatifiedOps.js';
 import { installSkillCatalogEntry } from './skillCatalogInstall.js';
@@ -48,6 +55,11 @@ export type UpdateSkillCatalogEntryResult =
       missingCapabilities: string[];
       /** Advisory: campaign fields the installed version declared, dropped here, still named in prose. */
       droppedFieldAdvisories: SkillDiagnostic[];
+      /**
+       * Criteria removed from the space's eval suite because they read a
+       * campaign field this version no longer declares.
+       */
+      removedEvalCriteria: DanglingCampaignRefCriterion[];
     };
 
 function manifestDocPath(skillId: string): string {
@@ -156,6 +168,31 @@ export async function updateSkillCatalogEntry(
   }
   bundle.workflow.tasks = check.materializedTasks;
 
+  // Eval suites are additive Coach territory once installed — only seed one
+  // where none exists; never replace a space's evolved suite. The one change
+  // an update carries into it: a criterion reading a campaign field this
+  // version drops is removed with the field, so the suite never reads a field
+  // that is gone. An operator-authored one is the operator's to change, so the
+  // update refuses instead.
+  const { existingSuite, spaceSuite, danglingCriteria } = await readSuiteAgainstContract(
+    repo,
+    ctx.spaceId,
+    slug,
+    bundle.manifest.campaign,
+  );
+  const operatorOwned = danglingCriteria.filter((c) => c.operatorOwned);
+  if (operatorOwned.length > 0) {
+    return {
+      outcome: 'invalid_bundle',
+      error:
+        `This version of '${slug}' drops campaign field(s) that operator-authored eval criteria in ` +
+        `${evalSuiteDocPath(slug)} still read: ${operatorOwned
+          .map((c) => `'${c.name}' reads ${c.fields.map((f) => `"${f}"`).join(', ')}`)
+          .join('; ')}. ` +
+        'Remove those criteria or point them at a declared field, then update again.',
+    };
+  }
+
   const now = new Date().toISOString();
   const existingRevision = typeof existing['revision'] === 'number' ? existing['revision'] : 1;
   const identity: SkillWorkflowDocIdentity = {
@@ -200,9 +237,25 @@ export async function updateSkillCatalogEntry(
     });
   }
 
-  // Eval suites are additive Coach territory once installed — only seed one
-  // where none exists; never replace a space's evolved suite.
-  const existingSuite = await repo.getByPath(evalSuiteDocPath(slug), ctx.spaceId);
+  if (spaceSuite && danglingCriteria.length > 0) {
+    const pruned = withoutCriteria(spaceSuite, new Set(danglingCriteria.map((c) => c.name)), now);
+    await repo.put({
+      ...jsonDocPut(
+        evalSuiteDocPath(slug),
+        pruned,
+        ctx.spaceId,
+        `Store update removed ${String(danglingCriteria.length)} criteria reading dropped campaign fields`,
+      ),
+      tags: ['eval', 'suite'],
+      semanticType: 'eval_suite',
+    });
+    getCyberneticLogger().warn(
+      `[store-update] '${slug}' removed eval criteria reading dropped campaign fields: ${danglingCriteria
+        .map((c) => c.name)
+        .join(', ')}`,
+    );
+  }
+
   if (bundle.evalSuite && !existingSuite) {
     await repo.put({
       ...jsonDocPut(
@@ -259,5 +312,74 @@ export async function updateSkillCatalogEntry(
     activationStatus: rebuilt?.projection.activationStatus ?? 'active',
     missingCapabilities: rebuilt?.projection.missingCapabilities ?? [],
     droppedFieldAdvisories,
+    removedEvalCriteria: danglingCriteria,
+  };
+}
+
+type SpaceDocRepo = ReturnType<typeof createMemoryDocRepository>;
+
+async function readSuiteAgainstContract(
+  repo: SpaceDocRepo,
+  spaceId: string,
+  slug: string,
+  contract: SkillCampaignContract | undefined,
+) {
+  const existingSuite = await repo.getByPath(evalSuiteDocPath(slug), spaceId);
+  const spaceSuite = existingSuite?.inlineContent ? parseSuite(existingSuite.inlineContent) : null;
+  const danglingCriteria = spaceSuite ? findDanglingCampaignRefCriteria(contract, spaceSuite) : [];
+  return { existingSuite, spaceSuite, danglingCriteria };
+}
+
+/**
+ * The criteria {@link updateSkillCatalogEntry} would meet in the space's eval
+ * suite, read the same way, so the update preview announces each deletion
+ * before the write. An operator-owned one makes the update refuse. Empty where
+ * the update would install the skill fresh or refuse the bundle.
+ */
+export async function previewSkillCatalogEvalRemovals(
+  ctx: Pick<ApplyContext, 'db' | 'tenantId' | 'spaceId' | 'inTransaction'>,
+  rawBundle: unknown,
+): Promise<DanglingCampaignRefCriterion[]> {
+  const parsed = SkillComposeBundleSchema.safeParse(JSON.parse(JSON.stringify(rawBundle)));
+  if (!parsed.success) return [];
+  const bundle = parsed.data;
+  const repo = createMemoryDocRepository(ctx.db, createTenantContext(ctx.tenantId as TenantId), {
+    inTransaction: ctx.inTransaction ?? false,
+  });
+  const existingDoc = await repo.getByPath(workflowDocPath(bundle.workflow.slug), ctx.spaceId);
+  if (!existingDoc?.inlineContent) return [];
+  const { danglingCriteria } = await readSuiteAgainstContract(
+    repo,
+    ctx.spaceId,
+    bundle.workflow.slug,
+    bundle.manifest.campaign,
+  );
+  return danglingCriteria;
+}
+
+function parseSuite(raw: string): CyberneticEvalSuite | null {
+  try {
+    const parsed = CyberneticEvalSuiteSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function withoutCriteria(
+  suite: CyberneticEvalSuite,
+  names: ReadonlySet<string>,
+  updatedAt: string,
+): CyberneticEvalSuite {
+  const keep = <T extends { name: string }>(criteria: readonly T[]): T[] =>
+    criteria.filter((c) => !names.has(c.name));
+  return {
+    ...suite,
+    goalCriteria: keep(suite.goalCriteria),
+    trajectoryCriteria: keep(suite.trajectoryCriteria),
+    taskCriteria: Object.fromEntries(
+      Object.entries(suite.taskCriteria).map(([taskId, criteria]) => [taskId, keep(criteria)]),
+    ),
+    updatedAt,
   };
 }
