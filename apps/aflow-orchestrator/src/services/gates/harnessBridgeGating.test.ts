@@ -4,9 +4,13 @@
  * run's own grant and its caller's reach. An agent's discovery scope bounds a
  * run the agent called, tagged or as a graph tool, and the flow's declaration
  * narrows it. The flow's `harnessIntegrations` bounds a run its own flow
- * started, as a schedule starts it.
+ * started, as a schedule starts it. A run an `agent.control.run_step` started
+ * belongs to whatever scheduled that run_step.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import RedisMock from 'ioredis-mock';
+import type { Redis } from 'ioredis';
+import { setStepState } from '@aflow/redis';
 import { AgentDefinitionSchema, type RunAccessGrant, type StepDefinition } from '@aflow/schemas';
 import { DISCOVERY_SCOPE_VAR } from '../SessionOrchestrator/helpers/agentTurn.js';
 import {
@@ -420,5 +424,160 @@ describe('readHarnessRunParent', () => {
       kind: 'unread',
       stepExecutionId: 'exec-1',
     });
+  });
+});
+
+/**
+ * A harness run an `agent.control.run_step` started, as the `mcp-runner` role
+ * a schedule starts runs one operation. The child's `parent:` tag names the
+ * run_step, so its caller is read from what scheduled the run_step.
+ */
+const TENANT = 'tenant-1';
+const SESSION = '00000000-0000-4000-8000-00000000a001';
+const RUN_STEP_EXEC = '00000000-0000-4000-8000-00000000a002';
+const AGENT_TURN_EXEC = '00000000-0000-4000-8000-00000000a003';
+
+function runStepChild(extraTags: string[] = []): StepDefinition {
+  return {
+    ...flowStep,
+    stepId: 'dynamic_host_harness_run_1' as never,
+    tags: ['dynamic', 'run_step', 'parent:run', `_routing:${RUN_STEP_EXEC}`, ...extraTags],
+  };
+}
+
+async function seedStep(
+  redis: Redis,
+  stepExecutionId: string,
+  stepId: string,
+  operationId: string,
+  parentStepExecutionId?: string,
+): Promise<void> {
+  await setStepState(redis, {
+    stepExecutionId,
+    tenantId: TENANT,
+    sessionId: SESSION,
+    stepId,
+    stepType: 'agent',
+    operationId,
+    attempt: 1,
+    status: 'SUCCEEDED',
+    scheduledAt: Date.now(),
+    inputRef: 'inline:e30=',
+    idempotencyKey: `idem-${stepExecutionId}`,
+    ...(parentStepExecutionId !== undefined ? { parentStepExecutionId } : {}),
+  });
+}
+
+async function decideRunStepChild(args: {
+  readonly redis: Redis;
+  readonly stepDef: StepDefinition;
+  readonly harnessIntegrations: unknown;
+  readonly runtimeState?: unknown;
+}) {
+  return await decideHarnessBridgeGating({
+    stepDef: args.stepDef,
+    grant: writes,
+    resolvedInput: input,
+    spaceId: 'space-1',
+    runtimeState: args.runtimeState as never,
+    parent: await readHarnessRunParent(args.redis, TENANT, args.stepDef, undefined),
+    harnessIntegrations: args.harnessIntegrations as never,
+    loadInputs: () => Promise.resolve(inputs()),
+  });
+}
+
+describe('a harness run an agent.control.run_step started', () => {
+  let redis: Redis;
+  beforeEach(async () => {
+    redis = new RedisMock() as unknown as Redis;
+    await redis.flushall();
+  });
+
+  it('is the flow’s own run when the flow ran the run_step, and holds what the flow declares', async () => {
+    await seedStep(redis, RUN_STEP_EXEC, 'run', 'agent.control.run_step');
+    expect(await readHarnessRunParent(redis, TENANT, runStepChild(), undefined)).toEqual(
+      NO_HARNESS_RUN_PARENT,
+    );
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(),
+      harnessIntegrations: bothDeclared,
+    });
+    if (!decision.allowed) throw new Error(decision.reason);
+    expect(decision.surface?.entries).toHaveLength(3);
+  });
+
+  it('is refused past the declaration, with out_of_scope naming what is missing', async () => {
+    await seedStep(redis, RUN_STEP_EXEC, 'run', 'agent.control.run_step');
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(),
+      harnessIntegrations: [{ integrationId: ORDERS_API }],
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        `out_of_scope: its \`harnessIntegrations\` names no entry for \`${ACCOUNT_API}\``,
+      );
+      expect(decision.reason).not.toContain('the calling agent');
+    }
+  });
+
+  it('is refused when the flow declares nothing, as an undeclared flow is today', async () => {
+    await seedStep(redis, RUN_STEP_EXEC, 'run', 'agent.control.run_step');
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(),
+      harnessIntegrations: undefined,
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain('out_of_scope: it declares no `harnessIntegrations`');
+      expect(decision.reason).toContain('Nothing was checked out');
+    }
+  });
+
+  it("is the agent's run when an agent turn scheduled the run_step, and the declaration never widens it", async () => {
+    await seedStep(redis, AGENT_TURN_EXEC, 'desk_agent', 'ai.agent.turn');
+    await seedStep(redis, RUN_STEP_EXEC, 'run', 'agent.control.run_step', AGENT_TURN_EXEC);
+    expect(await readHarnessRunParent(redis, TENANT, runStepChild(), undefined)).toEqual(
+      deskAgentTurn,
+    );
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(),
+      harnessIntegrations: bothDeclared,
+      runtimeState: deskAgentScope({
+        mode: 'allowlist',
+        sourceKinds: ['api'],
+        allowed: [{ sourceKind: 'api', integrationId: ORDERS_API }],
+      }),
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain('the calling agent cannot reach itself');
+      expect(decision.reason).toContain(`"${ACCOUNT_API}"`);
+    }
+  });
+
+  it('is refused when the run_step it came from cannot be read', async () => {
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(),
+      harnessIntegrations: bothDeclared,
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) expect(decision.reason).toContain('its caller is unknown');
+  });
+
+  it("is refused when an agent tool call's run_step resolves to no agent turn", async () => {
+    await seedStep(redis, RUN_STEP_EXEC, 'virtual_host_harness_run', 'agent.control.run_step');
+    const decision = await decideRunStepChild({
+      redis,
+      stepDef: runStepChild(['_toolCallId:abc_0']),
+      harnessIntegrations: bothDeclared,
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) expect(decision.reason).toContain('an agent tool call started it');
   });
 });

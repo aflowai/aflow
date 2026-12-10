@@ -198,7 +198,8 @@ export const AgentDefinitionSchema = z.object({
   /**
    * The integrations a `host.harness.run` step of this flow may grant. A step
    * no agent turn called — a step the flow runs itself, as a schedule starts
-   * it — grants only what this list names, and nothing when it is absent. A
+   * it, or the one operation a run_step of the flow runs — grants only what
+   * this list names, and nothing when it is absent. A
    * harness run an agent called, a graph step it calls as a tool included,
    * stays bound by that agent's discovery scope. This list narrows such a run
    * when present and never widens it.
