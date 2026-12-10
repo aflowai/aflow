@@ -352,6 +352,7 @@ export interface EditableBinding {
   kind?: string | undefined;
   taskId?: string | undefined;
   path?: string | undefined;
+  value?: unknown;
 }
 
 export function isProducerBindingKind(kind: string | undefined): boolean {
@@ -362,7 +363,36 @@ export function isProducerBindingKind(kind: string | undefined): boolean {
 export function bindingForKind(kind: string, prev: EditableBinding): EditableBinding {
   if (kind === 'task_output') return { kind, taskId: prev.taskId, path: prev.path };
   if (kind === 'task_summary' || kind === 'task_failure') return { kind, taskId: prev.taskId };
+  if (kind === 'literal') return { kind, value: prev.value ?? '' };
   return { kind, path: prev.path ?? '' };
+}
+
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A literal binding's value as the inspector's one text field shows it. A
+ * string shows as typed unless that text would read back as another JSON
+ * value, so `literalValueFromText(literalValueText(v))` returns `v`.
+ */
+export function literalValueText(value: unknown): string {
+  if (typeof value === 'string' && !parsesAsJson(value)) return value;
+  return value === undefined ? '' : JSON.stringify(value);
+}
+
+/** The value a literal binding takes from the field: its JSON, or else the text itself. */
+export function literalValueFromText(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
 }
 
 /** A `task_failure` edge: the consumer reads why an optional producer failed. */

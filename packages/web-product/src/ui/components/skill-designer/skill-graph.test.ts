@@ -5,6 +5,8 @@ import {
   buildSkillGraph,
   conditionEdgeLabel,
   isProducerBindingKind,
+  literalValueFromText,
+  literalValueText,
   TASK_FAILURE_EDGE_COLOR,
   taskFailureEdgeLabel,
   whenClausesBySource,
@@ -241,5 +243,22 @@ describe('task_failure bindings', () => {
     expect(
       bindingForKind('task_failure', { kind: 'task_output', taskId: 'read-note', path: 'p' }),
     ).toEqual({ kind: 'task_failure', taskId: 'read-note' });
+  });
+});
+
+describe('literal binding in the inspector', () => {
+  it('switching to the kind writes a value, never an absent one', () => {
+    expect(bindingForKind('literal', { kind: 'run_input', path: 'goal' })).toEqual({
+      kind: 'literal',
+      value: '',
+    });
+  });
+
+  it('the value field reads back the value it shows', () => {
+    for (const value of ['SPY', '3', 'true', '', 3, true, null, [1, 'a'], { maxShares: 10 }]) {
+      expect(literalValueFromText(literalValueText(value))).toEqual(value);
+    }
+    expect(literalValueText('SPY')).toBe('SPY');
+    expect(literalValueText('3')).toBe('"3"');
   });
 });

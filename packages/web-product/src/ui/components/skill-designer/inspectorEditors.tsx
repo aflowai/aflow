@@ -13,6 +13,8 @@ import {
   bindingForKind,
   deriveTaskOutputs,
   isProducerBindingKind,
+  literalValueFromText,
+  literalValueText,
   type EditableBinding,
 } from './skill-graph.js';
 import type { SkillDraftActions } from './useSkillDraft.js';
@@ -299,6 +301,15 @@ export function ConsumesEditor({
               placeholder="path"
               onChange={(e) => {
                 setBinding(key, { ...b, path: e.target.value });
+              }}
+            />
+          )}
+          {b.kind === 'literal' && (
+            <Input
+              value={literalValueText(b.value)}
+              placeholder="value (text or JSON)"
+              onChange={(e) => {
+                setBinding(key, { kind: 'literal', value: literalValueFromText(e.target.value) });
               }}
             />
           )}

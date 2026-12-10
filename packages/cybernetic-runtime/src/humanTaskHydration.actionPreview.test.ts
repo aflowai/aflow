@@ -76,6 +76,35 @@ describe('resolveActionPreview — campaign_input (Plan 195 §4.4)', () => {
   });
 });
 
+describe('resolveActionPreview — literal', () => {
+  it('resolves a literal binding to its fixed value in the previewed op input', () => {
+    const result = resolveActionPreview(
+      {
+        op: 'mcp.kaggle.submit',
+        input: { message: 'kept' },
+        inputBindings: {
+          competitionName: { kind: 'literal', value: 'house-prices' },
+          limits: { kind: 'literal', value: { maxRuns: 3 } },
+          note: { kind: 'literal', value: null },
+        },
+      },
+      { taskOutputs: new Map(), stateVariables: new Map() },
+    );
+    expect(result).toEqual({
+      ok: true,
+      preview: {
+        op: 'mcp.kaggle.submit',
+        input: {
+          message: 'kept',
+          competitionName: 'house-prices',
+          limits: { maxRuns: 3 },
+          note: null,
+        },
+      },
+    });
+  });
+});
+
 describe('resolveActionPreview — run_input', () => {
   // An approve task's actionPreview legitimately binds `run_input` (e.g. an
   // op-task preview parameterized by the run's inputs). runContextFromDetail
