@@ -30,6 +30,7 @@ import {
   type StoreInstallDivergence,
   type StoreUpdateErrorBody,
   type StoreUpdateMode,
+  type StoreUpdateEvalCriterionRemoval,
   type StoreUpdatePreviewResponse,
   type StoreUpdateResponse,
   type StoreUpdatedArtifact,
@@ -44,7 +45,11 @@ import {
 } from '@aflow/platform-artifacts';
 import type { ApplyContext } from '../stagedChange/applyRatifiedOps.js';
 import { tryAcquireStoreMutationLock } from '../stagedChange/storeMutationLock.js';
-import { updateSkillCatalogEntry } from '../stagedChange/skillCatalogUpdate.js';
+import {
+  previewSkillCatalogEvalRemovals,
+  updateSkillCatalogEntry,
+} from '../stagedChange/skillCatalogUpdate.js';
+import type { DanglingCampaignRefCriterion } from '../skillValidity/skillValidity.js';
 import { installSkillCatalogEntry } from '../stagedChange/skillCatalogInstall.js';
 import {
   buildPlaceholderAuthJsonFromSlots,
@@ -401,7 +406,12 @@ async function dispatchBundleUpdate(
         artifactKey: slug,
         action: result.outcome === 'installed' ? 'installed' : 'replaced',
       });
-      if (result.outcome === 'updated') advisories.push(...result.droppedFieldAdvisories);
+      if (result.outcome === 'updated') {
+        advisories.push(...result.droppedFieldAdvisories);
+        advisories.push(
+          ...result.removedEvalCriteria.map((c) => removedCriterionAdvisory(slug, c)),
+        );
+      }
     } else {
       const result = await installSkillCatalogEntry(ctx, {
         bundle: member.bundle,
@@ -1146,7 +1156,11 @@ export async function executeStoreUpdatePreview(
         divergence,
       );
     }
-    return { install, divergence };
+    const evalCriterionRemovals =
+      entry.kind === 'bundle'
+        ? await previewBundleEvalCriterionRemovals(tx, entry, { tenantId, spaceId })
+        : [];
+    return { install, divergence, evalCriterionRemovals };
   });
   if (!result) {
     return { ok: false, statusCode: 404, body: notInstalledBody(entry.catalogId, offShelf) };
@@ -1165,6 +1179,51 @@ export async function executeStoreUpdatePreview(
         ? { skippedVersion: result.install.skippedVersion }
         : {}),
       divergence: result.divergence,
+      evalCriterionRemovals: result.evalCriterionRemovals,
     },
+  };
+}
+
+async function previewBundleEvalCriterionRemovals(
+  tx: Database,
+  entry: CatalogBundleEntry,
+  ids: { tenantId: TenantId; spaceId: string },
+): Promise<StoreUpdateEvalCriterionRemoval[]> {
+  const removals: StoreUpdateEvalCriterionRemoval[] = [];
+  for (const memberId of entry.payload.skillCatalogIds) {
+    const member = getSkillCatalogEntry(memberId);
+    if (!member) continue;
+    const criteria = await previewSkillCatalogEvalRemovals(
+      { db: tx, tenantId: ids.tenantId, spaceId: ids.spaceId, inTransaction: true },
+      member.bundle,
+    );
+    for (const c of criteria) {
+      removals.push({
+        skillSlug: member.bundle.workflow.slug,
+        criterionName: c.name,
+        ...(c.taskId !== undefined ? { taskId: c.taskId } : {}),
+        fields: c.fields,
+        operatorOwned: c.operatorOwned,
+      });
+    }
+  }
+  return removals;
+}
+
+/** A criterion the update removed with the campaign field it read, told to the operator. */
+function removedCriterionAdvisory(slug: string, c: DanglingCampaignRefCriterion): SkillDiagnostic {
+  const fields = c.fields.map((f) => `"${f}"`).join(', ');
+  return {
+    code: 'eval_criterion_removed_with_field',
+    dimension: 'eval_linkage',
+    severity: 'advisory',
+    criterionName: c.name,
+    ...(c.taskId !== undefined ? { taskId: c.taskId } : {}),
+    ...(c.fields[0] !== undefined ? { field: c.fields[0] } : {}),
+    detail:
+      `The update removed eval criterion '${c.name}' from /evals/${slug}/suite.json. ` +
+      `It read campaign field ${fields}, which this version no longer declares.`,
+    fixHint:
+      'Add a criterion that reads a declared field where the check still matters, through eval.criterion.propose.',
   };
 }

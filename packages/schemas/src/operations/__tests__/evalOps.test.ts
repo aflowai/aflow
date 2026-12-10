@@ -1,6 +1,6 @@
 /**
  * The agent-permitted eval-plane slice (Plan 269 D7): exactly the dataset
- * reads + draft promotion + batch ops exist on the freed `eval` stepType,
+ * reads + draft promotion + criterion-change staging + batch ops exist on the freed `eval` stepType,
  * all agent tools (the Helmsman calls them), none opTaskOnly, and the
  * promote write stays draft-only in its contract. The operator-only writes
  * (case add/update/remove, labels) must NEVER appear here — they are server
@@ -22,6 +22,7 @@ const AGENT_PERMITTED = [
   'eval.dataset.get',
   'eval.dataset.list',
   'eval.case.promote',
+  'eval.criterion.propose',
   'eval.batch.run',
   'eval.batch.get',
   'eval.batch.compare',
@@ -74,6 +75,15 @@ describe('eval operation registrations (Plan 269 D7)', () => {
       accessMode: 'write',
       mutates: true,
       capabilityGroupId: 'eval.case',
+      riskModifiers: [],
+    });
+  });
+
+  it('criterion.propose is a mutating write on its own group, staging only', () => {
+    expect(getOperation('eval.criterion.propose')).toMatchObject({
+      accessMode: 'write',
+      mutates: true,
+      capabilityGroupId: 'eval.criterion',
       riskModifiers: [],
     });
   });

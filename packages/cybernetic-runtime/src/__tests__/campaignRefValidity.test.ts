@@ -9,7 +9,10 @@ import type {
   Workflow,
   WorkflowTask,
 } from '@aflow/schemas';
-import { materializeAndValidateSkillConfig } from '../skillValidity/skillValidity.js';
+import {
+  findDanglingCampaignRefCriteria,
+  materializeAndValidateSkillConfig,
+} from '../skillValidity/skillValidity.js';
 import type { SkillCampaignChecks } from '../skillValidity/skillValidity.js';
 import { applyOpsToSnapshot } from '../stagedChange/applyOpsToSnapshot.js';
 import { runWorkflowProposalValidations } from '../stagedChange/proposalValidations.js';
@@ -577,5 +580,58 @@ describe('campaign rules at the proposal-validations runner', () => {
   it('does not flag the same workflow without campaign params (no contract in scope)', () => {
     const readiness = runWorkflowProposalValidations(LITERAL_OUTCOME_WF, SNAPSHOT);
     expect(readiness.contract.status).toBe('valid');
+  });
+});
+
+describe('findDanglingCampaignRefCriteria', () => {
+  const capped: EvalCriterion = {
+    type: 'threshold',
+    name: 'gross-exposure-within-cap',
+    metric: 'grossExposurePct',
+    operator: 'lte',
+    target: { $campaign: 'maxGrossExposurePct' },
+  } as EvalCriterion;
+  const literal: EvalCriterion = {
+    type: 'threshold',
+    name: 'score-floor',
+    metric: 'score',
+    operator: 'gte',
+    target: 1,
+  } as EvalCriterion;
+
+  it('names every criterion reading a field the contract does not declare, and no other', () => {
+    const owned = { ...capped, name: 'operator-cap', source: 'operator' } as EvalCriterion;
+    const found = findDanglingCampaignRefCriteria(CONTRACT, {
+      goalCriteria: [owned],
+      trajectoryCriteria: [],
+      taskCriteria: { record: [literal, capped] },
+    });
+    expect(found).toEqual([
+      {
+        name: 'operator-cap',
+        scope: 'goal',
+        fields: ['maxGrossExposurePct'],
+        operatorOwned: true,
+      },
+      {
+        name: 'gross-exposure-within-cap',
+        scope: 'task',
+        taskId: 'record',
+        fields: ['maxGrossExposurePct'],
+        operatorOwned: false,
+      },
+    ]);
+  });
+
+  it('finds nothing while the contract still declares the field', () => {
+    const withCap: SkillCampaignContract = {
+      fields: {
+        ...CONTRACT.fields,
+        maxGrossExposurePct: { schema: { type: 'number' }, label: 'Cap' },
+      },
+    };
+    expect(
+      findDanglingCampaignRefCriteria(withCap, { taskCriteria: { record: [literal, capped] } }),
+    ).toEqual([]);
   });
 });

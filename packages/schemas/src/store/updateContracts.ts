@@ -73,6 +73,25 @@ export const StoreUpdatePreviewRequestSchema = z.object({
 });
 export type StoreUpdatePreviewRequest = z.infer<typeof StoreUpdatePreviewRequestSchema>;
 
+/**
+ * One criterion in the space's eval suite for a skill the update replaces that
+ * reads a campaign field the new version no longer declares.
+ */
+export const StoreUpdateEvalCriterionRemovalSchema = z.object({
+  skillSlug: z.string().min(1).max(256),
+  criterionName: z.string().min(1).max(256),
+  taskId: z.string().min(1).max(256).optional(),
+  fields: z
+    .array(z.string().min(1).max(256))
+    .describe('The campaign fields the criterion reads that the new version no longer declares'),
+  operatorOwned: z
+    .boolean()
+    .describe(
+      'True: the operator authored the criterion, so the update is refused until the operator changes it. False: the update deletes the criterion.',
+    ),
+});
+export type StoreUpdateEvalCriterionRemoval = z.infer<typeof StoreUpdateEvalCriterionRemovalSchema>;
+
 export const StoreUpdatePreviewResponseSchema = z.object({
   catalogId: CatalogIdSchema,
   currentVersion: z.number().int().min(1).describe('The installed version'),
@@ -90,6 +109,11 @@ export const StoreUpdatePreviewResponseSchema = z.object({
   updateAvailable: z.boolean(),
   skippedVersion: z.number().int().min(1).optional(),
   divergence: StoreInstallDivergenceSchema,
+  evalCriterionRemovals: z
+    .array(StoreUpdateEvalCriterionRemovalSchema)
+    .describe(
+      'Each criterion in a space eval suite that reads a campaign field the new version drops. The update deletes each one the operator did not author. Empty when no criterion reads a dropped field.',
+    ),
 });
 export type StoreUpdatePreviewResponse = z.infer<typeof StoreUpdatePreviewResponseSchema>;
 

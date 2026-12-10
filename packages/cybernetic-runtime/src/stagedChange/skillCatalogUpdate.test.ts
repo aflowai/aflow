@@ -85,7 +85,8 @@ vi.mock('../skillProjectionReconciler.js', async (importOriginal) => {
   return { ...orig, rebuildSkillProjection };
 });
 
-const { updateSkillCatalogEntry } = await import('./skillCatalogUpdate.js');
+const { previewSkillCatalogEvalRemovals, updateSkillCatalogEntry } =
+  await import('./skillCatalogUpdate.js');
 const { skillBundleContentHash, skillDocContentHash } = await import('../store/artifactContent.js');
 
 const SPACE_ID = '00000000-0000-0000-0000-000000000001';
@@ -251,6 +252,124 @@ describe('updateSkillCatalogEntry', () => {
         field: 'maxThesesPerDay',
       }),
     ]);
+  });
+
+  describe('a version that drops a campaign field the space suite reads', () => {
+    const suitePath = '/evals/test-skill-a/suite.json';
+    function seedSuite(source?: 'operator'): void {
+      docs.set(docKey(suitePath, SPACE_ID), {
+        inlineContent: JSON.stringify({
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          createdBy: 'coach',
+          goalCriteria: [],
+          trajectoryCriteria: [],
+          taskCriteria: {
+            record: [
+              {
+                type: 'threshold',
+                name: 'score-floor',
+                metric: 'score',
+                operator: 'gte',
+                target: 1,
+              },
+              {
+                type: 'threshold',
+                name: 'gross-exposure-within-cap',
+                metric: 'grossExposurePct',
+                operator: 'lte',
+                target: { $campaign: 'maxGrossExposurePct' },
+                ...(source ? { source } : {}),
+              },
+            ],
+          },
+        }),
+        deletedAt: null,
+      });
+    }
+
+    it('carries the removal of every criterion reading it, and reports each one', async () => {
+      await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 1,
+      });
+      seedSuite();
+
+      const result = await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 2,
+      });
+      expect(result.outcome).toBe('updated');
+      if (result.outcome !== 'updated') return;
+      expect(result.removedEvalCriteria).toEqual([
+        expect.objectContaining({
+          name: 'gross-exposure-within-cap',
+          taskId: 'record',
+          fields: ['maxGrossExposurePct'],
+        }),
+      ]);
+      const suite = readDoc(suitePath) as { taskCriteria: Record<string, Array<{ name: string }>> };
+      expect(suite.taskCriteria['record']?.map((c) => c.name)).toEqual(['score-floor']);
+    });
+
+    it('previews each removal the update then makes, before it writes anything', async () => {
+      await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 1,
+      });
+      seedSuite();
+      const suiteBefore = readDoc(suitePath);
+
+      const previewed = await previewSkillCatalogEvalRemovals(ctx(), fixtureBundle());
+      expect(previewed).toEqual([
+        expect.objectContaining({
+          name: 'gross-exposure-within-cap',
+          taskId: 'record',
+          fields: ['maxGrossExposurePct'],
+          operatorOwned: false,
+        }),
+      ]);
+      expect(readDoc(suitePath)).toEqual(suiteBefore);
+
+      const result = await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 2,
+      });
+      if (result.outcome !== 'updated') throw new Error('expected an update');
+      expect(result.removedEvalCriteria).toEqual(previewed);
+    });
+
+    it('previews nothing where the update would install the skill fresh', async () => {
+      seedSuite();
+      expect(await previewSkillCatalogEvalRemovals(ctx(), fixtureBundle())).toEqual([]);
+    });
+
+    it('refuses, and writes nothing, where the operator authored such a criterion', async () => {
+      await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 1,
+      });
+      seedSuite('operator');
+      const revisionBefore = readDoc(WF_PATH)['revision'];
+
+      const result = await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 2,
+      });
+      expect(result.outcome).toBe('invalid_bundle');
+      if (result.outcome !== 'invalid_bundle') return;
+      expect(result.error).toContain("'gross-exposure-within-cap'");
+      expect(result.error).toContain(suitePath);
+      expect(readDoc(WF_PATH)['revision']).toBe(revisionBefore);
+      const suite = readDoc(suitePath) as { taskCriteria: Record<string, unknown[]> };
+      expect(suite.taskCriteria['record']).toHaveLength(2);
+    });
   });
 
   it('rejects an update over an archived skill', async () => {

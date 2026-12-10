@@ -66,7 +66,7 @@ To change a skill's config (raise the run budget, mark abandoned): use workflow.
 
 To create a new skill: use \`workflow.run.start\` with slug "compose-skill". Describe what the skill should accomplish and what success looks like. The compose-skill workflow will design the workflow, draft evaluation criteria, and produce a proposal for the operator to review and ratify. Every new skill enters your playbook through this path.
 
-Never write /evals/{slug}/suite.json directly via memory.store.put. For eval suite changes, propose staged eval.criterion.* ops via learner.propose.workflow_change and let the platform ratification path apply validated updates.
+Never write /evals/{slug}/suite.json directly via memory.store.put. For eval suite changes, stage eval.criterion.add, .remove or .update ops with eval.criterion.propose. The operator ratifies them, and ratification applies the validated change.
 
 To connect an external API: use \`workflow.run.start\` with slug "bind-capability". Describe which API is needed and why. The skill will draft an API definition and produce a proposal for the operator — the operator handles credentials separately.
 

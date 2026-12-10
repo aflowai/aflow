@@ -40,6 +40,11 @@ export interface ConversionResult {
   unsupported: string[];
 }
 
+export interface ManifestConversionResult extends ConversionResult {
+  /** The goal and contract as the patch leaves them. */
+  manifest: ManifestPatchDoc;
+}
+
 interface ParsedPath {
   segments: string[];
   /** The original `/a/b/c` string for error messages. */
@@ -191,7 +196,7 @@ function tryApplySubPatch(
 export function convertManifestPatchToStagedOps(
   jsonPatchOps: WorkflowPatchInput['operations'],
   manifest: ManifestPatchDoc,
-): ConversionResult {
+): ManifestConversionResult {
   const ops: StagedChangeOp[] = [];
   const unsupported: string[] = [];
   let shadow: ManifestPatchDoc = JSON.parse(JSON.stringify(manifest)) as ManifestPatchDoc;
@@ -222,7 +227,7 @@ export function convertManifestPatchToStagedOps(
       break;
     }
   }
-  return { ops, unsupported };
+  return { ops, unsupported, manifest: shadow };
 }
 
 type WorkflowTask = Workflow['tasks'][number];

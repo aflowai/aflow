@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { StagedChange } from '@aflow/schemas';
+import { RATIFICATION_ERROR_DETAIL_MAX, type StagedChange } from '@aflow/schemas';
 
 // ============================================================================
 // In-memory mock of the memory-doc repo
@@ -150,7 +150,7 @@ describe('persistRatificationError', () => {
   });
 
   it('truncates op + detail so long Zod / graph-validation messages still persist', async () => {
-    // Schema caps op@120 and detail@500. Real apply failures emit Zod
+    // Schema caps op@120 and detail@RATIFICATION_ERROR_DETAIL_MAX. Real apply failures emit Zod
     // error.message values that are several KB. Without clamping, the
     // post-mutation StagedChangeSchema.parse would throw and the helper
     // would log + return null — the operator would see the 422 once but
@@ -163,7 +163,9 @@ describe('persistRatificationError', () => {
     const updated = await persistRatificationError(ctx, sc, err);
     expect(updated).not.toBeNull();
     expect(updated?.lastRatificationError?.op.length).toBeLessThanOrEqual(120);
-    expect(updated?.lastRatificationError?.detail.length).toBeLessThanOrEqual(500);
+    expect(updated?.lastRatificationError?.detail.length).toBeLessThanOrEqual(
+      RATIFICATION_ERROR_DETAIL_MAX,
+    );
     expect(updated?.lastRatificationError?.op.endsWith('...')).toBe(true);
     expect(updated?.lastRatificationError?.detail.endsWith('...')).toBe(true);
     expect(updated?.lastRatificationError?.reason).toBe('post_validation');

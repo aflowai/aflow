@@ -22,6 +22,7 @@ export function isInlineOperation(operationId: string): boolean {
     operationId === 'eval.dataset.list' ||
     operationId === 'eval.case.promote' ||
     operationId === 'eval.case.propose' ||
+    operationId === 'eval.criterion.propose' ||
     operationId === 'eval.batch.run' ||
     operationId === 'eval.batch.get' ||
     operationId === 'eval.batch.compare' ||

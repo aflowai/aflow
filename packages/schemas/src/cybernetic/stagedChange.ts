@@ -118,6 +118,13 @@ export const RatificationApplyReasonSchema = z.enum([
   'unknown',
 ]);
 
+/**
+ * Storage ceiling for a stored ratification error's detail. It holds the
+ * operator-facing refusal, which names the offending artifact and its remedy,
+ * so it is sized for a paragraph rather than a code.
+ */
+export const RATIFICATION_ERROR_DETAIL_MAX = 2000;
+
 export type RatificationApplyReason = z.infer<typeof RatificationApplyReasonSchema>;
 
 // ============================================================================
@@ -355,7 +362,7 @@ const UnblockWorkflowOpSchema = z
 // -- Eval criterion ops (104e §4.7) --
 
 /** Propose adding a new eval criterion to a skill's eval suite. */
-const EvalCriterionAddOpSchema = z
+export const EvalCriterionAddOpSchema = z
   .object({
     op: z.literal('eval.criterion.add'),
     skillSlug: z.string().max(128),
@@ -372,7 +379,7 @@ const EvalCriterionAddOpSchema = z
   .strict();
 
 /** Propose removing an eval criterion from a skill's eval suite. */
-const EvalCriterionRemoveOpSchema = z
+export const EvalCriterionRemoveOpSchema = z
   .object({
     op: z.literal('eval.criterion.remove'),
     skillSlug: z.string().max(128),
@@ -382,7 +389,7 @@ const EvalCriterionRemoveOpSchema = z
   .strict();
 
 /** Propose updating an eval criterion (rubric refinement, weight, threshold). */
-const EvalCriterionUpdateOpSchema = z
+export const EvalCriterionUpdateOpSchema = z
   .object({
     op: z.literal('eval.criterion.update'),
     skillSlug: z.string().max(128),
@@ -1397,7 +1404,7 @@ export const StagedChangeSchema = z.object({
     .object({
       reason: RatificationApplyReasonSchema,
       op: z.string().max(120),
-      detail: z.string().max(500),
+      detail: z.string().max(RATIFICATION_ERROR_DETAIL_MAX),
       at: z.string().datetime(),
     })
     .optional(),

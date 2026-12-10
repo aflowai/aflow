@@ -1,6 +1,7 @@
 /**
  * Plan 269 D7 — the Helmsman holds exactly the agent-permitted eval-plane
- * slice: dataset reads + draft promotion, discoverable (not pinned). Every
+ * slice: dataset reads, draft promotion and staging criterion changes for
+ * ratification, discoverable (not pinned). Every
  * one of them must resolve in the registry as a plain agent tool, and no
  * other eval.* op may creep into the preset without landing in the D7
  * authority table first.
@@ -13,6 +14,7 @@ const AGENT_PERMITTED_EVAL_OPS = [
   'eval.dataset.get',
   'eval.dataset.list',
   'eval.case.promote',
+  'eval.criterion.propose',
   'eval.batch.run',
   'eval.batch.get',
   'eval.batch.compare',

@@ -228,6 +228,28 @@ export function UpdateDialogBody({
           </Text>
         </>
       )}
+
+      {preview.evalCriterionRemovals.length > 0 && (
+        <Column gap="xs">
+          <Text size="sm" weight="medium">
+            Eval criteria reading a dropped campaign field
+          </Text>
+          {preview.evalCriterionRemovals.map((removal) => (
+            <Row
+              key={`${removal.skillSlug}:${removal.taskId ?? ''}:${removal.criterionName}`}
+              gap="sm"
+              align="start"
+            >
+              <Icon name="warning" size="xs" />
+              <Text size="xs">
+                {removal.operatorOwned
+                  ? `You wrote '${removal.criterionName}' in ${artifactName(removal.skillSlug)}, and it reads ${removal.fields.join(', ')}. The update is refused until you change or remove it.`
+                  : `The update deletes '${removal.criterionName}' from ${artifactName(removal.skillSlug)}. It reads ${removal.fields.join(', ')}, which this version no longer declares.`}
+              </Text>
+            </Row>
+          ))}
+        </Column>
+      )}
     </Column>
   );
 }

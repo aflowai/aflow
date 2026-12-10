@@ -20,6 +20,7 @@ import type { Redis } from 'ioredis';
 import { getCyberneticLogger } from './logger.js';
 import { listSkillsForSpace, type ResolvedSkill } from './skill.js';
 import { resolveUserLabels } from './userLabels.js';
+import { readCampaignRefIssues } from './campaignRefAttention.js';
 import {
   cachedOrRecomputeValidity,
   renderSkillDiagnostics,
@@ -559,7 +560,10 @@ function degradedHeadline(diagnostics: readonly SkillDiagnostic[]): string {
   return `[${first.code}] ${first.detail}${extra}`;
 }
 
-function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurfaceResult {
+export function deriveSkillValiditySurfaces(
+  resolvedSkills: ResolvedSkill[],
+  campaignRefIssues: ReadonlyMap<string, string> = new Map(),
+): SkillSurfaceResult {
   const degraded: DegradedSkillEntry[] = [];
   const qualityFlags: SkillQualityFlag[] = [];
 
@@ -574,6 +578,14 @@ function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurf
         degraded.push({ slug, validationError: degradedHeadline(validity.diagnostics) });
       }
       continue; // an invalid skill is not also quality-flagged
+    }
+
+    const campaignRefIssue = campaignRefIssues.get(slug);
+    if (campaignRefIssue !== undefined) {
+      if (degraded.length < DEGRADED_SKILL_SURFACE_LIMIT) {
+        degraded.push({ slug, validationError: `[campaign_ref] ${campaignRefIssue}` });
+      }
+      continue;
     }
 
     if (
@@ -708,7 +720,20 @@ export async function buildHelmsmanAttention(params: {
       }),
     ]);
 
-    const skillScan = deriveSkillValiditySurfaces(resolvedSkills);
+    const campaignRefIssues = await readCampaignRefIssues(
+      db,
+      tenantId,
+      spaceId,
+      resolvedSkills,
+    ).catch((err: unknown) => {
+      getCyberneticLogger().warn('helmsmanAttention: campaign-ref check failed', {
+        error: err instanceof Error ? err.message : String(err),
+        tenantId,
+        spaceId,
+      });
+      return new Map<string, string>();
+    });
+    const skillScan = deriveSkillValiditySurfaces(resolvedSkills, campaignRefIssues);
     const activePlan = activePlanRead?.tree;
 
     const placements = await placeInPlan(planStore, spaceId, [
@@ -1001,7 +1026,7 @@ export function renderAttentionContext(
     lines.push('');
     lines.push(`## Skills needing repair (${String(attention.degradedSkills.length)})`);
     lines.push(
-      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke.',
+      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke. A [campaign_ref] entry is an eval criterion or outcome reading a campaign field the contract no longer declares: stage its removal or update with eval.criterion.propose for the operator to ratify, and tell the operator, because every ratification that touches that suite fails until it is fixed. When the entry says a criterion is operator-authored, no proposal can change it. Ask the operator to edit that criterion in the Skill Designer instead.',
     );
     for (const d of attention.degradedSkills) {
       lines.push(`- ${d.slug}: ${d.validationError}`);

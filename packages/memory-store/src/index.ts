@@ -31,6 +31,7 @@ export {
   isTaskDraftPath,
   governedSubtreeRefusal,
   isGovernedEvalSuitePath,
+  EVAL_SUITE_STAGING_OPERATION,
   isGeneratedMediaPath,
   GENERATED_MEDIA_PREFIX,
   type GovernedWriter,

@@ -21,6 +21,7 @@ export { handleCatalogAgentInline } from './catalogAgent.js';
 export { handleResumeInline } from './resume.js';
 export { handleSkillComposeInline } from './skillCompose.js';
 export { handleEvalCaseProposeInline } from './evalCasePropose.js';
+export { handleEvalCriterionProposeInline } from './evalCriterionPropose.js';
 export { handleSkillManageInline } from './skillManage.js';
 export { handlePrepareDesignSurfaceInline } from './prepareDesignSurface.js';
 export { handleAssembleWorkflowInline, assembleWorkflow } from './assembleWorkflow.js';

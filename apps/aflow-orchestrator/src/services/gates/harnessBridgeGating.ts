@@ -36,6 +36,7 @@ import { getStepState, type SessionHotState } from '@aflow/redis';
 import { callerKindFromStep } from './decideStepGating.js';
 import {
   bridgeGrantsOf,
+  type BridgeGrantReach,
   type BridgeScopeCheck,
   type BridgeSurfaceDecision,
   type BridgeSurfaceInputs,
@@ -222,13 +223,15 @@ export function callingAgentScope(
  * for the API, with no binding or this binding, has no `toolNames` or lists
  * the tool. Else the clause the surface's refusal ends with. Where the agent
  * definition declares integrations but not this one, the clause names the
- * declaration to add, scoped to the one binding and tool the step grants.
+ * declaration to add. That entry admits the whole grant the tool belongs to,
+ * so following it does not refuse the next tool of the same grant.
  */
 export function checkHarnessDeclaration(
   declared: readonly HarnessIntegrationDeclaration[] | undefined,
   integrationId: string,
   bindingId: string,
   toolName: string,
+  grant: BridgeGrantReach,
   caller: 'flow' | 'agent' = 'flow',
 ): string | null {
   const hint = (remedy: string): string =>
@@ -248,7 +251,11 @@ export function checkHarnessDeclaration(
       (entry.bindingId === undefined || entry.bindingId === bindingId),
   );
   if (matches.length === 0) {
-    const entry = JSON.stringify({ integrationId, bindingId, toolNames: [toolName] });
+    const entry = JSON.stringify(
+      grant.allTools
+        ? { integrationId, bindingId }
+        : { integrationId, bindingId, toolNames: grant.toolNames },
+    );
     return refuse(
       `its \`harnessIntegrations\` names no entry for \`${integrationId}\` on binding \`${bindingId}\``,
       `Add \`${entry}\` to the agent definition's \`harnessIntegrations\``,
@@ -256,10 +263,14 @@ export function checkHarnessDeclaration(
   }
   if (matches.some((entry) => entry.toolNames === undefined)) return null;
   if (matches.some((entry) => entry.toolNames?.includes(toolName) === true)) return null;
+  const entryFor = `the agent definition's \`harnessIntegrations\` entry for \`${integrationId}\``;
+  const listed = new Set(matches.flatMap((entry) => entry.toolNames ?? []));
+  const unlisted = grant.toolNames.filter((name) => !listed.has(name));
   return refuse(
     `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``,
-    `Add \`${toolName}\` to the \`toolNames\` of the agent definition's ` +
-      `\`harnessIntegrations\` entry for \`${integrationId}\``,
+    grant.allTools
+      ? `The grant sets \`allTools\`, so drop \`toolNames\` from ${entryFor}`
+      : `Add ${unlisted.map((name) => `\`${name}\``).join(', ')} to the \`toolNames\` of ${entryFor}`,
   );
 }
 
@@ -351,11 +362,11 @@ function bridgeScopeCheck(
   caller: Exclude<HarnessRunCaller, { kind: 'refused' }>,
 ): BridgeScopeCheck {
   if (caller.kind === 'flow') {
-    return (integrationId, bindingId, toolName) =>
-      checkHarnessDeclaration(args.harnessIntegrations, integrationId, bindingId, toolName);
+    return (integrationId, bindingId, toolName, grant) =>
+      checkHarnessDeclaration(args.harnessIntegrations, integrationId, bindingId, toolName, grant);
   }
   const scope = callingAgentScope(caller.agentStepId, args.runtimeState);
-  return (integrationId, bindingId, toolName) => {
+  return (integrationId, bindingId, toolName, grant) => {
     const outOfScope = checkIntegrationScope(scope, 'api', integrationId, bindingId, toolName);
     if (outOfScope !== null) {
       return (
@@ -371,6 +382,7 @@ function bridgeScopeCheck(
           integrationId,
           bindingId,
           toolName,
+          grant,
           'agent',
         );
   };
