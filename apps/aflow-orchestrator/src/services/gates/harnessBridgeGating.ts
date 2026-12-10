@@ -224,7 +224,8 @@ export function callingAgentScope(
  * the tool. Else the clause the surface's refusal ends with. Where the agent
  * definition declares integrations but not this one, the clause names the
  * declaration to add. That entry admits the whole grant the tool belongs to,
- * so following it does not refuse the next tool of the same grant.
+ * so following it does not refuse the next tool of the same grant. No remedy
+ * admits more than the grant's own binding.
  */
 export function checkHarnessDeclaration(
   declared: readonly HarnessIntegrationDeclaration[] | undefined,
@@ -239,7 +240,8 @@ export function checkHarnessDeclaration(
       ? 'A harness run no agent called grants only what its flow names in `harnessIntegrations`. ' +
         `${remedy}, or start the run from an agent that can reach it.`
       : 'A harness run an agent called grants only what the agent can reach and its flow names ' +
-        `in \`harnessIntegrations\`. ${remedy} as well.`;
+        'in `harnessIntegrations`. The agent can reach this tool, so only the declaration ' +
+        `lacks it. ${remedy}.`;
   const refuse = (missing: string, remedy: string): string =>
     `the flow cannot grant (out_of_scope: ${missing}). ${hint(remedy)}`;
   if (declared === undefined || declared.length === 0) {
@@ -250,15 +252,18 @@ export function checkHarnessDeclaration(
       entry.integrationId === integrationId &&
       (entry.bindingId === undefined || entry.bindingId === bindingId),
   );
-  if (matches.length === 0) {
+  const addEntry = (): string => {
     const entry = JSON.stringify(
       grant.allTools
         ? { integrationId, bindingId }
         : { integrationId, bindingId, toolNames: grant.toolNames },
     );
+    return `Add \`${entry}\` to the agent definition's \`harnessIntegrations\``;
+  };
+  if (matches.length === 0) {
     return refuse(
       `its \`harnessIntegrations\` names no entry for \`${integrationId}\` on binding \`${bindingId}\``,
-      `Add \`${entry}\` to the agent definition's \`harnessIntegrations\``,
+      addEntry(),
     );
   }
   if (matches.some((entry) => entry.toolNames === undefined)) return null;
@@ -266,10 +271,15 @@ export function checkHarnessDeclaration(
   const entryFor = `the agent definition's \`harnessIntegrations\` entry for \`${integrationId}\``;
   const listed = new Set(matches.flatMap((entry) => entry.toolNames ?? []));
   const unlisted = grant.toolNames.filter((name) => !listed.has(name));
+  // Dropping `toolNames` from an entry with no `bindingId` would admit every
+  // binding of the API, so that remedy is named only for an entry on this one.
+  const allToolsRemedy = matches.some((entry) => entry.bindingId === bindingId)
+    ? `The grant sets \`allTools\`, so drop \`toolNames\` from ${entryFor} on binding \`${bindingId}\``
+    : `The grant sets \`allTools\` on binding \`${bindingId}\`. ${addEntry()}`;
   return refuse(
     `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``,
     grant.allTools
-      ? `The grant sets \`allTools\`, so drop \`toolNames\` from ${entryFor}`
+      ? allToolsRemedy
       : `Add ${unlisted.map((name) => `\`${name}\``).join(', ')} to the \`toolNames\` of ${entryFor}`,
   );
 }
