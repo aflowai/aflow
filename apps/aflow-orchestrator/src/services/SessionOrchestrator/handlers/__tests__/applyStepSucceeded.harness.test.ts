@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockAtomicCompleteStep = vi.fn();
 const mockDecrementShardActiveRuns = vi.fn();
@@ -29,12 +29,15 @@ vi.mock('../../helpers/recoveryEmitter.js', () => ({
 const mockApplyOutputMapping = vi.fn();
 const mockBuildOutputVariables = vi.fn().mockReturnValue([]);
 const mockAccumulateUsageSummary = vi.fn().mockReturnValue(undefined);
+const readFallback = (_state: unknown, _key: string, fallback: unknown) => fallback;
+const mockReadInlineVar = vi.fn(readFallback);
+const mockWriteInlineVar = vi.fn();
 vi.mock('../../helpers/runtimeState.js', () => ({
   accumulateUsageSummary: (...args: unknown[]) => mockAccumulateUsageSummary(...args),
   applyOutputMapping: (...args: unknown[]) => mockApplyOutputMapping(...args),
   buildOutputVariables: (...args: unknown[]) => mockBuildOutputVariables(...args),
-  readInlineVar: (_state: unknown, _key: string, fallback: unknown) => fallback,
-  writeInlineVar: vi.fn(),
+  readInlineVar: (...args: [unknown, string, unknown]) => mockReadInlineVar(...args),
+  writeInlineVar: (...args: unknown[]) => mockWriteInlineVar(...args),
 }));
 
 const mockBuildToolResultSummary = vi.fn().mockReturnValue(undefined);
@@ -48,10 +51,13 @@ vi.mock('../../helpers/outputSummary.js', () => ({
     mockBuildToolResultSummaryWithMeta(...args),
 }));
 
+const mockIsHistoryEnabled = vi.fn(() => false);
+const mockLoadOrCreateConversation = vi.fn();
+const mockStoreConversation = vi.fn();
 vi.mock('../../helpers/aiHistory.js', () => ({
-  isHistoryEnabled: () => false,
-  loadOrCreateConversation: vi.fn(),
-  storeConversation: vi.fn(),
+  isHistoryEnabled: () => mockIsHistoryEnabled(),
+  loadOrCreateConversation: (...args: unknown[]) => mockLoadOrCreateConversation(...args),
+  storeConversation: (...args: unknown[]) => mockStoreConversation(...args),
 }));
 
 vi.mock('../../helpers/delegationState.js', () => ({
@@ -107,6 +113,12 @@ vi.mock('@aflow/database', async (importOriginal) => {
 import { toolResultMessage } from '@aflow/schemas';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import { buildToolResultEnvelopes } from '../../helpers/toolResultEnvelope.js';
+import { unreadOutputToolError } from '../succeededToolResult.js';
+import {
+  MAX_CONSECUTIVE_TOOL_FAILURES,
+  toolFailureVarKeys,
+  toolsOverFailureCap,
+} from '../toolFailureAccounting.js';
 import type { ToolResultSummary } from '../../types.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
@@ -370,8 +382,9 @@ async function toolResultFor(
   stepType: string,
   output: unknown,
   retrieve: () => Promise<unknown> = async () => output,
+  variables: Record<string, unknown> = {},
 ): Promise<ToolResultSummary> {
-  const runtimeState = { version: 1, variables: {}, updatedAtMs: 0 } as never;
+  const runtimeState = { version: 1, variables, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
     updatedState: runtimeState,
     patch: { version: 1, changed: [] },
@@ -685,8 +698,15 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
   };
   const unreachable = () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:6379'));
 
+  const resetHelpers = () => {
+    mockReadInlineVar.mockImplementation(readFallback);
+    mockWriteInlineVar.mockImplementation(() => undefined);
+    mockIsHistoryEnabled.mockImplementation(() => false);
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
+    resetHelpers();
     mockAtomicCompleteStep.mockResolvedValue(undefined);
     mockBuildToolResultSummaryWithMeta.mockReturnValue({
       text: 'summary-text',
@@ -694,16 +714,105 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
     });
   });
 
+  afterEach(resetHelpers);
+
+  const committedVariables = (): Record<string, unknown> => {
+    const runUpdates = mockAtomicCompleteStep.mock.calls[0]![3] as {
+      runtimeState: { variables: Record<string, unknown> };
+    };
+    return runUpdates.runtimeState.variables;
+  };
+
   it('fails the agent’s call instead of reporting a success with no content', async () => {
     const result = await toolResultFor('memory.store.query', 'memory', listed, unreachable);
     expect(result.status).toBe('FAILED');
     expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
     expect(result.error?.message).toMatch(/not an empty result/);
+    expect(result.error?.message).toMatch(/only reads/);
     expect(result.summary).toBeUndefined();
     expect(result.hasOutputRef).toBeUndefined();
     expect(mockBuildToolResultSummaryWithMeta).not.toHaveBeenCalled();
     const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
     expect(envelope?.nextExpectedFromAgent?.[0]?.action).toBe('retry');
+  });
+
+  it.each([
+    ['store.listing.install', 'store'],
+    // Declared idempotent, yet the agent's repeat is a new step that sends again.
+    ['channel.message.send', 'channel'],
+  ])(
+    'tells the agent a %s may have taken effect, and not to repeat it blindly',
+    async (op, type) => {
+      const result = await toolResultFor(op, type, { ok: true }, unreachable);
+      expect(result.status).toBe('FAILED');
+      expect(result.error).toMatchObject({ error: 'unavailable', retry: false });
+      expect(result.error?.message).toMatch(/not an empty result/);
+      expect(result.error?.message).toMatch(/may have already happened/);
+      expect(result.error?.message).toMatch(/Check whether the effect is in place first/);
+      expect(result.error?.message).not.toMatch(/Retry the same call/);
+      const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+      expect(envelope?.nextExpectedFromAgent?.[0]?.action).not.toBe('retry');
+    },
+  );
+
+  it('counts the failure toward the tool failure caps', async () => {
+    const actual = await vi.importActual<typeof import('../../helpers/runtimeState.js')>(
+      '../../helpers/runtimeState.js',
+    );
+    mockReadInlineVar.mockImplementation(actual.readInlineVar as typeof readFallback);
+    mockWriteInlineVar.mockImplementation(actual.writeInlineVar as (...args: unknown[]) => void);
+    const message = unreadOutputToolError('memory.store.query').message;
+    const keys = toolFailureVarKeys('agent_loop');
+    const prior = MAX_CONSECUTIVE_TOOL_FAILURES - 1;
+    const variables: Record<string, unknown> = {};
+    const meta = { nowMs: 0, stepExecutionId: 'earlier', stepId: 'tool' };
+    actual.writeInlineVar(variables, keys.consecutive, { tool: prior }, meta);
+    actual.writeInlineVar(variables, keys.messages, { tool: message }, meta);
+    actual.writeInlineVar(variables, keys.live, { tool: prior }, meta);
+
+    await toolResultFor('memory.store.query', 'memory', listed, unreachable, variables);
+
+    const state = { version: 1, variables: committedVariables(), updatedAtMs: 0 };
+    expect(toolsOverFailureCap(state as never, 'agent_loop', ['tool'])).toEqual([
+      { toolId: 'tool', consecutive: MAX_CONSECUTIVE_TOOL_FAILURES, live: prior + 1 },
+    ]);
+  });
+
+  it('keeps the output out of the _tool_outputs index and the history entry', async () => {
+    const conversation = { messages: [] as Array<{ toolResult?: Record<string, unknown> }> };
+    mockIsHistoryEnabled.mockImplementation(() => true);
+    mockLoadOrCreateConversation.mockResolvedValue(conversation);
+    mockStoreConversation.mockImplementation(async (_store: unknown, _rec: unknown, state) => ({
+      updatedState: state,
+      patchEntries: [],
+    }));
+
+    const result = await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+
+    expect(committedVariables()['_tool_outputs']).toBeUndefined();
+    const entry = conversation.messages.at(-1)?.toolResult;
+    expect(entry).toMatchObject({
+      status: 'FAILED',
+      summary: { text: result.error?.message },
+    });
+    expect(entry).not.toHaveProperty('outputRef');
+  });
+
+  it('indexes and records a readable output, as before', async () => {
+    const conversation = { messages: [] as Array<{ toolResult?: Record<string, unknown> }> };
+    mockIsHistoryEnabled.mockImplementation(() => true);
+    mockLoadOrCreateConversation.mockResolvedValue(conversation);
+    mockStoreConversation.mockImplementation(async (_store: unknown, _rec: unknown, state) => ({
+      updatedState: state,
+      patchEntries: [],
+    }));
+
+    await toolResultFor('memory.store.query', 'memory', listed);
+
+    expect(committedVariables()['_tool_outputs']).toBeDefined();
+    const entry = conversation.messages.at(-1)?.toolResult;
+    expect(entry).toMatchObject({ status: 'SUCCEEDED', summary: { text: 'summary-text' } });
+    expect(entry?.['outputRef']).toEqual(expect.stringContaining('output.json'));
   });
 
   it('answers from a second read when the first one fails', async () => {

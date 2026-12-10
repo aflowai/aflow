@@ -11,7 +11,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis } from 'ioredis';
 import { setStepState } from '@aflow/redis';
-import { AgentDefinitionSchema, type RunAccessGrant, type StepDefinition } from '@aflow/schemas';
+import {
+  AgentDefinitionSchema,
+  type RunAccessGrant,
+  type StepDefinition,
+  type TaskCapabilityGrant,
+} from '@aflow/schemas';
 import { DISCOVERY_SCOPE_VAR } from '../SessionOrchestrator/helpers/agentTurn.js';
 import {
   decideHarnessBridgeGating,
@@ -23,6 +28,7 @@ import {
   ACCOUNT_API,
   ACCOUNT_BINDING,
   capabilities,
+  grant as integrationGrant,
   inputs,
   ORDERS_API,
   ORDERS_BINDING,
@@ -188,11 +194,14 @@ function deskFlow(harnessIntegrations?: unknown) {
   });
 }
 
-async function decideForFlow(flow: ReturnType<typeof deskFlow>) {
+async function decideForFlow(
+  flow: ReturnType<typeof deskFlow>,
+  caps: TaskCapabilityGrant = capabilities(),
+) {
   return await decideHarnessBridgeGating({
     stepDef: flowStep,
     grant: writes,
-    resolvedInput: input,
+    resolvedInput: { ...input, capabilities: caps },
     spaceId: 'space-1',
     runtimeState: undefined,
     parent: NO_HARNESS_RUN_PARENT,
@@ -210,6 +219,20 @@ describe('a harness run no agent called', () => {
       expect(decision.reason).toContain('declares no `harnessIntegrations`');
       expect(decision.reason).toContain('Nothing was checked out');
     }
+  });
+
+  it('keeps the refusal it gave before when its flow declares nothing', async () => {
+    const decision = await decideForFlow(deskFlow());
+    expect(decision).toEqual({
+      allowed: false,
+      reason:
+        'host.harness.run with `capabilities` is not authorized: the grant ' +
+        `\`${ORDERS_BINDING}\` reaches \`${ORDERS_API}/get_orders_order_id\`, which the flow ` +
+        'cannot grant (out_of_scope: it declares no `harnessIntegrations`). A harness run no ' +
+        'agent called grants only what its flow names in `harnessIntegrations`. Name it there, ' +
+        'or start the run from an agent that can reach it. Nothing was checked out. Send the ' +
+        'run again without that grant, or with one the rule admits.',
+    });
   });
 
   it('holds the bound API tools its flow declares, with no agent turn between', async () => {
@@ -236,7 +259,11 @@ describe('a harness run no agent called', () => {
   it('refuses an endpoint the declaration does not list', async () => {
     const decision = await decideForFlow(
       deskFlow([
-        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        {
+          integrationId: ORDERS_API,
+          bindingId: ORDERS_BINDING,
+          toolNames: ['get_orders_order_id'],
+        },
         { integrationId: ACCOUNT_API },
       ]),
     );
@@ -244,13 +271,24 @@ describe('a harness run no agent called', () => {
     if (!decision.allowed) {
       expect(decision.reason).toContain(`reaches \`${ORDERS_API}/search_orders\``);
       expect(decision.reason).toContain('does not list `search_orders`');
+      expect(decision.reason).toContain(
+        "Add `search_orders` to the `toolNames` of the agent definition's " +
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\` on binding \`${ORDERS_BINDING}\``,
+      );
     }
   });
 
   it('refuses an API or a binding the declaration does not name', async () => {
     const missingApi = await decideForFlow(deskFlow([{ integrationId: ORDERS_API }]));
     expect(missingApi.allowed).toBe(false);
-    if (!missingApi.allowed) expect(missingApi.reason).toContain(`no entry for \`${ACCOUNT_API}\``);
+    if (!missingApi.allowed) {
+      expect(missingApi.reason).toContain(`no entry for \`${ACCOUNT_API}\``);
+      expect(missingApi.reason).toContain(
+        `Add \`{"integrationId":"${ACCOUNT_API}","bindingId":"${ACCOUNT_BINDING}",` +
+          `"toolNames":["get_account"]}\` to the agent definition's \`harnessIntegrations\`, ` +
+          'or start the run from an agent that can reach it.',
+      );
+    }
 
     const otherBinding = await decideForFlow(
       deskFlow([
@@ -262,6 +300,146 @@ describe('a harness run no agent called', () => {
     if (!otherBinding.allowed) {
       expect(otherBinding.reason).toContain(`on binding \`${ORDERS_BINDING}\``);
     }
+  });
+
+  it('names an entry that lists every tool the grant names on an undeclared API', async () => {
+    const decision = await decideForFlow(deskFlow([{ integrationId: ACCOUNT_API }]));
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(`reaches \`${ORDERS_API}/get_orders_order_id\``);
+      expect(decision.reason).toContain(
+        `Add \`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}",` +
+          `"toolNames":["get_orders_order_id","search_orders"]}\` to the agent definition's ` +
+          '`harnessIntegrations`, or start the run from an agent that can reach it.',
+      );
+    }
+  });
+
+  it('names the allTools entry when the grant sets allTools on an undeclared API', async () => {
+    const allOrders: TaskCapabilityGrant = {
+      operations: [],
+      integrations: [integrationGrant({ integrationId: ORDERS_API, allTools: true })],
+    };
+    const decision = await decideForFlow(deskFlow([{ integrationId: ACCOUNT_API }]), allOrders);
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        `Add \`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}"}\` to the ` +
+          "agent definition's `harnessIntegrations`, or start the run from an agent that can reach it.",
+      );
+    }
+  });
+
+  it('names every tool of the grant the declared entry does not list', async () => {
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, bindingId: ORDERS_BINDING, toolNames: ['get_export'] },
+        { integrationId: ACCOUNT_API },
+      ]),
+    );
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        "Add `get_orders_order_id`, `search_orders` to the `toolNames` of the agent definition's " +
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\` on binding \`${ORDERS_BINDING}\`, ` +
+          'or start the run',
+      );
+    }
+  });
+
+  it('names an entry on the grant binding when its tools pass an entry with no binding', async () => {
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        { integrationId: ACCOUNT_API },
+      ]),
+    );
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain('does not list `search_orders`');
+      expect(decision.reason).not.toContain('to the `toolNames` of');
+      expect(decision.reason).toContain(
+        `The grant names its tools on binding \`${ORDERS_BINDING}\`. Add ` +
+          `\`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}",` +
+          `"toolNames":["get_orders_order_id","search_orders"]}\` to the agent definition's ` +
+          '`harnessIntegrations`, or start the run from an agent that can reach it.',
+      );
+    }
+  });
+
+  it('admits the named tools once the entry on the grant binding is added', async () => {
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        {
+          integrationId: ORDERS_API,
+          bindingId: ORDERS_BINDING,
+          toolNames: ['get_orders_order_id', 'search_orders'],
+        },
+        { integrationId: ACCOUNT_API },
+      ]),
+    );
+    if (!decision.allowed) throw new Error(decision.reason);
+  });
+
+  it('names dropping toolNames when the grant sets allTools past an entry on its binding', async () => {
+    const allOrders: TaskCapabilityGrant = {
+      operations: [],
+      integrations: [integrationGrant({ integrationId: ORDERS_API, allTools: true })],
+    };
+    const decision = await decideForFlow(
+      deskFlow([
+        {
+          integrationId: ORDERS_API,
+          bindingId: ORDERS_BINDING,
+          toolNames: ['get_orders_order_id'],
+        },
+      ]),
+      allOrders,
+    );
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        "The grant sets `allTools`, so drop `toolNames` from the agent definition's " +
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\` on binding \`${ORDERS_BINDING}\`, ` +
+          'or start the run',
+      );
+    }
+  });
+
+  it('names an entry on the grant binding when allTools passes an entry with no binding', async () => {
+    const allOrders: TaskCapabilityGrant = {
+      operations: [],
+      integrations: [integrationGrant({ integrationId: ORDERS_API, allTools: true })],
+    };
+    const decision = await decideForFlow(
+      deskFlow([{ integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] }]),
+      allOrders,
+    );
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).not.toContain('drop `toolNames`');
+      expect(decision.reason).toContain(
+        `The grant sets \`allTools\` on binding \`${ORDERS_BINDING}\`. Add ` +
+          `\`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}"}\` to the agent ` +
+          "definition's `harnessIntegrations`, or start the run from an agent that can reach it.",
+      );
+    }
+  });
+
+  it('admits the allTools grant once the named entry on its binding is added', async () => {
+    const allOrders: TaskCapabilityGrant = {
+      operations: [],
+      integrations: [integrationGrant({ integrationId: ORDERS_API, allTools: true })],
+    };
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        { integrationId: ORDERS_API, bindingId: ORDERS_BINDING },
+      ]),
+      allOrders,
+    );
+    if (!decision.allowed) throw new Error(decision.reason);
   });
 
   it('still needs api.http:write in the run grant', async () => {
@@ -329,11 +507,13 @@ async function decideForAgentToolCall(args: {
   readonly runtimeState: unknown;
   readonly harnessIntegrations: unknown;
   readonly parent?: HarnessRunParent;
+  readonly capabilities?: TaskCapabilityGrant;
 }) {
   return await decideHarnessBridgeGating({
     stepDef: flowStep,
     grant: writes,
-    resolvedInput: input,
+    resolvedInput:
+      args.capabilities === undefined ? input : { ...input, capabilities: args.capabilities },
     spaceId: 'space-1',
     runtimeState: args.runtimeState as never,
     parent: args.parent ?? deskAgentTurn,
@@ -382,6 +562,65 @@ describe('a static harness step an agent calls as a tool', () => {
       expect(decision.reason).toContain(`no entry for \`${ACCOUNT_API}\``);
       expect(decision.reason).toContain('A harness run an agent called');
     }
+  });
+
+  it('names the entry to add to the declaration when the flow lacks the API', async () => {
+    const decision = await decideForAgentToolCall({
+      runtimeState: deskAgentScope({ mode: 'all', sourceKinds: ['api'] }),
+      harnessIntegrations: [{ integrationId: ORDERS_API }],
+    });
+    expect(decision).toEqual({
+      allowed: false,
+      reason:
+        'host.harness.run with `capabilities` is not authorized: the grant ' +
+        `\`${ACCOUNT_BINDING}\` reaches \`${ACCOUNT_API}/get_account\`, which the flow cannot ` +
+        `grant (out_of_scope: its \`harnessIntegrations\` names no entry for \`${ACCOUNT_API}\` ` +
+        `on binding \`${ACCOUNT_BINDING}\`). A harness run an agent called grants only what the ` +
+        'agent can reach and its flow names in `harnessIntegrations`. The agent can reach this ' +
+        'tool, so only the declaration lacks it. Add ' +
+        `\`{"integrationId":"${ACCOUNT_API}","bindingId":"${ACCOUNT_BINDING}",` +
+        `"toolNames":["get_account"]}\` to the agent definition's \`harnessIntegrations\`. ` +
+        'Nothing was checked out. Send the run again without that grant, or with one the ' +
+        'rule admits.',
+    });
+  });
+
+  it('names the entry on the grant binding when an agent grants allTools past a bare entry', async () => {
+    const decision = await decideForAgentToolCall({
+      runtimeState: deskAgentScope({ mode: 'all', sourceKinds: ['api'] }),
+      harnessIntegrations: [{ integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] }],
+      capabilities: {
+        operations: [],
+        integrations: [integrationGrant({ integrationId: ORDERS_API, allTools: true })],
+      },
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain(
+        'The agent can reach this tool, so only the declaration lacks it. The grant sets ' +
+          `\`allTools\` on binding \`${ORDERS_BINDING}\`. Add ` +
+          `\`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}"}\` to the agent ` +
+          "definition's `harnessIntegrations`. Nothing was checked out.",
+      );
+    }
+  });
+
+  it('tells the agent to name the tool in the declaration when the flow declares an empty list', async () => {
+    const decision = await decideForAgentToolCall({
+      runtimeState: deskAgentScope({ mode: 'all', sourceKinds: ['api'] }),
+      harnessIntegrations: [],
+    });
+    expect(decision).toEqual({
+      allowed: false,
+      reason:
+        'host.harness.run with `capabilities` is not authorized: the grant ' +
+        `\`${ORDERS_BINDING}\` reaches \`${ORDERS_API}/get_orders_order_id\`, which the flow ` +
+        'cannot grant (out_of_scope: it declares no `harnessIntegrations`). A harness run an ' +
+        'agent called grants only what the agent can reach and its flow names in ' +
+        '`harnessIntegrations`. The agent can reach this tool, so only the declaration lacks ' +
+        'it. Name it there. Nothing was checked out. Send the run ' +
+        'again without that grant, or with one the rule admits.',
+    });
   });
 
   it('is refused when a step other than an agent turn scheduled it', async () => {

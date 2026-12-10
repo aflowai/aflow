@@ -25,17 +25,42 @@ import { checkPlatformOpScope } from './inlineOps/catalogToolPromote.js';
 const OUTPUT_READ_ATTEMPTS = 2;
 
 /**
+ * A repeat of the call is safe only when it reads. The step that wrote this
+ * output has already run, so repeating a write repeats its effect. A write
+ * declared idempotent is not exempt: the agent's repeat is a new step, which
+ * the platform cannot match to this one. An operation the registry does not
+ * know counts as a write.
+ */
+function isSafeToRepeat(operationId: string): boolean {
+  const op = getOperation(operationId);
+  return op?.accessMode === 'read' && !op.mutates && op.idempotency !== 'non_idempotent';
+}
+
+/**
  * The agent's answer when a step succeeded but its output could not be read
- * back. The result is unknown, so it fails the call and asks for the same call
- * again. Reporting a success with no content would read as an empty result.
+ * back. The call has run, and what it returned is unknown. It fails the call
+ * because a success with no content would read as an empty result. A read may
+ * be repeated. A write may already have taken effect, so the agent must check
+ * before it repeats one.
  */
 export function unreadOutputToolError(operationId: string): AgentToolError {
+  const unknownResult =
+    `${operationId} ran, but its result could not be read back from the payload store, ` +
+    'so what it returned is unknown. It is not an empty result.';
+  if (isSafeToRepeat(operationId)) {
+    return {
+      error: 'unavailable',
+      message: `${unknownResult} The call only reads, so repeating the same call is safe.`,
+      retry: true,
+    };
+  }
   return {
     error: 'unavailable',
     message:
-      `${operationId} ran, but its result could not be read back from the payload store, ` +
-      'so what it returned is unknown. It is not an empty result. Retry the same call.',
-    retry: true,
+      `${unknownResult} Its effect may have already happened. ` +
+      'Do not repeat the call blindly. Check whether the effect is in place first, ' +
+      'and repeat the call only if it is not.',
+    retry: false,
   };
 }
 

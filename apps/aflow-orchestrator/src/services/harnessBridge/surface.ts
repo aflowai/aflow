@@ -38,15 +38,26 @@ export interface BridgeSurfaceInputs {
 }
 
 /**
+ * What one integration grant reaches: every endpoint it names, or every
+ * endpoint of the API where it sets `allTools`.
+ */
+export interface BridgeGrantReach {
+  readonly allTools: boolean;
+  readonly toolNames: readonly string[];
+}
+
+/**
  * Whether the run's caller may grant one tool. Null when it may, else the
  * clause that completes "reaches `api/endpoint`, which …". For a run an agent
  * called, the agent's discovery scope answers. For a run its own flow started,
- * the flow's `harnessIntegrations` answers.
+ * the flow's `harnessIntegrations` answers. `grant` is the whole grant the tool
+ * belongs to, so a refusal can name a remedy that admits all of it.
  */
 export type BridgeScopeCheck = (
   integrationId: string,
   bindingId: string,
   toolName: string,
+  grant: BridgeGrantReach,
 ) => string | null;
 
 export type BridgeSurfaceDecision =
@@ -172,8 +183,9 @@ export function deriveHarnessBridgeSurface(args: {
         `sets \`allTools\` on \`${grant.integrationId}\`, which declares no endpoint.`,
       );
     }
+    const reach: BridgeGrantReach = { allTools: grant.allTools, toolNames: endpointIds };
     for (const endpointId of endpointIds) {
-      const outOfScope = args.scope(grant.integrationId, bindingId, endpointId);
+      const outOfScope = args.scope(grant.integrationId, bindingId, endpointId, reach);
       if (outOfScope !== null) {
         return refuse(
           grant,
