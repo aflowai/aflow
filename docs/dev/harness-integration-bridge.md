@@ -162,6 +162,8 @@ The wake is published on `aflow:pubsub:harness-bridge:<harnessStepExecutionId>`,
 
 A harness step's records are deleted when the step reaches a terminal state, in the transaction that revokes its token. Each key also carries a TTL of `HOST_HARNESS_TIMEOUT_MAX_MS` plus a margin (`host.ts:175`), as a backstop for an orchestrator that dies mid-transition.
 
+The binding's lifetime counts from the harness step's dispatch. `bindHarnessBridge` writes the binding and sets its TTL at dispatch, and no binding exists before it. So time a run spends queued or paused before its harness step consumes none of the lifetime. A retry dispatches again and gets a fresh binding with a full lifetime. `bindingLifetime.test.ts` holds both cases.
+
 ### 3.6 What the harness sees: the pending answer and `aflow_call_wait`
 
 An MCP client gives up on a tool call after a timeout of its own, and each harness sets it differently. A call that dies on the client's clock while the platform still runs it leaves the harness believing it failed. The harness then sends it again, and for an order that is a second order. So the bridge never holds a call open past a fixed window:
