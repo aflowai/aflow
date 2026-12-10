@@ -116,6 +116,8 @@ describe('POST /v1/sessions — chatId', () => {
     ['an empty name', ''],
     ['a name with a space', 'chat a'],
     ['a name over the ceiling', 'c'.repeat(257)],
+    ['a bare number, which a stream reader would parse as JSON', '17'],
+    ['true, which a stream reader would parse as JSON', 'true'],
   ])('refuses %s', async (_label, chatId) => {
     const app = await buildApp();
     const res = await start(app, { chatId });

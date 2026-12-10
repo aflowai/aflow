@@ -16,9 +16,18 @@ export const ChatIdSchema = z
   .string()
   .min(1)
   .max(256)
+  .regex(/^[\x21-\x7e]+$/, 'chatId is printable ASCII with no spaces, such as a UUID or "chat-17".')
+  // A Redis stream reader JSON-parses every field (`deserializeMessage`), so
+  // an id that reads as JSON would arrive as a number, a boolean, null or an
+  // object, and the start command and every job of its session would be
+  // dropped as invalid. The rule refuses exactly what JSON can read in this
+  // character set, so a UUID that starts with a digit stays valid. A regex,
+  // not a refine, keeps the schema a string, so the session hash keeps the
+  // field as written.
   .regex(
-    /^[\x21-\x7e]+$/,
-    'chatId is printable ASCII with no spaces, such as a UUID or "chat-17".',
+    /^(?!(?:true|false|null)$)(?!-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$)[^"{[]/,
+    'chatId must not read as JSON: no bare number, true, false or null, and no leading ", { or [. ' +
+      'Prefix a numbered chat, such as "chat-17".',
   );
 export type ChatId = z.infer<typeof ChatIdSchema>;
 

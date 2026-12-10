@@ -208,8 +208,10 @@ tenant, server, binding and space, with no session in the key (`poolKeyManaged` 
 credential.
 
 - `POST /v1/sessions` takes an optional `chatId`: printable ASCII with no spaces, up to 256
-  characters (`ChatIdSchema` in `packages/schemas/src/runtime/chatId.ts`). The session keeps it for
-  its whole life, and a session it delegates to inherits it.
+  characters (`ChatIdSchema` in `packages/schemas/src/runtime/chatId.ts`). It must not read as JSON,
+  because a Redis stream reader parses every field: `17`, `true` and `null` are refused with a 400.
+  Name a numbered chat `chat-17`. A UUID is accepted. The session keeps the chat for its whole life,
+  and a session it delegates to inherits it.
 - Every job the session schedules carries it, read from the session's state and never from the
   step's input. The model cannot read it, write it or name another chat.
 - The MCP executor sends it in each `tools/call` as `_meta["aflow/chatId"]`, beside the arguments
