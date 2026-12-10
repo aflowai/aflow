@@ -436,9 +436,29 @@ describe('a schedule that starts one operation, a harness run, through run_step'
     );
   });
 
+  it('names the integration and the declaration to add when a step grants one undeclared', async () => {
+    const stepId = await startOneOperationFlow(
+      oneOperationFlow([{ integrationId: ORDERS_API, bindingId: ORDERS_BINDING }]),
+    );
+    await expectRefusedStep(
+      stepId,
+      `reaches \`${ACCOUNT_API}/get_account\`, which the flow cannot grant`,
+    );
+    const refused = (applyResult.mock.calls[0]?.[0] as { result: Record<string, unknown> }).result;
+    expect((refused['error'] as { message: string }).message).toContain(
+      `Add \`{"integrationId":"${ACCOUNT_API}","bindingId":"${ACCOUNT_BINDING}",` +
+        `"toolNames":["get_account"]}\` to the agent definition's \`harnessIntegrations\``,
+    );
+  });
+
   it('is refused as before when its flow declares nothing', async () => {
     const stepId = await startOneOperationFlow(oneOperationFlow());
-    await expectRefusedStep(stepId, 'out_of_scope: it declares no `harnessIntegrations`');
+    await expectRefusedStep(
+      stepId,
+      'which the flow cannot grant (out_of_scope: it declares no `harnessIntegrations`). ' +
+        'A harness run no agent called grants only what its flow names in ' +
+        '`harnessIntegrations`. Name it there, or start the run from an agent that can reach it.',
+    );
   });
 });
 
