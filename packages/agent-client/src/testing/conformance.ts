@@ -127,7 +127,7 @@ async function rejectsWith(
 }
 
 /**
- * The client scenarios of Plan 348 §7 that slice 2 holds, host context included. Each scenario takes a fresh harness, so a failure names one scenario.
+ * The client scenarios of Plan 348 §7 that slices 1 to 3 hold, host context and two chats included. Each scenario takes a fresh harness, so a failure names one scenario.
  * The suite is framework-free: register each scenario with the test runner.
  */
 export function conformanceSuite(
@@ -405,6 +405,71 @@ export function conformanceSuite(
       reattached.detach();
     }),
 
+    scenario('two chats under one binding', async (harness, check, wait) => {
+      const client = harness.client();
+      const chatA = await client.start({
+        agent: harness.agent,
+        text: 'Chat A says hello.',
+        chatId: 'conformance-chat-a',
+      });
+      const chatB = await client.start({
+        agent: harness.agent,
+        text: 'Chat B says hello.',
+        chatId: 'conformance-chat-b',
+      });
+      await wait(
+        'both chats to reply',
+        () =>
+          clientStatusOf(chatA) === 'waiting_for_user' &&
+          clientStatusOf(chatB) === 'waiting_for_user',
+      );
+      check('the chats are two sessions', chatA.id !== chatB.id);
+      check('each handle names its own chat', chatA.chatId === 'conformance-chat-a');
+
+      await rejectsWith(check, "chat A's handle sending for chat B", 'chat_mismatch', () =>
+        chatA.send({ text: 'Spend chat B’s budget.', chatId: 'conformance-chat-b' }),
+      );
+
+      // A handle that does not know its session's chat leaves the check to the transport.
+      const unnamed = await harness.client().resume(chatB.id);
+      await rejectsWith(
+        check,
+        "a handle naming no chat sending for chat A to chat B's session",
+        'chat_mismatch',
+        () => unnamed.send({ text: 'Chat A speaks in chat B.', chatId: 'conformance-chat-a' }),
+      );
+      await rejectsWith(
+        check,
+        "a handle naming no chat sending to chat B's session with no chat",
+        'chat_mismatch',
+        () => unnamed.send({ text: 'Nobody’s chat speaks in chat B.' }),
+      );
+      unnamed.detach();
+
+      await chatB.send({ text: 'Chat B again.' });
+      await wait(
+        "chat B's second reply",
+        () =>
+          chatB.getState().messages.filter((m) => m.role === 'user').length === 2 &&
+          clientStatusOf(chatB) === 'waiting_for_user',
+      );
+      const said = (session: Session) =>
+        session
+          .getState()
+          .messages.filter((m) => m.role === 'user')
+          .map((m) => m.content);
+      check(
+        "chat B holds only chat B's messages",
+        JSON.stringify(said(chatB)) === JSON.stringify(['Chat B says hello.', 'Chat B again.']),
+      );
+      check(
+        "chat A holds only chat A's message",
+        JSON.stringify(said(chatA)) === JSON.stringify(['Chat A says hello.']),
+      );
+      chatA.detach();
+      chatB.detach();
+    }),
+
     scenario('an approval', async (harness, check, wait) => {
       const client = harness.client();
       const session = await client.start({
@@ -450,6 +515,45 @@ export function conformanceSuite(
       );
       rec.stop();
       session.detach();
+    }),
+
+    scenario('an approval in a chat’s session', async (harness, check, wait) => {
+      const client = harness.client();
+      if (!client.capabilities.approvals) return;
+      const chatB = await client.start({
+        agent: harness.agent,
+        text: CONFORMANCE_PROMPTS.approval,
+        chatId: 'conformance-chat-b',
+      });
+      const rec = record(chatB);
+      await wait('the approval', () => rec.events.some((e) => e.type === 'approval.requested'));
+      const requested = rec.events.find((e) => e.type === 'approval.requested')!;
+
+      // A handle for chat A on chat B's session answers for chat A, and the transport refuses it.
+      const chatA = await harness.client().resume(chatB.id, { chatId: 'conformance-chat-a' });
+      await wait(
+        'chat A’s handle to see the approval',
+        () => clientStatusOf(chatA) === 'waiting_for_approval',
+      );
+      await rejectsWith(check, "chat A's handle answering chat B's approval", 'chat_mismatch', () =>
+        chatA.respond(requested.approvalId, { decision: 'approved' }),
+      );
+      chatA.detach();
+      check(
+        "chat B's approval is still open after chat A's refused answer",
+        clientStatusOf(chatB) === 'waiting_for_approval',
+      );
+
+      await chatB.respond(requested.approvalId, { decision: 'approved' });
+      await wait('the approval to settle', () =>
+        rec.events.some((e) => e.type === 'approval.settled'),
+      );
+      await wait(
+        'the reply after the approval',
+        () => lastStatus(rec.events) === 'waiting_for_user',
+      );
+      rec.stop();
+      chatB.detach();
     }),
   ];
 }

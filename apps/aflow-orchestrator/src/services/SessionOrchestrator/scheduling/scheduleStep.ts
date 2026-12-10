@@ -834,6 +834,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
           ...(runState?.activatedByPerson !== undefined
             ? { activatedByPerson: runState.activatedByPerson }
             : {}),
+          ...(runState?.chatId !== undefined ? { chatId: runState.chatId } : {}),
           // Stamped at dispatch, where the generation's calls are known as a
           // set. An executor answering one of them can only see the peers that
           // have already committed, so anything it counted for itself would be

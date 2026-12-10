@@ -32,11 +32,19 @@ export type SessionListener = (event: AgentClientEvent | null) => void;
 export interface Session {
   readonly id: string;
   /**
+   * The host's chat this handle sends for, from `start` or `resume`, or null
+   * when the host named none. Identity, not context: every tool call of the
+   * session carries it, and the model never sees it.
+   */
+  readonly chatId: string | null;
+  /**
    * Deliver the next user message. The sidecar's API calls this a resume.
    * `hostContext` is what the user is looking at as they send it. It reaches
    * the agent's turns for this message as untrusted data, never as an instruction.
+   * `chatId` names the chat the host sends for, `this.chatId` by default. A
+   * session of another chat refuses the message.
    */
-  send(request: { text: string; hostContext?: HostContext }): Promise<void>;
+  send(request: { text: string; hostContext?: HostContext; chatId?: string }): Promise<void>;
   /** Answer an approval the session holds open, by the id `approval.requested` carried. */
   respond(approvalId: string, response: unknown): Promise<void>;
   /** Stop the reply in flight and keep the session. A later `send` continues it. */
@@ -55,9 +63,22 @@ export interface Session {
 
 export interface AgentClient {
   readonly capabilities: ClientCapabilities;
-  start(request: { agent: AgentRef; text?: string; signal?: AbortSignal }): Promise<Session>;
-  /** Reattach to a session that exists: fold its snapshot, then tail the stream from the snapshot's end. */
-  resume(sessionId: string, options?: { signal?: AbortSignal }): Promise<Session>;
+  /**
+   * Start a session. `chatId` is the host's name for the chat it belongs to,
+   * so two chats under one binding credential are two scopes at the host's
+   * MCP server. It is set here once and never changes.
+   */
+  start(request: {
+    agent: AgentRef;
+    text?: string;
+    chatId?: string;
+    signal?: AbortSignal;
+  }): Promise<Session>;
+  /**
+   * Reattach to a session that exists: fold its snapshot, then tail the stream
+   * from the snapshot's end. `chatId` names the chat the handle sends for.
+   */
+  resume(sessionId: string, options?: { signal?: AbortSignal; chatId?: string }): Promise<Session>;
 }
 
 /** Events kept for an `events` iterator that starts late. Older ones are dropped first. */
@@ -69,6 +90,7 @@ function newMessageId(): string {
 
 class AttachedSession implements Session {
   readonly id: string;
+  readonly chatId: string | null;
   private readonly transport: AgentTransport;
   private state: RunViewState;
   private readonly foldedEventIds = new Set<string>();
@@ -80,8 +102,14 @@ class AttachedSession implements Session {
   private unsubscribeTransport: (() => void) | null = null;
   private detached = false;
 
-  constructor(id: string, transport: AgentTransport, state: RunViewState) {
+  constructor(
+    id: string,
+    transport: AgentTransport,
+    state: RunViewState,
+    chatId: string | undefined,
+  ) {
     this.id = id;
+    this.chatId = chatId ?? null;
     this.transport = transport;
     this.state = state;
   }
@@ -194,8 +222,18 @@ class AttachedSession implements Session {
     }
   }
 
-  async send(request: { text: string; hostContext?: HostContext }): Promise<void> {
+  async send(request: { text: string; hostContext?: HostContext; chatId?: string }): Promise<void> {
     this.assertAttached();
+    const chatId = request.chatId ?? this.chatId ?? undefined;
+    if (this.chatId !== null && chatId !== this.chatId) {
+      // The sidecar refuses it too. Refusing here keeps the text out of the
+      // request, so another chat's words never leave this handle.
+      throw new AgentClientError(
+        'chat_mismatch',
+        `Session ${this.id} belongs to chat "${this.chatId}", and the message names chat "${String(chatId)}".`,
+        { details: { sessionChatId: this.chatId, chatId } },
+      );
+    }
     // The same reading `clientStatus` makes, so a host told `waiting_for_user` can always send.
     const stepExecutionId = waitingStepExecutionId(this.state);
     if (stepExecutionId === null) {
@@ -225,6 +263,7 @@ class AttachedSession implements Session {
       stepExecutionId,
       text: request.text,
       ...(request.hostContext === undefined ? {} : { hostContext: request.hostContext }),
+      ...(chatId === undefined ? {} : { chatId }),
       clientMessageId: newMessageId(),
     });
   }
@@ -248,6 +287,8 @@ class AttachedSession implements Session {
       this.id,
       { approvalId, kind: approval.kind, stepExecutionId: approval.stepExecutionId },
       response,
+      // The host answers for the chat it opened the handle with, as it sends.
+      this.chatId === null ? {} : { chatId: this.chatId },
     );
   }
 
@@ -343,9 +384,15 @@ export function createAgentClient(options: { transport: AgentTransport }): Agent
         ...(request.text === undefined
           ? {}
           : { text: request.text, clientMessageId: newMessageId() }),
+        ...(request.chatId === undefined ? {} : { chatId: request.chatId }),
         ...(request.signal ? { signal: request.signal } : {}),
       });
-      const session = new AttachedSession(sessionId, transport, initialRunViewState);
+      const session = new AttachedSession(
+        sessionId,
+        transport,
+        initialRunViewState,
+        request.chatId,
+      );
       session.attach(null);
       return session;
     },
@@ -355,7 +402,12 @@ export function createAgentClient(options: { transport: AgentTransport }): Agent
         sessionId,
         resumeOptions?.signal ? { signal: resumeOptions.signal } : {},
       );
-      const session = new AttachedSession(sessionId, transport, snapshot.state);
+      const session = new AttachedSession(
+        sessionId,
+        transport,
+        snapshot.state,
+        resumeOptions?.chatId,
+      );
       session.announce(initialRunViewState, snapshot.cursor);
       session.attach(snapshot.cursor);
       return session;

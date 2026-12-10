@@ -122,6 +122,8 @@ export interface SessionOrchestrator {
     activatedByPerson: boolean;
     /** Whether the user is interacting via voice */
     voiceMode?: boolean;
+    /** The host's chat — see `SessionHotState.chatId`. */
+    chatId?: string;
     actorContext?: ActorContext;
     clientMessageId?: string;
     /**

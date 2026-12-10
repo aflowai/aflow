@@ -24,6 +24,7 @@ import { SimulationRunInputSchema } from '../simulation/runContext.js';
 import { SimulatedFulfillmentReportSchema } from '../simulation/fulfillmentReport.js';
 import { DryRunHeldWriteSchema } from './dryRun.js';
 import { HarnessBridgeJobSchema } from './harnessBridge.js';
+import { ChatIdSchema } from './chatId.js';
 
 // ============================================================================
 // Stream Keys (Constants)
@@ -610,6 +611,14 @@ export const StepJobMessageSchema = z
     activatedByPerson: z.boolean().optional(),
 
     /**
+     * The host's chat this step's session belongs to — its session's
+     * `chatId`, read when the step is scheduled, never from the step's input,
+     * which the agent writes. The MCP executor sends it to the server in each
+     * call's `_meta`. Absent: the session names no chat.
+     */
+    chatId: ChatIdSchema.optional(),
+
+    /**
      * The conversation that started this workflow task's run: the session whose
      * `workflow.run.start` made the run, or made the run whose task started it.
      * Stamped by the orchestrator from the run's record and never from the
@@ -950,6 +959,8 @@ export const StartRunCommandSchema = z.object({
   activatedByPerson: z.boolean().default(false),
   /** Whether the user is interacting via voice — mutable, can change on resume */
   voiceMode: z.boolean().optional(),
+  /** The host's chat the session belongs to for its whole life (`ChatIdSchema`). */
+  chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
   /**
    * Pins the world any simulated binding this run calls answers from. Absent

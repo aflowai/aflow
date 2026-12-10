@@ -133,6 +133,9 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
     }
 
     const trigger = existingRun?.trigger ?? params.trigger;
+    // The start command's chat, or for a delegated session the parent's,
+    // which its QUEUED state carries.
+    const chatId = params.chatId ?? existingRun?.chatId;
     const residentScheduleId = existingRun?.planResidentScheduleId ?? params.residentScheduleId;
     const planResident = planResidentSessionMarker(trigger, params.target, residentScheduleId);
 
@@ -223,6 +226,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
             ? { dryRunTaskId: existingRun.dryRunTaskId }
             : {}),
           activatedByPerson: params.activatedByPerson,
+          ...(chatId !== undefined ? { chatId } : {}),
           ...(trigger ? { trigger } : {}),
           planResident,
           ...(planResident && residentScheduleId
@@ -440,6 +444,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(planResident && residentScheduleId ? { planResidentScheduleId: residentScheduleId } : {}),
       activatedByPerson: params.activatedByPerson,
       ...(params.voiceMode ? { voiceMode: true } : {}),
+      ...(chatId !== undefined ? { chatId } : {}),
       ...(params.actorContext ? { actorContextJson: JSON.stringify(params.actorContext) } : {}),
       ...(runGrant ? { grantJson: serializeRunAccessGrant(runGrant) } : {}),
       // Rides the create literal for the same reason the grant does:
@@ -743,6 +748,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
           credentialOwnerId: params.createdBy,
           spaceId: params.spaceId,
           activatedByPerson: params.activatedByPerson,
+          ...(chatId !== undefined ? { chatId } : {}),
           ...(bridgeDispatch.kind === 'open' ? { bridge: bridgeDispatch.bridge } : {}),
         });
         if (dispatched.kind === 'waiting') {

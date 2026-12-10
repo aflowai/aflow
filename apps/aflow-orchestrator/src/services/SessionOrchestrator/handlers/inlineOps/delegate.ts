@@ -352,6 +352,8 @@ export async function handleDelegateInline(args: InlineHandlerArgs): Promise<voi
       // Propagate actorContext so child run has it for nested subflows
       ...(parentState?.actorContextJson ? { actorContextJson: parentState.actorContextJson } : {}),
       activatedByPerson,
+      // A sub-agent works for the same chat, so its tool calls carry it too.
+      ...(parentState?.chatId !== undefined ? { chatId: parentState.chatId } : {}),
       // A session a dry run's session delegates to holds its writes too.
       ...(parentDryRun.kind === 'dry_run'
         ? {

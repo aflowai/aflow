@@ -13,12 +13,14 @@ import {
   SessionBlockedOnSchema,
   ClientMessageIdSchema,
   HostContextSchema,
+  ChatIdSchema,
   SimulationRunInputSchema,
   SessionMetadataSchema,
   type StepExecutionId,
   type SessionAgentTarget,
 } from '@aflow/schemas';
 import { buildInlineAgentDefinition, createSessionService } from '../services/sessions.js';
+import { ChatMismatchError } from '../services/chatScope.js';
 import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
 import { buildActorContext } from '../utils/actorContext.js';
@@ -90,6 +92,12 @@ const StartSessionRequestSchema = z
     simulationRunInput: SimulationRunInputSchema.optional(),
     /** A conversation in this space this one continues. That one then links to this one. */
     continuesFromSessionId: SessionIdSchema.optional(),
+    /**
+     * The host's chat this session belongs to (Plan 348 slice 3). Every tool
+     * call the session makes carries it, and an MCP server reads it from the
+     * call's `_meta`. It never changes and grants nothing.
+     */
+    chatId: ChatIdSchema.optional(),
   })
 
   .refine((data) => data.target || data.targetRef || data.agentConfig, {
@@ -145,6 +153,11 @@ const ResumeSessionRequestSchema = z.object({
    * and the engine never branches on it.
    */
   hostContext: HostContextSchema.optional(),
+  /**
+   * The chat the host sends for. A session refuses with a 409 `chat_mismatch`
+   * a message for another chat, or one that names none when the session has a chat.
+   */
+  chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
 });
 
@@ -447,6 +460,7 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
             trigger: mode,
             activatedByPerson: isPersonPrincipal(request.authUser),
             ...(mode === 'voice' ? { voiceMode: true } : {}),
+            ...(body.chatId ? { chatId: body.chatId } : {}),
             ...(actorContext ? { actorContext } : {}),
             ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
             ...(body.simulationRunInput ? { simulationRunInput: body.simulationRunInput } : {}),
@@ -1008,6 +1022,8 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
           ...(actorContext ? { actorContext } : {}),
           ...(body.voiceMode !== undefined ? { voiceMode: body.voiceMode } : {}),
           ...(body.hostContext ? { hostContext: body.hostContext } : {}),
+          // Null, not absent: a host's message that names no chat is refused by a chat's session.
+          chatId: body.chatId ?? null,
           ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
           activatedByPerson: isPersonPrincipal(request.authUser),
         });
@@ -1025,6 +1041,9 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
 
         reply.send({ ...result, next });
       } catch (err) {
+        if (err instanceof ChatMismatchError) {
+          return reply.status(409).send({ error: err.code, message: err.message });
+        }
         request.log.error({ err, sessionId }, 'Failed to resume session');
         throw classifyRunServiceError(err);
       }

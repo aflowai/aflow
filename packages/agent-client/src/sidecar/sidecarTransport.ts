@@ -1,5 +1,9 @@
 import type { RunViewState } from '@aflow/run-view';
-import { RealtimeTokenResponseSchema, type ClientCapabilities } from '@aflow/schemas';
+import {
+  CHAT_MISMATCH_CODE,
+  RealtimeTokenResponseSchema,
+  type ClientCapabilities,
+} from '@aflow/schemas';
 
 import { AgentClientError } from '../errors.js';
 import type {
@@ -128,7 +132,9 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       }
     }
     if (!response.ok) {
-      throw new AgentClientError('http_error', refusalMessage(parsed, response.status), {
+      const code =
+        isRecord(parsed) && parsed['error'] === CHAT_MISMATCH_CODE ? 'chat_mismatch' : 'http_error';
+      throw new AgentClientError(code, refusalMessage(parsed, response.status), {
         status: response.status,
         details: parsed,
       });
@@ -172,6 +178,7 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
           ...(start.clientMessageId === undefined
             ? {}
             : { clientMessageId: start.clientMessageId }),
+          ...(start.chatId === undefined ? {} : { chatId: start.chatId }),
         },
         start.signal,
       );
@@ -188,11 +195,17 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
         stepExecutionId: send.stepExecutionId,
         input: { input: send.text },
         ...(send.hostContext === undefined ? {} : { hostContext: send.hostContext }),
+        ...(send.chatId === undefined ? {} : { chatId: send.chatId }),
         ...(send.clientMessageId === undefined ? {} : { clientMessageId: send.clientMessageId }),
       });
     },
 
-    async respond(sessionId: string, approval: PendingApproval, response: unknown) {
+    async respond(
+      sessionId: string,
+      approval: PendingApproval,
+      response: unknown,
+      respondOptions?: { chatId?: string },
+    ) {
       if (approval.kind !== 'human_input' && approval.kind !== 'human_approval') {
         // Answering these needs the Action Center's resolve and the elicitation
         // route, which this transport does not speak yet.
@@ -205,6 +218,8 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       await request('POST', `/sessions/${encodeURIComponent(sessionId)}/resume`, {
         stepExecutionId: approval.stepExecutionId,
         input: response,
+        // The route reads an answer as it reads a message, so it names the chat too.
+        ...(respondOptions?.chatId === undefined ? {} : { chatId: respondOptions.chatId }),
       });
     },
 

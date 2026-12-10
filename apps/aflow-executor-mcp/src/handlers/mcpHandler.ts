@@ -15,6 +15,7 @@ import {
   MCP_EXECUTOR_OPERATION_IDS,
   TenantIdSchema,
   extractUrlOrigin,
+  chatIdToolCallMeta,
   mcpCredentialsError,
   type McpCredentialBlock,
   type McpServerBinding,
@@ -409,7 +410,12 @@ export class McpHandler implements StepHandler {
     const baseTimeoutMs = input.timeoutMs ?? binding.connectionPolicy.timeoutMs ?? 30_000;
     const elicitationLeaseMs = binding.connectionPolicy.elicitationLeaseMs ?? 900_000;
     const timeoutMs = resolveCallToolTimeoutMs(baseTimeoutMs, elicitationLeaseMs);
-    const callArgs = { name: input.toolName, arguments: input.arguments ?? {} };
+    const callArgs = {
+      name: input.toolName,
+      arguments: input.arguments ?? {},
+      // Per call, not per connection: one pooled session serves every chat of the binding.
+      ...chatIdToolCallMeta(ctx.job.chatId),
+    };
 
     const callTag = registerInflightCall(entry, {
       stepExecutionId: ctx.stepExecutionId,

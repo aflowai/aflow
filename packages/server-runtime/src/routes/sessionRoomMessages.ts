@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
   CatchUpDeltaSchema,
+  ChatIdSchema,
   PresenceParticipantSchema,
   ClientMessageIdSchema,
   ROOM_MESSAGE_MAX_LENGTH,
@@ -23,6 +24,8 @@ import {
   readPresenceForSessions,
 } from '@aflow/redis';
 import type { SessionService } from '../services/sessions.js';
+import { ChatMismatchError, refuseChatMismatch } from '../services/chatScope.js';
+import { rehydratePausedRun } from '@aflow/cybernetic-runtime';
 import { buildActorContext } from '../utils/actorContext.js';
 import { isInteractiveActor } from '../utils/interactiveUser.js';
 import { classifyRunServiceError, ForbiddenError } from '../lib/errors.js';
@@ -40,6 +43,13 @@ const PostRoomMessageRequestSchema = z.object({
    * go.
    */
   wake: z.boolean().optional(),
+  /**
+   * The chat the caller speaks for (Plan 348 slice 3). The agent reads the
+   * room at its next turn, so a post speaks in the session's chat whether or
+   * not it wakes the agent. A session of a chat refuses with a 409
+   * `chat_mismatch` a post that names another chat or none.
+   */
+  chatId: ChatIdSchema.optional(),
 });
 
 const PostRoomMessageResponseSchema = z.object({
@@ -261,6 +271,14 @@ export function registerSessionRoomMessageRoutes(
           throw new ForbiddenError('An identified actor is required to post a message');
         }
 
+        // Before the post, so a refused message never enters the room.
+        await refuseRoomChatMismatch(
+          fastify,
+          tenant.tenantId,
+          sessionId,
+          request.body.chatId ?? null,
+        );
+
         const result = await sessionService.postRoomMessage({
           tenantId: tenant.tenantId,
           sessionId: sessionId,
@@ -291,11 +309,37 @@ export function registerSessionRoomMessageRoutes(
 
         reply.send({ ...result, woke });
       } catch (err) {
+        if (err instanceof ChatMismatchError) {
+          return reply.status(409).send({ error: err.code, message: err.message });
+        }
         request.log.error({ err, sessionId }, 'Failed to post room message');
         throw classifyRunServiceError(err);
       }
     },
   );
+}
+
+/**
+ * Refuse a post that does not speak for the session's chat, by the resume
+ * route's rule (`refuseChatMismatch`). A session whose hot state has aged out
+ * is read from its resting snapshot, as a resume reads it, so a paused chat
+ * session cannot be reached through the room while it is cold.
+ */
+async function refuseRoomChatMismatch(
+  fastify: FastifyInstance,
+  tenantId: TenantId,
+  sessionId: string,
+  requested: string | null,
+): Promise<void> {
+  const { redis, db } = fastify.appContext;
+  if (!redis) return;
+  const state = await getSessionStateSafe(redis, tenantId, sessionId);
+  const session = state.ok
+    ? state.state
+    : db
+      ? await rehydratePausedRun(redis, db, tenantId, sessionId)
+      : null;
+  refuseChatMismatch(sessionId, session?.chatId, requested);
 }
 
 /**
