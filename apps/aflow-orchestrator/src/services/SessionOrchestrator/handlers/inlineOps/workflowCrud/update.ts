@@ -18,9 +18,10 @@ import {
   computeProposalPreconditions,
   resolveProposalRoute,
   listActiveRuns,
-  resolveCampaignManifestParams,
   resolveSkillForWorkflow,
   describeZodIssues,
+  applyManifestOps,
+  type SkillCampaignManifestParams,
 } from '@aflow/cybernetic-runtime';
 import {
   convertWorkflowPatchToStagedOps,
@@ -147,10 +148,62 @@ export async function handleWorkflowPatch(
   // operator ratifies.
   // ------------------------------------------------------------------------
 
-  const campaign = await resolveCampaignManifestParams(
+  const skill = await resolveSkillForWorkflow(
     { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
     slug,
   );
+
+  // Goal/campaign edits lower to manifest ops against the live manifest.
+  const manifest: SkillManifest | null =
+    manifestRfcOps.length > 0 ? (skill?.manifest ?? null) : null;
+  if (manifestRfcOps.length > 0 && !manifest) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
+
+  const manifestConversion = manifest
+    ? convertManifestPatchToStagedOps(manifestRfcOps, {
+        goal: manifest.goal,
+        ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
+      } satisfies ManifestPatchDoc)
+    : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
+  if (manifestConversion.unsupported.length > 0) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `One or more goal or campaign ops cannot be expressed as a workflow_refinement proposal:\n${manifestConversion.unsupported.join('\n')}`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
+
+  // The patch is validated against the manifest it leaves, as ratification
+  // validates it. A patch that drops a campaign contract and the bindings that
+  // read it is one repair, checked as one.
+  let campaign: SkillCampaignManifestParams | undefined = skill
+    ? { contract: skill.manifest.campaign, goal: skill.manifest.goal }
+    : undefined;
+  if (manifest && manifestConversion.ops.length > 0) {
+    const edited = applyManifestOps(manifest, manifestConversion.ops);
+    if (!edited.ok) {
+      await emitStepError(
+        args,
+        'WORKFLOW_PATCH_INVALID',
+        `The goal or campaign edits cannot be applied: ${edited.failureDetail}`,
+        startTime,
+        'validation',
+      );
+      return;
+    }
+    campaign = { contract: edited.manifest.campaign, goal: edited.manifest.goal };
+  }
 
   const outcome = convertWorkflowPatchToStagedOps(
     workflowRfcOps,
@@ -166,44 +219,6 @@ export async function handleWorkflowPatch(
       'validation',
       false,
       outcome.diagnostics ? { diagnostics: outcome.diagnostics } : undefined,
-    );
-    return;
-  }
-
-  // Goal/campaign edits lower to manifest ops against the live manifest.
-  let manifest: SkillManifest | null = null;
-  if (manifestRfcOps.length > 0) {
-    const skill = await resolveSkillForWorkflow(
-      { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
-      slug,
-    );
-    manifest = skill?.manifest ?? null;
-    if (!manifest) {
-      await emitStepError(
-        args,
-        'WORKFLOW_PATCH_UNSUPPORTED',
-        `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
-        startTime,
-        'validation',
-      );
-      return;
-    }
-  }
-
-  const manifestConversion =
-    manifest && manifestRfcOps.length > 0
-      ? convertManifestPatchToStagedOps(manifestRfcOps, {
-          goal: manifest.goal,
-          ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
-        } satisfies ManifestPatchDoc)
-      : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
-  if (manifestConversion.unsupported.length > 0) {
-    await emitStepError(
-      args,
-      'WORKFLOW_PATCH_UNSUPPORTED',
-      `One or more goal or campaign ops cannot be expressed as a workflow_refinement proposal:\n${manifestConversion.unsupported.join('\n')}`,
-      startTime,
-      'validation',
     );
     return;
   }

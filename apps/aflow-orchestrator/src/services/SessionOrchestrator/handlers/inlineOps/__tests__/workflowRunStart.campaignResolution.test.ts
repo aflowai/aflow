@@ -123,6 +123,7 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
   logOrchestratorError: vi.fn(),
 }));
 
+import { resolveWorkflowForStart } from '@aflow/database';
 import { handleWorkflowCrudInline } from '../workflowCrud.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
@@ -486,6 +487,69 @@ describe('workflow.run.start — a run that cannot bind its campaign fails in on
       `Run of "${SLUG}" did not start because its campaign could not be read or created (connection terminated unexpectedly).`,
     );
     expectOneSentence(message);
+  });
+
+  /** A workflow whose second task reads campaign_input, as the Trading Joe skill's tasks do. */
+  function bindsCampaignInput(): void {
+    vi.mocked(resolveWorkflowForStart).mockResolvedValueOnce({
+      slug: SLUG,
+      revision: 1,
+      status: 'approved',
+      tasks: [
+        { taskId: 'prepare', name: 'Prepare', goal: 'g' },
+        {
+          taskId: 'size-position',
+          name: 'Size position',
+          goal: 'g',
+          dependsOn: ['prepare'],
+          inputBindings: { symbol: { kind: 'campaign_input', path: 'symbol' } },
+        },
+      ],
+    } as never);
+  }
+
+  it('a campaign_input binding on a subjective goal with no contract fails at start, before the run row', async () => {
+    mockResolveSkillForWorkflow.mockResolvedValue({
+      manifest: { goal: { type: 'subjective', rubric: ['Reads well.'] } },
+    });
+    bindsCampaignInput();
+
+    await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG }));
+
+    expect(mockRecordRunStart).not.toHaveBeenCalled();
+    expect(mockStartRun).not.toHaveBeenCalled();
+    const error = lastStepResult()['error'] as Record<string, unknown>;
+    expect(error['code']).toBe('CAMPAIGN_INPUT_UNBOUND');
+    const message = error['message'] as string;
+    expect(message).toBe(
+      `Run of "${SLUG}" did not start because task "size-position" binds campaign_input.symbol and no campaign is bound to the run.`,
+    );
+    expectOneSentence(message);
+  });
+
+  it('the binding decides, not the goal: an objective goal with no contract binds no campaign and fails the same way', async () => {
+    mockResolveSkillForWorkflow.mockResolvedValue({
+      manifest: { goal: { type: 'objective', criteria: [{ id: 'done', description: 'Done.' }] } },
+    });
+    bindsCampaignInput();
+
+    await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG }));
+
+    expect(mockRecordRunStart).not.toHaveBeenCalled();
+    expect((lastStepResult()['error'] as Record<string, unknown>)['code']).toBe(
+      'CAMPAIGN_INPUT_UNBOUND',
+    );
+  });
+
+  it('a subjective goal whose tasks bind no campaign_input starts with no campaign', async () => {
+    mockResolveSkillForWorkflow.mockResolvedValue({
+      manifest: { goal: { type: 'subjective', rubric: ['Reads well.'] } },
+    });
+
+    await handleWorkflowCrudInline(makeStartArgs({ slug: SLUG }));
+
+    expect(mockListCampaigns).not.toHaveBeenCalled();
+    expect(mockRecordRunStart).toHaveBeenCalledOnce();
   });
 });
 

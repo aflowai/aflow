@@ -30,7 +30,7 @@ import {
 import { parseOutputComparison, parseTaskComparison } from './graph.js';
 import { parseOutputPath } from './outputPath.js';
 import { resolveSchemaPath } from './outputPathSchema.js';
-import { bindingStaticSchema } from './bindingStaticSchema.js';
+import { bindingStaticSchema, splitLiteralInputs } from './bindingStaticSchema.js';
 import { getResumeAjv } from '../resumeAjv.js';
 import {
   schemaAcceptsNull,
@@ -685,8 +685,7 @@ function validateOpTaskInputContracts(
 
     const required = stringArrayOf(opInput['required']);
     const props = recordOf(opInput['properties']);
-    const literals = task.inputs ?? {};
-    const bindings = task.inputBindings ?? {};
+    const { literals, bindings } = splitLiteralInputs(task);
 
     // (1) PRESENCE — every required op field needs a guaranteed source.
     for (const field of required) {

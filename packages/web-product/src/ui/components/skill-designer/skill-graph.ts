@@ -444,13 +444,15 @@ function dataFlowEdgeOf(
         edge: dataEdge(edgeId(''), 'src:feedback', consumer, bindAs, 'status'),
         source: { id: 'src:feedback', kind: 'feedback', label: 'system feedback' },
       };
-    // The platform resolves these at dispatch from the run itself. No task or
-    // source in the skill produces them, so the lens draws no edge.
+    // The platform resolves these at dispatch from the run itself, and a
+    // literal carries its own value. No task or source in the skill produces
+    // them, so the lens draws no edge.
     case 'connection_binding':
     case 'learning_set':
     case 'run_id':
     case 'space_autonomy':
     case 'clock':
+    case 'literal':
       return null;
     default: {
       const unhandled: never = b;
