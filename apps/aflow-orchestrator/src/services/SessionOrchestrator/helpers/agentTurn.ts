@@ -17,6 +17,7 @@ import type {
   RunAccessGrant,
   RunTrigger,
   WorkflowRunWakeupEntry,
+  HostContext,
 } from '@aflow/schemas';
 import {
   buildSessionParticipantsBlock,
@@ -133,6 +134,12 @@ export interface AgentFlowContextDetails {
   trigger?: RunTrigger;
   /** Whether the user is currently interacting via voice (mutable per-turn) */
   voiceMode?: boolean;
+  /**
+   * What the user is looking at, as the host app sent it with the message that
+   * started this reply cycle (Plan 348 §5). The turn hands it to the executor
+   * as a field of its own, which renders it as untrusted data.
+   */
+  hostContext?: HostContext;
   /** Everyone who has spoken in this session, insertion-ordered (hot-state roster). */
   participants?: RosterParticipant[];
   schedules?: FlowScheduleSummary[];
@@ -1638,6 +1645,7 @@ export async function buildAgentTurnInput(
     toolSurfaceContext,
     conversationStateRef,
     ...(newUserInput ? { newUserInput } : {}),
+    ...(flowContextDetails?.hostContext ? { hostContext: flowContextDetails.hostContext } : {}),
     ...(newRoomMessages.length > 0 ? { newRoomMessages } : {}),
     ...(newRunWakeups.length > 0 ? { newRunWakeups } : {}),
     ...(newToolResults && newToolResults.length > 0 ? { newToolResults } : {}),

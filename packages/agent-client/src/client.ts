@@ -4,7 +4,12 @@ import {
   type RunViewState,
   type SessionEvent,
 } from '@aflow/run-view';
-import type { AgentClientEvent, ClientCapabilities, LiveDeltaFrame } from '@aflow/schemas';
+import type {
+  AgentClientEvent,
+  ClientCapabilities,
+  HostContext,
+  LiveDeltaFrame,
+} from '@aflow/schemas';
 
 import {
   clientStatus,
@@ -26,8 +31,12 @@ export type SessionListener = (event: AgentClientEvent | null) => void;
 
 export interface Session {
   readonly id: string;
-  /** Deliver the next user message. The sidecar's API calls this a resume. */
-  send(request: { text: string }): Promise<void>;
+  /**
+   * Deliver the next user message. The sidecar's API calls this a resume.
+   * `hostContext` is what the user is looking at as they send it. It reaches
+   * the agent's turns for this message as untrusted data, never as an instruction.
+   */
+  send(request: { text: string; hostContext?: HostContext }): Promise<void>;
   /** Answer an approval the session holds open, by the id `approval.requested` carried. */
   respond(approvalId: string, response: unknown): Promise<void>;
   /** Stop the reply in flight and keep the session. A later `send` continues it. */
@@ -185,7 +194,7 @@ class AttachedSession implements Session {
     }
   }
 
-  async send(request: { text: string }): Promise<void> {
+  async send(request: { text: string; hostContext?: HostContext }): Promise<void> {
     this.assertAttached();
     // The same reading `clientStatus` makes, so a host told `waiting_for_user` can always send.
     const stepExecutionId = waitingStepExecutionId(this.state);
@@ -215,6 +224,7 @@ class AttachedSession implements Session {
     await this.transport.send(this.id, {
       stepExecutionId,
       text: request.text,
+      ...(request.hostContext === undefined ? {} : { hostContext: request.hostContext }),
       clientMessageId: newMessageId(),
     });
   }

@@ -187,6 +187,7 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       await request('POST', `/sessions/${encodeURIComponent(sessionId)}/resume`, {
         stepExecutionId: send.stepExecutionId,
         input: { input: send.text },
+        ...(send.hostContext === undefined ? {} : { hostContext: send.hostContext }),
         ...(send.clientMessageId === undefined ? {} : { clientMessageId: send.clientMessageId }),
       });
     },

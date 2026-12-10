@@ -1,5 +1,10 @@
 import type { RunViewState, SessionEvent } from '@aflow/run-view';
-import type { AgentClientApprovalKind, ClientCapabilities, LiveDeltaFrame } from '@aflow/schemas';
+import type {
+  AgentClientApprovalKind,
+  ClientCapabilities,
+  HostContext,
+  LiveDeltaFrame,
+} from '@aflow/schemas';
 
 /**
  * An agent the transport knows. On the sidecar a string is a custom agent's
@@ -20,6 +25,8 @@ export interface TransportSendRequest {
   /** The paused step the message answers, as the fold names it. */
   stepExecutionId: string;
   text: string;
+  /** What the user is looking at, sent beside the message and never inside its text. */
+  hostContext?: HostContext;
   clientMessageId?: string;
 }
 

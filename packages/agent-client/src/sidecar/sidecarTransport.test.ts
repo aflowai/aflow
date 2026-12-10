@@ -11,6 +11,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('the sidecar transport sends host context', () => {
+  it('in the resume body beside the message, and never inside its text', async () => {
+    const sidecar = new ScriptedSidecar();
+    const transport = sidecar.transport();
+    const { sessionId } = await transport.start({
+      agent: sidecar.agentId,
+      text: CONFORMANCE_PROMPTS.reply,
+    });
+    const hostContext = { view: { mode: 'plan', level: 2 }, selection: ['wall-17'] };
+    await vi.waitFor(() => {
+      expect(sidecar.foldOf(sessionId).requiredInput?.stepExecutionId).toBeTruthy();
+    });
+    const stepExecutionId = sidecar.foldOf(sessionId).requiredInput!.stepExecutionId;
+
+    await transport.send(sessionId, { stepExecutionId, text: 'Move it.', hostContext });
+
+    const resume = sidecar.requests.find((r) => r.path.endsWith('/resume'));
+    expect(resume?.body).toEqual({
+      stepExecutionId,
+      input: { input: 'Move it.' },
+      hostContext,
+    });
+  });
+});
+
 describe('the sidecar transport reports a stream error', () => {
   it('once, when the broker gives up, and not for the retries before it', async () => {
     vi.useFakeTimers();

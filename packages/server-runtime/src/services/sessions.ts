@@ -34,6 +34,7 @@ import type {
   SimulationRunInput,
   SessionMetadata,
   RunTrigger,
+  HostContext,
 } from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 import {
@@ -49,6 +50,7 @@ export {
   type PostRoomMessageResponse,
 } from './sessionRoomPost.js';
 import type { AppContext } from './context.js';
+import { hostContextDispatchFields } from './hostContext.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
@@ -176,6 +178,8 @@ export interface ResumeSessionRequest {
   actorContext?: ActorContext | undefined;
   /** Whether the user is interacting via voice (mutable per-turn) */
   voiceMode?: boolean | undefined;
+  /** What the user is looking at as they send this message (Plan 348 §5). */
+  hostContext?: HostContext | undefined;
   clientMessageId?: string | undefined;
   /**
    * Whether a person sets the run going with this request: true only for a
@@ -1190,6 +1194,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
         traceId: traceId as TraceId,
         ...(request.actorContext ? { actorContext: request.actorContext } : {}),
         ...(request.voiceMode !== undefined ? { voiceMode: request.voiceMode } : {}),
+        ...(await hostContextDispatchFields(payloadStore, request)),
         ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
         ...(request.activatedByPerson !== undefined
           ? { activatedByPerson: request.activatedByPerson }

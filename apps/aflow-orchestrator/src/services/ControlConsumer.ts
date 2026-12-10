@@ -134,6 +134,7 @@ export function createControlConsumer(
           traceId: message.traceId,
           ...(message.actorContext ? { actorContext: message.actorContext } : {}),
           ...(message.voiceMode !== undefined ? { voiceMode: message.voiceMode } : {}),
+          ...(message.hostContextRef ? { hostContextRef: message.hostContextRef } : {}),
           ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
           ...(message.activatedByPerson !== undefined
             ? { activatedByPerson: message.activatedByPerson }

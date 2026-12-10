@@ -55,6 +55,7 @@ export * from './runDerivers.js';
 export * from './contractError.js';
 export * from './controlConflict.js';
 export * from './roomMessage.js';
+export * from './hostContext.js';
 export * from './executionAuthority.js';
 export * from './pauseToken.js';
 export * from './presence.js';

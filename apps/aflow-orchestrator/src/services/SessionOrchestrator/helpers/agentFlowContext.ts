@@ -119,6 +119,7 @@ export function createBuildAgentFlowContextDetails(deps: SessionOrchestratorFact
     trigger?: AgentFlowContextDetails['trigger'];
     voiceMode?: boolean;
     participants?: AgentFlowContextDetails['participants'];
+    hostContext?: AgentFlowContextDetails['hostContext'];
     /**
      * Supplied by run start, which resolves it before the session hash exists —
      * the opening turn's input is materialized ahead of `atomicCreateSession`,
@@ -142,6 +143,7 @@ export function createBuildAgentFlowContextDetails(deps: SessionOrchestratorFact
       runId: params.runId,
       ...(params.trigger ? { trigger: params.trigger } : {}),
       ...(params.voiceMode ? { voiceMode: true } : {}),
+      ...(params.hostContext ? { hostContext: params.hostContext } : {}),
       ...(params.participants && params.participants.length > 0
         ? { participants: params.participants }
         : {}),

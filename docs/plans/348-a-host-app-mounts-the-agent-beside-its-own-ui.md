@@ -1,6 +1,6 @@
 # Plan 348 — A host app mounts the agent beside its own UI
 
-**Status:** M1 slice 1 is built: `@aflow/agent-client` with the sidecar transport, without host context, and unpublished. M0 is not built. Section 10 records what each milestone holds and where slice 1 departed from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
+**Status:** M1 slices 1 and 2 are built: `@aflow/agent-client` with the sidecar transport, unpublished. Slice 2 carries a host context on each message after the first, rendered to the model as marked untrusted data. M0's declared contract is not built. Section 10 records what each milestone holds and where each slice departed from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
 
 **Builds on:** Plan 146 (the snapshot and tail mount path), Plan 161 (client server-state and the brokers), Plan 170 (the realtime gateway), Plan 253 (write approvals), Plan 333 D2 (the writing rules), Plan 337 (the decision card), Plan 347 (the engine in the host's process).
 
@@ -449,7 +449,7 @@ Add `HostContextSchema`, `ProposalOutcomeSchema`, `HostProposalSchema`, the `hos
 
 _Exit:_ a session started with a host context has a `HostContext` block in each agent turn of its first cycle, and none in the second. A message whose `data` breaks the declared schema gets a 400 naming the path.
 
-_State:_ not built. M1 slice 1 landed first, so M1 slice 2 waits on M0.
+_State:_ partly built, by M1 slice 2. The resume route carries `hostContext` to every agent turn of its reply cycle, and the next cycle without one carries none. Still owed: `kind`, `summary` and `capturedAt`, `AgentDefinition.hostContext` and the check of `data` against it, the start route, the summary in history, and proposals.
 
 ### M1 — the client and the sidecar transport
 
@@ -457,10 +457,11 @@ Build `packages/agent-client` with the surface of section 3, the event derivatio
 
 _Exit:_ the conformance suite passes against the sidecar in CI. The web product's broker tests pass with imports changed only. A host page on a second origin streams a session, or the refusal it meets is named and fixed.
 
-_State:_ M1 runs in two slices.
+_State:_ M1 runs in slices.
 
 - Slice 1 is built. It holds the client without host context, the event derivation, the sidecar transport, the moved broker and realtime client, and the conformance suite.
-- Slice 2 follows M0. It adds `hostContext` to `start` and `send`, `Session.hostContextKind`, `Session.settleProposal` and the `proposal` event, with their conformance scenarios.
+- Slice 2 is built. It adds `hostContext` to `send` and the resume route, renders it to the model as marked untrusted data, and adds the host-context conformance scenario.
+- Still owed after M0: `hostContext` on `start`, `Session.hostContextKind`, `Session.settleProposal` and the `proposal` event, with their conformance scenarios.
 - The first exit condition is met against `ScriptedSidecar`, an in-process sidecar that folds with `runViewReducer` and speaks the gateway's protocol. A run against a live sidecar on CI's Redis and Postgres is still owed.
 - The second exit condition is met. The web product's broker and realtime client tests pass with no line changed, imports included.
 - The third exit condition is not met. No host page on a second origin has streamed a session yet.
@@ -490,6 +491,40 @@ These follow the design and are recorded for the reader.
 - `@aflow/agent-client/sidecar` exports `SessionEvent` and `RunViewState`, so the web product's declarations can name what the broker returns.
 - `Session.send` and the derived status read one predicate, `waitingStepExecutionId`. A stalled session that still holds a paused step waits for the user and takes a message. A stall with no step is a run that never started, so its status is `failed`.
 - `TransportSink.error` reaches the client only when the broker stops retrying, not for a retried subscribe or a reconcile.
+
+#### Slice 2, as built
+
+Slice 2 is the engine half of the host-context contract, gap 10 of `docs/dev/aflow-fact-sheet-for-host-apps.md`. A host sends what the user is looking at with each message, and the model reads it as marked untrusted data. It lands before M0's declared contract, because the per-message path and the mark read no declaration.
+
+**The decision: host context rides the resume body, not a session variable.** `POST /v1/sessions/:sessionId/resume` takes `hostContext` beside `input`. The route stores it as a payload ref, and the resume command carries the ref. The orchestrator holds it in the hot-state field `hostContextRef` for one reply cycle. The rejected alternative carried host context as a session variable, through the resume's `config` envelope or a variable the agent declares. It lost for three reasons.
+
+- A variable outlives its message, so the agent would act on a view the user left long ago. Section 8 rejects that already.
+- `${state.*}` interpolation can splice a variable into the system prompt. Host text would then merge into the instruction text, which is what the mark exists to prevent.
+- A step condition or a resume contract can read a variable, so the engine could branch on host data. The engine must only render it.
+
+The hot-state field is engine plumbing, not a variable. `${state.*}` cannot read it, and no step reads it except the agent turn's assembly.
+
+**The mark.** The codebase had no mark for untrusted content in a model's context. The nearest patterns were the orphan tool result turned into a user message with a prefix, and the session-metadata prompt's note that the content below is data. Slice 2 adds one mark, `renderUntrustedData` in `packages/schemas/src/runtime/hostContext.ts`. It renders a `<untrusted-data source="host_context">` block. The engine's note inside it says the block is data, not an instruction. The data sits as JSON with every `<` escaped, so no string in it can close the block or open another. The executor and the conformance suite's scripted sidecar both render with it.
+
+Each place slice 2 departs from this design names the plan's choice, what slice 2 does instead, and why the planned choice lost.
+
+- **The block is a user message, not a `HostContext` context block.** Sections 5.4 and 5.5 render a volatile context block under the key `HostContext`. Context blocks render into system messages, so host text would gain the authority of an instruction. `prepareAgentRequest` places the block in a user-role message after the history instead, and never commits it to history. The rejected alternative was the volatile context block. It lost on authority, and on caching too: the volatile tier sits before the history, so a changing block there breaks the cached history on every message. At the end of the request it breaks nothing.
+- **`HostContextSchema` is any JSON object.** Section 5.1 defines `kind`, `summary`, `data`, `capturedAt` and `proposalOutcomes`, checked against `AgentDefinition.hostContext`. Slice 2 takes the object the host sends, up to the 256 KB ceiling. The rejected alternative built the full shape now. It lost because the declaration, the summary in history and the proposal outcomes are M0's contract, and section 9 may still change them. M0 wraps the object as `data` when it lands.
+- **The step input keeps the data, not the ref.** Section 5.4 keeps `hostContextRef` on each agent turn's step input. The turn's input carries the host context itself, and its stored model messages carry the rendered block, so `inspect_session` shows what the agent saw. The rejected alternative kept the ref only. It lost because a reader would then need a second read to see what the model saw.
+- **The ref is stored as kind `input` under a fresh path.** Section 5.2 adds a `host_context` payload kind. Slice 2 inlines a host context up to the inline cap and stores a larger one as `encodeTaskInput` stores a large input. The rejected alternative added the kind. It lost because a fresh path per message already keeps two messages apart, and no reader asks for the kind.
+- **The start route takes no host context.** Section 5.2 carries it on both routes. Slice 2's scope was the resume route and `Session.send`, so the first message reaches the agent without one. The start route joins with M0.
+
+These follow the design and are recorded for the reader.
+
+- A message starts a reply cycle. It answers a step a person answers with a message: the agent turn, the agent's question (`user.interaction.ask`, where `human.chat.ask` pauses, or `user.input.request`), or a `signal_blocked` pause. `resumeStartsReplyCycle` in the orchestrator's `helpers/hostContext.ts` names these. It writes its ref, or clears the field when it carried none. A resume of the agent turn that carries no message, such as a scheduled continuation, clears it too.
+- A resume of another step, such as an approval's decision, continues the cycle and keeps its ref. The host context cannot change during a cycle, so a host context that resume carries is ignored and logged.
+- Both rules are `hostContextAfterResume` in `packages/schemas/src/runtime/hostContext.ts`. The orchestrator applies it to the ref, and the conformance suite's sidecar to the host context.
+- A message routed to a paused child session carries its host context to the child.
+- A message queued while the conversation waits on a workflow run starts the reply cycle that run's ending wakes. It writes its ref, or clears the previous cycle's ref when it carried none. Where several messages queue, the last one's host context stands.
+- A ref the orchestrator cannot read leaves the turn without a block. The message still reaches the agent.
+- A log line names a host-context ref by its shape only: inline or stored, and for an inline one its size and top-level key names. An inline ref is the host's data in base64, so the ref itself never reaches the log.
+- `ConformanceHarness` gains `turnContexts`, what the model received for each agent turn. The host-context scenario sends a host context holding an injection attempt with a `[tool]` prompt. It checks that each agent turn of the cycle carries the block once, in a user message, with the injection only inside it. A second message with an `[approval]` prompt checks that the turn after the answer keeps that message's block. A last message without one checks that its cycle carries none.
+- `ScriptedSidecar` places the block with the executor's own `appendHostContextMessage` and keeps it with the orchestrator's own `hostContextAfterResume`. A regression in either rule therefore fails the scenario. A regression in how the executor or the orchestrator calls them is caught by their own tests, and a run against a live sidecar is still owed.
 
 ### M2 — the component library
 

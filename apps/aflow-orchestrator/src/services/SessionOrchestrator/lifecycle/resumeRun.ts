@@ -50,6 +50,7 @@ import {
   type QueuedMessage,
 } from '../helpers/queuedMessage.js';
 import { buildRunStatusChangedRecoveryEvent } from '../helpers/recoveryEmitter.js';
+import { hostContextRefAfterResume, resumeStartsReplyCycle } from '../helpers/hostContext.js';
 import { AuthorityLostError, ControlConflictError } from '../../../lib/controlConflict.js';
 import {
   buildAuthorityFromActor,
@@ -244,6 +245,7 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         traceId: params.traceId,
         idempotencyKey: `child-resume:${params.idempotencyKey}` as IdempotencyKey,
         requestedAtMs: Date.now(),
+        ...(params.hostContextRef ? { hostContextRef: params.hostContextRef } : {}),
         ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
         ...(params.activatedByPerson !== undefined
           ? { activatedByPerson: params.activatedByPerson }
@@ -286,6 +288,18 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
       const waitedRunId = runState.waitingOnWorkflowRunId;
       const outcome = await queueWhileWaiting(params);
       if ('queued' in outcome) {
+        // The queued message starts the reply cycle the run's ending wakes.
+        await updateSessionState(
+          redis,
+          params.tenantId,
+          params.runId,
+          hostContextRefAfterResume({
+            startsReplyCycle: true,
+            currentRef: runState.hostContextRef,
+            carriedRef: params.hostContextRef,
+            runId: params.runId,
+          }),
+        );
         // A durable row still owed is not a failure of this conversation: the
         // message is live, and the row is written by a redelivery of this
         // resume or by the turn the run's ending wakes, before it reads the room.
@@ -395,6 +409,15 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         : {}),
       // Update voiceMode on every resume — allows toggling mid-conversation
       ...(params.voiceMode !== undefined ? { voiceMode: params.voiceMode } : {}),
+      ...hostContextRefAfterResume({
+        startsReplyCycle: resumeStartsReplyCycle(
+          agentDef.steps.find((s) => s.stepId === targetStepId)?.operation ??
+            (targetStepId === stepState.stepId ? stepState.operationId : undefined),
+        ),
+        currentRef: runState.hostContextRef,
+        carriedRef: params.hostContextRef,
+        runId: params.runId,
+      }),
     };
 
     let runtimeState = runState.runtimeState;

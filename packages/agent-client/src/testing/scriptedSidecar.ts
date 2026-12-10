@@ -4,10 +4,14 @@ import {
   type RunViewState,
   type SessionEvent,
 } from '@aflow/run-view';
-import type {
-  ClientRealtimeMessage,
-  LiveDeltaChannel,
-  RealtimeTopicSubscribe,
+import {
+  HostContextSchema,
+  appendHostContextMessage,
+  hostContextAfterResume,
+  type ClientRealtimeMessage,
+  type HostContext,
+  type LiveDeltaChannel,
+  type RealtimeTopicSubscribe,
 } from '@aflow/schemas';
 
 import type { WebSocketConstructor } from '../sidecar/realtimeClient.js';
@@ -33,6 +37,20 @@ export function scriptedReply(text: string): string {
 
 export const SCRIPTED_TOOL_OPERATION = 'search.web.search';
 export const SCRIPTED_APPROVAL_OPERATION = 'user.interaction.approval';
+
+/** The system prompt every scripted agent turn starts from. */
+export const SCRIPTED_SYSTEM_PROMPT = 'You are the scripted conformance agent.';
+
+/** One message of the context a model received for one agent turn. */
+export interface TurnContextMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+}
+
+/** What the model received for one agent turn, in order. */
+export interface TurnContext {
+  messages: readonly TurnContextMessage[];
+}
 
 interface StoredEvent {
   event: SessionEvent;
@@ -62,6 +80,12 @@ interface ScriptedSession {
   interruptRequested: boolean;
   /** Each step channel's output so far, keyed `stepExecutionId:channel`. */
   partials: Map<string, string>;
+  /** The message that started the reply cycle in progress. */
+  cycleText: string;
+  /** The host context of the reply cycle in progress, as the engine holds it. */
+  hostContext: HostContext | undefined;
+  /** What the model received, one entry per agent turn. */
+  turnContexts: TurnContext[];
 }
 
 interface RecordedRequest {
@@ -153,6 +177,14 @@ export class ScriptedSidecar {
     );
   }
 
+  /**
+   * What the model received for each agent turn of a session. The host
+   * context is placed by the engine's own `appendHostContextMessage`.
+   */
+  turnContextsOf(sessionId: string): readonly TurnContext[] {
+    return [...(this.sessions.get(sessionId)?.turnContexts ?? [])];
+  }
+
   /** Close every socket, as a network drop does. The clients reconnect from their cursors. */
   dropConnections(): void {
     for (const socket of [...this.sockets]) socket.close();
@@ -228,9 +260,13 @@ export class ScriptedSidecar {
       wakeSlowTurn: null,
       interruptRequested: false,
       partials: new Map(),
+      cycleText: '',
+      hostContext: undefined,
+      turnContexts: [],
     };
     this.sessions.set(session.id, session);
     const text = typeof request.input?.input === 'string' ? request.input.input : undefined;
+    session.cycleText = text ?? '';
     this.emit(session, 'SessionStarted', {
       metadata: {
         ...(text === undefined ? {} : { userMessage: text }),
@@ -250,6 +286,7 @@ export class ScriptedSidecar {
     const request = body as {
       stepExecutionId?: string;
       input?: unknown;
+      hostContext?: unknown;
       clientMessageId?: string;
     };
     if (session.status !== 'PAUSED' || request.stepExecutionId !== session.pausedStepExecutionId) {
@@ -258,11 +295,26 @@ export class ScriptedSidecar {
         message: `Session is ${session.status} and not paused on ${String(request.stepExecutionId)}.`,
       });
     }
+    let hostContext: HostContext | undefined;
+    if (request.hostContext !== undefined) {
+      const parsed = HostContextSchema.safeParse(request.hostContext);
+      if (!parsed.success) {
+        return json(400, { error: 'BadRequest', message: parsed.error.message });
+      }
+      hostContext = parsed.data;
+    }
     session.status = 'RUNNING';
     session.pausedStepExecutionId = null;
     const approval = session.pendingApproval;
     session.pendingApproval = null;
 
+    // The engine's own rule, `hostContextAfterResume`: an answered approval
+    // continues the cycle, and a message starts one.
+    session.hostContext = hostContextAfterResume({
+      startsReplyCycle: approval === null,
+      current: session.hostContext,
+      carried: hostContext,
+    });
     if (approval) {
       this.emit(session, 'SessionResumed', {});
       const decision =
@@ -277,6 +329,7 @@ export class ScriptedSidecar {
       void this.runTurn(session, `The person ${decision} the request.`);
     } else {
       const text = (request.input as { input?: unknown } | undefined)?.input;
+      session.cycleText = typeof text === 'string' ? text : '';
       this.emit(session, 'SessionResumed', {
         metadata: {
           ...(typeof text === 'string' ? { userMessage: text } : {}),
@@ -442,6 +495,7 @@ export class ScriptedSidecar {
     parentStepExecutionId?: string,
   ): string {
     const stepExecutionId = crypto.randomUUID();
+    if (operationId === 'ai.agent.turn') this.recordTurnContext(session);
     this.emit(session, 'StepScheduled', {
       stepExecutionId,
       metadata: {
@@ -451,6 +505,19 @@ export class ScriptedSidecar {
       },
     });
     return stepExecutionId;
+  }
+
+  /** The context an agent turn hands the model, laid out as the engine lays it. */
+  private recordTurnContext(session: ScriptedSession): void {
+    session.turnContexts.push({
+      messages: appendHostContextMessage<TurnContextMessage>(
+        [
+          { role: 'system', content: SCRIPTED_SYSTEM_PROMPT },
+          { role: 'user', content: session.cycleText },
+        ],
+        session.hostContext,
+      ),
+    });
   }
 
   private now(): string {
