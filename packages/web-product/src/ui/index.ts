@@ -199,7 +199,7 @@ export type {
   StatusListener,
   TopicListener,
   TopicSubscriptionHandle,
-} from '@aflow/agent-client/sidecar';
+} from '@aflow/agent-client/sidecar/external-schemas';
 // The brokers are module singletons with a wide surface, and callers reach for
 // the whole of one rather than a symbol from it — a registry, a subscribe, a
 // resume. A namespace keeps that shape through the barrel, which a flat

@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 
 /**
@@ -65,12 +64,13 @@ export const ParentInputsRecordSchema = z
   .refine(
     (v) => {
       try {
-        // Phase 4 review fix (P2.2): `.length` on a JSON string counts
-        // UTF-16 code units, not bytes. Non-ASCII (emoji, CJK, etc.)
-        // would pass the guard while exceeding the byte budget that
-        // protects metadata / inline Runner prompt payloads. Use
-        // `Buffer.byteLength` to count the actual UTF-8 bytes.
-        return Buffer.byteLength(JSON.stringify(v), 'utf8') <= MAX_PARENT_INPUTS_SERIALIZED_BYTES;
+        // `.length` on a JSON string counts UTF-16 code units, not bytes,
+        // so non-ASCII would pass under the byte budget. `TextEncoder`
+        // counts UTF-8 bytes and, unlike `Buffer`, loads in a browser:
+        // the agent client bundles this module (`@aflow/schemas/agent-client`).
+        return (
+          new TextEncoder().encode(JSON.stringify(v)).length <= MAX_PARENT_INPUTS_SERIALIZED_BYTES
+        );
       } catch {
         // JSON.stringify throws on circular / BigInt values — reject loud.
         return false;

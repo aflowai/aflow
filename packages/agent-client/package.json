@@ -32,6 +32,12 @@
       "import": "./dist/sidecar/index.js",
       "require": "./dist/sidecar/index.cjs"
     },
+    "./sidecar/external-schemas": {
+      "ts-source": "./src/sidecar/index.ts",
+      "types": "./dist/sidecar/index.d.ts",
+      "import": "./dist/sidecar/external-schemas/index.js",
+      "require": "./dist/sidecar/external-schemas/index.cjs"
+    },
     "./testing": {
       "ts-source": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",
@@ -53,6 +59,7 @@
   "devDependencies": {
     "@aflow/run-view": "workspace:*",
     "typescript": "^5.9.3",
+    "vite": "7.3.7",
     "vitest": "^4.1.12"
   }
 }
