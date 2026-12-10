@@ -20,6 +20,7 @@ import {
   type SessionAgentTarget,
 } from '@aflow/schemas';
 import { buildInlineAgentDefinition, createSessionService } from '../services/sessions.js';
+import { ChatMismatchError } from '../services/chatScope.js';
 import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
 import { buildActorContext } from '../utils/actorContext.js';
@@ -152,7 +153,10 @@ const ResumeSessionRequestSchema = z.object({
    * and the engine never branches on it.
    */
   hostContext: HostContextSchema.optional(),
-  /** The chat the host sends for. A session of another chat refuses the message with a 409. */
+  /**
+   * The chat the host sends for. A session refuses with a 409 `chat_mismatch`
+   * a message for another chat, or one that names none when the session has a chat.
+   */
   chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
 });
@@ -1018,7 +1022,8 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
           ...(actorContext ? { actorContext } : {}),
           ...(body.voiceMode !== undefined ? { voiceMode: body.voiceMode } : {}),
           ...(body.hostContext ? { hostContext: body.hostContext } : {}),
-          ...(body.chatId ? { chatId: body.chatId } : {}),
+          // Null, not absent: a host's message that names no chat is refused by a chat's session.
+          chatId: body.chatId ?? null,
           ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
           activatedByPerson: isPersonPrincipal(request.authUser),
         });
@@ -1036,6 +1041,9 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
 
         reply.send({ ...result, next });
       } catch (err) {
+        if (err instanceof ChatMismatchError) {
+          return reply.status(409).send({ error: err.code, message: err.message });
+        }
         request.log.error({ err, sessionId }, 'Failed to resume session');
         throw classifyRunServiceError(err);
       }

@@ -5,6 +5,7 @@ import {
   type SessionEvent,
 } from '@aflow/run-view';
 import {
+  CHAT_MISMATCH_CODE,
   ChatIdSchema,
   HostContextSchema,
   appendHostContextMessage,
@@ -301,8 +302,9 @@ export class ScriptedSidecar {
       clientMessageId?: string;
     };
     // The session service's own rule, checked before the pause as it is there.
-    const mismatch = chatMismatch(session.chatId, request.chatId);
-    if (mismatch !== null) return json(409, { error: 'Conflict', message: mismatch });
+    // The route hands it null for a message that names no chat.
+    const mismatch = chatMismatch(session.chatId, request.chatId ?? null);
+    if (mismatch !== null) return json(409, { error: CHAT_MISMATCH_CODE, message: mismatch });
     if (session.status !== 'PAUSED' || request.stepExecutionId !== session.pausedStepExecutionId) {
       return json(409, {
         error: 'Conflict',

@@ -432,13 +432,18 @@ export function conformanceSuite(
 
       // A handle that does not know its session's chat leaves the check to the transport.
       const unnamed = await harness.client().resume(chatB.id);
-      let refused = false;
-      try {
-        await unnamed.send({ text: 'Chat A speaks in chat B.', chatId: 'conformance-chat-a' });
-      } catch (err) {
-        refused = err instanceof AgentClientError;
-      }
-      check("the transport refuses chat A's message to chat B's session", refused);
+      await rejectsWith(
+        check,
+        "a handle naming no chat sending for chat A to chat B's session",
+        'chat_mismatch',
+        () => unnamed.send({ text: 'Chat A speaks in chat B.', chatId: 'conformance-chat-a' }),
+      );
+      await rejectsWith(
+        check,
+        "a handle naming no chat sending to chat B's session with no chat",
+        'chat_mismatch',
+        () => unnamed.send({ text: 'Nobody’s chat speaks in chat B.' }),
+      );
       unnamed.detach();
 
       await chatB.send({ text: 'Chat B again.' });

@@ -1,9 +1,9 @@
 /**
  * Plan 348 slice 3: two chats under one binding are two sessions, and the
  * session service keeps them apart. A session takes its chat from the start
- * request into its QUEUED state and the start command. A message naming chat
- * A never reaches chat B's session: it is refused before anything is
- * dispatched, so no turn of chat B runs on it.
+ * request into its QUEUED state and the start command. A host's message never
+ * reaches chat B's session unless it names chat B: one naming chat A or none
+ * is refused before anything is dispatched, so no turn of chat B runs on it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
@@ -37,7 +37,7 @@ vi.mock('@aflow/redis', async () => ({
   markSessionDirty: vi.fn(() => Promise.resolve()),
 }));
 
-import { refuseChatMismatch } from './chatScope.js';
+import { ChatMismatchError, refuseChatMismatch } from './chatScope.js';
 import { createSessionService } from './sessions.js';
 import type { AppContext } from './context.js';
 
@@ -57,7 +57,8 @@ function pausedSession(sessionId: SessionId, chatId?: string): void {
   });
 }
 
-function sendTo(sessionId: SessionId, chatId?: string) {
+/** `null` is a host's message that named no chat. `undefined` is the platform's own resume. */
+function sendTo(sessionId: SessionId, chatId?: string | null) {
   return service.resumeSession({
     tenantId: TENANT,
     sessionId,
@@ -96,8 +97,23 @@ describe('two chats under one binding', () => {
     expect(mockDispatchResume).not.toHaveBeenCalled();
   });
 
-  it('deliver a message that names no chat, as before', async () => {
+  it("refuse a host's message that names no chat to chat B's session, and dispatch nothing", async () => {
+    await expect(sendTo(SESSION_B, null)).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'chat_mismatch',
+      message: expect.stringContaining('names no chat') as string,
+    });
+    expect(mockDispatchResume).not.toHaveBeenCalled();
+  });
+
+  it("deliver the platform's own resume, which speaks for no chat", async () => {
     await sendTo(SESSION_B);
+    expect(mockDispatchResume).toHaveBeenCalledOnce();
+  });
+
+  it("deliver a host's message that names no chat to a session that belongs to none", async () => {
+    pausedSession(SESSION_A);
+    await sendTo(SESSION_A, null);
     expect(mockDispatchResume).toHaveBeenCalledOnce();
   });
 
@@ -132,9 +148,14 @@ describe('starting a session for a chat', () => {
 });
 
 describe('refuseChatMismatch', () => {
-  it('passes a message naming the session’s own chat, or none', () => {
+  it('passes a message naming the session’s own chat, and the platform’s own resume', () => {
     expect(() => refuseChatMismatch(SESSION_A, 'chat-a', 'chat-a')).not.toThrow();
     expect(() => refuseChatMismatch(SESSION_A, 'chat-a', undefined)).not.toThrow();
     expect(() => refuseChatMismatch(SESSION_A, undefined, undefined)).not.toThrow();
+    expect(() => refuseChatMismatch(SESSION_A, undefined, null)).not.toThrow();
+  });
+
+  it('refuses a host’s message that names no chat to a session of a chat', () => {
+    expect(() => refuseChatMismatch(SESSION_A, 'chat-a', null)).toThrow(ChatMismatchError);
   });
 });

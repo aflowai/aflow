@@ -215,9 +215,10 @@ credential.
 - The MCP executor sends it in each `tools/call` as `_meta["aflow/chatId"]`, beside the arguments
   (`chatIdToolCallMeta`, called in `McpHandler.handleManagedCall`). Every chat of a binding shares
   its one pooled MCP session.
-- The resume body takes `chatId` too. A message naming another chat than the session's is refused
-  with a 409 before anything is dispatched (`refuseChatMismatch` in
-  `packages/server-runtime/src/services/chatScope.ts`). A message naming no chat is not checked.
+- The resume body takes `chatId` too. A session that carries a chat refuses a message naming
+  another chat, or naming none, with a 409 `{ "error": "chat_mismatch" }` before anything is
+  dispatched (`refuseChatMismatch` in `packages/server-runtime/src/services/chatScope.ts`). So every
+  message to a chat's session names its chat. A session with no chat takes a message naming none.
 - `@aflow/agent-client` takes it as `AgentClient.start({ agent, text, chatId })`. `Session.send`
   sends for the handle's chat and refuses another with `chat_mismatch`.
 

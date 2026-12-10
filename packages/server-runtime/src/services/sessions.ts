@@ -182,7 +182,7 @@ export interface ResumeSessionRequest {
   voiceMode?: boolean | undefined;
   /** What the user is looking at as they send this message (Plan 348 §5). */
   hostContext?: HostContext | undefined;
-  chatId?: string | undefined;
+  chatId?: string | null | undefined;
   clientMessageId?: string | undefined;
   /**
    * Whether a person sets the run going with this request: true only for a

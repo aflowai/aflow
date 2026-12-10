@@ -1,5 +1,9 @@
 import type { RunViewState } from '@aflow/run-view';
-import { RealtimeTokenResponseSchema, type ClientCapabilities } from '@aflow/schemas';
+import {
+  CHAT_MISMATCH_CODE,
+  RealtimeTokenResponseSchema,
+  type ClientCapabilities,
+} from '@aflow/schemas';
 
 import { AgentClientError } from '../errors.js';
 import type {
@@ -128,7 +132,9 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
       }
     }
     if (!response.ok) {
-      throw new AgentClientError('http_error', refusalMessage(parsed, response.status), {
+      const code =
+        isRecord(parsed) && parsed['error'] === CHAT_MISMATCH_CODE ? 'chat_mismatch' : 'http_error';
+      throw new AgentClientError(code, refusalMessage(parsed, response.status), {
         status: response.status,
         details: parsed,
       });

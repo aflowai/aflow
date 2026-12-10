@@ -37,16 +37,33 @@ export function chatIdToolCallMeta(
 }
 
 /**
+ * The error code a host-facing refusal of a message for another chat carries,
+ * in the route's 409 body and in the client's `AgentClientError`.
+ */
+export const CHAT_MISMATCH_CODE = 'chat_mismatch';
+
+/**
  * Why a message naming `requested` may not reach a session of `sessionChatId`,
- * or null when it may. A message that names no chat reaches any session. One
- * that names a chat reaches only that chat's session, so a host that routes a
- * message to the wrong session is refused instead of speaking in another chat.
+ * or null when it may.
+ *
+ * `requested` is a chat id, or null for a host's message that named no chat.
+ * A host's message reaches a session only when both name the same chat or
+ * neither names one. So a host that routes a message to another chat's
+ * session is refused, whether its message names the wrong chat or none.
+ *
+ * `undefined` is the platform's own resume of a step, such as an answered
+ * OAuth consent or an Action Center approval. It speaks for no chat, so it
+ * is not checked.
  */
 export function chatMismatch(
   sessionChatId: string | undefined,
-  requested: string | undefined,
+  requested: string | null | undefined,
 ): string | null {
-  if (requested === undefined || requested === sessionChatId) return null;
+  if (requested === undefined) return null;
+  if ((requested ?? undefined) === sessionChatId) return null;
+  if (requested === null) {
+    return `This session belongs to chat "${String(sessionChatId)}", and the message names no chat.`;
+  }
   return sessionChatId === undefined
     ? `This session belongs to no chat, and the message names chat "${requested}".`
     : `This session belongs to chat "${sessionChatId}", and the message names chat "${requested}".`;

@@ -37,7 +37,7 @@ describe('the sidecar transport sends host context', () => {
 });
 
 describe('the sidecar transport sends the chat', () => {
-  it('in the start body and the resume body, and a session of another chat refuses', async () => {
+  it('in the start body and the resume body, and the session refuses another chat or none', async () => {
     const sidecar = new ScriptedSidecar();
     const transport = sidecar.transport();
     const { sessionId } = await transport.start({
@@ -55,12 +55,16 @@ describe('the sidecar transport sends the chat', () => {
 
     await expect(
       transport.send(sessionId, { stepExecutionId, text: 'Hello.', chatId: 'chat-b' }),
-    ).rejects.toMatchObject({ code: 'http_error', status: 409 });
+    ).rejects.toMatchObject({ code: 'chat_mismatch', status: 409 });
+    await expect(
+      transport.send(sessionId, { stepExecutionId, text: 'Hello.' }),
+    ).rejects.toMatchObject({ code: 'chat_mismatch', status: 409 });
 
     await transport.send(sessionId, { stepExecutionId, text: 'Hello.', chatId: 'chat-a' });
     const resumes = sidecar.requests.filter((r) => r.path.endsWith('/resume'));
     expect(resumes.map((r) => (r.body as { chatId?: string }).chatId)).toEqual([
       'chat-b',
+      undefined,
       'chat-a',
     ]);
   });

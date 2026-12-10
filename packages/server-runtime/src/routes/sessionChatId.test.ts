@@ -1,8 +1,9 @@
 /**
  * Plan 348 slice 3: a host names the chat a session belongs to when it starts
  * it, and may name the chat it sends for with each message. The routes hold
- * the name to `ChatIdSchema` and hand it to the session service unchanged. A
- * message for another chat's session comes back as the service's 409.
+ * the name to `ChatIdSchema` and hand it to the session service unchanged, or
+ * null when the message names none. A message for another chat, or one naming
+ * none to a chat's session, comes back as a 409 `chat_mismatch`.
  * `services/chatScope.test.ts` covers the service's check.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -133,16 +134,40 @@ describe('POST /v1/sessions/:id/resume — chatId', () => {
     await app.close();
   });
 
-  it("answers 409, naming both chats, when the session is another chat's", async () => {
-    mockResumeSession.mockImplementation((request: { sessionId: string; chatId?: string }) => {
-      refuseChatMismatch(request.sessionId, 'chat-b', request.chatId);
-      return Promise.resolve({ status: 'RUNNING', traceId: 'trace-2' });
-    });
+  it('hands null when the host names no chat, so a session of a chat can refuse it', async () => {
+    const app = await buildApp();
+    const res = await resume(app, {});
+    expect(res.statusCode).toBe(200);
+    expect(mockResumeSession.mock.calls[0]?.[0]).toMatchObject({ chatId: null });
+    await app.close();
+  });
+
+  function sessionOfChatB(): void {
+    mockResumeSession.mockImplementation(
+      (request: { sessionId: string; chatId?: string | null }) => {
+        refuseChatMismatch(request.sessionId, 'chat-b', request.chatId);
+        return Promise.resolve({ status: 'RUNNING', traceId: 'trace-2' });
+      },
+    );
+  }
+
+  it("answers 409 chat_mismatch, naming both chats, when the session is another chat's", async () => {
+    sessionOfChatB();
     const app = await buildApp();
     const res = await resume(app, { chatId: 'chat-a' });
     expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'chat_mismatch' });
     expect(res.body).toContain('chat-b');
     expect(res.body).toContain('chat-a');
+    await app.close();
+  });
+
+  it("answers 409 chat_mismatch when the message names no chat and the session is chat B's", async () => {
+    sessionOfChatB();
+    const app = await buildApp();
+    const res = await resume(app, {});
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'chat_mismatch' });
     await app.close();
   });
 });
