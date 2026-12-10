@@ -1,12 +1,15 @@
 /**
  * Contract (`docs/dev/harness-integration-bridge.md` §3.5): a bridge binding's
- * lifetime counts from the harness step's dispatch. Queue and pause time
- * before dispatch consume none of it, because no binding exists until then.
+ * lifetime counts from each dispatch of the harness step. A retry's dispatch
+ * binds again with a full lifetime, and a binding expires one lifetime after
+ * its dispatch. `flowStepHarnessBridge.test.ts` holds the run whose harness
+ * step waits after the run starts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import {
+  endHarnessBridge,
   HARNESS_BRIDGE_TTL_SECONDS,
   harnessBridgeBindingKey,
   readHarnessBridgeBinding,
@@ -60,8 +63,10 @@ afterEach(() => {
 });
 
 describe("a bridge binding's lifetime", () => {
-  it('holds nothing before dispatch, so queue and pause time cost the binding nothing', async () => {
-    vi.setSystemTime(RUN_STARTED_AT + LIFETIME_MS + 60_000);
+  it('starts again in full for a retry dispatched after the failed attempt ended', async () => {
+    await dispatch();
+    vi.setSystemTime(RUN_STARTED_AT + LIFETIME_MS - 60_000);
+    expect(await endHarnessBridge(redis, TENANT, HARNESS)).toBe(true);
     expect(await redis.exists(harnessBridgeBindingKey(TENANT, HARNESS))).toBe(0);
 
     await dispatch();
@@ -69,6 +74,7 @@ describe("a bridge binding's lifetime", () => {
     expect(await redis.ttl(harnessBridgeBindingKey(TENANT, HARNESS))).toBe(
       HARNESS_BRIDGE_TTL_SECONDS,
     );
+    vi.setSystemTime(RUN_STARTED_AT + LIFETIME_MS + 60_000);
     expect(await readHarnessBridgeBinding(redis, TENANT, HARNESS)).not.toBeNull();
   });
 
