@@ -225,7 +225,8 @@ export function callingAgentScope(
  * definition declares integrations but not this one, the clause names the
  * declaration to add. That entry admits the whole grant the tool belongs to,
  * so following it does not refuse the next tool of the same grant. No remedy
- * admits more than the grant's own binding.
+ * admits more than the grant's own binding. Past an entry with no `bindingId`,
+ * the remedy is a new entry on the grant's binding, never a change to that entry.
  */
 export function checkHarnessDeclaration(
   declared: readonly HarnessIntegrationDeclaration[] | undefined,
@@ -268,18 +269,22 @@ export function checkHarnessDeclaration(
   }
   if (matches.some((entry) => entry.toolNames === undefined)) return null;
   if (matches.some((entry) => entry.toolNames?.includes(toolName) === true)) return null;
-  const entryFor = `the agent definition's \`harnessIntegrations\` entry for \`${integrationId}\``;
+  const missing = `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``;
+  // Widening an entry with no `bindingId` would admit every binding of the
+  // API, so past one the remedy is a new entry on the grant's binding.
+  if (!matches.some((entry) => entry.bindingId === bindingId)) {
+    const names = grant.allTools ? 'sets `allTools`' : 'names its tools';
+    return refuse(missing, `The grant ${names} on binding \`${bindingId}\`. ${addEntry()}`);
+  }
+  const entryFor =
+    `the agent definition's \`harnessIntegrations\` entry for \`${integrationId}\` ` +
+    `on binding \`${bindingId}\``;
   const listed = new Set(matches.flatMap((entry) => entry.toolNames ?? []));
   const unlisted = grant.toolNames.filter((name) => !listed.has(name));
-  // Dropping `toolNames` from an entry with no `bindingId` would admit every
-  // binding of the API, so that remedy is named only for an entry on this one.
-  const allToolsRemedy = matches.some((entry) => entry.bindingId === bindingId)
-    ? `The grant sets \`allTools\`, so drop \`toolNames\` from ${entryFor} on binding \`${bindingId}\``
-    : `The grant sets \`allTools\` on binding \`${bindingId}\`. ${addEntry()}`;
   return refuse(
-    `its \`harnessIntegrations\` entry for \`${integrationId}\` does not list \`${toolName}\` in \`toolNames\``,
+    missing,
     grant.allTools
-      ? allToolsRemedy
+      ? `The grant sets \`allTools\`, so drop \`toolNames\` from ${entryFor}`
       : `Add ${unlisted.map((name) => `\`${name}\``).join(', ')} to the \`toolNames\` of ${entryFor}`,
   );
 }

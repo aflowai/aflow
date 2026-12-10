@@ -259,7 +259,11 @@ describe('a harness run no agent called', () => {
   it('refuses an endpoint the declaration does not list', async () => {
     const decision = await decideForFlow(
       deskFlow([
-        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        {
+          integrationId: ORDERS_API,
+          bindingId: ORDERS_BINDING,
+          toolNames: ['get_orders_order_id'],
+        },
         { integrationId: ACCOUNT_API },
       ]),
     );
@@ -269,7 +273,7 @@ describe('a harness run no agent called', () => {
       expect(decision.reason).toContain('does not list `search_orders`');
       expect(decision.reason).toContain(
         "Add `search_orders` to the `toolNames` of the agent definition's " +
-          `\`harnessIntegrations\` entry for \`${ORDERS_API}\``,
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\` on binding \`${ORDERS_BINDING}\``,
       );
     }
   });
@@ -329,7 +333,7 @@ describe('a harness run no agent called', () => {
   it('names every tool of the grant the declared entry does not list', async () => {
     const decision = await decideForFlow(
       deskFlow([
-        { integrationId: ORDERS_API, toolNames: ['get_export'] },
+        { integrationId: ORDERS_API, bindingId: ORDERS_BINDING, toolNames: ['get_export'] },
         { integrationId: ACCOUNT_API },
       ]),
     );
@@ -337,9 +341,45 @@ describe('a harness run no agent called', () => {
     if (!decision.allowed) {
       expect(decision.reason).toContain(
         "Add `get_orders_order_id`, `search_orders` to the `toolNames` of the agent definition's " +
-          `\`harnessIntegrations\` entry for \`${ORDERS_API}\`, or start the run`,
+          `\`harnessIntegrations\` entry for \`${ORDERS_API}\` on binding \`${ORDERS_BINDING}\`, ` +
+          'or start the run',
       );
     }
+  });
+
+  it('names an entry on the grant binding when its tools pass an entry with no binding', async () => {
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        { integrationId: ACCOUNT_API },
+      ]),
+    );
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain('does not list `search_orders`');
+      expect(decision.reason).not.toContain('to the `toolNames` of');
+      expect(decision.reason).toContain(
+        `The grant names its tools on binding \`${ORDERS_BINDING}\`. Add ` +
+          `\`{"integrationId":"${ORDERS_API}","bindingId":"${ORDERS_BINDING}",` +
+          `"toolNames":["get_orders_order_id","search_orders"]}\` to the agent definition's ` +
+          '`harnessIntegrations`, or start the run from an agent that can reach it.',
+      );
+    }
+  });
+
+  it('admits the named tools once the entry on the grant binding is added', async () => {
+    const decision = await decideForFlow(
+      deskFlow([
+        { integrationId: ORDERS_API, toolNames: ['get_orders_order_id'] },
+        {
+          integrationId: ORDERS_API,
+          bindingId: ORDERS_BINDING,
+          toolNames: ['get_orders_order_id', 'search_orders'],
+        },
+        { integrationId: ACCOUNT_API },
+      ]),
+    );
+    if (!decision.allowed) throw new Error(decision.reason);
   });
 
   it('names dropping toolNames when the grant sets allTools past an entry on its binding', async () => {
