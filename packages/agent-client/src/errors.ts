@@ -17,6 +17,8 @@ export type AgentClientErrorCode =
   | 'approval_kind_unsupported'
   /** The transport carries no approvals at all. */
   | 'approvals_unsupported'
+  /** `send` named a chat other than the one the session handle sends for. */
+  | 'chat_mismatch'
   /** The caller's signal aborted the call. */
   | 'aborted'
   /** The server refused the request. */

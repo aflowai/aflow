@@ -127,7 +127,7 @@ async function rejectsWith(
 }
 
 /**
- * The client scenarios of Plan 348 §7 that slice 2 holds, host context included. Each scenario takes a fresh harness, so a failure names one scenario.
+ * The client scenarios of Plan 348 §7 that slices 1 to 3 hold, host context and two chats included. Each scenario takes a fresh harness, so a failure names one scenario.
  * The suite is framework-free: register each scenario with the test runner.
  */
 export function conformanceSuite(
@@ -403,6 +403,66 @@ export function conformanceSuite(
       unbrokenRec.stop();
       unbroken.detach();
       reattached.detach();
+    }),
+
+    scenario('two chats under one binding', async (harness, check, wait) => {
+      const client = harness.client();
+      const chatA = await client.start({
+        agent: harness.agent,
+        text: 'Chat A says hello.',
+        chatId: 'conformance-chat-a',
+      });
+      const chatB = await client.start({
+        agent: harness.agent,
+        text: 'Chat B says hello.',
+        chatId: 'conformance-chat-b',
+      });
+      await wait(
+        'both chats to reply',
+        () =>
+          clientStatusOf(chatA) === 'waiting_for_user' &&
+          clientStatusOf(chatB) === 'waiting_for_user',
+      );
+      check('the chats are two sessions', chatA.id !== chatB.id);
+      check('each handle names its own chat', chatA.chatId === 'conformance-chat-a');
+
+      await rejectsWith(check, "chat A's handle sending for chat B", 'chat_mismatch', () =>
+        chatA.send({ text: 'Spend chat B’s budget.', chatId: 'conformance-chat-b' }),
+      );
+
+      // A handle that does not know its session's chat leaves the check to the transport.
+      const unnamed = await harness.client().resume(chatB.id);
+      let refused = false;
+      try {
+        await unnamed.send({ text: 'Chat A speaks in chat B.', chatId: 'conformance-chat-a' });
+      } catch (err) {
+        refused = err instanceof AgentClientError;
+      }
+      check("the transport refuses chat A's message to chat B's session", refused);
+      unnamed.detach();
+
+      await chatB.send({ text: 'Chat B again.' });
+      await wait(
+        "chat B's second reply",
+        () =>
+          chatB.getState().messages.filter((m) => m.role === 'user').length === 2 &&
+          clientStatusOf(chatB) === 'waiting_for_user',
+      );
+      const said = (session: Session) =>
+        session
+          .getState()
+          .messages.filter((m) => m.role === 'user')
+          .map((m) => m.content);
+      check(
+        "chat B holds only chat B's messages",
+        JSON.stringify(said(chatB)) === JSON.stringify(['Chat B says hello.', 'Chat B again.']),
+      );
+      check(
+        "chat A holds only chat A's message",
+        JSON.stringify(said(chatA)) === JSON.stringify(['Chat A says hello.']),
+      );
+      chatA.detach();
+      chatB.detach();
     }),
 
     scenario('an approval', async (harness, check, wait) => {

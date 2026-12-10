@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAgentClient, type Session } from './client.js';
 import { clientStatus } from './derive.js';
-import type { AgentTransport, TransportSink } from './transport.js';
+import type { AgentTransport, TransportSink, TransportStartRequest } from './transport.js';
 
 const STEP = '44444444-4444-4444-8444-444444444444';
 
@@ -25,9 +25,12 @@ function event(eventType: string, sequence: number, fields: Partial<SessionEvent
   } as unknown as SessionEvent;
 }
 
-async function sessionAfter(events: SessionEvent[]) {
+async function sessionAfter(events: SessionEvent[], options: { chatId?: string } = {}) {
   let sink: TransportSink | null = null;
   const send = vi.fn(() => Promise.resolve());
+  const start = vi.fn((_request: TransportStartRequest) =>
+    Promise.resolve({ sessionId: 'session-1' }),
+  );
   const transport: AgentTransport = {
     capabilities: {
       approvals: true,
@@ -37,7 +40,7 @@ async function sessionAfter(events: SessionEvent[]) {
       skills: true,
       reattachAfterRestart: true,
     },
-    start: () => Promise.resolve({ sessionId: 'session-1' }),
+    start,
     send,
     respond: () => Promise.resolve(),
     interrupt: () => Promise.resolve(),
@@ -49,9 +52,10 @@ async function sessionAfter(events: SessionEvent[]) {
     },
     readPayload: () => Promise.resolve(null),
   };
-  const session: Session = await createAgentClient({ transport }).start({ agent: 'agent' });
+  const client = createAgentClient({ transport });
+  const session: Session = await client.start({ agent: 'agent', ...options });
   for (const [index, e] of events.entries()) sink!.event(e, `c-${String(index)}`);
-  return { session, send };
+  return { session, send, start, client };
 }
 
 describe('sending to a stalled session', () => {
@@ -118,5 +122,65 @@ describe('sending with host context', () => {
       expect.not.objectContaining({ hostContext: expect.anything() as unknown }),
     );
     session.detach();
+  });
+});
+
+describe('a session started for a chat', () => {
+  const waiting = [
+    event('SessionStarted', 1),
+    event('SessionPaused', 2, { data: { stepExecutionId: STEP } } as Partial<SessionEvent>),
+  ];
+
+  it('hands the transport the chat at start and names it on the handle', async () => {
+    const { session, start } = await sessionAfter(waiting, { chatId: 'chat-a' });
+
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'chat-a' }));
+    expect(session.chatId).toBe('chat-a');
+    session.detach();
+  });
+
+  it('sends each message for its own chat when the host names none', async () => {
+    const { session, send } = await sessionAfter(waiting, { chatId: 'chat-a' });
+
+    await session.send({ text: 'What have I spent?' });
+
+    expect(send).toHaveBeenCalledWith('session-1', expect.objectContaining({ chatId: 'chat-a' }));
+    session.detach();
+  });
+
+  it('refuses a message for another chat, and hands the transport nothing', async () => {
+    const { session, send } = await sessionAfter(waiting, { chatId: 'chat-a' });
+
+    await expect(
+      session.send({ text: 'Spend chat B’s budget.', chatId: 'chat-b' }),
+    ).rejects.toMatchObject({ code: 'chat_mismatch' });
+    expect(send).not.toHaveBeenCalled();
+    session.detach();
+  });
+
+  it('names no chat for a session started without one, and sends none', async () => {
+    const { session, send, start } = await sessionAfter(waiting);
+
+    await session.send({ text: 'Carry on.' });
+
+    expect(session.chatId).toBeNull();
+    expect(start.mock.calls[0]?.[0]).not.toHaveProperty('chatId');
+    expect(send).toHaveBeenCalledWith(
+      'session-1',
+      expect.not.objectContaining({ chatId: expect.anything() as unknown }),
+    );
+    session.detach();
+  });
+
+  it('sends for the chat a reattached handle names', async () => {
+    const { client, send } = await sessionAfter(waiting);
+    const reattached = await client.resume('session-1', { chatId: 'chat-a' });
+
+    expect(reattached.chatId).toBe('chat-a');
+    await expect(reattached.send({ text: 'Hello?', chatId: 'chat-b' })).rejects.toMatchObject({
+      code: 'chat_mismatch',
+    });
+    expect(send).not.toHaveBeenCalled();
+    reattached.detach();
   });
 });

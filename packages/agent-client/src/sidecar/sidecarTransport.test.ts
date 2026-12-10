@@ -36,6 +36,36 @@ describe('the sidecar transport sends host context', () => {
   });
 });
 
+describe('the sidecar transport sends the chat', () => {
+  it('in the start body and the resume body, and a session of another chat refuses', async () => {
+    const sidecar = new ScriptedSidecar();
+    const transport = sidecar.transport();
+    const { sessionId } = await transport.start({
+      agent: sidecar.agentId,
+      text: CONFORMANCE_PROMPTS.reply,
+      chatId: 'chat-a',
+    });
+    expect(sidecar.requests.find((r) => r.path === '/v1/sessions')?.body).toMatchObject({
+      chatId: 'chat-a',
+    });
+    await vi.waitFor(() => {
+      expect(sidecar.foldOf(sessionId).requiredInput?.stepExecutionId).toBeTruthy();
+    });
+    const stepExecutionId = sidecar.foldOf(sessionId).requiredInput!.stepExecutionId;
+
+    await expect(
+      transport.send(sessionId, { stepExecutionId, text: 'Hello.', chatId: 'chat-b' }),
+    ).rejects.toMatchObject({ code: 'http_error', status: 409 });
+
+    await transport.send(sessionId, { stepExecutionId, text: 'Hello.', chatId: 'chat-a' });
+    const resumes = sidecar.requests.filter((r) => r.path.endsWith('/resume'));
+    expect(resumes.map((r) => (r.body as { chatId?: string }).chatId)).toEqual([
+      'chat-b',
+      'chat-a',
+    ]);
+  });
+});
+
 describe('the sidecar transport reports a stream error', () => {
   it('once, when the broker gives up, and not for the retries before it', async () => {
     vi.useFakeTimers();

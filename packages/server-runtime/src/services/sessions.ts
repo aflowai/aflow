@@ -51,6 +51,7 @@ export {
 } from './sessionRoomPost.js';
 import type { AppContext } from './context.js';
 import { hostContextDispatchFields } from './hostContext.js';
+import { refuseChatMismatch } from './chatScope.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
@@ -127,6 +128,7 @@ export interface StartSessionRequest {
   activatedByPerson: boolean;
   /** Whether the user is interacting via voice (set when mode='voice') */
   voiceMode?: boolean | undefined;
+  chatId?: string | undefined;
   actorContext?: ActorContext | undefined;
   clientMessageId?: string | undefined;
   /**
@@ -180,6 +182,7 @@ export interface ResumeSessionRequest {
   voiceMode?: boolean | undefined;
   /** What the user is looking at as they send this message (Plan 348 §5). */
   hostContext?: HostContext | undefined;
+  chatId?: string | undefined;
   clientMessageId?: string | undefined;
   /**
    * Whether a person sets the run going with this request: true only for a
@@ -1039,6 +1042,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           traceId,
           idempotencyKey,
           ...(request.spaceId ? { spaceId: request.spaceId } : {}),
+          ...(request.chatId ? { chatId: request.chatId } : {}),
           lastUpdatedAt: now,
         };
         await setSessionState(redis, queuedState);
@@ -1079,6 +1083,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           ...(request.trigger ? { trigger: request.trigger } : {}),
           activatedByPerson: request.activatedByPerson,
           ...(request.voiceMode ? { voiceMode: true } : {}),
+          ...(request.chatId ? { chatId: request.chatId } : {}),
           ...(request.actorContext ? { actorContext: request.actorContext } : {}),
           ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
           ...(request.simulationRunInput ? { simulationRunInput: request.simulationRunInput } : {}),
@@ -1138,6 +1143,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
       }
 
       const state = stateResult.state;
+      refuseChatMismatch(request.sessionId, state.chatId, request.chatId);
       if (state.status !== 'PAUSED') {
         throw new Error(`Run ${request.sessionId} is not paused`);
       }

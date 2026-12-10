@@ -233,6 +233,7 @@ export async function pauseForMissingVariables(
       | 'dryRunOf'
       | 'dryRunTaskId'
       | 'activatedByPerson'
+      | 'chatId'
       | 'trigger'
       | 'planResident'
       | 'planResidentScheduleId'

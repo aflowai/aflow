@@ -869,6 +869,7 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             ...(timerRunState?.activatedByPerson !== undefined
               ? { activatedByPerson: timerRunState.activatedByPerson }
               : {}),
+            ...(timerRunState?.chatId !== undefined ? { chatId: timerRunState.chatId } : {}),
             ...(bridgeRetry.kind === 'open' ? { bridge: bridgeRetry.bridge } : {}),
           };
           await dispatchOrWaitOnExecutor(redis, job);

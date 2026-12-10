@@ -13,6 +13,7 @@ import {
   SessionBlockedOnSchema,
   ClientMessageIdSchema,
   HostContextSchema,
+  ChatIdSchema,
   SimulationRunInputSchema,
   SessionMetadataSchema,
   type StepExecutionId,
@@ -90,6 +91,12 @@ const StartSessionRequestSchema = z
     simulationRunInput: SimulationRunInputSchema.optional(),
     /** A conversation in this space this one continues. That one then links to this one. */
     continuesFromSessionId: SessionIdSchema.optional(),
+    /**
+     * The host's chat this session belongs to (Plan 348 slice 3). Every tool
+     * call the session makes carries it, and an MCP server reads it from the
+     * call's `_meta`. It never changes and grants nothing.
+     */
+    chatId: ChatIdSchema.optional(),
   })
 
   .refine((data) => data.target || data.targetRef || data.agentConfig, {
@@ -145,6 +152,8 @@ const ResumeSessionRequestSchema = z.object({
    * and the engine never branches on it.
    */
   hostContext: HostContextSchema.optional(),
+  /** The chat the host sends for. A session of another chat refuses the message with a 409. */
+  chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
 });
 
@@ -447,6 +456,7 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
             trigger: mode,
             activatedByPerson: isPersonPrincipal(request.authUser),
             ...(mode === 'voice' ? { voiceMode: true } : {}),
+            ...(body.chatId ? { chatId: body.chatId } : {}),
             ...(actorContext ? { actorContext } : {}),
             ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
             ...(body.simulationRunInput ? { simulationRunInput: body.simulationRunInput } : {}),
@@ -1008,6 +1018,7 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
           ...(actorContext ? { actorContext } : {}),
           ...(body.voiceMode !== undefined ? { voiceMode: body.voiceMode } : {}),
           ...(body.hostContext ? { hostContext: body.hostContext } : {}),
+          ...(body.chatId ? { chatId: body.chatId } : {}),
           ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
           activatedByPerson: isPersonPrincipal(request.authUser),
         });

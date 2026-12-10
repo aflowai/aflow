@@ -18,6 +18,8 @@ export interface TransportStartRequest {
   text?: string;
   /** Echoed on the user message the session folds, so the client can name it. */
   clientMessageId?: string;
+  /** The host's chat the session belongs to for its whole life. */
+  chatId?: string;
   signal?: AbortSignal;
 }
 
@@ -27,6 +29,8 @@ export interface TransportSendRequest {
   text: string;
   /** What the user is looking at, sent beside the message and never inside its text. */
   hostContext?: HostContext;
+  /** The chat the host sends for. The session refuses the message unless it is that chat's. */
+  chatId?: string;
   clientMessageId?: string;
 }
 

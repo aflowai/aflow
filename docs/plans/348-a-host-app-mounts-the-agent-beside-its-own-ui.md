@@ -1,6 +1,6 @@
 # Plan 348 — A host app mounts the agent beside its own UI
 
-**Status:** M1 slices 1 and 2 are built: `@aflow/agent-client` with the sidecar transport, unpublished. Slice 2 carries a host context on each message after the first, rendered to the model as marked untrusted data. M0's declared contract is not built. Section 10 records what each milestone holds and where each slice departed from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
+**Status:** M1 slices 1 to 3 are built: `@aflow/agent-client` with the sidecar transport, unpublished. Slice 2 carries a host context on each message after the first, rendered to the model as marked untrusted data. Slice 3 lets a host tell its chats apart under one binding with a chat tag on each session. M0's declared contract is not built. Section 10 records what each milestone holds and where each slice departed from this design. The first consumer's requirements have not arrived yet, and section 9 holds their place.
 
 **Builds on:** Plan 146 (the snapshot and tail mount path), Plan 161 (client server-state and the brokers), Plan 170 (the realtime gateway), Plan 253 (write approvals), Plan 333 D2 (the writing rules), Plan 337 (the decision card), Plan 347 (the engine in the host's process).
 
@@ -130,12 +130,13 @@ Option B wins because the same fold serves the web product, the snapshot and the
 ```text
 @aflow/agent-client
   createAgentClient({ transport }) -> AgentClient
-  AgentClient.start({ agent, text?, hostContext?, signal? }) -> Session
-  AgentClient.resume(sessionId) -> Session        reattach: snapshot, then tail
+  AgentClient.start({ agent, text?, hostContext?, chatId?, signal? }) -> Session
+  AgentClient.resume(sessionId, { chatId? }) -> Session   reattach: snapshot, then tail
   AgentClient.capabilities                        what this transport carries
   Session.id
+  Session.chatId                                  the host's chat, or null (slice 3)
   Session.hostContextKind                         the kind the agent declares, or null
-  Session.send({ text, hostContext? })            the next user message
+  Session.send({ text, hostContext?, chatId? })   the next user message
   Session.respond(approvalId, response)           answer an approval
   Session.settleProposal(proposalId, outcome)     queue an outcome for the next message
   Session.interrupt()                             stop the reply in flight, keep the session
@@ -209,7 +210,7 @@ AgentTransport
 
 | Client call                  | Sidecar                                                                       | Embedded (Plan 347)                                             |
 | ---------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `start`                      | `POST /v1/sessions` with `target`, `input` and `hostContext`                  | `engine.run({ agent, input, hostContext, signal })`             |
+| `start`                      | `POST /v1/sessions` with `target`, `input`, `hostContext` and `chatId`        | `engine.run({ agent, input, hostContext, signal })`             |
 | `send`                       | `POST /v1/sessions/:sessionId/resume` with the paused step's id               | `session.send(input, hostContext)`, the section 5.3 requirement |
 | `respond`, input or approval | `POST /v1/sessions/:sessionId/resume` with the paused step's id               | Refused until Plan 347 M4, then `engine.resume(token, input)`   |
 | `respond`, write             | `POST /v1/spaces/:spaceId/action-center/:itemId/resolve`                      | Refused until Plan 347 M4                                       |
@@ -461,6 +462,7 @@ _State:_ M1 runs in slices.
 
 - Slice 1 is built. It holds the client without host context, the event derivation, the sidecar transport, the moved broker and realtime client, and the conformance suite.
 - Slice 2 is built. It adds `hostContext` to `send` and the resume route, renders it to the model as marked untrusted data, and adds the host-context conformance scenario.
+- Slice 3 is built. It adds `chatId` to `start`, `resume` and `send`, carries it on every job of the session and sends it in each MCP call's `_meta`. It adds the two-chats conformance scenario.
 - Still owed after M0: `hostContext` on `start`, `Session.hostContextKind`, `Session.settleProposal` and the `proposal` event, with their conformance scenarios.
 - The first exit condition is met against `ScriptedSidecar`, an in-process sidecar that folds with `runViewReducer` and speaks the gateway's protocol. A run against a live sidecar on CI's Redis and Postgres is still owed.
 - The second exit condition is met. The web product's broker and realtime client tests pass with no line changed, imports included.
@@ -525,6 +527,35 @@ These follow the design and are recorded for the reader.
 - A log line names a host-context ref by its shape only: inline or stored, and for an inline one its size and top-level key names. An inline ref is the host's data in base64, so the ref itself never reaches the log.
 - `ConformanceHarness` gains `turnContexts`, what the model received for each agent turn. The host-context scenario sends a host context holding an injection attempt with a `[tool]` prompt. It checks that each agent turn of the cycle carries the block once, in a user message, with the injection only inside it. A second message with an `[approval]` prompt checks that the turn after the answer keeps that message's block. A last message without one checks that its cycle carries none.
 - `ScriptedSidecar` places the block with the executor's own `appendHostContextMessage` and keeps it with the orchestrator's own `hostContextAfterResume`. A regression in either rule therefore fails the scenario. A regression in how the executor or the orchestrator calls them is caught by their own tests, and a run against a live sidecar is still owed.
+
+#### Slice 3, as built
+
+Slice 3 closes gap 2 of `docs/dev/aflow-fact-sheet-for-host-apps.md`. The planner mints one token per chat to scope its budget and mode. Before slice 3, a binding had one space credential, and nothing told the host's MCP server which chat a call came from. Two chats under one binding now reach the host's server as two scopes.
+
+**The decision: a chat tag on the session, not a credential per session.** `POST /v1/sessions` takes an optional `chatId` (`ChatIdSchema` in `packages/schemas/src/runtime/chatId.ts`). The session holds it in the hot-state field `chatId` for its whole life, and a delegated session inherits its parent's. Every job the session schedules carries it, read from the session's state and never from the step's input. The MCP executor sends it in each `tools/call` as `_meta["aflow/chatId"]`, beside the arguments. The host's server reads it there and scopes per chat what it scopes, such as a budget or a mode.
+
+The rejected alternative took a credential per session. `POST /v1/sessions` would accept a credential or a credential reference, and the connection pool would key on binding and session where a session credential existed. It lost for three reasons.
+
+- The credential rides the connect, not the call. The transport sets `Authorization` when `acquireManaged` in `mcpHandler.ts` opens the pooled MCP session. A credential per chat therefore needs a pooled connection per chat, each with its own `initialize`. The pool holds ten entries, so ten live chats would evict one another, and a host's other bindings with them.
+- The credential store's trust model breaks. A space credential lives AES-256-GCM encrypted in `api_credentials`, an operator stores it, and no route returns it. A credential on the start body would live in plain Redis: in the session's hot state, in the start command on the control stream and in every job. Encrypting it there needs a second store with its own key handling.
+- The pool key would gain a session component. The key is `m:<tenant>|<server>|<binding>|<space>`, and a binding or definition change closes connections by matching it. A session segment changes every match and every eviction, and the design names no place where the key gains one. That was the recorded risk, and the tag avoids it.
+
+A tag grants nothing in Aflow, so it needs no store. The model cannot read it, write it or name another chat, because it never enters a step's input or a context block. The connection stays one per binding, and the chat travels per call. A host that keeps a budget per chat enforces it at its own server. The session's `HostContext` is untouched, because the chat is identity, not context.
+
+Each place slice 3 departs from this design names the plan's choice, what slice 3 does instead, and why the planned choice lost.
+
+- **`send` names a chat too.** Section 3.1 gave `send` no identity field. `Session.send` and the resume route take an optional `chatId`, and a message naming a chat reaches only that chat's session. The session service refuses another with a 409 before it dispatches anything (`refuseChatMismatch` in `packages/server-runtime/src/services/chatScope.ts`). A message naming no chat is not checked. The rejected alternative left `send` without the field. It lost because a host that routes chat A's message into chat B's session would then spend chat B's scope with no refusal anywhere.
+- **The client refuses before the transport does.** A handle that knows its chat sends for it by default, and `send` with another chat rejects with `chat_mismatch` and makes no request. The rejected alternative left the check to the transport alone. It lost because the message's text would then leave the handle for a session of another chat.
+- **The snapshot carries no chat.** `Session.chatId` is the chat `start` named, or the one `resume(sessionId, { chatId })` names. A reattached handle that names none leaves the check to the transport. The rejected alternative returned the session's chat in the snapshot. It lost because the snapshot is the web product's too, and the host already holds its own chat ids.
+
+These follow the design and are recorded for the reader.
+
+- The start step's job, every step `scheduleStep` dispatches, a timer's retry and a step waiting for its executor carry the chat. A session that pauses at start for missing variables keeps it. A failed session's state keeps it, so a retry carries it.
+- A workflow run a chat's session starts runs no session of that chat, so its tasks carry no chat. Their jobs name the conversation in `startingConversationId`.
+- The API executor receives the chat on the job and sends it nowhere. An API binding is usually another party's service, and the tag names a host's chat. The host lane's local MCP client sends none either.
+- `ChatIdSchema` is printable ASCII with no spaces, up to 256 characters. A hash reads every field back as text, so a chat named `17` stays the string `17`.
+- `ScriptedSidecar` holds a session's chat and refuses a resume with the session service's own `chatMismatch`. The conformance suite gains "two chats under one binding". It starts two chats from one client and checks that a handle refuses a message for the other chat. It checks that the transport refuses one from a handle that names no chat, and that each session holds only its own chat's messages.
+- Tests cover the route, the session service's refusal, the hash round trip, the job stamp, the delegation and the client. `mcpChatScope.test.ts` runs a real MCP server that keeps a budget per chat under one binding. It checks that chat A spends and reads only chat A's budget, and that both chats share one `initialize`. It also checks that arguments the agent writes cannot name another chat.
 
 ### M2 — the component library
 

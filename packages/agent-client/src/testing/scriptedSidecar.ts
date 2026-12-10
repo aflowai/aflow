@@ -5,8 +5,10 @@ import {
   type SessionEvent,
 } from '@aflow/run-view';
 import {
+  ChatIdSchema,
   HostContextSchema,
   appendHostContextMessage,
+  chatMismatch,
   hostContextAfterResume,
   type ClientRealtimeMessage,
   type HostContext,
@@ -86,6 +88,8 @@ interface ScriptedSession {
   hostContext: HostContext | undefined;
   /** What the model received, one entry per agent turn. */
   turnContexts: TurnContext[];
+  /** The host's chat the session belongs to, from its start. */
+  chatId: string | undefined;
 }
 
 interface RecordedRequest {
@@ -246,9 +250,14 @@ export class ScriptedSidecar {
       target?: { agentId?: string };
       input?: { input?: unknown };
       clientMessageId?: string;
+      chatId?: unknown;
     };
     if (request.target?.agentId !== this.agentId) {
       return json(404, { error: 'NotFound', message: 'No such agent.' });
+    }
+    const chat = request.chatId === undefined ? undefined : ChatIdSchema.safeParse(request.chatId);
+    if (chat && !chat.success) {
+      return json(400, { error: 'BadRequest', message: chat.error.message });
     }
     const session: ScriptedSession = {
       id: crypto.randomUUID(),
@@ -263,6 +272,7 @@ export class ScriptedSidecar {
       cycleText: '',
       hostContext: undefined,
       turnContexts: [],
+      chatId: chat?.data,
     };
     this.sessions.set(session.id, session);
     const text = typeof request.input?.input === 'string' ? request.input.input : undefined;
@@ -287,8 +297,12 @@ export class ScriptedSidecar {
       stepExecutionId?: string;
       input?: unknown;
       hostContext?: unknown;
+      chatId?: string;
       clientMessageId?: string;
     };
+    // The session service's own rule, checked before the pause as it is there.
+    const mismatch = chatMismatch(session.chatId, request.chatId);
+    if (mismatch !== null) return json(409, { error: 'Conflict', message: mismatch });
     if (session.status !== 'PAUSED' || request.stepExecutionId !== session.pausedStepExecutionId) {
       return json(409, {
         error: 'Conflict',

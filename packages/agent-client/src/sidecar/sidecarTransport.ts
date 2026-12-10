@@ -172,6 +172,7 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
           ...(start.clientMessageId === undefined
             ? {}
             : { clientMessageId: start.clientMessageId }),
+          ...(start.chatId === undefined ? {} : { chatId: start.chatId }),
         },
         start.signal,
       );
@@ -188,6 +189,7 @@ export function sidecarTransport(options: SidecarTransportOptions): AgentTranspo
         stepExecutionId: send.stepExecutionId,
         input: { input: send.text },
         ...(send.hostContext === undefined ? {} : { hostContext: send.hostContext }),
+        ...(send.chatId === undefined ? {} : { chatId: send.chatId }),
         ...(send.clientMessageId === undefined ? {} : { clientMessageId: send.clientMessageId }),
       });
     },

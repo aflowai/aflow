@@ -115,6 +115,7 @@ export function createControlConsumer(
           ...(message.residentScheduleId ? { residentScheduleId: message.residentScheduleId } : {}),
           activatedByPerson: message.activatedByPerson,
           ...(message.voiceMode ? { voiceMode: true } : {}),
+          ...(message.chatId ? { chatId: message.chatId } : {}),
           ...(message.actorContext ? { actorContext: message.actorContext } : {}),
           ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
           ...(message.simulationRunInput ? { simulationRunInput: message.simulationRunInput } : {}),
@@ -345,6 +346,9 @@ export function createControlConsumer(
         (message.type === 'start_run' ? message.trigger : undefined) ?? existingState?.trigger;
       const activatedByPerson =
         message.type === 'start_run' ? message.activatedByPerson : existingState?.activatedByPerson;
+      // A retry of the failed run keeps its chat, so its tool calls still carry it.
+      const chatId =
+        (message.type === 'start_run' ? message.chatId : undefined) ?? existingState?.chatId;
       // setSessionState replaces the whole hash, so a dry-run session carries
       // its dry-run fields here. A hash that did not parse has been
       // quarantined and its key deleted, so they resolve from the session's
@@ -393,6 +397,7 @@ export function createControlConsumer(
         ...(createdBy ? { createdBy } : {}),
         ...(trigger ? { trigger } : {}),
         ...(activatedByPerson !== undefined ? { activatedByPerson } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
         ...(dryRunLink ?? {}),
         // Preserve step tracking fields (critical for retryRun to know which step to retry)
         ...(existingState?.currentStepId ? { currentStepId: existingState.currentStepId } : {}),

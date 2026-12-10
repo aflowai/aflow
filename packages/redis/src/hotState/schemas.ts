@@ -11,6 +11,7 @@ import {
   McpCredentialBlockSchema,
   StepJobMessageSchema,
   RunTriggerSchema,
+  ChatIdSchema,
 } from '@aflow/schemas';
 
 /** Default TTL for hot state (24 hours) */
@@ -154,6 +155,14 @@ export const SessionHotStateSchema = z.object({
    * Engine plumbing, not a state variable: `${state.*}` cannot read it.
    */
   hostContextRef: z.string().optional(),
+
+  /**
+   * The host's chat this session belongs to (Plan 348 slice 3), set in the
+   * create literal from the start command or inherited from the delegating
+   * session, and never changed. Every job the session schedules carries it.
+   * Engine plumbing, not a state variable: `${state.*}` cannot read it.
+   */
+  chatId: ChatIdSchema.optional(),
 
   actorContextJson: z.string().optional(),
 

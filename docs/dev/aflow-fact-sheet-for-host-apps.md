@@ -17,18 +17,18 @@ An answer the source does not show is marked GAP too.
 
 ## Summary
 
-| #   | Question                                        | Mark    | Short answer                                                                                                         |
-| --- | ----------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| 1   | Start, base URL, authentication, session routes | WORKS   | `http://127.0.0.1:3000/v1`, `Authorization: Bearer phx_…`, the space in `X-Space-ID`. No dedicated sidecar mode.     |
-| 2   | Register and bind an MCP server, loopback URL   | PARTIAL | Local edition: a listed `http://127.0.0.1:<port>/mcp` with a bearer token connects. The hosted edition refuses both. |
-| 3   | Credential storage, one credential per session  | GAP     | One encrypted credential per binding per space. Nothing takes a credential per session.                              |
-| 4   | Agent definition from a host app                | PARTIAL | Inline or published `ai.agent.turn` steps carry instructions, tools and model. No per-chat mode switch.              |
-| 5   | Resolved tool list of a session                 | PARTIAL | `GET /v1/sessions/:id/chat-history` returns the last turn's `toolSurface`. Nothing reads it before a turn runs.      |
-| 6   | Built-in capabilities                           | PARTIAL | Memory, skills, web and shell are operations the agent lists. Fetched content carries no untrusted mark.             |
-| 7   | Session lifecycle over REST and SSE             | PARTIAL | REST start, send, cancel and JSON event pages work. SSE exists only for a session it starts itself.                  |
-| 8   | How an MCP tool result reaches the model        | WORKS   | `{content, structuredContent}` as JSON text. `isError: true` fails the step.                                         |
-| 9   | MCP sessions per agent session, client name     | WORKS   | One pooled MCP session per binding per executor process, shared by every agent session. `phoenix-mcp-executor`.      |
-| 10  | Per-message host context, marked untrusted      | PARTIAL | The resume body takes `hostContext`, rendered as a marked untrusted data block. The start body takes none.           |
+| #   | Question                                        | Mark    | Short answer                                                                                                          |
+| --- | ----------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| 1   | Start, base URL, authentication, session routes | WORKS   | `http://127.0.0.1:3000/v1`, `Authorization: Bearer phx_…`, the space in `X-Space-ID`. No dedicated sidecar mode.      |
+| 2   | Register and bind an MCP server, loopback URL   | PARTIAL | Local edition: a listed `http://127.0.0.1:<port>/mcp` with a bearer token connects. The hosted edition refuses both.  |
+| 3   | Credential storage, one credential per session  | PARTIAL | One credential per binding per space. A session's `chatId` reaches each MCP call's `_meta`, so a server scopes chats. |
+| 4   | Agent definition from a host app                | PARTIAL | Inline or published `ai.agent.turn` steps carry instructions, tools and model. No per-chat mode switch.               |
+| 5   | Resolved tool list of a session                 | PARTIAL | `GET /v1/sessions/:id/chat-history` returns the last turn's `toolSurface`. Nothing reads it before a turn runs.       |
+| 6   | Built-in capabilities                           | PARTIAL | Memory, skills, web and shell are operations the agent lists. Fetched content carries no untrusted mark.              |
+| 7   | Session lifecycle over REST and SSE             | PARTIAL | REST start, send, cancel and JSON event pages work. SSE exists only for a session it starts itself.                   |
+| 8   | How an MCP tool result reaches the model        | WORKS   | `{content, structuredContent}` as JSON text. `isError: true` fails the step.                                          |
+| 9   | MCP sessions per agent session, client name     | WORKS   | One pooled MCP session per binding per executor process, shared by every agent session. `phoenix-mcp-executor`.       |
+| 10  | Per-message host context, marked untrusted      | PARTIAL | The resume body takes `hostContext`, rendered as a marked untrusted data block. The start body takes none.            |
 
 ## 1. Starting the stack, base URL, authentication, session routes
 
@@ -187,7 +187,7 @@ one hour logs a warning and is still used
 
 ## 3. Where a binding's credential lives, and one credential per session
 
-**Mark: GAP for a credential per session.**
+**Mark: PARTIAL.** A session takes a chat tag, not a credential.
 
 **Storage.** A bearer binding names a `credentialKey`
 (`packages/schemas/src/models/mcpServerDefinition.ts:97-101`).
@@ -201,11 +201,34 @@ executor decrypts it per connect and sends `Authorization: Bearer <value>`
 **Per session.** The credential belongs to the binding, and the binding to the space. A tool call's
 input carries `serverId`, `toolName`, `arguments`, an optional `bindingId` and `timeoutMs`, and no
 credential (`packages/schemas/src/operations/mcp.ts:23-47`). The pooled connection is keyed by
-tenant, server, binding and space, with no session in the key
-(`apps/aflow-executor-mcp/src/handlers/connectionPool.ts:265-272`).
+tenant, server, binding and space, with no session in the key (`poolKeyManaged` in
+`apps/aflow-executor-mcp/src/handlers/connectionPool.ts`).
 
-> **GAP.** A host cannot hand Aflow one token per chat. Every session in a space uses the one
-> credential its binding names.
+**One chat per session (Plan 348 slice 3).** A host tells its chats apart with a tag, not a
+credential.
+
+- `POST /v1/sessions` takes an optional `chatId`: printable ASCII with no spaces, up to 256
+  characters (`ChatIdSchema` in `packages/schemas/src/runtime/chatId.ts`). The session keeps it for
+  its whole life, and a session it delegates to inherits it.
+- Every job the session schedules carries it, read from the session's state and never from the
+  step's input. The model cannot read it, write it or name another chat.
+- The MCP executor sends it in each `tools/call` as `_meta["aflow/chatId"]`, beside the arguments
+  (`chatIdToolCallMeta`, called in `McpHandler.handleManagedCall`). Every chat of a binding shares
+  its one pooled MCP session.
+- The resume body takes `chatId` too. A message naming another chat than the session's is refused
+  with a 409 before anything is dispatched (`refuseChatMismatch` in
+  `packages/server-runtime/src/services/chatScope.ts`). A message naming no chat is not checked.
+- `@aflow/agent-client` takes it as `AgentClient.start({ agent, text, chatId })`. `Session.send`
+  sends for the handle's chat and refuses another with `chat_mismatch`.
+
+So a host stores one credential on the binding, starts each chat's session with that chat's id, and
+reads the chat from `_meta` in its own MCP server. It scopes a budget or a mode per chat there. A
+workflow run a session starts carries no chat on its tasks. The API executor and the host lane's
+local MCP client send none.
+
+> **GAP.** A host still cannot hand Aflow one token per chat. A credential per session would need a
+> pooled connection per chat and a secret in plain Redis, so Plan 348 slice 3 records the tag
+> instead.
 
 ## 4. How an agent definition reaches Aflow
 
@@ -435,7 +458,8 @@ The tool cache keeps each tool's `name`, `description` and `inputSchema`, and no
   `m:<tenant>|<server>|<binding>|<space>`
   (`apps/aflow-executor-mcp/src/handlers/connectionPool.ts:265-272`,
   `apps/aflow-executor-mcp/src/handlers/mcpHandler.ts:171`). Every agent session in the space that
-  calls one binding shares that MCP session. An agent session opens none of its own.
+  calls one binding shares that MCP session. An agent session opens none of its own. A session's
+  `chatId` travels on each call's `_meta`, not on the connection (§3).
 - **Re-initialisation.** A call reuses the pooled client (`mcpHandler.ts:1164-1165`). A new
   `initialize` happens after 5 minutes idle, past 10 pooled entries, after a failed call, after
   `mcp.binding.test`, and after a binding or definition change
@@ -707,13 +731,16 @@ Works today:
 - Reading events as JSON pages and over the WebSocket, with a cursor to reconnect from.
 - Mapping MCP `content`, `structuredContent` and `isError` into what the model reads.
 - Reusing one pooled MCP session per binding, sent as `phoenix-mcp-executor`.
+- Telling chats apart under one binding: a session's `chatId` reaches each MCP call's `_meta`.
 
 Gaps:
 
 1. **Loopback MCP server in the hosted edition.** The hosted edition sends no MCP request to
    `127.0.0.0/8`, and no MCP credential over http. The local edition sends both only to a server URL
    its operator lists in `MCP_LOOPBACK_SERVER_URLS`, so OAuth against a loopback server is refused in both editions (§2).
-2. **Credential per session.** A binding has one space credential, and nothing takes one per chat (§3).
+2. **Credential per session.** A binding still has one space credential, and nothing takes one per
+   chat. A host now starts each chat's session with `chatId`. Its MCP server reads the chat from
+   each call's `_meta["aflow/chatId"]` and scopes budgets and modes per chat itself (§3).
 3. **Mode switch per chat.** No field switches instructions or tools per chat or per message (§4).
 4. **Tool list before a turn.** The resolved tool list is readable only after a turn has run (§5).
 5. **Memory provenance over REST.** The REST stat omits who wrote an entry (§6).
