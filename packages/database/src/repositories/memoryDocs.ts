@@ -17,6 +17,7 @@ import { memoryDocs, memoryDocVersions, memoryChunks, spaces } from '../schema/t
 import type { MemoryDocRow, NewMemoryDocRow, MemoryDerivation } from '../schema/tenant.js';
 import { createMemoryLinkRepository, type MemoryLinkRepository } from './memoryLinks.js';
 import { buildJsonFieldCondition, buildPropertyCondition } from './memoryDocConditions.js';
+import { hybridLegResults } from './vectorSchemaState.js';
 
 // ============================================================================
 // Types
@@ -343,7 +344,8 @@ export interface MemoryDocRepository {
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * Falls back to whichever backend(s) are available. No vector: FTS matches any word.
+   * No vector: FTS matches any word. A leg whose read fails rejects the search,
+   * except a vector leg on a schema without pgvector, which leaves FTS to answer.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -1250,8 +1252,7 @@ export function createMemoryDocRepository(
         }),
       ]);
 
-      const vectorResults = vectorHits.status === 'fulfilled' ? vectorHits.value : [];
-      const ftsResults = ftsHits.status === 'fulfilled' ? ftsHits.value : [];
+      const { vectorResults, ftsResults } = hybridLegResults(vectorHits, ftsHits);
 
       if (vectorResults.length === 0 && ftsResults.length === 0) {
         return [];

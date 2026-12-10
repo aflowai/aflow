@@ -367,29 +367,9 @@ export async function handleQuery(
       return await failureWithError(ctx, validationError('query is required for grep mode'));
     }
 
-    let ftsResults: Array<{
-      path: string;
-      docId: string;
-      docType: string;
-      mimeType: string;
-      sizeBytes: number;
-      updatedAt: Date;
-      score: number;
-      snippet: string;
-      chunkId: string;
-      chunkIndex: number;
-      searchBackend: string;
-      spaceId: string | null;
-      userId: string | null;
-      agentId: string | null;
-      sessionId: string | null;
-    }> = [];
-
-    try {
-      ftsResults = await repo.searchFts({ ...queryOptions, query: input.query });
-    } catch {
-      /* FTS not available */
-    }
+    // A failed read propagates: the ILIKE fallback answers "no chunked match",
+    // and answering an unreadable store with it would report no documents.
+    const ftsResults = await repo.searchFts({ ...queryOptions, query: input.query });
 
     if (ftsResults.length > 0) {
       const pagedItems = ftsResults.slice(0, limit).map((r) => ({
@@ -512,33 +492,13 @@ export async function handleQuery(
       ctx.log.debug('Memory search is lexical only', { reason: lexicalOnly });
     }
 
-    let hybridResults: Array<{
-      path: string;
-      docId: string;
-      docType: string;
-      mimeType: string;
-      sizeBytes: number;
-      updatedAt: Date;
-      score: number;
-      snippet: string;
-      chunkId: string;
-      chunkIndex: number;
-      searchBackend: string;
-      spaceId: string | null;
-      userId: string | null;
-      agentId: string | null;
-      sessionId: string | null;
-    }> = [];
-
-    try {
-      hybridResults = await repo.searchHybrid({
-        ...queryOptions,
-        query: input.query,
-        ...(queryEmbedding !== undefined ? { queryEmbedding } : {}),
-      });
-    } catch {
-      ctx.log.debug('Hybrid search failed, falling back to ILIKE grep');
-    }
+    // A failed read propagates, as in grep mode: the fallback below covers
+    // documents with no chunks, not a store that did not answer.
+    const hybridResults = await repo.searchHybrid({
+      ...queryOptions,
+      query: input.query,
+      ...(queryEmbedding !== undefined ? { queryEmbedding } : {}),
+    });
 
     if (hybridResults.length > 0) {
       const pagedItems = hybridResults.slice(0, limit).map((r) => ({
