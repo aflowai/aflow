@@ -19,14 +19,11 @@ import type {
   AgentDefinition,
   SimulatedFulfillmentReport,
   StepDefinition,
-  StepOutputPresentation,
   StepUsageBreakdown,
 } from '@aflow/schemas';
 import {
   resolveNextStep,
   getOperation,
-  findStepImages,
-  StepOutputPresentationSchema,
   UI_APPLET_GET_OPERATION_ID,
   UI_APPLET_INSTANTIATE_OPERATION_ID,
   UiAppletGetOutputSchema,
@@ -43,7 +40,7 @@ import type { PayloadStore } from '@aflow/payload-store';
 import type { Database } from '@aflow/database';
 import { detectOutputFields, type ToolOutputEntry } from '@aflow/memory-paths';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
-import { createMessage, type AgentToolError, type AiToolResult } from '@aflow/schemas';
+import { createMessage, type AiToolResult } from '@aflow/schemas';
 import type { ScheduleStepParams, ToolResultSummary } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
@@ -57,13 +54,11 @@ import {
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
-import { toolResultObservation } from '../helpers/toolResultObservation.js';
 import {
-  DISCOVERY_SCOPE_VAR,
-  TOOL_SURFACE_VAR,
-  type DiscoveryScope,
-} from '../helpers/agentTurn.js';
-import { checkPlatformOpScope } from './inlineOps/catalogToolPromote.js';
+  buildSucceededToolResult,
+  readStepOutput,
+  unreadOutputToolError,
+} from './succeededToolResult.js';
 import {
   isHistoryEnabled,
   loadOrCreateConversation,
@@ -88,31 +83,6 @@ import {
 
 function eventId(): string {
   return crypto.randomUUID();
-}
-
-const OUTPUT_READ_ATTEMPTS = 2;
-
-/**
- * The agent's answer when a step succeeded but its output could not be read
- * back. The result is unknown, so it fails the call and asks for the same call
- * again. Reporting a success with no content would read as an empty result.
- */
-export function unreadOutputToolError(operationId: string): AgentToolError {
-  return {
-    error: 'unavailable',
-    message:
-      `${operationId} ran, but its result could not be read back from the payload store, ` +
-      'so what it returned is unknown. It is not an empty result. Retry the same call.',
-    retry: true,
-  };
-}
-
-function extractPresentation(output: unknown): StepOutputPresentation | undefined {
-  if (!output || typeof output !== 'object' || Array.isArray(output)) return undefined;
-  const candidate = (output as Record<string, unknown>)['presentation'];
-  if (!candidate) return undefined;
-  const parsed = StepOutputPresentationSchema.safeParse(candidate);
-  return parsed.success ? parsed.data : undefined;
 }
 
 export interface ApplyStepSucceededParams {
@@ -323,21 +293,11 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let toolResultsForAgent: ToolResultSummary[] | undefined;
   let toolSummaryMeta: ToolSummaryMeta | undefined;
   let resolvedOutputForDisplay: unknown = undefined;
-  let presentationForEvent: StepOutputPresentation | undefined;
-  let retrievedOutput: unknown = undefined;
-  // An output the step wrote and this read could not return is unknown. An
-  // agent told the call succeeded with no content reads it as "nothing found".
-  let outputReadError: unknown = undefined;
-  for (let attempt = 0; result.outputRef && attempt < OUTPUT_READ_ATTEMPTS; attempt++) {
-    try {
-      retrievedOutput = await payloadStore.retrieve(result.outputRef);
-      presentationForEvent = extractPresentation(retrievedOutput);
-      outputReadError = undefined;
-      break;
-    } catch (err) {
-      outputReadError = err;
-    }
-  }
+  const {
+    output: retrievedOutput,
+    presentation: presentationForEvent,
+    readError: outputReadError,
+  } = await readStepOutput(payloadStore, result.outputRef);
 
   // Plan 264 §4.13: a successful ui.applet.get is an explicit act of attention,
   // so it points the session's applet focus at that instance — set here, where
@@ -563,81 +523,21 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         patch.changed.push({ key: indexVarKey, value: updatedState.variables[indexVarKey] });
       }
 
-      const toolSummary = summarizeOutput()?.text;
       toolSummaryMeta = summarizeOutput()?.meta;
-      const toolResult: ToolResultSummary = {
+      const toolResult = buildSucceededToolResult({
         toolCallId: matchedToolCallId,
-        toolId: attributionStepId,
-        name: attributionStepId,
-        status: 'SUCCEEDED',
-        ...(toolSummary != null ? { summary: toolSummary } : {}),
+        attributionStepId,
         operationId: actualOperationId,
+        summary: summarizeOutput()?.text,
         displayedToUser,
-      };
-      if (outputStoredIn.length > 0) toolResult.outputStoredIn = outputStoredIn;
-      if (durationMs != null) toolResult.durationMs = durationMs;
-      if (result.outputRef) {
-        toolResult.hasOutputRef = true;
-        // Surface detected fields so agents know exact virtual paths available
-        const outputFields =
-          resolvedOutput != null ? detectOutputFields(resolvedOutput) : undefined;
-        if (outputFields && outputFields.length > 0) {
-          toolResult.outputFields = outputFields;
-        }
-      }
-      const opDescriptor = getOperation(actualOperationId);
-      if (opDescriptor?.imageOutputPaths && resolvedOutput != null) {
-        const { images, withheld } = findStepImages(resolvedOutput, opDescriptor.imageOutputPaths, {
-          tenantId: result.tenantId,
-          runId: result.sessionId,
-          stepExecutionId: result.stepExecutionId,
-        });
-        if (images.length > 0) toolResult.images = images;
-        if (withheld.length > 0) toolResult.imagesWithheld = withheld;
-      }
-      if (opDescriptor?.observation && resolvedOutput != null) {
-        const observation = toolResultObservation(
-          opDescriptor.observation,
-          resolvedOutput,
-          matchedToolCallId,
-          actualOperationId,
-        );
-        if (observation) toolResult.observation = observation;
-      }
-      const followUp = opDescriptor?.usage.followUp;
-      if (followUp && followUp.length > 0) {
-        // A next step the agent would be refused is worse than none: it reads
-        // as the platform's own recommendation. Reachable means on this turn's
-        // surface or promotable under its discovery scope; a run carrying
-        // neither is not an agent turn and keeps every follow-up.
-        const surface = readInlineVar<string[]>(
-          updatedState,
-          `${TOOL_SURFACE_VAR}.${nextStepId}`,
-          [],
-        );
-        const scope = readInlineVar<DiscoveryScope | null>(updatedState, DISCOVERY_SCOPE_VAR, null);
-        const reachable = (opId: string): boolean =>
-          surface.includes(opId) ||
-          (scope ? checkPlatformOpScope(opId, scope) === null : surface.length === 0);
-        const steps: Array<{ action: string; note: string }> = [];
-        for (const f of followUp) {
-          if (steps.length >= 3) break;
-          if (f.condition === 'always') {
-            steps.push({ action: f.operationId, note: f.note });
-          } else {
-            const targetOp = getOperation(f.operationId);
-            if (targetOp && targetOp.agentTool && !targetOp.internal && reachable(f.operationId)) {
-              steps.push({
-                action: f.operationId,
-                note:
-                  f.note +
-                  (targetOp.privileged ? ' (use catalog.tool.search to check availability)' : ''),
-              });
-            }
-          }
-        }
-        if (steps.length > 0) toolResult.nextSteps = steps;
-      }
+        outputStoredIn,
+        durationMs,
+        hasOutputRef: Boolean(result.outputRef),
+        resolvedOutput,
+        scope: result,
+        updatedState,
+        nextStepId,
+      });
 
       if (unreadError) {
         toolResultsForAgent = [
