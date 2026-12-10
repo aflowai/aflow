@@ -24,8 +24,9 @@ vi.mock('@aflow/database', async (importOriginal) => {
   };
 });
 
-const { deriveSkillValiditySurfaces, readCampaignRefIssues, renderAttentionContext } =
+const { deriveSkillValiditySurfaces, renderAttentionContext } =
   await import('../attentionBuilder.js');
+const { readCampaignRefIssues } = await import('../campaignRefAttention.js');
 
 const SLUG = 'daily-trading-cycle-space';
 const SUITE_PATH = `/evals/${SLUG}/suite.json`;

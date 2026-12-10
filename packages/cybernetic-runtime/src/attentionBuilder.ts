@@ -4,15 +4,12 @@ import type {
   AppletAttention,
   AppletInstanceStatus,
   AppletStateVersion,
-  CyberneticEvalSuite,
   TenantId,
   SkillDiagnostic,
 } from '@aflow/schemas';
-import { CyberneticEvalSuiteSchema } from '@aflow/schemas';
 import {
   type Database,
   createAppletPersistence,
-  createMemoryDocRepository,
   createTenantContext,
   withTenantSchema,
   memoryDocs,
@@ -23,11 +20,10 @@ import type { Redis } from 'ioredis';
 import { getCyberneticLogger } from './logger.js';
 import { listSkillsForSpace, type ResolvedSkill } from './skill.js';
 import { resolveUserLabels } from './userLabels.js';
+import { readCampaignRefIssues } from './campaignRefAttention.js';
 import {
   cachedOrRecomputeValidity,
-  renderCampaignRefRefusal,
   renderSkillDiagnostics,
-  validateCampaignParameterization,
 } from './skillValidity/skillValidity.js';
 import {
   listActiveRunsWithLiveness,
@@ -562,63 +558,6 @@ function degradedHeadline(diagnostics: readonly SkillDiagnostic[]): string {
   if (!first) return renderSkillDiagnostics(diagnostics) || 'Contract invalid.';
   const extra = diagnostics.length > 1 ? ` (+${String(diagnostics.length - 1)} more)` : '';
   return `[${first.code}] ${first.detail}${extra}`;
-}
-
-/**
- * Each space skill whose `$campaign` refs do not resolve against its campaign
- * contract — in its goal, its outcomes or its eval suite — keyed by slug, with
- * the refusal a ratification would meet. The workflow's contract verdict never
- * reads the suite, so without this a dangling criterion stays silent until a
- * ratification fails on it.
- */
-export async function readCampaignRefIssues(
-  db: Database,
-  tenantId: string,
-  spaceId: string,
-  resolvedSkills: readonly ResolvedSkill[],
-): Promise<Map<string, string>> {
-  const repo = createMemoryDocRepository(db, createTenantContext(tenantId as TenantId));
-  const issues = new Map<string, string>();
-  for (const skill of resolvedSkills) {
-    const slug = skill.manifest.skillId;
-    if (isPlatformSkillId(slug)) continue;
-    const suitePath = skill.evalSuiteRef;
-    let suite: CyberneticEvalSuite | null = null;
-    if (suitePath) {
-      try {
-        const doc = await repo.getByPath(suitePath, spaceId);
-        const parsed = doc?.inlineContent
-          ? CyberneticEvalSuiteSchema.safeParse(JSON.parse(doc.inlineContent))
-          : null;
-        suite = parsed?.success ? parsed.data : null;
-      } catch {
-        suite = null;
-      }
-    }
-    const diagnostics = campaignRefIssueDiagnostics(skill, suite);
-    if (diagnostics.length > 0) {
-      issues.set(slug, renderCampaignRefRefusal(diagnostics, suitePath ? { suitePath } : {}));
-    }
-  }
-  return issues;
-}
-
-/** Pure half of {@link readCampaignRefIssues}. Exported for tests. */
-export function campaignRefIssueDiagnostics(
-  skill: Pick<ResolvedSkill, 'manifest' | 'workflow'>,
-  suite: Pick<CyberneticEvalSuite, 'goalCriteria' | 'trajectoryCriteria' | 'taskCriteria'> | null,
-): SkillDiagnostic[] {
-  return validateCampaignParameterization(
-    {
-      contract: skill.manifest.campaign,
-      goal: skill.manifest.goal,
-      ...(skill.workflow ? { outcomes: skill.workflow.outcomes } : {}),
-      ...(suite
-        ? { goalCriteria: suite.goalCriteria, trajectoryCriteria: suite.trajectoryCriteria }
-        : {}),
-    },
-    suite?.taskCriteria ?? {},
-  ).filter((d) => d.severity === 'error');
 }
 
 export function deriveSkillValiditySurfaces(
