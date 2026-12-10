@@ -313,9 +313,12 @@ const updateSkillCatalogEntry = vi.hoisted(() =>
     removedEvalCriteria: [],
   })),
 );
+const previewSkillCatalogEvalRemovals = vi.hoisted(() =>
+  vi.fn(async (): Promise<Array<Record<string, unknown>>> => []),
+);
 vi.mock('../stagedChange/skillCatalogUpdate.js', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, updateSkillCatalogEntry };
+  return { ...orig, updateSkillCatalogEntry, previewSkillCatalogEvalRemovals };
 });
 
 const installSkillCatalogEntry = vi.hoisted(() =>
@@ -891,6 +894,47 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
           'Add a criterion that reads a declared field where the check still matters, through eval.criterion.propose.',
       },
     ]);
+  });
+
+  it('announces each eval criterion the update would delete before it writes', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    previewSkillCatalogEvalRemovals.mockImplementation(async (_ctx: unknown, bundle: unknown) =>
+      (bundle as { workflow: { slug: string } }).workflow.slug === 'test-skill-a'
+        ? [
+            {
+              name: 'gross-exposure-within-cap',
+              scope: 'task',
+              taskId: 'record',
+              fields: ['maxGrossExposurePct'],
+              operatorOwned: false,
+            },
+          ]
+        : [],
+    );
+    const before = structuredClone(store.installs);
+
+    const result = await executeStoreUpdatePreview({
+      db: fakeTx as never,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) => entryAtVersion(catalogId, 2),
+    });
+    previewSkillCatalogEvalRemovals.mockImplementation(async () => []);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('preview failed');
+    expect(result.response.evalCriterionRemovals).toEqual([
+      {
+        skillSlug: 'test-skill-a',
+        criterionName: 'gross-exposure-within-cap',
+        taskId: 'record',
+        fields: ['maxGrossExposurePct'],
+        operatorOwned: false,
+      },
+    ]);
+    expect(updateSkillCatalogEntry).not.toHaveBeenCalled();
+    expect(store.installs).toEqual(before);
   });
 
   it('refuses to overwrite a user-authored same-slug skill the store never installed', async () => {

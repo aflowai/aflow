@@ -4,6 +4,7 @@ import type {
   CyberneticEvalSuite,
   Workflow,
   WorkflowPatchInput,
+  WorkflowPatchOutput,
   StagedChange,
   StagedChangeOp,
   SkillManifest,
@@ -278,6 +279,9 @@ export async function handleWorkflowPatch(
   }
 
   const conversion = { ops: [...outcome.ops, ...manifestConversion.ops, ...carriedEvalOps] };
+  const carriedEvalCriterionRemovals: NonNullable<
+    WorkflowPatchOutput['carriedEvalCriterionRemovals']
+  > = carriedEvalOps.flatMap((op) => (op.op === 'eval.criterion.remove' ? [op.criterionId] : []));
   if (manifestConversion.ops.length > 0) {
     // Run the transform ratification runs, over every op it would apply, so a
     // goal or contract edit that it would refuse is refused now, with the same
@@ -472,13 +476,7 @@ export async function handleWorkflowPatch(
         warningCount: proposalReadinessWarningCount(validations),
       },
       ...(activeRunWarning ? { warning: activeRunWarning } : {}),
-      ...(carriedEvalOps.length > 0
-        ? {
-            carriedEvalCriterionRemovals: carriedEvalOps.map((op) =>
-              op.op === 'eval.criterion.remove' ? op.criterionId : op.op,
-            ),
-          }
-        : {}),
+      ...(carriedEvalCriterionRemovals.length > 0 ? { carriedEvalCriterionRemovals } : {}),
     },
     startTime,
   );

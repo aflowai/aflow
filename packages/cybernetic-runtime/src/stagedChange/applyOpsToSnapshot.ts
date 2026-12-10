@@ -861,10 +861,15 @@ function applyEvalOp(
 
 /**
  * A `'coach'` apply may not mutate an operator-authored criterion (the operator
- * is sovereign over their own checks). The Coach re-routes such a change to a
- * proposal instead of clobbering. An `'operator'` apply may target anything.
+ * is sovereign over their own checks). An agent's proposal ratifies as a
+ * `'coach'` apply too, so no proposal reaches such a criterion. Only the
+ * operator's own edit does. An `'operator'` apply may target anything.
  */
 class EvalOwnershipError extends Error {}
+
+export function operatorOwnedCriterionRemedy(name: string): string {
+  return `Criterion '${name}' is operator-authored, so no proposal can change it. Only the operator changes it, in the Skill Designer. Ask the operator to edit it there.`;
+}
 
 function assertNotOperatorOwned(
   suite: CyberneticEvalSuite,
@@ -874,9 +879,7 @@ function assertNotOperatorOwned(
   if (source === 'operator') return;
   const target = findCriterionByName(suite, name);
   if (target?.source === 'operator') {
-    throw new EvalOwnershipError(
-      `Criterion '${name}' is operator-authored and cannot be changed by the Coach. Propose the change instead.`,
-    );
+    throw new EvalOwnershipError(operatorOwnedCriterionRemedy(name));
   }
 }
 

@@ -109,9 +109,11 @@ export async function handleEvalCriterionProposeInline(args: InlineHandlerArgs):
   if (!preview.ok) {
     await emitStepError(
       args,
-      preview.failureCode.startsWith('campaign_ref')
-        ? 'EVAL_CRITERION_PROPOSE_CAMPAIGN_REF'
-        : 'EVAL_CRITERION_PROPOSE_WOULD_NOT_APPLY',
+      preview.failureCode === 'eval_operator_owned'
+        ? 'EVAL_CRITERION_PROPOSE_OPERATOR_OWNED'
+        : preview.failureCode.startsWith('campaign_ref')
+          ? 'EVAL_CRITERION_PROPOSE_CAMPAIGN_REF'
+          : 'EVAL_CRITERION_PROPOSE_WOULD_NOT_APPLY',
       `Nothing was proposed, because ratification would refuse this change. ${preview.failureDetail}`,
       startTime,
       'validation',

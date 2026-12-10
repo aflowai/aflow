@@ -248,6 +248,7 @@ export const EvalOperationRegistrations: OperationRegistration[] = [
       ],
       whenNotToUse: [
         'Changing the workflow, its goal or its campaign contract — use workflow.manage.patch.',
+        'Changing an operator-authored criterion — no proposal can change it. Ask the operator to edit it in the Skill Designer.',
         'Adding golden cases — use eval.case.promote.',
       ],
       pitfalls: [

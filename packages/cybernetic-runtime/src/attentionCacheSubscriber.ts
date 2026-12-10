@@ -31,10 +31,14 @@ const INVALIDATION_EVENT_TYPES = new Set([
 
 /**
  * For `entity.memory.mutation`, only invalidate if the path prefix is
- * in the attention-relevant set. `/evals` is in it because a suite that reads
- * a campaign field the contract dropped lists its skill as needing repair.
+ * in the attention-relevant set.
+ *
+ * An eval-suite change can list a skill as needing repair, but no writer
+ * publishes a memory mutation for it. A ratified suite change refreshes
+ * attention through `entity.coach.ratified`. An operator's direct eval write
+ * and a Store update publish no event, so the cache TTL refreshes those.
  */
-const ATTENTION_RELEVANT_PATH_PREFIXES = ['/identity', '/learnings', '/skills', '/evals'];
+const ATTENTION_RELEVANT_PATH_PREFIXES = ['/identity', '/learnings', '/skills'];
 
 // ============================================================================
 // Pub/Sub channel pattern

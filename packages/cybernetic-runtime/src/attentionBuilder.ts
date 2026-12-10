@@ -1026,7 +1026,7 @@ export function renderAttentionContext(
     lines.push('');
     lines.push(`## Skills needing repair (${String(attention.degradedSkills.length)})`);
     lines.push(
-      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke. A [campaign_ref] entry is an eval criterion or outcome reading a campaign field the contract no longer declares: stage its removal or update with eval.criterion.propose for the operator to ratify, and tell the operator, because every ratification that touches that suite fails until it is fixed.',
+      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke. A [campaign_ref] entry is an eval criterion or outcome reading a campaign field the contract no longer declares: stage its removal or update with eval.criterion.propose for the operator to ratify, and tell the operator, because every ratification that touches that suite fails until it is fixed. When the entry says a criterion is operator-authored, no proposal can change it. Ask the operator to edit that criterion in the Skill Designer instead.',
     );
     for (const d of attention.degradedSkills) {
       lines.push(`- ${d.slug}: ${d.validationError}`);

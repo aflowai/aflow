@@ -85,7 +85,8 @@ vi.mock('../skillProjectionReconciler.js', async (importOriginal) => {
   return { ...orig, rebuildSkillProjection };
 });
 
-const { updateSkillCatalogEntry } = await import('./skillCatalogUpdate.js');
+const { previewSkillCatalogEvalRemovals, updateSkillCatalogEntry } =
+  await import('./skillCatalogUpdate.js');
 const { skillBundleContentHash, skillDocContentHash } = await import('../store/artifactContent.js');
 
 const SPACE_ID = '00000000-0000-0000-0000-000000000001';
@@ -311,6 +312,40 @@ describe('updateSkillCatalogEntry', () => {
       ]);
       const suite = readDoc(suitePath) as { taskCriteria: Record<string, Array<{ name: string }>> };
       expect(suite.taskCriteria['record']?.map((c) => c.name)).toEqual(['score-floor']);
+    });
+
+    it('previews each removal the update then makes, before it writes anything', async () => {
+      await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 1,
+      });
+      seedSuite();
+      const suiteBefore = readDoc(suitePath);
+
+      const previewed = await previewSkillCatalogEvalRemovals(ctx(), fixtureBundle());
+      expect(previewed).toEqual([
+        expect.objectContaining({
+          name: 'gross-exposure-within-cap',
+          taskId: 'record',
+          fields: ['maxGrossExposurePct'],
+          operatorOwned: false,
+        }),
+      ]);
+      expect(readDoc(suitePath)).toEqual(suiteBefore);
+
+      const result = await updateSkillCatalogEntry(ctx(), {
+        bundle: fixtureBundle(),
+        sourceCatalogId: '_test-skill-a',
+        sourceVersion: 2,
+      });
+      if (result.outcome !== 'updated') throw new Error('expected an update');
+      expect(result.removedEvalCriteria).toEqual(previewed);
+    });
+
+    it('previews nothing where the update would install the skill fresh', async () => {
+      seedSuite();
+      expect(await previewSkillCatalogEvalRemovals(ctx(), fixtureBundle())).toEqual([]);
     });
 
     it('refuses, and writes nothing, where the operator authored such a criterion', async () => {

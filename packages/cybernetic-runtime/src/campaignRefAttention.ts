@@ -3,6 +3,7 @@ import { CyberneticEvalSuiteSchema } from '@aflow/schemas';
 import { type Database, createMemoryDocRepository, createTenantContext } from '@aflow/database';
 import { isPlatformSkillId } from '@aflow/platform-artifacts';
 import type { ResolvedSkill } from './skill.js';
+import { operatorOwnedCriterionRemedy } from './stagedChange/applyOpsToSnapshot.js';
 import { evalSuiteDocPath } from './stagedChange/skillComposeApply.js';
 import {
   renderCampaignRefRefusal,
@@ -43,10 +44,40 @@ export async function readCampaignRefIssues(
     }
     const diagnostics = campaignRefIssueDiagnostics(skill, suite);
     if (diagnostics.length > 0) {
-      issues.set(slug, renderCampaignRefRefusal(diagnostics, suite ? { suitePath } : {}));
+      const refusal = renderCampaignRefRefusal(diagnostics, suite ? { suitePath } : {});
+      const operatorOwned = operatorOwnedCampaignRefCriteria(diagnostics, suite);
+      issues.set(
+        slug,
+        [refusal, ...operatorOwned.map((name) => operatorOwnedCriterionRemedy(name))].join(' '),
+      );
     }
   }
   return issues;
+}
+
+/**
+ * The criteria among the diagnostics the operator authored. An agent's
+ * proposal ratifies as a Coach apply, which may not change them, so their
+ * remedy is the operator's own edit rather than eval.criterion.propose.
+ */
+export function operatorOwnedCampaignRefCriteria(
+  diagnostics: readonly SkillDiagnostic[],
+  suite: Pick<CyberneticEvalSuite, 'goalCriteria' | 'trajectoryCriteria' | 'taskCriteria'> | null,
+): string[] {
+  if (!suite) return [];
+  const operatorOwned = new Set(
+    [
+      ...suite.goalCriteria,
+      ...suite.trajectoryCriteria,
+      ...Object.values(suite.taskCriteria).flat(),
+    ]
+      .filter((c) => c.source === 'operator')
+      .map((c) => c.name),
+  );
+  const names = diagnostics
+    .map((d) => d.criterionName)
+    .filter((name): name is string => name !== undefined && operatorOwned.has(name));
+  return [...new Set(names)];
 }
 
 /** Pure half of {@link readCampaignRefIssues}. Exported for tests. */

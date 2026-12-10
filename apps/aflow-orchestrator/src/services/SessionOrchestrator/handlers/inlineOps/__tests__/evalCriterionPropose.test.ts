@@ -300,6 +300,40 @@ describe('eval.criterion.propose is a path the Helmsman can take', () => {
   });
 });
 
+describe('eval.criterion.propose on an operator-authored criterion', () => {
+  it('refuses, and names the operator edit in the Skill Designer as the path', async () => {
+    const owned = suite();
+    const record = (owned['taskCriteria'] as Record<string, Array<Record<string, unknown>>>)[
+      'record'
+    ]!;
+    record[0] = { ...record[0], source: 'operator' };
+    store.set(key(SPACE, SUITE_PATH), { inlineContent: JSON.stringify(owned), deletedAt: null });
+
+    await handleEvalCriterionProposeInline(
+      args('eval.criterion.propose', 'eval', {
+        workflowSlug: SLUG,
+        ops: [
+          { op: 'eval.criterion.remove', criterionId: 'risk-logged', rationale: 'Noise.' },
+          {
+            op: 'eval.criterion.remove',
+            criterionId: 'gross-exposure-within-cap',
+            rationale: 'Reads a dropped field.',
+          },
+        ],
+        why: 'Drop the noisy check.',
+      }),
+    );
+    const result = lastResult();
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.['code']).toBe('EVAL_CRITERION_PROPOSE_OPERATOR_OWNED');
+    const message = String(result.error?.['message']);
+    expect(message).toContain("Criterion 'risk-logged' is operator-authored");
+    expect(message).toContain('Skill Designer');
+    expect(message).not.toContain('Propose the change');
+    expect(storedProposals()).toEqual([]);
+  });
+});
+
 describe('workflow.manage.patch dropping a campaign field', () => {
   it('carries the removal of every criterion reading the field into the proposal', async () => {
     manifestRef.current = manifest({ riskPerTradePct: RISK_FIELD, maxGrossExposurePct: CAP_FIELD });

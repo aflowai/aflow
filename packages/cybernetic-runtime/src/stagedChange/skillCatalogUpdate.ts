@@ -10,6 +10,7 @@ import { createMemoryDocRepository, createTenantContext } from '@aflow/database'
 import {
   CyberneticEvalSuiteSchema,
   SkillCampaignContractSchema,
+  type SkillCampaignContract,
   SkillComposeBundleSchema,
   WorkflowSchema,
   type CyberneticEvalSuite,
@@ -173,11 +174,12 @@ export async function updateSkillCatalogEntry(
   // version drops is removed with the field, so the suite never reads a field
   // that is gone. An operator-authored one is the operator's to change, so the
   // update refuses instead.
-  const existingSuite = await repo.getByPath(evalSuiteDocPath(slug), ctx.spaceId);
-  const spaceSuite = existingSuite?.inlineContent ? parseSuite(existingSuite.inlineContent) : null;
-  const danglingCriteria = spaceSuite
-    ? findDanglingCampaignRefCriteria(bundle.manifest.campaign, spaceSuite)
-    : [];
+  const { existingSuite, spaceSuite, danglingCriteria } = await readSuiteAgainstContract(
+    repo,
+    ctx.spaceId,
+    slug,
+    bundle.manifest.campaign,
+  );
   const operatorOwned = danglingCriteria.filter((c) => c.operatorOwned);
   if (operatorOwned.length > 0) {
     return {
@@ -312,6 +314,47 @@ export async function updateSkillCatalogEntry(
     droppedFieldAdvisories,
     removedEvalCriteria: danglingCriteria,
   };
+}
+
+type SpaceDocRepo = ReturnType<typeof createMemoryDocRepository>;
+
+async function readSuiteAgainstContract(
+  repo: SpaceDocRepo,
+  spaceId: string,
+  slug: string,
+  contract: SkillCampaignContract | undefined,
+) {
+  const existingSuite = await repo.getByPath(evalSuiteDocPath(slug), spaceId);
+  const spaceSuite = existingSuite?.inlineContent ? parseSuite(existingSuite.inlineContent) : null;
+  const danglingCriteria = spaceSuite ? findDanglingCampaignRefCriteria(contract, spaceSuite) : [];
+  return { existingSuite, spaceSuite, danglingCriteria };
+}
+
+/**
+ * The criteria {@link updateSkillCatalogEntry} would meet in the space's eval
+ * suite, read the same way, so the update preview announces each deletion
+ * before the write. An operator-owned one makes the update refuse. Empty where
+ * the update would install the skill fresh or refuse the bundle.
+ */
+export async function previewSkillCatalogEvalRemovals(
+  ctx: Pick<ApplyContext, 'db' | 'tenantId' | 'spaceId' | 'inTransaction'>,
+  rawBundle: unknown,
+): Promise<DanglingCampaignRefCriterion[]> {
+  const parsed = SkillComposeBundleSchema.safeParse(JSON.parse(JSON.stringify(rawBundle)));
+  if (!parsed.success) return [];
+  const bundle = parsed.data;
+  const repo = createMemoryDocRepository(ctx.db, createTenantContext(ctx.tenantId as TenantId), {
+    inTransaction: ctx.inTransaction ?? false,
+  });
+  const existingDoc = await repo.getByPath(workflowDocPath(bundle.workflow.slug), ctx.spaceId);
+  if (!existingDoc?.inlineContent) return [];
+  const { danglingCriteria } = await readSuiteAgainstContract(
+    repo,
+    ctx.spaceId,
+    bundle.workflow.slug,
+    bundle.manifest.campaign,
+  );
+  return danglingCriteria;
 }
 
 function parseSuite(raw: string): CyberneticEvalSuite | null {

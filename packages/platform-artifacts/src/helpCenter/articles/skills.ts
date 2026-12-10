@@ -273,7 +273,7 @@ The Coach also records **Learnings · the skill's memory**. Ratify or reject a p
 
 ## A criterion that reads a removed campaign field
 
-A criterion can read its threshold from a field of the skill's campaign contract. Removing or renaming that field in the designer is refused while a criterion still reads it, and the refusal names the criterion. A proposal that removes the field carries the removal of each such criterion, and a Store update removes them and lists each one. A skill whose suite still reads a missing field is listed as needing repair, with the criterion to change. Until it is fixed, ratifying a change to that suite fails with the same pointer.`,
+A criterion can read its threshold from a field of the skill's campaign contract. Removing or renaming that field in the designer is refused while a criterion still reads it, and the refusal names the criterion. A proposal that removes the field carries the removal of each such criterion, and a Store update removes them. The update's preview lists each one before anything is written. A criterion you wrote yourself is never removed this way, and the update is refused until you change it. A skill whose suite still reads a missing field is listed as needing repair, with the criterion to change. Only you can change a criterion you wrote, in the designer. The Helmsman asks you to change it and proposes nothing. Until it is fixed, ratifying a change to that suite fails with the same pointer.`,
     editions: ['enterprise', 'community-local'],
     anchors: {
       routes: ['s/[space]/skills', 's/[space]/settings/agent'],

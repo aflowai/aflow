@@ -70,7 +70,7 @@ function skill(): ResolvedSkill {
   };
 }
 
-function seedSuite(target: unknown): void {
+function seedSuite(target: unknown, source?: 'operator'): void {
   docs.set(
     SUITE_PATH,
     JSON.stringify({
@@ -85,6 +85,7 @@ function seedSuite(target: unknown): void {
             metric: 'grossExposurePct',
             operator: 'lte',
             target,
+            ...(source ? { source } : {}),
           },
         ],
       },
@@ -122,6 +123,8 @@ describe('a suite reading an undeclared campaign field', () => {
     );
     expect(rendered).toContain('Skills needing repair');
     expect(rendered).toContain('eval.criterion.propose');
+    expect(rendered).toContain('operator-authored');
+    expect(rendered).toContain('Skill Designer');
   });
 
   it('reads the suite at the workflow path when the manifest names no evalSuiteRef', async () => {
@@ -134,6 +137,21 @@ describe('a suite reading an undeclared campaign field', () => {
 
     expect(issues.get(SLUG)).toContain("Eval criterion 'gross-exposure-within-cap'");
     expect(issues.get(SLUG)).toContain(SUITE_PATH);
+  });
+
+  it('names the operator as the path for a criterion the operator authored', async () => {
+    seedSuite({ $campaign: 'maxGrossExposurePct' }, 'operator');
+    const issues = await readCampaignRefIssues({} as never, 'tenant-1', 'space-1', [skill()]);
+
+    const issue = issues.get(SLUG) ?? '';
+    expect(issue).toContain("Criterion 'gross-exposure-within-cap' is operator-authored");
+    expect(issue).toContain('Skill Designer');
+  });
+
+  it('adds no operator path for a criterion the Coach authored', async () => {
+    seedSuite({ $campaign: 'maxGrossExposurePct' });
+    const issues = await readCampaignRefIssues({} as never, 'tenant-1', 'space-1', [skill()]);
+    expect(issues.get(SLUG)).not.toContain('operator-authored');
   });
 
   it('lists nothing while every ref resolves', async () => {
