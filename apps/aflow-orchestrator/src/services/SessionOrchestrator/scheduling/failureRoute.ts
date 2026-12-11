@@ -1,16 +1,16 @@
 import { type StepDefinition, type StepId, resolveNextStep } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 import {
-  type RefStateRoutingError,
-  refStateRoutingError,
+  RefStateRoutingError,
   transitionConditionContext,
+  unroutableEdgeError,
 } from '../helpers/runtimeState.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 
 /**
  * The step a failed step's onFailure route leads to, or null when the run
- * fails. A `when` that reads a state variable held by reference returns its
- * error instead, because the value would read as missing and the route may
+ * fails. A `when` the route reaches that reads a state variable held by
+ * reference returns its error instead, because the value would read as missing and the route may
  * take the wrong branch. The caller fails the run on it.
  */
 export function resolveFailureNextStep(
@@ -18,13 +18,15 @@ export function resolveFailureNextStep(
   stepDef: StepDefinition,
   runtimeState: SessionHotState['runtimeState'],
 ): StepId | null | RefStateRoutingError {
-  const unroutable = refStateRoutingError(result.stepId, stepDef.onFailure.next, runtimeState);
-  if (unroutable) return unroutable;
-  const next = resolveNextStep(
-    stepDef,
-    'failure',
-    transitionConditionContext(runtimeState, undefined),
+  const context = transitionConditionContext(runtimeState, undefined);
+  const unroutable = unroutableEdgeError(
+    result.stepId,
+    stepDef.onFailure.next,
+    runtimeState,
+    context,
   );
+  if (unroutable instanceof RefStateRoutingError) return unroutable;
+  const next = resolveNextStep(stepDef, 'failure', context);
   // Guard against accidental self-loops (e.g. ai-1 -> ai-1) which can cause
   // infinite rescheduling on persistent failures.
   if (next === result.stepId) {

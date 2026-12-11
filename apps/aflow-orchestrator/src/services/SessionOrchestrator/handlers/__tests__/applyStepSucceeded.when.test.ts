@@ -30,7 +30,7 @@ vi.mock('../enqueueDelegationCompletion.js', () => ({
 }));
 
 import type { AgentDefinition, StepDefinition } from '@aflow/schemas';
-import type { SessionHotState, StepHotState } from '@aflow/redis';
+import { atomicCompleteStep, type SessionHotState, type StepHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import type { ScheduleStepParams } from '../../types.js';
@@ -122,9 +122,33 @@ function inline(value: unknown): Record<string, unknown> {
   return { ref: { kind: 'inline', value }, updatedAtMs: NOW, version: 1 };
 }
 
+const BY_REF = { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
+
+const USAGE = {
+  model: 'test-model',
+  promptTokens: 10,
+  completionTokens: 5,
+  totalTokens: 15,
+  totalCostUsd: 0.01,
+} as unknown as NonNullable<ApplyStepSucceededParams['result']['usage']>;
+
 async function nextStepFor(output: unknown, variables: Record<string, unknown> = {}) {
   const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
   await applyStepSucceeded(params(output, variables, scheduleStep));
+  return scheduleStep.mock.calls[0]?.[0].stepId;
+}
+
+/** Route the commission step's success over `step`'s edges instead. */
+async function nextStepOn(
+  step: StepDefinition,
+  output: unknown,
+  variables: Record<string, unknown> = {},
+) {
+  const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+  const p = params(output, variables, scheduleStep);
+  p.stepDef = step;
+  p.agentDef = { ...p.agentDef, steps: [step, ...p.agentDef.steps.slice(1)] };
+  await applyStepSucceeded(p);
   return scheduleStep.mock.calls[0]?.[0].stepId;
 }
 
@@ -152,13 +176,57 @@ describe('a flow branching on a when edge', () => {
 
   it('throws RefStateRoutingError for applyResult to log, instead of routing on a state variable held by reference', async () => {
     vi.mocked(logOrchestratorError).mockClear();
-    const byRef = { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
+    vi.mocked(atomicCompleteStep).mockClear();
     const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
-    const routed = applyStepSucceeded(params({ patchRef: 'ref-1' }, { mode: byRef }, scheduleStep));
+    const routed = applyStepSucceeded(
+      params({ patchRef: 'ref-1' }, { mode: BY_REF }, scheduleStep),
+    );
     await expect(routed).rejects.toThrow(RefStateRoutingError);
     await expect(routed).rejects.toMatchObject({ code: REF_STATE_ROUTING_FAILED });
     expect(scheduleStep).not.toHaveBeenCalled();
     expect(vi.mocked(logOrchestratorError)).not.toHaveBeenCalled();
+  });
+
+  it('records the step success before it throws the routing error', async () => {
+    vi.mocked(atomicCompleteStep).mockClear();
+    const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+    const p = params({ patchRef: 'ref-1' }, { mode: BY_REF }, scheduleStep);
+    p.result.usage = USAGE;
+    await expect(applyStepSucceeded(p)).rejects.toThrow(RefStateRoutingError);
+
+    expect(atomicCompleteStep).toHaveBeenCalledTimes(1);
+    const [, tenantId, stepUpdates, runUpdates, event] =
+      vi.mocked(atomicCompleteStep).mock.calls[0]!;
+    expect(tenantId).toBe(TENANT);
+    expect(stepUpdates).toBe(p.stepUpdates);
+    expect(runUpdates).toMatchObject({ sessionId: SESSION, usageSummary: { totalTokens: 15 } });
+    expect(runUpdates).not.toHaveProperty('status');
+    expect(event).toMatchObject({
+      eventType: 'StepSucceeded',
+      stepExecutionId: STEP_EXEC,
+      outputRef: 'inline:e30=',
+      usage: USAGE,
+    });
+  });
+
+  it('routes on a higher-priority edge without a when before it reaches one that reads a variable held by reference', async () => {
+    const step = plainStep('commission', [
+      { stepId: 'dry-run', when: "state.mode == 'dry'", priority: 40 },
+      { stepId: 'publish', priority: 60 },
+    ] as StepDefinition['onSuccess']['next']);
+    expect(await nextStepOn(step, { patchRef: 'ref-1' }, { mode: BY_REF })).toBe('publish');
+  });
+
+  it('routes on a higher-priority edge whose when holds before it reaches one that reads a variable held by reference', async () => {
+    const step = plainStep('commission', [
+      { stepId: 'dry-run', when: "state.mode == 'dry'", priority: 40 },
+      { stepId: 'report-no-patch', when: 'output.patchRef == null', priority: 60 },
+      { stepId: 'publish', priority: 10 },
+    ] as StepDefinition['onSuccess']['next']);
+    expect(await nextStepOn(step, { patchRef: null }, { mode: BY_REF })).toBe('report-no-patch');
+    await expect(nextStepOn(step, { patchRef: 'ref-1' }, { mode: BY_REF })).rejects.toThrow(
+      RefStateRoutingError,
+    );
   });
 
   it('routes on a missing state variable as before', async () => {
@@ -213,6 +281,36 @@ describe('a when edge on an output that cannot be read', () => {
       expect(vi.mocked(logOrchestratorError)).not.toHaveBeenCalled();
     },
   );
+
+  it('records the step success before it throws UnreadOutputRoutingError', async () => {
+    vi.mocked(atomicCompleteStep).mockClear();
+    const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+    const next = [
+      { stepId: 'report-no-patch', when: '!output.approved', priority: 80 },
+    ] as StepDefinition['onSuccess']['next'];
+
+    await expect(applyStepSucceeded(unreadable(next, scheduleStep))).rejects.toThrow(
+      UnreadOutputRoutingError,
+    );
+    expect(atomicCompleteStep).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(atomicCompleteStep).mock.calls[0]![4]).toMatchObject({
+      eventType: 'StepSucceeded',
+      stepExecutionId: STEP_EXEC,
+    });
+  });
+
+  it('routes on a higher-priority edge whose when holds before it reaches one that reads the output', async () => {
+    const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+    const next = [
+      { stepId: 'report-no-patch', when: '!output.approved', priority: 40 },
+      { stepId: 'dry-run', when: "state.mode == 'dry'", priority: 70 },
+    ] as StepDefinition['onSuccess']['next'];
+    const p = unreadable(next, scheduleStep);
+    p.currentRuntimeState = { ...p.currentRuntimeState, variables: { mode: inline('dry') } };
+
+    await applyStepSucceeded(p);
+    expect(scheduleStep.mock.calls[0]?.[0].stepId).toBe('dry-run');
+  });
 
   it('routes as before when no condition reads the output', async () => {
     const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);

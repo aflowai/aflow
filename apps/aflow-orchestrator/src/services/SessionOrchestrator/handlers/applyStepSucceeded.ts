@@ -51,16 +51,15 @@ import {
   applyOutputMapping,
   buildOutputVariables,
   readInlineVar,
-  refStateRoutingError,
-  successConditionsReadOutput,
   transitionConditionContext,
-  UnreadOutputRoutingError,
+  unroutableEdgeError,
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
 import {
   buildSucceededToolResult,
   readStepOutput,
+  type StepOutputRead,
   unreadOutputStepMetadata,
   unreadOutputToolError,
 } from './succeededToolResult.js';
@@ -207,13 +206,21 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   const routingStepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
   // An unread output or a state variable held by reference would read as
   // missing in a `when`. The run fails rather than take a branch the real
-  // value may contradict. applyResult logs the error once and fails the run.
-  const routeOnSuccess = (): StepId | null => {
-    const unroutable =
-      outputRead.readError !== undefined && successConditionsReadOutput(routingStepDef)
-        ? new UnreadOutputRoutingError(result.stepId, outputRead.readError)
-        : refStateRoutingError(result.stepId, routingStepDef?.onSuccess.next, currentRuntimeState);
-    if (unroutable) throw unroutable;
+  // value may contradict. The step itself succeeded, so its success is
+  // recorded first. applyResult logs the error once, fails the run and routes
+  // it to its harness.
+  const routeOnSuccess = async (): Promise<StepId | null> => {
+    const unroutable = unroutableEdgeError(
+      result.stepId,
+      routingStepDef?.onSuccess.next,
+      currentRuntimeState,
+      conditionContext,
+      outputRead.readError !== undefined ? { cause: outputRead.readError } : null,
+    );
+    if (unroutable) {
+      await recordUnroutedStepSuccess(params, outputRead.presentation);
+      throw unroutable;
+    }
     return resolveNextStep(
       routingStepDef ??
         ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
@@ -237,12 +244,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         `[applyStepSucceeded] No dynamic step found with _routing:${result.stepExecutionId} — ` +
           `falling back to normal routing`,
       );
-      nextStepId = routeOnSuccess();
+      nextStepId = await routeOnSuccess();
     }
   } else if (isEndFlowOp) {
     nextStepId = null;
   } else {
-    nextStepId = routeOnSuccess();
+    nextStepId = await routeOnSuccess();
   }
   const isTerminal = nextStepId === null;
 
@@ -999,6 +1006,64 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
     scheduleParams.lastToolResults = toolResultsForAgent;
   }
   await scheduleStep(scheduleParams);
+}
+
+/**
+ * Record the success of a step whose success route cannot be resolved. The
+ * run status is left to the caller, which fails the run on the routing error.
+ * No output mapping runs, because the run ends here.
+ */
+async function recordUnroutedStepSuccess(
+  params: ApplyStepSucceededParams,
+  presentation: StepOutputRead['presentation'],
+): Promise<void> {
+  const { redis, result, runHotState, stepDef, stepUpdates } = params;
+  const stepUsage = result.usage ?? undefined;
+  const stepSucceededEvent: SessionEvent = {
+    eventId: eventId(),
+    eventType: 'StepSucceeded',
+    timestamp: result.nowMs,
+    sessionId: result.sessionId,
+    stepId: result.stepId,
+    stepExecutionId: result.stepExecutionId,
+    stepType: result.stepType,
+    attempt: result.attempt,
+    outputRef: result.outputRef ?? undefined,
+    usage: stepUsage,
+    ...(presentation ? { presentation } : {}),
+    metadata: {
+      stepName: stepDef?.name ?? result.stepId,
+      operationId: stepDef?.operation ?? result.operationId,
+      ...(stepUsage ? { costJson: stepUsage } : {}),
+      ...simulatedFulfillmentEventMeta(result.simulatedFulfillment),
+    },
+  };
+  const recoveryEvents = await buildStepCompletedRecoveryEvents(
+    redis,
+    result.tenantId,
+    result.sessionId,
+    result.stepExecutionId,
+    'SUCCEEDED',
+    { outputRef: result.outputRef },
+  );
+  await atomicCompleteStep(
+    redis,
+    result.tenantId,
+    stepUpdates,
+    {
+      sessionId: result.sessionId,
+      usageSummary: accumulateUsageSummary(runHotState.usageSummary, stepUsage),
+    },
+    stepSucceededEvent,
+    undefined,
+    recoveryEvents,
+  );
+  try {
+    const { forwardEventToParent } = await import('./forwardChildEvent.js');
+    await forwardEventToParent(redis, result.tenantId, result.sessionId, stepSucceededEvent);
+  } catch {
+    // Best-effort forwarding
+  }
 }
 
 function shouldPassResultToAgent(

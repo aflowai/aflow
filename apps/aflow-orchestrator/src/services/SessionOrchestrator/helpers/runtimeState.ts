@@ -8,6 +8,7 @@ import {
   type RunUsageSummary,
   type StepDefinition,
   type TransitionConditionContext,
+  evaluateTransitionCondition,
   parseTransitionCondition,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
@@ -89,8 +90,8 @@ export function writeInlineVar(
 /**
  * Build the context a transition edge's `when` reads: the step's `output` and
  * the inline values of `state`. A variable held as a payload reference is left
- * out, so a condition on it reads as missing. `refStateRoutingError` refuses
- * the edges that read one.
+ * out, so a condition on it reads as missing. `unroutableEdgeError` refuses
+ * an edge routing would reach that reads one.
  */
 export function transitionConditionContext(
   runtimeState: SessionHotState['runtimeState'],
@@ -102,19 +103,6 @@ export function transitionConditionContext(
     if (ref?.kind === 'inline') state[key] = ref.value;
   }
   return { output, state };
-}
-
-/**
- * Whether a `when` on the step's success edges reads the step's `output`. An
- * unread output cannot decide such an edge, because a missing path makes a
- * negated condition true and a comparison false.
- */
-export function successConditionsReadOutput(step: StepDefinition | undefined): boolean {
-  return (step?.onSuccess.next ?? []).some((edge) => {
-    if (!edge.when) return false;
-    const first = parseTransitionCondition(edge.when)?.path[0];
-    return first?.kind === 'key' && first.key === 'output';
-  });
 }
 
 /**
@@ -165,24 +153,39 @@ export class RefStateRoutingError extends Error {
 }
 
 /**
- * The error for the first `when` on `edges` that reads a state variable held
- * as a payload reference, or null when every such read is inline. The
- * condition context leaves those variables out, so a negated condition on one
- * would hold and a comparison would fail.
+ * The error for the first edge routing would reach whose `when` reads a value
+ * it cannot read, or null when routing settles before any such edge. Edges
+ * are walked in the order `resolveNextStep` takes them. An edge after one
+ * without a `when`, or after one whose `when` holds, never fails the run. A
+ * state variable held as a payload reference, or an output that could not be
+ * read, would read as missing: a negated condition on it would hold and a
+ * comparison would fail.
  */
-export function refStateRoutingError(
+export function unroutableEdgeError(
   stepId: string,
   edges: StepDefinition['onSuccess']['next'] | undefined,
   runtimeState: SessionHotState['runtimeState'],
-): RefStateRoutingError | null {
+  context: TransitionConditionContext,
+  unreadOutput: { cause: unknown } | null = null,
+): RefStateRoutingError | UnreadOutputRoutingError | null {
   const variables = runtimeState?.variables ?? {};
-  for (const edge of edges ?? []) {
-    if (!edge.when) continue;
+  const ordered = [...(edges ?? [])].sort((a, b) => b.priority - a.priority);
+  for (const edge of ordered) {
+    if (!edge.when) return null;
     const [root, variable] = parseTransitionCondition(edge.when)?.path ?? [];
-    if (root?.kind !== 'key' || root.key !== 'state' || variable?.kind !== 'key') continue;
-    if (!Object.prototype.hasOwnProperty.call(variables, variable.key)) continue;
-    const ref = (variables[variable.key] as { ref?: { kind?: string } } | undefined)?.ref;
-    if (ref?.kind !== 'inline') return new RefStateRoutingError(stepId, variable.key);
+    if (unreadOutput && root?.kind === 'key' && root.key === 'output') {
+      return new UnreadOutputRoutingError(stepId, unreadOutput.cause);
+    }
+    if (
+      root?.kind === 'key' &&
+      root.key === 'state' &&
+      variable?.kind === 'key' &&
+      Object.prototype.hasOwnProperty.call(variables, variable.key)
+    ) {
+      const ref = (variables[variable.key] as { ref?: { kind?: string } } | undefined)?.ref;
+      if (ref?.kind !== 'inline') return new RefStateRoutingError(stepId, variable.key);
+    }
+    if (evaluateTransitionCondition(edge.when, context)) return null;
   }
   return null;
 }

@@ -66,6 +66,21 @@ describe('resolveFailureNextStep', () => {
     expect((routed as RefStateRoutingError).variable).toBe('mode');
   });
 
+  it('routes on a higher-priority edge before it reaches one that reads a variable held by reference', () => {
+    const byRef = { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
+    const state = runtimeState({ mode: byRef, urgent: inline(true) });
+    const guarded = failingStep([
+      { stepId: 'retry-later', when: "state.mode == 'patient'", priority: 40 },
+      { stepId: 'escalate', when: 'state.urgent', priority: 60 },
+    ]);
+    const unguarded = failingStep([
+      { stepId: 'retry-later', when: "state.mode == 'patient'", priority: 40 },
+      { stepId: 'report', priority: 60 },
+    ]);
+    expect(resolveFailureNextStep(FAILED, guarded, state)).toBe('escalate');
+    expect(resolveFailureNextStep(FAILED, unguarded, state)).toBe('report');
+  });
+
   it('treats an onFailure route back to the failed step as terminal', () => {
     const selfLoop = failingStep([{ stepId: 'fetch' }]);
     expect(resolveFailureNextStep(FAILED, selfLoop, runtimeState({}))).toBeNull();

@@ -30,7 +30,11 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { RefStateRoutingError, getVariableVersion } from '../helpers/runtimeState.js';
+import {
+  RefStateRoutingError,
+  UnreadOutputRoutingError,
+  getVariableVersion,
+} from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { resolveFailureNextStep } from './failureRoute.js';
@@ -1017,6 +1021,38 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
       const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
 
+      // applyStepSucceeded records the step success before it throws a
+      // routing error, so the run fails here and a workflow-runner run then
+      // reaches its harness as FAILED with the routing error as the reason.
+      const failRunOnSuccessPathError = async (err: FlowAuthorError): Promise<void> => {
+        await failRunOnFlowAuthorError(err);
+        const routingFailed =
+          err instanceof RefStateRoutingError || err instanceof UnreadOutputRoutingError;
+        if (!routingFailed || runState.workflowExecution === undefined) return;
+        try {
+          await routeRunnerTerminalToHarness(
+            harnessDeps,
+            {
+              tenantId: result.tenantId,
+              traceId: result.traceId,
+              workflowExecution: runState.workflowExecution,
+            },
+            'FAILED',
+            { errorRef: null, failureReason: err.message },
+          );
+        } catch (harnessErr) {
+          logOrchestratorError(
+            `[applyResult] Runner-terminal FAILED harness route failed for ${result.sessionId}:`,
+            harnessErr,
+            {
+              tenantId: result.tenantId,
+              sessionId: result.sessionId,
+              workflowExecution: runState.workflowExecution,
+            },
+          );
+        }
+      };
+
       let currentRuntimeState = runState.runtimeState ?? {
         schemaVersion: 1 as const,
         variables: {},
@@ -1079,7 +1115,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           // destroy a pause that replay can still deliver.
           if (isDelegationUpsertFailure(err)) throw err;
           if (isFlowAuthorError(err)) {
-            await failRunOnFlowAuthorError(err);
+            await failRunOnSuccessPathError(err);
             return;
           }
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -1205,7 +1241,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
       } catch (err) {
         if (isDelegationUpsertFailure(err)) throw err;
         if (isFlowAuthorError(err)) {
-          await failRunOnFlowAuthorError(err);
+          await failRunOnSuccessPathError(err);
           return;
         }
         const errMsg = err instanceof Error ? err.message : String(err);

@@ -97,8 +97,8 @@ Terminal step (flow ends): `"onSuccess": []` or `"onSuccess": [{ "stepId": null 
 - Edges are tried by priority, higher first. The first edge whose `when` holds, or that has none, is taken.
 - A missing path makes `<path>` false, `!<path>` true and every comparison false.
 - `state` holds the values from before this step's `outputMapping`. Branch on `output` for a variable the step maps.
-- A run fails where a success `when` reads an output that cannot be read.
-- A run fails where a `when` reads a state variable held as a payload reference.
+- A run fails where routing reaches a success `when` that reads an output that cannot be read.
+- A run fails where routing reaches a `when` that reads a state variable held as a payload reference.
 - Saving refuses a `when` outside the grammar or on another root (`INVALID_TRANSITION_CONDITION`).
 - A failed step has no output, so saving refuses an onFailure `when` that reads `output` (`INVALID_TRANSITION_CONDITION`).
 - A completion successor never comes from an edge with a `when`.

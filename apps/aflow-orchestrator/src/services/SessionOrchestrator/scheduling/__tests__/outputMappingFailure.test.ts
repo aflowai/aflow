@@ -7,7 +7,7 @@
  * REF_STATE_ROUTING_FAILED, logged once. Its step failure is recorded first,
  * and the run reaches its harness or parent. A succeeded step whose `when`
  * reads such a variable, or an output that could not be read, fails the run
- * under the same code.
+ * under the same code, and a workflow-runner run then reaches its harness.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -296,6 +296,7 @@ describe('applyResult — an onFailure condition on a state variable held by ref
 describe('applyResult — a success condition that reads a value it cannot read', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fake.runLinks = {};
     fake.stepDef = null;
     fake.variables = {};
   });
@@ -351,5 +352,49 @@ describe('applyResult — a success condition that reads a value it cannot read'
       .mocked(logOrchestratorError)
       .mock.calls.filter(([, err]) => err === routingError);
     expect(routingLogs).toHaveLength(1);
+  });
+
+  it.each([
+    ['a step success', 'draft', 'ai.text.generate'],
+    ['an agent turn handing off to the success path', 'agent', 'ai.agent.turn'],
+  ])(
+    'routes a workflow-runner run to its harness as FAILED after it fails the run on %s',
+    async (_label, stepId, operationId) => {
+      const workflowExecution = { runId: 'wf-run-1', taskId: 'task-a', attempt: 1 };
+      fake.runLinks = { workflowExecution };
+      fake.stepDef = stepDef(stepId, operationId);
+      const routingError = new RefStateRoutingError(stepId, 'mode');
+      vi.mocked(
+        operationId === 'ai.agent.turn' ? applyAgentDecision : applyStepSucceeded,
+      ).mockRejectedValueOnce(routingError);
+      const { run, failRunWithCleanup } = applyResult();
+
+      await run({ result: succeeded(stepId, operationId), messageId: '1-0' });
+
+      expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
+      expect(routeRunnerTerminalToHarness).toHaveBeenCalledTimes(1);
+      expect(routeRunnerTerminalToHarness).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ workflowExecution }),
+        'FAILED',
+        { errorRef: null, failureReason: routingError.message },
+      );
+      expect(failRunWithCleanup.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(routeRunnerTerminalToHarness).mock.invocationCallOrder[0]!,
+      );
+    },
+  );
+
+  it('leaves a run with no workflow execution to failRun alone', async () => {
+    fake.stepDef = stepDef('draft', 'ai.text.generate');
+    vi.mocked(applyStepSucceeded).mockRejectedValueOnce(
+      new UnreadOutputRoutingError('draft', new Error('store unavailable')),
+    );
+    const { run, failRunWithCleanup } = applyResult();
+
+    await run({ result: succeeded('draft', 'ai.text.generate'), messageId: '1-0' });
+
+    expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
+    expect(routeRunnerTerminalToHarness).not.toHaveBeenCalled();
   });
 });

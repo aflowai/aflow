@@ -48,9 +48,10 @@ export const NextStepEdgeSchema = z.object({
    * included, so `== null` matches only a stored null.
    * `state` holds the values from before this step's outputMapping. A variable
    * the step maps reads its previous value, so branch on `output` for it. An
-   * output that cannot be read fails the run where a success `when` reads it.
-   * A `when` that reads a `state` variable held as a payload reference fails
-   * the run too. A `when` outside the grammar, or on another root, fails this
+   * output that cannot be read fails the run where routing reaches a success
+   * `when` that reads it. Routing that reaches a `when` on a `state` variable
+   * held as a payload reference fails the run too. An edge after the one
+   * routing takes is never reached. A `when` outside the grammar, or on another root, fails this
    * schema, so saving refuses it. A failed step has no output, so saving also
    * refuses an onFailure `when` that reads `output`.
    */
