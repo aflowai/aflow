@@ -623,9 +623,10 @@ async function selectedValueToStateRef(
  *   stores only the value at that path. A path the output does not hold
  *   leaves its variable as it was and reports no change for it. An output
  *   that cannot be read throws `OutputMappingError`.
- * - If no outputMapping and this is the terminal step, the whole output goes
- *   to the first declared output variable. No mapping key selects the whole
- *   output, so a flow that wants it declares no mapping on its terminal step.
+ * - On the terminal step, with no outputMapping or with one that matched no
+ *   path, the whole output goes to the first declared output variable. No
+ *   mapping key selects the whole output, so a flow that wants it declares no
+ *   mapping on its terminal step.
  * - Small values are inlined. Large values stay as PayloadRefs.
  */
 export async function applyOutputMapping(
@@ -681,8 +682,12 @@ export async function applyOutputMapping(
       newVariables[varKey] = stateValue;
       changed.push({ key: varKey, value: stateValue });
     }
-  } else if (isTerminalStep && outputRef) {
-    // Terminal step output → first declared output variable
+  }
+
+  // Mapping keys are not checked against the output at save time, so a
+  // terminal step whose mapping matched no path keeps the run's output the
+  // way an unmapped terminal step does.
+  if (isTerminalStep && outputRef && changed.length === 0) {
     const firstOutputVar = stateVars.find((v) => v.lifecycle.isOutput);
     if (firstOutputVar) {
       const targetKey = firstOutputVar.variableId;

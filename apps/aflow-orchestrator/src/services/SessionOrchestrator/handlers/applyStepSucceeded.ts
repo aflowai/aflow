@@ -264,7 +264,8 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let { updatedState } = mappingResult;
   const { patch } = mappingResult;
   // Read before later writes extend the patch. With a mapping present,
-  // applyOutputMapping reports only the entries whose path the output held.
+  // applyOutputMapping reports only the variables it wrote: the entries whose
+  // path the output held, or a terminal step's first output variable.
   const outputStoredIn: string[] =
     stepDef?.outputMapping && !skipOutputMapping ? patch.changed.map((c) => c.key) : [];
 

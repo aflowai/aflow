@@ -243,6 +243,46 @@ describe('applyOutputMapping', () => {
 
     expect(refOf(updatedState, 'reply')['value']).toEqual(OUTPUT);
   });
+
+  it('keeps the whole output for a terminal step whose mapping matched no path', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const outputRef = await storeOutput(payloadStore, OUTPUT);
+
+    const { updatedState, patch } = await applyOutputMapping(
+      payloadStore,
+      emptyState(),
+      agentDef({ content: 'state.score' }),
+      STEP_ID,
+      EXECUTION,
+      outputRef,
+      true,
+      NOW,
+    );
+
+    expect(refOf(updatedState, 'reply')['value']).toEqual(OUTPUT);
+    expect(updatedState.variables['score']).toBeUndefined();
+    expect(patch.changed.map((c) => c.key)).toEqual(['reply']);
+  });
+
+  it('stores only the mapped path for a terminal step whose mapping matched one', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const outputRef = await storeOutput(payloadStore, OUTPUT);
+
+    const { updatedState, patch } = await applyOutputMapping(
+      payloadStore,
+      emptyState(),
+      agentDef({ 'evaluation.score': 'state.score', content: 'state.reply' }),
+      STEP_ID,
+      EXECUTION,
+      outputRef,
+      true,
+      NOW,
+    );
+
+    expect(refOf(updatedState, 'score')['value']).toBe(0.82);
+    expect(updatedState.variables['reply']).toBeUndefined();
+    expect(patch.changed.map((c) => c.key)).toEqual(['score']);
+  });
 });
 
 describe('selectOutputPath', () => {
