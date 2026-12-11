@@ -23,6 +23,7 @@ import { buildInlineAgentDefinition, createSessionService } from '../services/se
 import { ChatMismatchError } from '../services/chatScope.js';
 import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
+import { SnapshotStepSchema } from '../services/snapshotSteps.js';
 import { buildActorContext } from '../utils/actorContext.js';
 import { isPersonPrincipal, refusedStartMode, StartModeSchema } from '../utils/interactiveUser.js';
 import { classifyRunServiceError } from '../lib/errors.js';
@@ -251,6 +252,7 @@ const ListSessionsResponseSchema = z.object({
 
 const SessionSnapshotResponseSchema = z.object({
   snapshot: z.unknown(),
+  steps: z.array(SnapshotStepSchema),
   tailCursor: z.string().nullable(),
   olderCursor: z.string().nullable(),
   hasOlder: z.boolean(),
@@ -731,6 +733,9 @@ Useful for "what does the engine think right now?" debugging.`,
         description: `Materialized RunViewState for the chat page's initial paint.
 Folds the newest \`limit\` durable events (Redis tail, then Postgres) plus workflow-run catch-up.
 \`hasOlder\` reports whether the conversation started before the page.
+\`steps\` lists every step the page's events name, for an agent session and a flow session alike: status, error and output.
+An output carries its value with sensitive keys redacted. Where it cannot, a stand-in says why: \`omitted\` with its size and type, or \`stored\` with its payload ref.
+A step whose events all precede the page is not listed, and \`hasOlder\` is then true.
 Reading further back: re-request with a larger \`limit\` — the fold is re-run from one end rather than stitched onto the previous page, so a message whose events straddle a page boundary cannot appear twice.
 Live tail: subscribe to the realtime WebSocket \`session.events\` topic (mint token via \`POST /v1/realtime/token\`) with \`cursor=<tailCursor>\` and \`skipCatchup=true\` when \`catchupFailed\` is false.
 Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,

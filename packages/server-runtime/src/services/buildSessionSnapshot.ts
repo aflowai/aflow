@@ -1,17 +1,11 @@
 import type { Database } from '@aflow/database';
 import type { Redis } from 'ioredis';
 import type { PayloadStore } from '@aflow/payload-store';
-import {
-  getFailedRunFallbackMessage,
-  shouldExposeFailedRunUserError,
-  toFailedRunDisplay,
-} from '@aflow/schemas';
 import type {
   AflowError,
   ApiSessionEvent,
   TenantId,
   SessionId,
-  UserFacingError,
   WorkflowRunDetailOutput,
 } from '@aflow/schemas';
 import { buildWorkflowRunDetail } from '@aflow/cybernetic-runtime';
@@ -22,6 +16,7 @@ import { foldEventsToSnapshot } from './foldSessionEvents.js';
 import { hydrateSnapshotRuns } from './hydrateSnapshotRuns.js';
 import { readSimulatedBindings } from './readSimulatedBindings.js';
 import { createSessionTailService } from './sessionTail.js';
+import { failedRunDisplay, projectSnapshotSteps, type SnapshotStep } from './snapshotSteps.js';
 import { buildSessionCatchupEvents } from './workflowRunCatchup.js';
 
 /**
@@ -56,6 +51,13 @@ export const SNAPSHOT_MAX_PAGE_EVENTS = SNAPSHOT_PAGE_EVENTS * 10;
 
 export interface SessionSnapshot {
   snapshot: RunViewState;
+  /**
+   * The steps the page's events name, each with its status, its output and its
+   * error. The conversation shows only the outputs a step displays, so a flow
+   * whose steps display nothing is read here. Kept beside `snapshot` rather
+   * than in `RunViewState`, which the web product and the client fold as well.
+   */
+  steps: SnapshotStep[];
   /**
    * Opaque position of the newest event folded, for resuming the live tail —
    * `?after=` on the SSE stream, or the realtime subscribe cursor. `null` when
@@ -156,31 +158,6 @@ function plainRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-/**
- * What a stored error shows, by the rule the SessionFailed fold applies. An
- * internal, transient or unclassified failure shows the generic message, never
- * its own text, because that text is written for operators reading logs.
- */
-function failedRunDisplay(stored: {
-  code: string;
-  message: string;
-  classification: AflowError['classification'] | undefined;
-  retryable: boolean;
-}): { errorMessage: string; userError: UserFacingError | null } {
-  const { classification } = stored;
-  if (classification === undefined || !shouldExposeFailedRunUserError(classification)) {
-    return { errorMessage: getFailedRunFallbackMessage(classification), userError: null };
-  }
-  const display = toFailedRunDisplay({
-    code: stored.code,
-    message: stored.message,
-    classification,
-    retryable: stored.retryable,
-    timestamp: new Date().toISOString(),
-  });
-  return { errorMessage: display.errorMessage, userError: display.userError ?? null };
 }
 
 /**
@@ -359,6 +336,7 @@ export async function buildSessionSnapshot(
       hotState,
       storedError,
     ),
+    steps: projectSnapshotSteps(page.events),
     tailCursor: page.nextCursor === '' ? null : page.nextCursor,
     olderCursor: page.olderCursor ?? null,
     hasOlder: page.hasOlder,
