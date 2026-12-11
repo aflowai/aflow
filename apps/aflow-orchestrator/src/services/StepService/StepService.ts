@@ -622,7 +622,12 @@ export async function applyOutputAndComplete(
       currentRuntimeState,
       ctx.agentDef,
       ctx.stepDef.stepId,
-      ctx.stepExecutionId,
+      {
+        tenantId: ctx.tenantId,
+        sessionId: ctx.runId,
+        stepExecutionId: ctx.stepExecutionId,
+        attempt: ctx.attempt,
+      },
       opts?.outputRef,
       opts?.isTerminalStep ?? false,
       now,

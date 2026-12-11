@@ -288,7 +288,7 @@ For agent tool-call args, use the same syntax with input.fieldName instead of st
 - name?: string — display name
 - description?: string
 - config: Record<string, unknown> — operation-specific params. Use REF(state.varId) for variable refs, REF(input.field) for agent tool-call args.
-- outputMapping?: Record<string, string> — maps output fields to state: { "fieldName": "state.varId" }
+- outputMapping?: Record<string, string> — maps an output path to state: { "field.nested.0": "state.varId" }. The variable stores only the value at that path. To store the whole output of a terminal step, declare no outputMapping on it.
 - outputOptions?: { displayToUser?: bool } — show output to end-user immediately
 - onSuccess: NextStepEdge[] — where to go on success. Empty array [] = terminal step. Example: [{ "stepId": "next-step" }]
 - onFailure: NextStepEdge[] — where to go on failure. Empty array [] = propagate error. Example: [{ "stepId": "agent" }]

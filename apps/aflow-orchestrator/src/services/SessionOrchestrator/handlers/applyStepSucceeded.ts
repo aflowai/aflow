@@ -251,7 +251,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         currentRuntimeState,
         agentDef,
         result.stepId,
-        result.stepExecutionId,
+        {
+          tenantId: result.tenantId as TenantId,
+          sessionId: result.sessionId as SessionId,
+          stepExecutionId: result.stepExecutionId as StepExecutionId,
+          attempt: result.attempt,
+        },
         result.outputRef ?? undefined,
         isTerminal,
         now,

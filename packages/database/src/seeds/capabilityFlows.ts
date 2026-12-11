@@ -129,7 +129,6 @@ function buildMcpRunner(): CapabilityFlowDefinition {
         operation: 'agent.control.run_step',
         name: 'Execute Operation',
         config: { operationId: '${input.operationId}', inputs: '${input.inputs}' },
-        outputMapping: { result: 'state.result' },
         onSuccess: { next: [] },
         onFailure: { next: [] },
       },

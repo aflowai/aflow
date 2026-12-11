@@ -32,7 +32,7 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { getVariableVersion } from '../helpers/runtimeState.js';
+import { OutputMappingError, getVariableVersion } from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
@@ -87,6 +87,20 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     }
     // From here on, sessionId is guaranteed present.
     const sessionId = result.sessionId;
+
+    const failRunOnOutputMapping = async (err: OutputMappingError): Promise<void> => {
+      logOrchestratorError(
+        `[SessionOrchestrator] Output mapping failed for run ${sessionId}`,
+        err,
+        {
+          tenantId: result.tenantId,
+          sessionId,
+          stepExecutionId: result.stepExecutionId,
+          stepId: err.stepId,
+        },
+      );
+      await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message);
+    };
 
     // A harness step's terminal transition ends its bridge (Plan 328 D2): the
     // token is revoked with its binding. Ahead of every early exit below, so a
@@ -1124,6 +1138,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           // un-acked so redelivery retries it — failing the run here would
           // destroy a pause that replay can still deliver.
           if (isDelegationUpsertFailure(err)) throw err;
+          if (err instanceof OutputMappingError) {
+            await failRunOnOutputMapping(err);
+            return;
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           logOrchestratorError(
             `[SessionOrchestrator] Agent decision failed for run ${result.sessionId}: ${errMsg}`,
@@ -1246,6 +1264,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         });
       } catch (err) {
         if (isDelegationUpsertFailure(err)) throw err;
+        if (err instanceof OutputMappingError) {
+          await failRunOnOutputMapping(err);
+          return;
+        }
         const errMsg = err instanceof Error ? err.message : String(err);
         logOrchestratorError(
           `[SessionOrchestrator] Step succeeded but next-step scheduling failed ` +

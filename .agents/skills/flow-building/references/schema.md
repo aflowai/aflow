@@ -40,7 +40,7 @@ Source of truth: `packages/schemas/src/artifact/`
 | `name`          | string (1-128)          | no                    |                                                                                                                                  |
 | `description`   | string (max 500)        | no                    |                                                                                                                                  |
 | `config`        | Record<string, unknown> | default: {}           | Static config + `${state.var}` refs                                                                                              |
-| `outputMapping` | Record<string, string>  | no                    | Maps output fields to state variable paths                                                                                       |
+| `outputMapping` | Record<string, string>  | no                    | Maps a dot path into the output (`a.b.0`) to a state variable. Omit it on a terminal step to store the whole output              |
 | `outputOptions` | object                  | no                    | `{ displayToUser?: boolean }`                                                                                                    |
 | `retryPolicy`   | RetryPolicy             | no                    | Override flow default                                                                                                            |
 | `timeout`       | TimeoutPolicy           | no                    | Override flow default                                                                                                            |

@@ -5,14 +5,25 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createMemoryPayloadStore, type PayloadStore } from '@aflow/payload-store';
-import { parsePayloadRef } from '@aflow/schemas';
+import { isRunScopedPayloadRef, parsePayloadRef } from '@aflow/schemas';
 import type { AgentDefinition, SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
-import { applyOutputMapping, selectOutputPath } from '../runtimeState.js';
+import {
+  OUTPUT_MAPPING_FAILED,
+  OutputMappingError,
+  applyOutputMapping,
+  selectOutputPath,
+} from '../runtimeState.js';
 
 const TENANT = 'tenant-output-mapping' as TenantId;
 const SESSION = 'run-output-mapping' as SessionId;
 const STEP_EXECUTION = 'step-output-mapping' as StepExecutionId;
+const EXECUTION = {
+  tenantId: TENANT,
+  sessionId: SESSION,
+  stepExecutionId: STEP_EXECUTION,
+  attempt: 0,
+};
 const STEP_ID = 'draft';
 const NOW = 1_800_000_000_000;
 const INLINE_BUDGET_BYTES = 32768;
@@ -56,7 +67,7 @@ async function apply(
     state,
     agentDef(outputMapping),
     STEP_ID,
-    STEP_EXECUTION,
+    EXECUTION,
     outputRef,
     false,
     NOW,
@@ -153,9 +164,64 @@ describe('applyOutputMapping', () => {
     expect(ref['kind']).toBe('ref');
     expect(ref['payloadRef']).not.toBe(outputRef);
     expect(ref['preview']).toEqual({ text: longReply.slice(0, 200) });
-    const parsed = parsePayloadRef(ref['payloadRef'] as string);
-    expect(parsed?.form === 'object' ? parsed.tenantId : undefined).toBe(TENANT);
     await expect(payloadStore.retrieve(ref['payloadRef'] as never)).resolves.toBe(longReply);
+  });
+
+  it('stores a large selected value under the run, where the payloads route serves it', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const longReply = 'the lantern burns on. '.repeat(2000);
+    const outputRef = await storeOutput(payloadStore, { ...OUTPUT, response: longReply });
+
+    const { updatedState } = await apply(payloadStore, { response: 'state.reply' }, outputRef);
+
+    const parsed = parsePayloadRef(refOf(updatedState, 'reply')['payloadRef'] as string);
+    expect(isRunScopedPayloadRef(parsed)).toBe(true);
+    expect(isRunScopedPayloadRef(parsed) ? [parsed.tenantId, parsed.runId] : []).toEqual([
+      TENANT,
+      SESSION,
+    ]);
+  });
+
+  it('keeps two large values of one step apart', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const longReply = 'the lantern burns on. '.repeat(2000);
+    const longNotes = 'the wick is trimmed. '.repeat(2000);
+    const outputRef = await storeOutput(payloadStore, {
+      ...OUTPUT,
+      response: longReply,
+      evaluation: { score: 0.82, notes: longNotes },
+    });
+
+    const { updatedState } = await apply(
+      payloadStore,
+      { response: 'state.reply', 'evaluation.notes': 'state.score' },
+      outputRef,
+    );
+
+    const replyRef = refOf(updatedState, 'reply')['payloadRef'] as never;
+    const notesRef = refOf(updatedState, 'score')['payloadRef'] as never;
+    expect(replyRef).not.toBe(notesRef);
+    await expect(payloadStore.retrieve(replyRef)).resolves.toBe(longReply);
+    await expect(payloadStore.retrieve(notesRef)).resolves.toBe(longNotes);
+  });
+
+  it('fails under the output mapping code when the output cannot be read', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const missingRef = payloadStore.buildRef({
+      tenantId: TENANT,
+      runId: SESSION,
+      stepExecutionId: STEP_EXECUTION,
+      attempt: 0,
+      kind: 'output',
+    });
+
+    const failure = await apply(payloadStore, { response: 'state.reply' }, missingRef).catch(
+      (err: unknown) => err,
+    );
+
+    expect(failure).toBeInstanceOf(OutputMappingError);
+    expect((failure as OutputMappingError).code).toBe(OUTPUT_MAPPING_FAILED);
+    expect((failure as OutputMappingError).message).toContain('outputMapping');
   });
 
   it('keeps the whole output for a terminal step without a mapping', async () => {
@@ -167,7 +233,7 @@ describe('applyOutputMapping', () => {
       emptyState(),
       { ...agentDef({}), steps: [{ stepId: STEP_ID }] } as unknown as AgentDefinition,
       STEP_ID,
-      STEP_EXECUTION,
+      EXECUTION,
       outputRef,
       true,
       NOW,

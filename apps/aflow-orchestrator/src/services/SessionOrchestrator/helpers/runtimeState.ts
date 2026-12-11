@@ -1,7 +1,6 @@
 import {
   MediaAssetSchema,
   RuntimeStateValueSchema,
-  parsePayloadRef,
   type AgentDefinition,
   type StateVariable,
   type StateValueRef,
@@ -9,7 +8,7 @@ import {
   type RunUsageSummary,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
-import { contentAddressForJson, type PayloadStore } from '@aflow/payload-store';
+import type { PayloadStore } from '@aflow/payload-store';
 import type { TenantId, SessionId, StepExecutionId, PayloadRef } from '@aflow/schemas';
 
 /** Max serialized size for inline state variable values (32KB).
@@ -541,34 +540,67 @@ export function selectOutputPath(output: unknown, path: string): SelectedOutput 
   return current === undefined ? { found: false } : { found: true, value: current };
 }
 
+/** The step execution whose output a mapping reads, and under which it stores. */
+export interface OutputMappingExecution {
+  tenantId: TenantId;
+  sessionId: SessionId;
+  stepExecutionId: StepExecutionId;
+  attempt: number;
+}
+
+/** Error code a run fails under when a step's output mapping cannot be applied. */
+export const OUTPUT_MAPPING_FAILED = 'OUTPUT_MAPPING_FAILED';
+
+/**
+ * A step's output could not be mapped into runtime state. The run fails under
+ * `OUTPUT_MAPPING_FAILED`, so the failure names the mapping and not the
+ * routing or scheduling that follows it.
+ */
+export class OutputMappingError extends Error {
+  readonly code = OUTPUT_MAPPING_FAILED;
+
+  constructor(
+    readonly stepId: string,
+    cause: unknown,
+  ) {
+    super(
+      `Step ${stepId} succeeded but its outputMapping could not read the step output: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause },
+    );
+    this.name = 'OutputMappingError';
+  }
+}
+
 /**
  * Turn the value a mapping key selected into the ref its variable stores.
  *
  * A value under the inline budget is inlined. A larger one is stored on its
- * own, at its content address under the output's tenant, so the variable
- * references the selected value and never the whole output. The content lane
- * needs only the tenant, which the output ref carries, and two keys of one
- * step cannot overwrite each other there as they would on the run-scoped
- * `state_variable` path. An output whose ref names no tenant is an inline ref,
- * and anything selected from one is inlined.
+ * own and run-scoped, because the payloads route authorizes a ref by its run
+ * and serves no content-addressed ref. Each mapping entry stores under its own
+ * step segment (`<stepExecutionId>:map:<index>`), so two keys of one step
+ * cannot overwrite each other.
  */
 async function selectedValueToStateRef(
   payloadStore: PayloadStore,
-  outputRef: string,
+  execution: OutputMappingExecution,
+  entryIndex: number,
   value: unknown,
   semanticType: string | undefined,
 ): Promise<Record<string, unknown>> {
   const serialized = JSON.stringify(value);
-  const parsed = parsePayloadRef(outputRef);
-  if (serialized.length < MAX_INLINE_STATE_VALUE_BYTES || parsed?.form !== 'object') {
+  if (serialized.length < MAX_INLINE_STATE_VALUE_BYTES) {
     const ref: Record<string, unknown> = { kind: 'inline', value };
     if (semanticType) ref['semanticType'] = semanticType;
     return ref;
   }
 
-  const payloadRef = await payloadStore.storeContentAddressed({
-    tenantId: parsed.tenantId as TenantId,
-    contentHash: contentAddressForJson(value),
+  const payloadRef = await payloadStore.store({
+    tenantId: execution.tenantId,
+    runId: execution.sessionId,
+    stepExecutionId: `${execution.stepExecutionId}:map:${String(entryIndex)}` as StepExecutionId,
+    attempt: execution.attempt,
     kind: 'state_variable',
     data: value,
   });
@@ -589,9 +621,11 @@ async function selectedValueToStateRef(
  * - If the step has outputMapping, each key is a path into the output (see
  *   `selectOutputPath`) and its value names the state variable. The variable
  *   stores only the value at that path. A path the output does not hold
- *   leaves its variable as it was and reports no change for it.
+ *   leaves its variable as it was and reports no change for it. An output
+ *   that cannot be read throws `OutputMappingError`.
  * - If no outputMapping and this is the terminal step, the whole output goes
- *   to the first declared output variable.
+ *   to the first declared output variable. No mapping key selects the whole
+ *   output, so a flow that wants it declares no mapping on its terminal step.
  * - Small values are inlined. Large values stay as PayloadRefs.
  */
 export async function applyOutputMapping(
@@ -599,7 +633,7 @@ export async function applyOutputMapping(
   runtimeState: NonNullable<SessionHotState['runtimeState']>,
   agentDef: AgentDefinition,
   stepId: string,
-  stepExecutionId: string,
+  execution: OutputMappingExecution,
   outputRef: string | undefined,
   isTerminalStep: boolean,
   nowMs: number,
@@ -610,6 +644,7 @@ export async function applyOutputMapping(
   const step = agentDef.steps.find((s) => s.stepId === stepId);
   const outputMapping = step?.outputMapping;
   const stateVars = agentDef.stateVariables;
+  const { stepExecutionId } = execution;
 
   const newVersion = runtimeState.version + 1;
   const changed: Array<{ key: string; value: unknown }> = [];
@@ -617,8 +652,13 @@ export async function applyOutputMapping(
 
   if (outputMapping && outputRef) {
     // Explicit output mapping: each key names the output path its variable stores
-    const output = await payloadStore.retrieve(outputRef);
-    for (const [outputPath, statePath] of Object.entries(outputMapping)) {
+    let output: unknown;
+    try {
+      output = await payloadStore.retrieve(outputRef);
+    } catch (err) {
+      throw new OutputMappingError(stepId, err);
+    }
+    for (const [entryIndex, [outputPath, statePath]] of Object.entries(outputMapping).entries()) {
       const selected = selectOutputPath(output, outputPath);
       if (!selected.found) continue;
 
@@ -626,7 +666,8 @@ export async function applyOutputMapping(
       const varDef = stateVars.find((v) => v.variableId === varKey);
       const valueRef = await selectedValueToStateRef(
         payloadStore,
-        outputRef,
+        execution,
+        entryIndex,
         selected.value,
         varDef?.semanticType,
       );
