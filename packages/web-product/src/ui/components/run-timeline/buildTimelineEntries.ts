@@ -287,6 +287,7 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
           if (meta['outputUnread'] === true) {
             group.status = 'failed';
             group.errorMessage = meta['errorMessage'] as string | undefined;
+            group.userError = undefined;
           } else {
             group.status = 'succeeded';
           }
@@ -424,9 +425,13 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
     } else if (event.eventType === 'StepSucceeded' || event.eventType === 'StepCompleted') {
       group.completedAt = event.timestamp;
       // A step whose output could not be read back ran, but the agent's call
-      // failed on it, so it shows as failed with the reason.
+      // failed on it, so it shows as failed with the reason. The card shows a
+      // userError ahead of errorMessage, so one an earlier retried attempt left goes.
       group.status = ef.outputUnread ? 'failed' : 'succeeded';
-      if (ef.outputUnread) group.errorMessage = ef.errorMessage ?? group.errorMessage;
+      if (ef.outputUnread) {
+        group.errorMessage = ef.errorMessage ?? group.errorMessage;
+        group.userError = undefined;
+      }
       group.outputRef = ef.outputRef ?? group.outputRef;
 
       // Extract variable changes

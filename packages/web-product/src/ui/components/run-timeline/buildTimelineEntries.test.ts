@@ -159,9 +159,15 @@ describe('a step whose output could not be read back', () => {
     expect(step?.errorMessage).toBe(unread.errorMessage);
   });
 
-  it("shows a delegate's step the same way, through the event its session forwarded", () => {
+  const retriedError = {
+    willRetry: true,
+    errorMessage: 'The store timed out.',
+    userError: { title: 'Store timed out', message: 'The store did not answer.' },
+  };
+
+  function forwarded(sourceEventType: string, extra: Record<string, unknown>): SessionEvent {
     seq += 1;
-    const forwarded = {
+    return {
       eventId: `evt-${String(seq)}`,
       eventType: 'SubflowEventForwarded',
       sessionId: 'session-1',
@@ -170,19 +176,45 @@ describe('a step whose output could not be read back', () => {
       eventVersion: 1,
       data: {},
       metadata: {
-        sourceEventType: 'StepSucceeded',
+        sourceEventType,
         sourceRunId: 'child-1',
         sourceStepId: 'query',
         sourceStepExecutionId: 'exec-child-query',
         operationId: 'memory.store.query',
-        ...unread,
+        ...extra,
       },
     } as unknown as SessionEvent;
+  }
 
-    const [step] = stepGroups([forwarded]);
+  it('replaces the error an earlier retried attempt left with the unread-output reason', () => {
+    const [step] = stepGroups([
+      event('StepScheduled', 'query', 'memory.store.query'),
+      event('StepFailed', 'query', 'memory.store.query', retriedError),
+      event('StepSucceeded', 'query', 'memory.store.query', unread),
+    ]);
 
     expect(step?.status).toBe('failed');
     expect(step?.errorMessage).toBe(unread.errorMessage);
+    expect(step?.userError).toBeUndefined();
+  });
+
+  it("shows a delegate's step the same way, through the event its session forwarded", () => {
+    const [step] = stepGroups([forwarded('StepSucceeded', unread)]);
+
+    expect(step?.status).toBe('failed');
+    expect(step?.errorMessage).toBe(unread.errorMessage);
+  });
+
+  it("replaces the error a delegate's earlier retried attempt left", () => {
+    const [step] = stepGroups([
+      forwarded('StepScheduled', {}),
+      forwarded('StepFailed', retriedError),
+      forwarded('StepSucceeded', unread),
+    ]);
+
+    expect(step?.status).toBe('failed');
+    expect(step?.errorMessage).toBe(unread.errorMessage);
+    expect(step?.userError).toBeUndefined();
   });
 
   it('leaves a step with a readable output succeeded', () => {

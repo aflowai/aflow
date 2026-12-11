@@ -264,15 +264,24 @@ function toolEvents(
   }
 
   if (event.eventType === 'StepSucceeded' || event.eventType === 'StepCompleted') {
+    // The step ran, but its output could not be read back, so the agent's call failed on it.
+    const outputUnread = event.metadata?.['outputUnread'] === true;
     return [
       {
         ...base,
         type: 'tool.finished',
         stepExecutionId,
         operation,
-        outcome: 'succeeded',
+        outcome: outputUnread ? 'failed' : 'succeeded',
         outputRef: event.data.payloadRef ?? null,
-        error: null,
+        error: outputUnread
+          ? {
+              code: readString(event.metadata, 'errorCode'),
+              message:
+                readString(event.metadata, 'errorMessage') ??
+                'The tool ran, but its result could not be read back.',
+            }
+          : null,
       },
     ];
   }

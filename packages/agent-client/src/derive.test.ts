@@ -180,6 +180,28 @@ describe('tool steps', () => {
     ]);
   });
 
+  it('finish a tool whose output could not be read back as failed, with the reason', () => {
+    const reason = 'search.web.search ran, but its result could not be read back.';
+    const { derived } = run([
+      event('SessionStarted'),
+      scheduled(),
+      event('StepSucceeded', {
+        stepExecutionId: TOOL,
+        metadata: { operationId: 'search.web.search', outputUnread: true, errorMessage: reason },
+        data: { payloadRef: 'inline:e30=' },
+      }),
+    ]);
+    const finished = derived.filter((e) => e.type === 'tool.finished');
+    expect(finished).toEqual([
+      expect.objectContaining({
+        stepExecutionId: TOOL,
+        outcome: 'failed',
+        outputRef: 'inline:e30=',
+        error: { code: null, message: reason },
+      }),
+    ]);
+  });
+
   it('finish a failed tool only when no retry follows', () => {
     const failed = (willRetry: boolean) =>
       event('StepFailed', {
