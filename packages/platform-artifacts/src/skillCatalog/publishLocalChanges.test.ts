@@ -857,10 +857,9 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     const refPattern = new RegExp((runInput('patchRef')?.schema as { pattern: string }).pattern);
     expect(refPattern.test(ref)).toBe(true);
     expect(refPattern.test('inline:ZGlmZg==')).toBe(false);
-    // The operation holds the same line, so the skill and a direct call agree.
+    // A direct call takes a run's patchRef as the run reported it, an inline one included.
     const inline = HostFilePatchInputSchema.safeParse({ ...byRef, patchRef: 'inline:ZGlmZg==' });
-    expect(inline.success).toBe(false);
-    expect(inline.error?.issues[0]?.message).toContain('A stored reference only');
+    expect(inline.success).toBe(true);
     expect(runInput('patchRef')?.description).toContain('the `patchRef` its result reports');
     expect(runInput('patch')?.description).toContain('must stay small');
     // Text can be no longer than the run's inputs carry together, and the

@@ -12,7 +12,11 @@ import { promisify } from 'node:util';
 
 import { PayloadAccessError } from '@aflow/executor-runtime';
 import { hostPushRequestHash } from '@aflow/redis';
-import { HOST_FULL_SHA_PATTERN, HostPushBaseMergeSchema } from '@aflow/schemas';
+import {
+  HOST_FULL_SHA_PATTERN,
+  HostFilePatchInputSchema,
+  HostPushBaseMergeSchema,
+} from '@aflow/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchMergeSource, mergeIntoCheckout } from '../baseMerge.js';
@@ -2077,14 +2081,47 @@ describe("a commission's diff taken by reference", () => {
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
-  it('refuses an inline ref, which carries the bytes rather than naming them', async () => {
+  /** The job's input at its own ref, and any other ref decoded as the store decodes an inline one. */
+  function contextReadingInline(input: unknown, captured: Captured): never {
+    return {
+      ...(contextFor(input, captured) as object),
+      readPayload: (ref: string) => {
+        if (ref === 'inline:x') return Promise.resolve(input);
+        const body = Buffer.from(ref.slice('inline:'.length), 'base64').toString('utf8');
+        return Promise.resolve(JSON.parse(body) as unknown);
+      },
+    } as never;
+  }
+
+  const inlineRef = (value: unknown) =>
+    `inline:${Buffer.from(JSON.stringify(value)).toString('base64')}`;
+
+  it('applies a small diff the run reported as an inline ref, as it reported it', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nINLINE\nthree\n');
+    });
+    const input = { bindingId: 'hb', patchRef: inlineRef(patch) };
+    expect(HostFilePatchInputSchema.safeParse(input).success).toBe(true);
     const captured: Captured = {};
-    const inline = `inline:${Buffer.from(JSON.stringify('diff --git a/x b/x\n')).toString('base64')}`;
     const result = await createHostPatchHandler(policyPath).execute(
-      contextFor({ bindingId: 'hb', patchRef: inline }, captured),
+      contextReadingInline(input, captured),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(captured.output?.['state']).toBe('applied');
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toContain('INLINE');
+  });
+
+  it('refuses an inline ref whose text does not open like a diff', async () => {
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextReadingInline(
+        { bindingId: 'hb', patchRef: inlineRef({ state: 'applied' }) },
+        captured,
+      ),
     );
     expect(result.status).toBe('FAILED');
-    expect(result.error?.message ?? '').toContain('A stored reference only');
+    expect(result.error?.message ?? '').toContain('`patchRef` names a payload that is not a diff');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
   it("refuses a ref to another tenant's payload as a permission, not a missing diff", async () => {
