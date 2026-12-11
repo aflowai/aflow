@@ -23,6 +23,7 @@ import {
 } from '@aflow/schemas';
 import { buildExecutionContext } from '../executor/buildContext.js';
 import { toAflowError } from '../executor/errors.js';
+import { PayloadAccessError, payloadExistsForTenant } from '../executor/payloadAccess.js';
 import type { ExecutorContext, ExecutorDependencies, ExecutorLogger } from '../types.js';
 
 const OWN_TENANT = 'a0000000-0000-0000-0000-000000000001' as TenantId;
@@ -157,6 +158,62 @@ describe('payload reads are bound to the job tenant', () => {
     const error = toAflowError(thrown);
     expect(error.classification).toBe('permission');
     expect(error.retryable).toBe(false);
+  });
+});
+
+describe('payload existence is bound to the job tenant', () => {
+  it('answers whether a ref of the job tenant is stored', async () => {
+    const ref = await storeRunScoped(OWN_TENANT, { data: 'mine-exists' });
+    await expect(
+      payloadExistsForTenant({ payloadStore: store, ref, tenantId: OWN_TENANT }),
+    ).resolves.toBe(true);
+    const missing = ref.replace(/output\.json$/, 'patch.json') as PayloadRef;
+    expect(missing).not.toBe(ref);
+    await expect(
+      payloadExistsForTenant({ payloadStore: store, ref: missing, tenantId: OWN_TENANT }),
+    ).resolves.toBe(false);
+  });
+
+  it("refuses another tenant's ref before the store is asked", async () => {
+    for (const ref of [
+      await storeRunScoped(OTHER_TENANT, { data: 'not-yours-exists' }),
+      await storeContentAddressed(OTHER_TENANT, { data: 'not-yours-exists-content' }),
+    ]) {
+      const exists = vi.fn(store.exists.bind(store));
+      const thrown: unknown = await payloadExistsForTenant({
+        payloadStore: { ...store, exists },
+        ref,
+        tenantId: OWN_TENANT,
+      }).catch((err: unknown) => err);
+      expect(thrown).toBeInstanceOf(PayloadAccessError);
+      expect(String(thrown)).toMatch(/another tenant/i);
+      expect(exists).not.toHaveBeenCalled();
+    }
+  });
+
+  it('answers through the context for the job tenant, without fetching the bytes', async () => {
+    const ref = await storeRunScoped(OWN_TENANT, { data: 'mine-context' });
+    const retrieve = vi.fn(store.retrieve.bind(store));
+    const exists = vi.fn(store.exists.bind(store));
+    const ctx = await contextFor({ ...store, retrieve, exists });
+    await expect(ctx.payloadExists(ref)).resolves.toBe(true);
+    await expect(
+      ctx.payloadExists(ref.replace(/output\.json$/, 'patch.json') as PayloadRef),
+    ).resolves.toBe(false);
+    expect(exists).toHaveBeenCalledTimes(2);
+    expect(retrieve).not.toHaveBeenCalled();
+  });
+
+  it("refuses another tenant's ref through the context as a non-retryable permission", async () => {
+    const ref = await storeRunScoped(OTHER_TENANT, { data: 'not-yours-context' });
+    const exists = vi.fn(store.exists.bind(store));
+    const ctx = await contextFor({ ...store, exists });
+    const thrown: unknown = await ctx.payloadExists(ref).catch((err: unknown) => err);
+    expect(thrown).toBeInstanceOf(PayloadAccessError);
+    const error = toAflowError(thrown);
+    expect(error.classification).toBe('permission');
+    expect(error.retryable).toBe(false);
+    expect(exists).not.toHaveBeenCalled();
   });
 });
 

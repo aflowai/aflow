@@ -194,7 +194,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         "The review is the caller's, and the diff is applied whole or not at all — there is no keeping only the part that was read.",
-        "A commission's change goes in as its `patchRef`, never as its `patch` text: that copy is for reading and is cut short on a large diff. `patch` is for a diff the operator hands over.",
+        "A commission's change goes in as its `patchRef`, never as its `patch` text: that copy is for reading and is cut short on a large diff. In a flow, a `$ref` resolves to the diff text, so give `patch` a `$ref` to the result's `patchRef`.",
         'Without `commit` the patch changes the working tree in place, where the operator is a second writer.',
         'A diff whose base has moved fails in `clean` mode rather than applying approximately. That is the point.',
         '`merge` can leave conflict markers in the working tree. The files carrying them come back in `conflicts`.',

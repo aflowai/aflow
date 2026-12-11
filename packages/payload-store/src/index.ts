@@ -28,6 +28,10 @@ export {
   createMemoryPayloadStore,
   createRedisPayloadStore,
   createFilePayloadStore,
+  UnaddressablePayloadRefError,
+  PayloadDecodeError,
+  PayloadPermissionError,
+  isPermanentPayloadReadError,
 } from './store.js';
 
 export {

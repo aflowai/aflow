@@ -160,6 +160,9 @@ export interface ExecutorContext {
   /** Read a payload from the store */
   readonly readPayload: <T = unknown>(ref: PayloadRef) => Promise<T>;
 
+  /** Whether a payload is stored, asked of the store without fetching its bytes. */
+  readonly payloadExists: (ref: PayloadRef) => Promise<boolean>;
+
   /**
    * Write a payload to the store. A `Buffer` is stored as bytes under the
    * content type given; anything else is stored as JSON.

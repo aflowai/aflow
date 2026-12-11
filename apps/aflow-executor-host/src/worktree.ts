@@ -39,6 +39,8 @@ import {
 } from 'node:path';
 import { promisify } from 'node:util';
 
+import { HOST_DIFF_CEILING_BYTES } from '@aflow/schemas';
+
 import { dependencyDirs, isRealDirectory, copyDependencies } from './checkoutDependencies.js';
 import { LineCutter } from './lineCutter.js';
 import { appendAlternateStores } from './objectAlternates.js';
@@ -49,9 +51,11 @@ const GIT_TIMEOUT_MS = 30_000;
 /**
  * The largest diff a run keeps and a patch applies. Past it the diff is a build
  * directory, which is a mistake rather than a change set. It stays well under
- * `APPLY_OUTPUT_CAP_BYTES`, which is sized against it.
+ * `APPLY_OUTPUT_CAP_BYTES`, which is sized against it. The schema owns the
+ * number, so the `patch` text a schema admits and the stored diff a `patchRef`
+ * names meet one ceiling.
  */
-export const DIFF_CEILING_BYTES = 8 * 1024 * 1024;
+export const DIFF_CEILING_BYTES = HOST_DIFF_CEILING_BYTES;
 /** How much of a diff a run's result carries inline, for reading. */
 export const INLINE_DIFF_CAP_BYTES = 2 * 1024 * 1024;
 

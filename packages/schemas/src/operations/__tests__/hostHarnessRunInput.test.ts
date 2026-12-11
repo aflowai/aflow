@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HOST_DIFF_CEILING_BYTES,
   HostFilePatchInputSchema,
   HostHarnessRunInputSchema,
   HostHarnessRunOutputSchema,
@@ -266,8 +267,81 @@ describe("a commission's diff travels by reference", () => {
       );
       const both = HostFilePatchInputSchema.safeParse({ ...at, patch: 'diff\n', patchRef: ref });
       expect(both.success).toBe(false);
-      expect(both.error?.issues[0]?.message).toContain('not both');
+      const bothText = both.error?.issues[0]?.message ?? '';
+      expect(bothText).toContain('not both');
+      expect(bothText).toContain(
+        "A publication that passes the run's `patchRef` value as `patchRef` drops `patch`",
+      );
+      expect(bothText).toContain(
+        "A flow that gives `patch` a `$ref` to a result's `patchRef` drops `patchRef`",
+      );
+      expect(bothText).toContain('Never give `patchRef` a `$ref`');
     }
+  });
+
+  it('keeps `patchRef` when both fields carry a literal stored reference', () => {
+    const both = HostFilePatchInputSchema.safeParse({
+      bindingId: 'hb_x',
+      patch: ref,
+      patchRef: ref,
+      commit: { branch: 'aflow/fix', message: 'Fix' },
+    });
+    expect(both.success).toBe(false);
+    const message = both.error?.issues[0]?.message ?? '';
+    expect(message).toContain('not both');
+    expect(message).toContain('Both hold a stored reference, so keep `patchRef`');
+    expect(message).toContain('and drop `patch`');
+    expect(message).not.toContain('drops `patchRef`');
+  });
+
+  it('takes as `patch` every diff a run stores, up to the 8 MB a run keeps', () => {
+    const ceiling = 8 * 1024 * 1024;
+    const header = 'diff --git a/x b/x\n';
+    const atCeiling = header + 'x'.repeat(ceiling - header.length);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atCeiling }).success,
+    ).toBe(true);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: `${atCeiling}x` }).success,
+    ).toBe(false);
+  });
+
+  it('measures `patch` in bytes of UTF-8, the unit the executor ceiling counts', () => {
+    expect(HOST_DIFF_CEILING_BYTES).toBe(8 * 1024 * 1024);
+    const header = 'diff --git a/x b/x\n';
+    // '€' is one UTF-16 code unit and three bytes of UTF-8.
+    const euros = Math.floor((HOST_DIFF_CEILING_BYTES - header.length) / 3);
+    const pad = HOST_DIFF_CEILING_BYTES - header.length - euros * 3;
+    const atCeiling = header + '€'.repeat(euros) + 'x'.repeat(pad);
+    expect(Buffer.byteLength(atCeiling, 'utf8')).toBe(HOST_DIFF_CEILING_BYTES);
+    expect(atCeiling.length).toBeLessThan(HOST_DIFF_CEILING_BYTES / 2);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atCeiling }).success,
+    ).toBe(true);
+    // One more character of one code unit is three bytes past the ceiling.
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: `${atCeiling}€` }).success,
+    ).toBe(false);
+    // Text the old code-unit count admitted is refused once it is over 8 MB of UTF-8.
+    const overInBytes = header + '€'.repeat(euros + 1);
+    expect(overInBytes.length).toBeLessThan(HOST_DIFF_CEILING_BYTES);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: overInBytes }).success,
+    ).toBe(false);
+  });
+
+  it('bounds `patch` in its JSON Schema at the ceiling, which the byte refine stays inside', () => {
+    const input = toJsonSchemaSync(HostFilePatchInputSchema) as {
+      properties: Record<string, { maxLength?: number }>;
+    };
+    expect(input.properties['patch']?.maxLength).toBe(HOST_DIFF_CEILING_BYTES);
+    // Text at the bound in code units is at the ceiling in bytes, and admitted.
+    const header = 'diff --git a/x b/x\n';
+    const atBound = header + 'x'.repeat(HOST_DIFF_CEILING_BYTES - header.length);
+    expect(atBound.length).toBe(HOST_DIFF_CEILING_BYTES);
+    expect(HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atBound }).success).toBe(
+      true,
+    );
   });
 
   it('refuses a `patchRef` that is not a payload reference', () => {
@@ -301,7 +375,31 @@ describe("a commission's diff travels by reference", () => {
     );
     const shape = HostHarnessRunOutputSchema.shape;
     expect(shape.patchRef.description).toContain('This is what a publication takes');
-    expect(shape.patch.description).toContain('Never what a publication takes');
+    // The publication's direct path and a flow's `$ref` path, both taught.
+    expect(shape.patchRef.description).toContain(
+      'A publication passes this value as its `patchRef`, as it is',
+    );
+    expect(shape.patchRef.description).toContain(
+      'A flow holding this result in a state variable gives the `patch` of its `host.file.patch` step a `$ref` to this field',
+    );
+    // The `$ref` goes on the step that applies the change, never a skill's run input.
+    expect(shape.patchRef.description).toContain(
+      'Never pass that `$ref` through a run input of a skill or workflow, which cannot carry a large diff',
+    );
+    // The ban is on the `$ref`, never the value a publication takes as a run input.
+    expect(shape.patchRef.description).toContain(
+      'A publication does take the `patchRef` value itself as a run input',
+    );
+    expect(shape.patchRef.description).not.toContain('Never pass it through');
+    expect(shape.patchRef.description).not.toContain('gives the publication');
+    expect(shape.patchRef.description).toContain('Never give `patchRef` a `$ref`');
+    expect(shape.patch.description).toContain('Never copy it into a publication');
+    expect(shape.patch.description).toContain(
+      'A publication takes the `patchRef` value as its `patchRef`.',
+    );
+    expect(shape.patch.description).toContain(
+      'A flow gives the `patch` of its `host.file.patch` step a `$ref` to `patchRef`, never a run input of a skill or workflow',
+    );
     expect(shape.patchTruncated.description).toContain('`patchRef` holds all of it');
 
     const input = toJsonSchemaSync(HostFilePatchInputSchema) as {
@@ -310,7 +408,13 @@ describe("a commission's diff travels by reference", () => {
     expect(input.properties['patchRef']?.description).toContain(
       'the `patchRef` a `host.harness.run` result reports',
     );
-    expect(input.properties['patch']?.description).toContain('pass its `patchRef` instead');
+    expect(input.properties['patchRef']?.description).toContain(
+      "A publication passes the run's `patchRef` value here as it is",
+    );
+    expect(input.properties['patchRef']?.description).toContain('Never give this a `$ref`');
+    expect(input.properties['patch']?.description).toContain(
+      "give a `$ref` to that result's `patchRef`",
+    );
   });
 });
 

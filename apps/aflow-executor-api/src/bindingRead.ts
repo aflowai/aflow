@@ -54,7 +54,12 @@ export async function readBindingEndpoint(
     idempotencyKey: job.idempotencyKey,
     traceId: job.traceId,
     operationId: job.operationId,
-    readPayload: <T>() => Promise.resolve(input as T),
+    // The context holds one payload, the call's input, so both methods answer for that ref alone.
+    readPayload: <T>(ref: PayloadRef) =>
+      ref === job.inputRef
+        ? Promise.resolve(input as T)
+        : Promise.reject(new Error(`No payload ${ref} in a binding read`)),
+    payloadExists: (ref) => Promise.resolve(ref === job.inputRef),
     writePayload: (kind, data) =>
       deps.payloadStore.store({
         tenantId,
