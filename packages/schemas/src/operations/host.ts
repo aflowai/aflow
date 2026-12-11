@@ -770,6 +770,14 @@ export const HostFilePatchInputSchema = z
     patch: z
       .string()
       .min(1)
+      // Every UTF-16 code unit is at least one byte of UTF-8, so this never
+      // refuses text the byte refine admits. It is here so the JSON Schema
+      // callers and the catalog read carries a bound. The refine decides.
+      .max(
+        HOST_DIFF_CEILING_BYTES,
+        `The diff is over the ${String(HOST_DIFF_CEILING_BYTES / (1024 * 1024))} MB of UTF-8 ` +
+          'a patch applies, the same ceiling `patchRef` holds.',
+      )
       .refine(
         (text) => utf8ByteLength(text) <= HOST_DIFF_CEILING_BYTES,
         `The diff is over the ${String(HOST_DIFF_CEILING_BYTES / (1024 * 1024))} MB of UTF-8 ` +

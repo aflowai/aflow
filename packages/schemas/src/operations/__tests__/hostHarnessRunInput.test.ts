@@ -330,6 +330,20 @@ describe("a commission's diff travels by reference", () => {
     ).toBe(false);
   });
 
+  it('bounds `patch` in its JSON Schema at the ceiling, which the byte refine stays inside', () => {
+    const input = toJsonSchemaSync(HostFilePatchInputSchema) as {
+      properties: Record<string, { maxLength?: number }>;
+    };
+    expect(input.properties['patch']?.maxLength).toBe(HOST_DIFF_CEILING_BYTES);
+    // Text at the bound in code units is at the ceiling in bytes, and admitted.
+    const header = 'diff --git a/x b/x\n';
+    const atBound = header + 'x'.repeat(HOST_DIFF_CEILING_BYTES - header.length);
+    expect(atBound.length).toBe(HOST_DIFF_CEILING_BYTES);
+    expect(HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atBound }).success).toBe(
+      true,
+    );
+  });
+
   it('refuses a `patchRef` that is not a payload reference', () => {
     expect(
       HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patchRef: 'the diff' }).success,

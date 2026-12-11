@@ -2046,6 +2046,60 @@ describe("a commission's diff taken by reference", () => {
     expect(result.error?.message ?? '').toContain('Commission the change again');
   });
 
+  it('retries a failed store read of a `patchRef`, and the retry applies it', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nPATCHREF RETRY\nthree\n');
+    });
+    const stored = new Map([[REF, patch]]);
+    let reads = 0;
+    const attempt = (): never => {
+      const captured: Captured = {};
+      const base = contextWithStore({ bindingId: 'hb', patchRef: REF }, stored, captured) as {
+        readPayload: (ref: string) => Promise<unknown>;
+      };
+      return {
+        ...base,
+        readPayload: (ref: string) => {
+          if (ref === REF && reads++ === 0) {
+            return Promise.reject(new Error('connection reset by store'));
+          }
+          return base.readPayload(ref);
+        },
+      } as never;
+    };
+
+    const first = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(first.status).toBe('FAILED');
+    expect(first.error?.classification).toBe('provider');
+    expect(first.error?.retryable).toBe(true);
+    const message = first.error?.message ?? '';
+    expect(message).toContain('The store could not be read for the diff `patchRef` names');
+    expect(message).toContain('connection reset by store');
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+
+    const second = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(second.status).toBe('SUCCEEDED');
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toContain('PATCHREF RETRY');
+  });
+
+  it('names a store that fails both the `patchRef` read and the existence query as retryable', async () => {
+    const captured: Captured = {};
+    const context = {
+      ...(contextWithStore({ bindingId: 'hb', patchRef: REF }, new Map(), captured) as object),
+      payloadExists: () => Promise.reject(new Error('store unavailable')),
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('provider');
+    expect(result.error?.retryable).toBe(true);
+    const message = result.error?.message ?? '';
+    expect(message).toContain('store unavailable');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
   it('applies a literal stored diff reference written into `patch`', async () => {
     const patch = await diffFor(async (d) => {
       await writeFile(join(d, 'a.txt'), 'one\nLITERAL REF\nthree\n');
