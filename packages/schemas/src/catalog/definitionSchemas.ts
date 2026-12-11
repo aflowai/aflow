@@ -157,7 +157,7 @@ const FLOW_VALIDATION_RULES: DefinitionValidationRuleDescriptor[] = [
     ruleId: 'INVALID_TRANSITION_CONDITION',
     severity: 'error',
     summary:
-      'A transition edge when must parse against the condition grammar and read a path under output or state',
+      'A transition edge when must parse against the condition grammar and read a path under output or state. An onFailure when reads only state',
     paths: ['steps[*].onSuccess', 'steps[*].onFailure'],
     layer: 'consistency',
   },

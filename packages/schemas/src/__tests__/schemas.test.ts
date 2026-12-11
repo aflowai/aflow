@@ -807,6 +807,31 @@ describe('AgentDefinitionSchema', () => {
       },
     );
 
+    it.each(['output.ok', '!output.ok', "output.status == 'retry'"])(
+      'refuses to save an onFailure when %j that reads output',
+      (when) => {
+        const result = StepDefinitionSchema.safeParse({
+          stepId: 'my-step',
+          stepType: 'ai',
+          operation: 'ai.generate',
+          onFailure: { next: [{ stepId: 'next', when }] },
+        });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.map((i) => i.path)).toEqual([['onFailure', 'next', 0, 'when']]);
+        expect(result.error?.issues[0]?.message).toContain('a failed step has no output');
+      },
+    );
+
+    it('saves an onFailure when that reads state', () => {
+      const result = StepDefinitionSchema.safeParse({
+        stepId: 'my-step',
+        stepType: 'ai',
+        operation: 'ai.generate',
+        onFailure: { next: [{ stepId: 'next', when: '!state.quiet' }] },
+      });
+      expect(result.success).toBe(true);
+    });
+
     it('refuses to save a flow whose failure edge carries a when outside the grammar', () => {
       const result = AgentDefinitionSchema.safeParse({
         flowId: 'flow-1',

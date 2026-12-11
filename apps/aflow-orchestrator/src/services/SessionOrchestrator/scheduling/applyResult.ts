@@ -31,7 +31,11 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { OutputMappingError, getVariableVersion } from '../helpers/runtimeState.js';
+import {
+  OutputMappingError,
+  RefStateRoutingError,
+  getVariableVersion,
+} from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { resolveFailureNextStep } from './failureRoute.js';
@@ -88,9 +92,14 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     // From here on, sessionId is guaranteed present.
     const sessionId = result.sessionId;
 
-    const failRunOnOutputMapping = async (err: OutputMappingError): Promise<void> => {
+    // A flow-author error fails the run under its own code, logged once here.
+    const failRunOnFlowAuthorError = async (
+      err: OutputMappingError | RefStateRoutingError,
+    ): Promise<void> => {
       logOrchestratorError(
-        `[SessionOrchestrator] Output mapping failed for run ${sessionId}`,
+        err instanceof OutputMappingError
+          ? `[SessionOrchestrator] Output mapping failed for run ${sessionId}`
+          : `[SessionOrchestrator] Could not read a value a transition condition reads for run ${sessionId}`,
         err,
         {
           tenantId: result.tenantId,
@@ -657,6 +666,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         // Check if this step has an onFailure route — if so, continue to the next
         // step instead of failing the entire run.
         const failureNextStepId = resolveFailureNextStep(result, stepDef, runState.runtimeState);
+        if (failureNextStepId instanceof RefStateRoutingError) {
+          await failRunOnFlowAuthorError(failureNextStepId);
+          return;
+        }
 
         if (failureNextStepId) {
           getOrchestratorLogger().debug(
@@ -1131,7 +1144,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           // destroy a pause that replay can still deliver.
           if (isDelegationUpsertFailure(err)) throw err;
           if (err instanceof OutputMappingError) {
-            await failRunOnOutputMapping(err);
+            await failRunOnFlowAuthorError(err);
             return;
           }
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -1257,7 +1270,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
       } catch (err) {
         if (isDelegationUpsertFailure(err)) throw err;
         if (err instanceof OutputMappingError) {
-          await failRunOnOutputMapping(err);
+          await failRunOnFlowAuthorError(err);
           return;
         }
         const errMsg = err instanceof Error ? err.message : String(err);

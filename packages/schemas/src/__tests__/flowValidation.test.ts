@@ -177,6 +177,24 @@ describe('Consistency validation', () => {
     ]);
   });
 
+  it('reports an onFailure when that reads output, and accepts one on a success edge', () => {
+    const flow = minimalFlow({
+      steps: [
+        {
+          stepId: 'start',
+          stepType: 'ai',
+          operation: 'ai.text.generate',
+          onSuccess: { next: [{ stepId: null, when: '!output.ok' }] },
+          onFailure: { next: [{ stepId: null, when: '!output.ok' }] },
+        },
+      ],
+    });
+    const result = validateAgentDefinition(flow);
+    const conditions = result.issues.filter((i) => i.code === 'INVALID_TRANSITION_CONDITION');
+    expect(conditions.map((i) => i.path)).toEqual(['steps[0].onFailure']);
+    expect(conditions[0]?.message).toContain('a failed step has no output');
+  });
+
   it('reports invalid resume target', () => {
     const flow = minimalFlow({
       steps: [

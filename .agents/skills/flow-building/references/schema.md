@@ -84,6 +84,7 @@ Terminal step (flow ends): `"onSuccess": []` or `"onSuccess": [{ "stepId": null 
 - A run fails where a success `when` reads an output that cannot be read.
 - A run fails where a `when` reads a state variable held as a payload reference.
 - Saving refuses a `when` outside the grammar or on another root (`INVALID_TRANSITION_CONDITION`).
+- A failed step has no output, so saving refuses an onFailure `when` that reads `output` (`INVALID_TRANSITION_CONDITION`).
 - A completion successor never comes from an edge with a `when`.
 
 Examples: `output.approved`, `!output.patchRef`, `output.score >= 0.8`, `state.mode == 'dry'`.

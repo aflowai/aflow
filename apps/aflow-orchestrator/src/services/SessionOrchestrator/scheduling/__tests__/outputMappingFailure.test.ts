@@ -2,7 +2,9 @@
  * Contract: a step whose output mapping throws OutputMappingError fails its run
  * under OUTPUT_MAPPING_FAILED, whether the step is an agent turn or any other
  * step. The handlers that apply the mapping are stand-ins that throw, so the
- * assertions read how applyResult fails the run.
+ * assertions read how applyResult fails the run. A failed step whose onFailure
+ * `when` reads a state variable held by reference fails its run under
+ * REF_STATE_ROUTING_FAILED, logged once.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +12,7 @@ import type { StepResultMessage } from '@aflow/schemas';
 
 const fake = vi.hoisted(() => ({
   stepDef: null as Record<string, unknown> | null,
+  variables: {} as Record<string, unknown>,
 }));
 
 vi.mock('@aflow/redis', async (importOriginal) => {
@@ -28,7 +31,13 @@ vi.mock('@aflow/redis', async (importOriginal) => {
     getSessionStateSafe: vi.fn(() =>
       Promise.resolve({
         ok: true,
-        state: { sessionId: SESSION, tenantId: TENANT, status: 'RUNNING', target: {} },
+        state: {
+          sessionId: SESSION,
+          tenantId: TENANT,
+          status: 'RUNNING',
+          target: {},
+          runtimeState: { variables: fake.variables },
+        },
       }),
     ),
   };
@@ -45,6 +54,11 @@ vi.mock('../../helpers/fetchAgentDef.js', () => ({
   ),
 }));
 
+vi.mock('../../../../lib/orchestratorLogger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../lib/orchestratorLogger.js')>();
+  return { ...actual, logOrchestratorError: vi.fn() };
+});
+
 vi.mock('../../handlers/applyAgentDecision.js', () => ({
   applyAgentDecision: vi.fn(),
 }));
@@ -55,7 +69,13 @@ vi.mock('../../handlers/applyStepSucceeded.js', () => ({
 
 import { applyAgentDecision } from '../../handlers/applyAgentDecision.js';
 import { applyStepSucceeded } from '../../handlers/applyStepSucceeded.js';
-import { OUTPUT_MAPPING_FAILED, OutputMappingError } from '../../helpers/runtimeState.js';
+import {
+  OUTPUT_MAPPING_FAILED,
+  OutputMappingError,
+  REF_STATE_ROUTING_FAILED,
+  RefStateRoutingError,
+} from '../../helpers/runtimeState.js';
+import { logOrchestratorError } from '../../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../../lifecycle/context.js';
 import { createApplyResult } from '../applyResult.js';
 
@@ -110,6 +130,7 @@ describe('applyResult — an output mapping that cannot be applied', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fake.stepDef = null;
+    fake.variables = {};
   });
 
   it('fails the run under OUTPUT_MAPPING_FAILED when an agent turn throws it', async () => {
@@ -152,6 +173,48 @@ describe('applyResult — an output mapping that cannot be applied', () => {
       SESSION,
       OUTPUT_MAPPING_FAILED,
       mappingError.message,
+    );
+  });
+});
+
+describe('applyResult — an onFailure condition on a state variable held by reference', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fake.variables = {};
+  });
+
+  it('fails the run under REF_STATE_ROUTING_FAILED and logs it once', async () => {
+    fake.stepDef = {
+      ...stepDef('fetch', 'api.http.call'),
+      onFailure: { next: [{ stepId: 'recover', when: '!state.mode', priority: 50 }] },
+    };
+    fake.variables = {
+      mode: { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: 1, version: 1 },
+    };
+    const { run, failRunWithCleanup } = applyResult();
+
+    await run({
+      result: {
+        ...succeeded('fetch', 'api.http.call'),
+        status: 'FAILED',
+        outputRef: null,
+        error: { code: 'HTTP_500', message: 'upstream failed', retryable: false },
+      } as unknown as StepResultMessage,
+      messageId: '1-0',
+    });
+
+    expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
+    expect(failRunWithCleanup).toHaveBeenCalledWith(
+      TENANT,
+      SESSION,
+      REF_STATE_ROUTING_FAILED,
+      expect.stringContaining('state.mode'),
+    );
+    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
+      expect.stringContaining('transition condition'),
+      expect.any(RefStateRoutingError),
+      expect.objectContaining({ stepId: 'fetch' }),
     );
   });
 });

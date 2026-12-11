@@ -1,5 +1,8 @@
 import { getOperation } from '../catalog/registry.js';
-import { transitionConditionError } from './transitionCondition.js';
+import {
+  failureTransitionConditionError,
+  transitionConditionError,
+} from './transitionCondition.js';
 
 // ---------------------------------------------------------------------------
 // Types — intentionally loose so both frontend (plain objects) and backend
@@ -284,7 +287,10 @@ function validateConsistency(flow: LooseFlow, issues: ValidationIssue[]): void {
     ] as const) {
       for (const edge of getEdges(transition)) {
         const conditionError =
-          typeof edge.when === 'string' ? transitionConditionError(edge.when) : null;
+          typeof edge.when !== 'string'
+            ? null
+            : (transitionConditionError(edge.when) ??
+              (field === 'onFailure' ? failureTransitionConditionError(edge.when) : null));
         if (conditionError) {
           issues.push({
             level: 'error',

@@ -106,6 +106,20 @@ export function transitionConditionError(expression: string): string | null {
   return null;
 }
 
+/**
+ * Why a `when` on an onFailure edge cannot route, or null when it can. A failed
+ * step has no output, so a condition on `output` would read a missing path at
+ * every run: a negated one always holds, and any other never does.
+ */
+export function failureTransitionConditionError(expression: string): string | null {
+  const root = parseTransitionCondition(expression)?.path[0];
+  if (root?.kind !== 'key' || root.key !== 'output') return null;
+  return (
+    `Transition condition "${expression}" is on an onFailure edge and reads "output", ` +
+    `but a failed step has no output. An onFailure condition reads only "state".`
+  );
+}
+
 function readTransitionPath(
   context: TransitionConditionContext,
   path: TransitionPathSegment[],

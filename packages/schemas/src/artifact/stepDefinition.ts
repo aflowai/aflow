@@ -8,7 +8,10 @@ import { StepTypeSchema } from './operationDefinition.js';
 import { SideEffectDeclarationSchema } from '../runtime/sideEffects.js';
 import { PermissionSetSchema } from '../runtime/permissions.js';
 import { RetryPolicySchema, TimeoutPolicySchema } from '../runtime/retryPolicy.js';
-import { transitionConditionError } from './transitionCondition.js';
+import {
+  failureTransitionConditionError,
+  transitionConditionError,
+} from './transitionCondition.js';
 
 // ============================================================================
 // Step Role
@@ -46,7 +49,8 @@ export const NextStepEdgeSchema = z.object({
    * output that cannot be read fails the run where a success `when` reads it.
    * A `when` that reads a `state` variable held as a payload reference fails
    * the run too. A `when` outside the grammar, or on another root, fails this
-   * schema, so saving refuses it.
+   * schema, so saving refuses it. A failed step has no output, so saving also
+   * refuses an onFailure `when` that reads `output`.
    */
   when: z
     .string()
@@ -108,7 +112,14 @@ export type OnSuccess = z.infer<typeof OnSuccessSchema>;
 export const OnFailureSchema = z.preprocess(
   normalizeTransition,
   z.object({
-    next: z.array(NextStepEdgeSchema).default([]),
+    next: z
+      .array(
+        NextStepEdgeSchema.superRefine((edge, ctx) => {
+          const error = edge.when === undefined ? null : failureTransitionConditionError(edge.when);
+          if (error) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['when'], message: error });
+        }),
+      )
+      .default([]),
   }),
 );
 

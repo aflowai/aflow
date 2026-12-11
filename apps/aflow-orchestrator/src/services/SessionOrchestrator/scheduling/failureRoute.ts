@@ -1,39 +1,25 @@
 import { type StepDefinition, type StepId, resolveNextStep } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
-import { refStateRoutingError, transitionConditionContext } from '../helpers/runtimeState.js';
-import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
-
-interface FailedStepRef {
-  tenantId: string;
-  sessionId?: string | undefined;
-  stepExecutionId: string;
-  stepId: string;
-}
+import {
+  type RefStateRoutingError,
+  refStateRoutingError,
+  transitionConditionContext,
+} from '../helpers/runtimeState.js';
+import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 
 /**
  * The step a failed step's onFailure route leads to, or null when the run
- * fails. A `when` that reads a state variable held by reference throws,
- * because the value would read as missing and the route may take the wrong branch.
+ * fails. A `when` that reads a state variable held by reference returns its
+ * error instead, because the value would read as missing and the route may
+ * take the wrong branch. The caller fails the run on it.
  */
 export function resolveFailureNextStep(
-  result: FailedStepRef,
+  result: { stepId: string },
   stepDef: StepDefinition,
   runtimeState: SessionHotState['runtimeState'],
-): StepId | null {
+): StepId | null | RefStateRoutingError {
   const unroutable = refStateRoutingError(result.stepId, stepDef.onFailure.next, runtimeState);
-  if (unroutable) {
-    logOrchestratorError(
-      '[SessionOrchestrator] Could not read a value a transition condition reads',
-      unroutable,
-      {
-        tenantId: result.tenantId,
-        sessionId: result.sessionId,
-        stepExecutionId: result.stepExecutionId,
-        stepId: result.stepId,
-      },
-    );
-    throw unroutable;
-  }
+  if (unroutable) return unroutable;
   const next = resolveNextStep(
     stepDef,
     'failure',
