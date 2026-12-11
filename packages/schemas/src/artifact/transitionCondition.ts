@@ -74,7 +74,7 @@ export function transitionConditionError(expression: string): string | null {
   if (!parsed) {
     return (
       `Transition condition "${expression}" is outside the grammar. Write <path>, ` +
-      `!<path>, or <path> <op> <literal>, with ops == != > >= < <= and a quoted ` +
+      `!<path>, or <path> <op> <literal>, with ops == != === !== > >= < <= and a quoted ` +
       `string, number, true, false or null.`
     );
   }
@@ -122,9 +122,8 @@ function readTransitionPath(
 }
 
 /**
- * Evaluate a transition edge's `when` against a context. An expression outside
- * the grammar, or a comparison on a missing path, is false, so the edge is
- * skipped rather than taken on a condition nobody can read.
+ * Evaluate a transition edge's `when` against a context, by the rules on
+ * `NextStepEdgeSchema.when`.
  */
 export function evaluateTransitionCondition(
   expression: string,

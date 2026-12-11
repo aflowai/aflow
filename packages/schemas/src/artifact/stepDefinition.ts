@@ -43,7 +43,9 @@ export const NextStepEdgeSchema = z.object({
    * `state` (inline state variables) and continues with `.key` and `[index]`.
    * Ops: == != === !== > >= < <= (strict equality, ordering on numbers only).
    * Literals: quoted string, number, true, false, null. An unreadable
-   * expression or a missing path is false, so the next edge is tried.
+   * expression is false, so the next edge is tried. A missing path makes
+   * `<path>` false, `!<path>` true and every comparison false, `== null`
+   * included, so `== null` matches only a stored null.
    * `state` holds the values from before this step's outputMapping. A variable
    * the step maps reads its previous value, so branch on `output` for it. An
    * output that cannot be read fails the run where a success `when` reads it.

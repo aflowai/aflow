@@ -33,8 +33,8 @@ function parseComparisonLiteral(raw: string): PredicateLiteral | null {
   if (quoted) return { kind: 'string', value: quoted[1] ?? '' };
   if (s === 'true') return { kind: 'boolean', value: true };
   if (s === 'false') return { kind: 'boolean', value: false };
-  // `null` lets a condition test that an optional value is absent, with
-  // `== null` or `!= null`.
+  // `null` matches a value that is null. A missing path is not null, and
+  // each grammar's evaluator says what a comparison on one yields.
   if (s === 'null') return { kind: 'null', value: null };
   if (NUMBER_LITERAL.test(s)) return { kind: 'number', value: parseFloat(s) };
   return null;

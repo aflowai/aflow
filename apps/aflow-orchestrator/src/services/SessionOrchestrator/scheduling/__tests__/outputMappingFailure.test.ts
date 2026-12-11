@@ -4,8 +4,10 @@
  * step. The handlers that apply the mapping are stand-ins that throw, so the
  * assertions read how applyResult fails the run. A failed step whose onFailure
  * `when` reads a state variable held by reference fails its run under
- * REF_STATE_ROUTING_FAILED, logged once. A succeeded step whose `when` reads
- * such a variable, or an output that could not be read, fails the same way.
+ * REF_STATE_ROUTING_FAILED, logged once. Its step failure is recorded first,
+ * and the run reaches its harness or parent. A succeeded step whose `when`
+ * reads such a variable, or an output that could not be read, fails the run
+ * under the same code.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +16,7 @@ import type { StepResultMessage } from '@aflow/schemas';
 const fake = vi.hoisted(() => ({
   stepDef: null as Record<string, unknown> | null,
   variables: {} as Record<string, unknown>,
+  runLinks: {} as Record<string, unknown>,
 }));
 
 vi.mock('@aflow/redis', async (importOriginal) => {
@@ -38,10 +41,27 @@ vi.mock('@aflow/redis', async (importOriginal) => {
           status: 'RUNNING',
           target: {},
           runtimeState: { variables: fake.variables },
+          ...fake.runLinks,
         },
       }),
     ),
+    markRunInactive: vi.fn(() => Promise.resolve()),
   };
+});
+
+vi.mock('../../../StepService/index.js', () => ({
+  failStep: vi.fn(() => Promise.resolve()),
+  waitForInput: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('../../../cybernetic/WorkflowRunHarness.js', () => ({
+  routeRunnerTerminalToHarness: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('../../handlers/enqueueDelegationCompletion.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../handlers/enqueueDelegationCompletion.js')>();
+  return { ...actual, enqueuePendingAndReconcile: vi.fn(() => Promise.resolve()) };
 });
 
 vi.mock('../../helpers/fetchAgentDef.js', () => ({
@@ -70,6 +90,9 @@ vi.mock('../../handlers/applyStepSucceeded.js', () => ({
 
 import { applyAgentDecision } from '../../handlers/applyAgentDecision.js';
 import { applyStepSucceeded } from '../../handlers/applyStepSucceeded.js';
+import { enqueuePendingAndReconcile } from '../../handlers/enqueueDelegationCompletion.js';
+import { failStep } from '../../../StepService/index.js';
+import { routeRunnerTerminalToHarness } from '../../../cybernetic/WorkflowRunHarness.js';
 import {
   OUTPUT_MAPPING_FAILED,
   OutputMappingError,
@@ -180,12 +203,22 @@ describe('applyResult — an output mapping that cannot be applied', () => {
 });
 
 describe('applyResult — an onFailure condition on a state variable held by reference', () => {
+  const usage = { inputTokens: 10, outputTokens: 5 };
+
+  function failed(): StepResultMessage {
+    return {
+      ...succeeded('fetch', 'api.http.call'),
+      status: 'FAILED',
+      outputRef: null,
+      errorRef: 'inline:ZXJy',
+      usage,
+      error: { code: 'HTTP_500', message: 'upstream failed', retryable: false },
+    } as unknown as StepResultMessage;
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
-    fake.variables = {};
-  });
-
-  it('fails the run under REF_STATE_ROUTING_FAILED and logs it once', async () => {
+    fake.runLinks = {};
     fake.stepDef = {
       ...stepDef('fetch', 'api.http.call'),
       onFailure: { next: [{ stepId: 'recover', when: '!state.mode', priority: 50 }] },
@@ -193,31 +226,70 @@ describe('applyResult — an onFailure condition on a state variable held by ref
     fake.variables = {
       mode: { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: 1, version: 1 },
     };
+  });
+
+  it('records the step failure and fails the run under REF_STATE_ROUTING_FAILED, logged once', async () => {
     const { run, failRunWithCleanup } = applyResult();
 
-    await run({
-      result: {
-        ...succeeded('fetch', 'api.http.call'),
-        status: 'FAILED',
-        outputRef: null,
-        error: { code: 'HTTP_500', message: 'upstream failed', retryable: false },
-      } as unknown as StepResultMessage,
-      messageId: '1-0',
-    });
+    await run({ result: failed(), messageId: '1-0' });
 
-    expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
-    expect(failRunWithCleanup).toHaveBeenCalledWith(
-      TENANT,
-      SESSION,
-      REF_STATE_ROUTING_FAILED,
-      expect.stringContaining('state.mode'),
-    );
+    expect(failStep).toHaveBeenCalledTimes(1);
+    const [, ctx, stepError, opts] = vi.mocked(failStep).mock.calls[0]!;
+    expect(ctx).toMatchObject({ stepExecutionId: STEP_EXEC });
+    expect(stepError).toEqual({ code: 'HTTP_500', message: 'upstream failed' });
+    expect(opts).toMatchObject({
+      errorRef: 'inline:ZXJy',
+      usage,
+      runStateUpdates: { status: 'FAILED' },
+    });
+    const sessionFailed = opts?.additionalEvents?.[0];
+    expect(sessionFailed?.eventType).toBe('SessionFailed');
+    expect(sessionFailed?.metadata).toMatchObject({ errorCode: REF_STATE_ROUTING_FAILED });
+    expect(failRunWithCleanup).not.toHaveBeenCalled();
     expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
       expect.stringContaining('transition condition'),
       expect.any(RefStateRoutingError),
       expect.objectContaining({ stepId: 'fetch' }),
     );
+  });
+
+  it('routes a workflow-runner run to its harness as FAILED with the routing error', async () => {
+    const workflowExecution = { runId: 'wf-run-1', taskId: 'task-a', attempt: 1 };
+    fake.runLinks = { workflowExecution };
+    const { run } = applyResult();
+
+    await run({ result: failed(), messageId: '1-0' });
+
+    expect(failStep).toHaveBeenCalledTimes(1);
+    expect(routeRunnerTerminalToHarness).toHaveBeenCalledTimes(1);
+    expect(routeRunnerTerminalToHarness).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowExecution }),
+      'FAILED',
+      {
+        errorRef: 'inline:ZXJy',
+        failureReason: expect.stringContaining('state.mode') as unknown,
+      },
+    );
+    expect(vi.mocked(failStep).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(routeRunnerTerminalToHarness).mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('hands the routing error to a waiting parent run', async () => {
+    fake.runLinks = { parentSessionId: 'parent-1', parentStepExecutionId: 'parent-step-1' };
+    const { run } = applyResult();
+
+    await run({ result: failed(), messageId: '1-0' });
+
+    expect(enqueuePendingAndReconcile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentRunId: 'parent-1',
+        childError: expect.objectContaining({ code: REF_STATE_ROUTING_FAILED }) as unknown,
+      }),
+    );
+    expect(routeRunnerTerminalToHarness).not.toHaveBeenCalled();
   });
 });
 

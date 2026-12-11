@@ -104,7 +104,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     const sessionId = result.sessionId;
 
     // A flow-author error fails the run under its own code, logged once here.
-    const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
+    const logFlowAuthorError = (err: FlowAuthorError): void => {
       logOrchestratorError(
         err instanceof OutputMappingError
           ? `[SessionOrchestrator] Output mapping failed for run ${sessionId}`
@@ -117,6 +117,9 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           stepId: err.stepId,
         },
       );
+    };
+    const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
+      logFlowAuthorError(err);
       await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message);
     };
 
@@ -674,11 +677,12 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
         // Check if this step has an onFailure route — if so, continue to the next
         // step instead of failing the entire run.
-        const failureNextStepId = resolveFailureNextStep(result, stepDef, runState.runtimeState);
-        if (failureNextStepId instanceof RefStateRoutingError) {
-          await failRunOnFlowAuthorError(failureNextStepId);
-          return;
-        }
+        const failureRoute = resolveFailureNextStep(result, stepDef, runState.runtimeState);
+        // An unroutable onFailure `when` takes the terminal path below, so the
+        // step's failure is recorded and the run reaches its harness or parent.
+        const routingError = failureRoute instanceof RefStateRoutingError ? failureRoute : null;
+        const failureNextStepId =
+          failureRoute instanceof RefStateRoutingError ? null : failureRoute;
 
         if (failureNextStepId) {
           getOrchestratorLogger().debug(
@@ -911,47 +915,58 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           return;
         }
 
-        // No onFailure route — fail the entire run
+        // No onFailure route — fail the entire run. An unroutable onFailure
+        // `when` fails it under the routing error's code, not the step's.
         const classification = errorObj?.classification as AflowError['classification'] | undefined;
-        const runFailure = classification
+        const runError: {
+          code: string;
+          message: string;
+          classification?: AflowError['classification'];
+          retryable?: boolean;
+        } = routingError
+          ? { code: routingError.code, message: routingError.message }
+          : {
+              code: errorObj?.code ?? 'STEP_FAILED',
+              message: errorObj?.message ?? 'Step failed',
+              ...(classification ? { classification } : {}),
+              ...(errorObj?.retryable !== undefined ? { retryable: errorObj.retryable } : {}),
+            };
+        const displayContext = {
+          runId: result.sessionId,
+          traceId: result.traceId,
+          stepId: result.stepId,
+          attempt: result.attempt,
+          includeDebug: true,
+        };
+        const runFailure = runError.classification
           ? toFailedRunDisplay(
               {
-                code: errorObj?.code ?? 'STEP_FAILED',
-                message: errorObj?.message ?? 'Step failed',
-                classification,
+                code: runError.code,
+                message: runError.message,
+                classification: runError.classification,
                 retryable: false,
                 timestamp: new Date().toISOString(),
               },
-              {
-                runId: result.sessionId,
-                traceId: result.traceId,
-                stepId: result.stepId,
-                attempt: result.attempt,
-                includeDebug: true,
-              },
+              displayContext,
             )
-          : toFailedRunDisplayFromUnknown(new Error(errorObj?.message ?? 'Step failed'), {
-              runId: result.sessionId,
-              traceId: result.traceId,
+          : toFailedRunDisplayFromUnknown(new Error(runError.message), displayContext);
+
+        if (routingError) {
+          logFlowAuthorError(routingError);
+        } else {
+          logOrchestratorError(
+            `[SessionOrchestrator] Run ${result.sessionId} failed at step ${result.stepId} (${result.operationId})`,
+            errorObj ?? new Error(failError.message),
+            {
+              tenantId: result.tenantId,
+              sessionId: result.sessionId,
+              stepExecutionId: result.stepExecutionId,
               stepId: result.stepId,
-              attempt: result.attempt,
-              includeDebug: true,
-            });
-
-        const failureLogError = errorObj ?? new Error(failError.message);
-
-        logOrchestratorError(
-          `[SessionOrchestrator] Run ${result.sessionId} failed at step ${result.stepId} (${result.operationId})`,
-          failureLogError,
-          {
-            tenantId: result.tenantId,
-            sessionId: result.sessionId,
-            stepExecutionId: result.stepExecutionId,
-            stepId: result.stepId,
-            operationId: result.operationId,
-            ...(classification ? { errorClassification: classification } : {}),
-          },
-        );
+              operationId: result.operationId,
+              ...(classification ? { errorClassification: classification } : {}),
+            },
+          );
+        }
 
         const flowRunFailedEvent: SessionEvent = {
           eventId: generateEventId(),
@@ -966,9 +981,9 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           metadata: {
             stepName: stepDef.name ?? result.stepId,
             operationId: result.operationId,
-            errorCode: errorObj?.code,
+            errorCode: runError.code,
             errorMessage: runFailure.errorMessage,
-            errorClassification: errorObj?.classification,
+            errorClassification: runError.classification,
             ...(runFailure.userError ? { userError: runFailure.userError } : {}),
           },
         };
@@ -1004,7 +1019,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
               'FAILED',
               {
                 errorRef: result.errorRef ?? null,
-                ...(errorObj?.message ? { failureReason: errorObj.message } : {}),
+                ...(routingError || errorObj?.message ? { failureReason: runError.message } : {}),
               },
             );
           } catch (harnessErr) {
@@ -1035,10 +1050,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
                   }
                 : {}),
               childError: {
-                code: errorObj?.code ?? 'STEP_FAILED',
-                message: errorObj?.message ?? 'Step failed',
-                classification: errorObj?.classification ?? 'internal',
-                ...(errorObj?.retryable !== undefined ? { retryable: errorObj.retryable } : {}),
+                code: runError.code,
+                message: runError.message,
+                classification: runError.classification ?? 'internal',
+                ...(runError.retryable !== undefined ? { retryable: runError.retryable } : {}),
               },
             });
           } catch (resumeErr) {
