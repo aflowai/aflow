@@ -51,6 +51,7 @@ import {
   applyOutputMapping,
   buildOutputVariables,
   readInlineVar,
+  transitionConditionContext,
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
@@ -197,6 +198,14 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   const isEndFlowOp =
     result.operationId === 'agent.control.end' || stepDef?.operation === 'agent.control.end';
 
+  // Read before routing: an edge's `when` reads the step's output.
+  const {
+    output: retrievedOutput,
+    presentation: presentationForEvent,
+    readError: outputReadError,
+  } = await readStepOutput(payloadStore, result.outputRef);
+  const conditionContext = transitionConditionContext(currentRuntimeState, retrievedOutput);
+
   // Per-execution routing for agent.control.run_step: look up the dynamic step
   // tagged with `_routing:<stepExecutionId>`. This avoids the shared-mutation
   // bug where parallel invoke_steps calls would all patch onSuccess and the
@@ -216,6 +225,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         agentDef.steps.find((s) => s.stepId === result.stepId) ??
           ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
         'success',
+        conditionContext,
       );
     }
   } else if (isEndFlowOp) {
@@ -225,6 +235,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       agentDef.steps.find((s) => s.stepId === result.stepId) ??
         ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
       'success',
+      conditionContext,
     );
   }
   const isTerminal = nextStepId === null;
@@ -295,11 +306,6 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let toolSummaryMeta: ToolSummaryMeta | undefined;
   let resolvedOutputForDisplay: unknown = undefined;
   let unreadOutputMetadata: ReturnType<typeof unreadOutputStepMetadata> | undefined;
-  const {
-    output: retrievedOutput,
-    presentation: presentationForEvent,
-    readError: outputReadError,
-  } = await readStepOutput(payloadStore, result.outputRef);
 
   // Plan 264 §4.13: a successful ui.applet.get is an explicit act of attention,
   // so it points the session's applet focus at that instance — set here, where

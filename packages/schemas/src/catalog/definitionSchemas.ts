@@ -302,7 +302,7 @@ For agent tool-call args, use the same syntax with input.fieldName instead of st
 ### NextStepEdge
 - stepId: string | null — null = terminal/end flow
 - priority: 0-100 (default 50, higher = evaluated first)
-- when?: string — condition expression (first match wins)
+- when?: string — condition the edge is taken on (first match wins). One of "output.<path>", "!state.<path>", or "output.<path> <op> <literal>" with ops == != > >= < <= and a quoted string, number, true, false or null. An unreadable condition or a missing path is false, so the next edge is tried.
 - description?: string
 
 ### Agent Step Config (ai.agent.turn)

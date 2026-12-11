@@ -33,9 +33,13 @@ export const NextStepEdgeSchema = z.object({
   description: z.string().max(500).optional(),
 
   /**
-   * Condition expression to evaluate.
-   * If omitted, this edge is the default/fallback.
-   * Expression has access to: output, state, context
+   * Condition the edge is taken on. If omitted, this edge is the default/fallback.
+   * Grammar (evaluateTransitionCondition): `<path>`, `!<path>`, or
+   * `<path> <op> <literal>`. A path starts with `output` (the step's output) or
+   * `state` (inline state variables) and continues with `.key` and `[index]`.
+   * Ops: == != === !== > >= < <= (strict equality, ordering on numbers only).
+   * Literals: quoted string, number, true, false, null. An unreadable
+   * expression or a missing path is false, so the next edge is tried.
    */
   when: z.string().max(1000).optional(),
 

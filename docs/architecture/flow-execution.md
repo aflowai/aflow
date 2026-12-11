@@ -51,8 +51,8 @@ Primary responsibilities:
 - **Scheduling and transitions**
   - Schedule steps (`StepScheduled`) and enqueue executor jobs (or dispatch inline operations).
   - On result consumption (`applyResult`), decide the next transition:
-    - success → `resolveNextStep(stepDef, 'success')`
-    - failure → retry / onFailure route / terminal fail
+    - success → `resolveNextStep(stepDef, 'success', { output, state })` — the highest-priority edge whose `when` holds, or that has none
+    - failure → retry / onFailure route (its `when` reads `state`) / terminal fail
     - pause → unify into `input_required`
 
 Non-responsibilities:

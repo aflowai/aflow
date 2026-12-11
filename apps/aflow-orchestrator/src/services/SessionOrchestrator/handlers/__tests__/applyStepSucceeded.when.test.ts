@@ -1,0 +1,146 @@
+/**
+ * A flow branches on a transition edge's `when`. The succeeded step's output
+ * and the session's inline state decide which edge the orchestrator takes.
+ */
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@aflow/redis', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@aflow/redis')>();
+  return {
+    ...actual,
+    atomicCompleteStep: vi.fn().mockResolvedValue(undefined),
+    markRunInactive: vi.fn().mockResolvedValue(undefined),
+    removeBarrierWatchdog: vi.fn().mockResolvedValue(undefined),
+    setAppletFocus: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+vi.mock('../forwardChildEvent.js', () => ({
+  forwardEventToParent: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('../enqueueDelegationCompletion.js', () => ({
+  enqueuePendingAndReconcile: vi.fn().mockResolvedValue(undefined),
+  isDelegationUpsertFailure: () => false,
+}));
+
+import type { AgentDefinition, StepDefinition } from '@aflow/schemas';
+import type { SessionHotState, StepHotState } from '@aflow/redis';
+import type { PayloadStore } from '@aflow/payload-store';
+import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
+import type { ScheduleStepParams } from '../../types.js';
+
+const TENANT = '11111111-1111-4111-9111-111111111111';
+const SESSION = '22222222-2222-4222-9222-222222222222';
+const STEP_EXEC = '33333333-3333-4333-9333-333333333333';
+const NOW = 1_800_000_000_000;
+
+function plainStep(stepId: string, next: StepDefinition['onSuccess']['next']): StepDefinition {
+  return {
+    stepId,
+    stepType: 'memory',
+    operation: 'memory.store.put',
+    name: stepId,
+    config: {},
+    tags: [],
+    optional: false,
+    onSuccess: { next },
+    onFailure: { next: [] },
+  } as unknown as StepDefinition;
+}
+
+const COMMISSION = plainStep('commission', [
+  { stepId: 'report-no-patch', when: 'output.patchRef == null', priority: 80 },
+  { stepId: 'dry-run', when: "state.mode == 'dry'", priority: 70 },
+  { stepId: 'publish', priority: 50 },
+] as StepDefinition['onSuccess']['next']);
+
+function params(
+  output: unknown,
+  variables: Record<string, unknown>,
+  scheduleStep: ApplyStepSucceededParams['scheduleStep'],
+): ApplyStepSucceededParams {
+  const agentDef = {
+    agentId: 'agent-1',
+    name: 'desk',
+    version: '1',
+    steps: [
+      COMMISSION,
+      plainStep('report-no-patch', []),
+      plainStep('dry-run', []),
+      plainStep('publish', []),
+    ],
+    startStepId: COMMISSION.stepId,
+    stateVariables: [],
+  } as unknown as AgentDefinition;
+
+  return {
+    redis: {} as never,
+    payloadStore: {
+      retrieve: async () => output,
+      store: async () => 'inline:e30=',
+    } as unknown as PayloadStore,
+    result: {
+      tenantId: TENANT,
+      sessionId: SESSION,
+      stepId: COMMISSION.stepId,
+      stepExecutionId: STEP_EXEC,
+      stepType: 'memory',
+      operationId: 'memory.store.put',
+      attempt: 1,
+      outputRef: 'inline:e30=',
+      traceId: 'trace-1',
+      nowMs: NOW,
+    },
+    runHotState: {
+      tenantId: TENANT,
+      sessionId: SESSION,
+      status: 'RUNNING',
+      variables: {},
+    } as unknown as SessionHotState,
+    stepDef: COMMISSION,
+    stepState: { stepExecutionId: STEP_EXEC, attempt: 1 } as unknown as StepHotState,
+    agentDef,
+    stepUpdates: { stepExecutionId: STEP_EXEC, startedAt: NOW - 1000 },
+    currentRuntimeState: { version: 1, variables, updatedAtMs: NOW },
+    scheduleStep,
+  };
+}
+
+function inline(value: unknown): Record<string, unknown> {
+  return { ref: { kind: 'inline', value }, updatedAtMs: NOW, version: 1 };
+}
+
+async function nextStepFor(output: unknown, variables: Record<string, unknown> = {}) {
+  const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+  await applyStepSucceeded(params(output, variables, scheduleStep));
+  return scheduleStep.mock.calls[0]?.[0].stepId;
+}
+
+describe('a flow branching on a when edge', () => {
+  beforeEach(() => {
+    vi.stubEnv('RECOVERY_EVENTS_ENABLED', 'false');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('takes the when edge where the output satisfies its condition', async () => {
+    expect(await nextStepFor({ patchRef: null })).toBe('report-no-patch');
+  });
+
+  it('skips the when edge where the condition does not hold', async () => {
+    expect(await nextStepFor({ patchRef: 'ref-1' })).toBe('publish');
+  });
+
+  it('reads inline state for a condition', async () => {
+    expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: inline('dry') })).toBe('dry-run');
+    expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: inline('live') })).toBe('publish');
+  });
+
+  it('treats a state variable held as a payload reference as missing', async () => {
+    const byRef = { ref: { kind: 'payload', ref: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
+    expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: byRef })).toBe('publish');
+  });
+});

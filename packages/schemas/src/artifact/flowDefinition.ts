@@ -432,39 +432,150 @@ export function getUnreachableSteps(flow: AgentDefinition): StepId[] {
   return flow.steps.filter((step) => !reachable.has(step.stepId)).map((step) => step.stepId);
 }
 
+// ============================================================================
+// Transition Conditions
+// ============================================================================
+
+/**
+ * Context a transition edge's `when` reads. Its keys are the roots a path may
+ * start with — the orchestrator supplies `output` and `state`.
+ */
+export type TransitionConditionContext = Record<string, unknown>;
+
+type TransitionComparisonOp = '==' | '!=' | '>' | '>=' | '<' | '<=';
+
+type TransitionPathSegment = { kind: 'key'; key: string } | { kind: 'index'; index: number };
+
+export type ParsedTransitionCondition =
+  | { kind: 'truthy'; path: TransitionPathSegment[]; negated: boolean }
+  | {
+      kind: 'comparison';
+      path: TransitionPathSegment[];
+      op: TransitionComparisonOp;
+      rhs: string | number | boolean | null;
+    };
+
+const TRANSITION_OPERATOR_PATTERN = /(===|!==|==|!=|>=|<=|>|<)/;
+const TRANSITION_SEGMENT_PATTERN = /^([A-Za-z_$][\w$-]*)?((?:\[\d+\])*)$/;
+const TRANSITION_INDEXER_PATTERN = /\[(\d+)\]/g;
+const TRANSITION_NUMBER_LITERAL = /^-?\d+(\.\d+)?$/;
+
+function parseTransitionPath(raw: string): TransitionPathSegment[] | null {
+  const path = raw.trim();
+  if (path.length === 0) return null;
+  const segments: TransitionPathSegment[] = [];
+  for (const rawSegment of path.split('.')) {
+    const match = TRANSITION_SEGMENT_PATTERN.exec(rawSegment);
+    if (!match) return null;
+    const key = match[1] ?? '';
+    const indexers = match[2] ?? '';
+    // A path starts with a context key, and no segment is empty.
+    if (key.length === 0 && (indexers.length === 0 || segments.length === 0)) return null;
+    if (key.length > 0) segments.push({ kind: 'key', key });
+    for (const idx of indexers.matchAll(TRANSITION_INDEXER_PATTERN)) {
+      segments.push({ kind: 'index', index: Number(idx[1]) });
+    }
+  }
+  return segments;
+}
+
+function parseTransitionLiteral(raw: string): { value: string | number | boolean | null } | null {
+  const s = raw.trim();
+  const quoted = /^'([^']*)'$/.exec(s) ?? /^"([^"]*)"$/.exec(s);
+  if (quoted) return { value: quoted[1] ?? '' };
+  if (s === 'true') return { value: true };
+  if (s === 'false') return { value: false };
+  if (s === 'null') return { value: null };
+  if (TRANSITION_NUMBER_LITERAL.test(s)) return { value: parseFloat(s) };
+  return null;
+}
+
+/**
+ * Parse a transition edge's `when`. Returns null for anything outside the
+ * grammar on `NextStepEdgeSchema.when`.
+ */
+export function parseTransitionCondition(expression: string): ParsedTransitionCondition | null {
+  const trimmed = expression.trim();
+  const opMatch = TRANSITION_OPERATOR_PATTERN.exec(trimmed);
+  if (!opMatch) {
+    const negated = trimmed.startsWith('!');
+    const path = parseTransitionPath(negated ? trimmed.slice(1) : trimmed);
+    return path ? { kind: 'truthy', path, negated } : null;
+  }
+  const rawOp = opMatch[1] ?? '';
+  const path = parseTransitionPath(trimmed.slice(0, opMatch.index));
+  const rhs = parseTransitionLiteral(trimmed.slice(opMatch.index + rawOp.length));
+  if (!path || !rhs) return null;
+  const op = (rawOp === '===' ? '==' : rawOp === '!==' ? '!=' : rawOp) as TransitionComparisonOp;
+  if (op !== '==' && op !== '!=' && typeof rhs.value !== 'number') return null;
+  return { kind: 'comparison', path, op, rhs: rhs.value };
+}
+
+function readTransitionPath(
+  context: TransitionConditionContext,
+  path: TransitionPathSegment[],
+): unknown {
+  let cursor: unknown = context;
+  for (const segment of path) {
+    if (segment.kind === 'key') {
+      if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) return undefined;
+      if (!Object.prototype.hasOwnProperty.call(cursor, segment.key)) return undefined;
+      cursor = (cursor as Record<string, unknown>)[segment.key];
+    } else {
+      if (!Array.isArray(cursor)) return undefined;
+      cursor = cursor[segment.index];
+    }
+  }
+  return cursor;
+}
+
+/**
+ * Evaluate a transition edge's `when` against a context. An expression outside
+ * the grammar, or a comparison on a missing path, is false, so the edge is
+ * skipped rather than taken on a condition nobody can read.
+ */
+export function evaluateTransitionCondition(
+  expression: string,
+  context: TransitionConditionContext,
+): boolean {
+  const parsed = parseTransitionCondition(expression);
+  if (!parsed) return false;
+  const value = readTransitionPath(context, parsed.path);
+  if (parsed.kind === 'truthy') {
+    return parsed.negated ? !value : Boolean(value);
+  }
+  if (value === undefined) return false;
+  const { op, rhs } = parsed;
+  if (op === '==') return value === rhs;
+  if (op === '!=') return value !== rhs;
+  if (typeof value !== 'number' || typeof rhs !== 'number') return false;
+  if (op === '>') return value > rhs;
+  if (op === '>=') return value >= rhs;
+  if (op === '<') return value < rhs;
+  return value <= rhs;
+}
+
 /**
  * Resolve the next step ID based on step result and conditions.
- * Returns null if no matching transition (terminal) or on error.
+ * Edges are tried by priority (higher first, declaration order on a tie). An
+ * edge without `when` is taken, and an edge with `when` is taken only where
+ * its condition holds against `context`. Returns null when no edge matches.
  *
  * @param step - The step definition
  * @param result - "success" or "failure"
- * @param context - Context object for condition evaluation (optional)
+ * @param context - Roots a `when` path reads (`output`, `state`)
  */
 export function resolveNextStep(
   step: StepDefinition,
   result: 'success' | 'failure',
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Reserved for future condition evaluation
-  context?: Record<string, unknown>,
+  context: TransitionConditionContext = {},
 ): StepId | null {
   const edges = result === 'success' ? step.onSuccess.next : step.onFailure.next;
-
-  // Sort by priority (higher first)
   const sortedEdges = [...edges].sort((a, b) => b.priority - a.priority);
-
-  for (const edge of sortedEdges) {
-    // If no condition, this is the default
-    if (!edge.when) {
-      return edge.stepId;
-    }
-
-    // TODO: Implement condition evaluation
-    // For now, skip conditional edges without a proper evaluator
-    // In production, you'd evaluate edge.when against context
-  }
-
-  // No matching edge found - check for default (no condition)
-  const defaultEdge = sortedEdges.find((e) => !e.when);
-  return defaultEdge?.stepId ?? null;
+  const match = sortedEdges.find(
+    (edge) => !edge.when || evaluateTransitionCondition(edge.when, context),
+  );
+  return match?.stepId ?? null;
 }
 
 // ============================================================================

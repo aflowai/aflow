@@ -6,6 +6,7 @@ import {
   type StateValueRef,
   type StepUsageBreakdown,
   type RunUsageSummary,
+  type TransitionConditionContext,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
@@ -80,6 +81,23 @@ export function writeInlineVar(
     },
     version: meta.version ?? 1,
   };
+}
+
+/**
+ * Build the context a transition edge's `when` reads: the step's `output` and
+ * the inline values of `state`. A variable held as a payload reference is left
+ * out, so a condition on it reads as missing.
+ */
+export function transitionConditionContext(
+  runtimeState: SessionHotState['runtimeState'],
+  output: unknown,
+): TransitionConditionContext {
+  const state: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(runtimeState?.variables ?? {})) {
+    const ref = (entry as { ref?: { kind?: string; value?: unknown } } | undefined)?.ref;
+    if (ref?.kind === 'inline') state[key] = ref.value;
+  }
+  return { output, state };
 }
 
 // ============================================================================

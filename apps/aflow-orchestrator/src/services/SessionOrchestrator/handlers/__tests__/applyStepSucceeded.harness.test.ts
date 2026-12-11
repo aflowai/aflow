@@ -38,6 +38,7 @@ vi.mock('../../helpers/runtimeState.js', () => ({
   buildOutputVariables: (...args: unknown[]) => mockBuildOutputVariables(...args),
   readInlineVar: (...args: [unknown, string, unknown]) => mockReadInlineVar(...args),
   writeInlineVar: (...args: unknown[]) => mockWriteInlineVar(...args),
+  transitionConditionContext: () => ({}),
 }));
 
 const mockBuildToolResultSummary = vi.fn().mockReturnValue(undefined);

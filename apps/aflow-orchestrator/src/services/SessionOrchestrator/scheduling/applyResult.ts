@@ -32,7 +32,7 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { getVariableVersion } from '../helpers/runtimeState.js';
+import { getVariableVersion, transitionConditionContext } from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
@@ -642,7 +642,11 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
         // Check if this step has an onFailure route — if so, continue to the next
         // step instead of failing the entire run.
-        let failureNextStepId = resolveNextStep(stepDef, 'failure');
+        let failureNextStepId = resolveNextStep(
+          stepDef,
+          'failure',
+          transitionConditionContext(runState.runtimeState, undefined),
+        );
         // Guard against accidental self-loops (e.g. ai-1 -> ai-1) which can cause
         // infinite rescheduling on persistent failures.
         if (failureNextStepId === result.stepId) {

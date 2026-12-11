@@ -24,6 +24,9 @@ import {
   getTerminalSteps,
   getReachableSteps,
   resolveNextStep,
+  evaluateTransitionCondition,
+  parseTransitionCondition,
+  type StepDefinition,
   deriveInputSchema,
   deriveOutputSchema,
   AiGenerateInputSchema,
@@ -675,9 +678,107 @@ describe('AgentDefinitionSchema', () => {
         },
       });
 
-      // Without condition evaluation, should return default
+      // No context: the condition reads a missing path, so the default is taken
       const nextStep = resolveNextStep(step, 'success');
       expect(nextStep).toBe('default-step');
+    });
+
+    const branchingStep = (): StepDefinition =>
+      StepDefinitionSchema.parse({
+        stepId: 'commission',
+        stepType: 'ai',
+        operation: 'ai.generate',
+        onSuccess: {
+          next: [
+            { stepId: 'report-no-patch', when: 'output.patchRef == null', priority: 80 },
+            { stepId: 'publish', when: 'output.patchRef != null', priority: 70 },
+            { stepId: 'fallback' },
+          ],
+        },
+      });
+
+    it('takes a when edge where its condition holds', () => {
+      expect(resolveNextStep(branchingStep(), 'success', { output: { patchRef: null } })).toBe(
+        'report-no-patch',
+      );
+    });
+
+    it('skips a when edge where its condition does not hold and tries the next edge', () => {
+      expect(resolveNextStep(branchingStep(), 'success', { output: { patchRef: 'ref-1' } })).toBe(
+        'publish',
+      );
+    });
+
+    it('falls back to the default edge when no condition holds', () => {
+      expect(resolveNextStep(branchingStep(), 'success', { output: {} })).toBe('fallback');
+    });
+
+    it('evaluates a when edge on the failure path against state', () => {
+      const step = StepDefinitionSchema.parse({
+        stepId: 'my-step',
+        stepType: 'ai',
+        operation: 'ai.generate',
+        onFailure: [{ stepId: 'retry-later', when: 'state.attempts < 3' }, { stepId: 'give-up' }],
+      });
+      expect(resolveNextStep(step, 'failure', { state: { attempts: 1 } })).toBe('retry-later');
+      expect(resolveNextStep(step, 'failure', { state: { attempts: 3 } })).toBe('give-up');
+    });
+
+    it('returns null when only conditional edges exist and none holds', () => {
+      const step = StepDefinitionSchema.parse({
+        stepId: 'my-step',
+        stepType: 'ai',
+        operation: 'ai.generate',
+        onSuccess: [{ stepId: 'next', when: 'output.ok' }],
+      });
+      expect(resolveNextStep(step, 'success', { output: { ok: false } })).toBeNull();
+      expect(resolveNextStep(step, 'success', { output: { ok: true } })).toBe('next');
+    });
+  });
+
+  describe('evaluateTransitionCondition', () => {
+    const context = {
+      output: { score: 0.9, status: 'done', flag: true, items: [{ id: 'a' }], empty: '' },
+      state: { count: 2, missingValue: null },
+    };
+
+    it.each([
+      ['output.flag', true],
+      ['!output.flag', false],
+      ['output.empty', false],
+      ['!output.absent', true],
+      ['output.score > 0.8', true],
+      ['output.score <= 0.8', false],
+      ["output.status == 'done'", true],
+      ['output.status === "done"', true],
+      ["output.status != 'done'", false],
+      ['output.flag !== false', true],
+      ["output.items[0].id == 'a'", true],
+      ['state.count >= 2', true],
+      ['state.count == 2', true],
+      ["state.count == '2'", false],
+      ['state.missingValue == null', true],
+      ['output.absent == null', false],
+      ['output.absent != null', false],
+      ['output.status > 1', false],
+    ])('%s → %s', (expression, expected) => {
+      expect(evaluateTransitionCondition(expression, context)).toBe(expected);
+    });
+
+    it.each([
+      'output.score > high',
+      "output.status > 'a'",
+      'output..score',
+      '[0].x',
+      'output.score + 1 > 2',
+      '',
+    ])('treats unreadable expression %j as false', (expression) => {
+      expect(parseTransitionCondition(expression)).toBeNull();
+      expect(evaluateTransitionCondition(expression, context)).toBe(false);
+    });
+
+    it('does not read inherited properties', () => {
+      expect(evaluateTransitionCondition('output.constructor', context)).toBe(false);
     });
 
     it('should return null for terminal step', () => {
