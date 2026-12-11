@@ -217,8 +217,14 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
       `Renew this recurring schedule instead of describing a new one: the successor copies its target, cron, timezone, input, maxFirings and expiresAt, and the schedule it renews expires as the successor takes over. Allowed only within ${String(SCHEDULE_RENEWAL_WINDOW)} firings of its maxFirings while it is active — agent.schedule.get reports renewalDue — and only for the schedule's own creator. A schedule has one successor: renewing it again returns that successor.`,
     ),
 
-  /** Human-readable name (required unless renewing) */
-  name: z.string().min(1).max(200).optional(),
+  name: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "The schedule's name, required unless renewing. A schedule is named by its target and its name. A create that names the target and name of an active schedule replaces that schedule. Give each schedule of one target its own name to keep them side by side.",
+    ),
 
   /** Why this schedule exists */
   description: z.string().max(2000).optional(),
@@ -405,6 +411,12 @@ export const FlowScheduleCreateOutputSchema = z.object({
   nextFireAt: z.string().datetime().nullish(),
   expiresAt: z.string().datetime().nullish(),
   createdAt: z.string().datetime(),
+  replacedScheduleIds: z
+    .array(z.string().uuid())
+    .optional()
+    .describe(
+      'The active schedules of the same target and name that this one replaced. They are deleted and no longer fire. Absent when none was replaced.',
+    ),
 });
 export type FlowScheduleCreateOutput = z.infer<typeof FlowScheduleCreateOutputSchema>;
 
@@ -596,6 +608,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
       'Schedule an agent to run at a specific time, on a cron, or when another agent completes. ' +
       'Choose action: "start_run" (requires target — PersistentAgentTarget or "self") or "resume_run" (requires targetRunId, "self" = current run). ' +
       "The input object is passed as the scheduled run's input. " +
+      'A schedule is named by its target and its name. A create that matches an active schedule on both replaces it, and replacedScheduleIds names the one replaced. ' +
       'A recurring schedule near its maxFirings is renewed with renews: <scheduleId> alone — one successor per schedule.',
     tags: ['schedule', 'flow', 'automation'],
     idempotency: 'non_idempotent',
@@ -618,6 +631,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
         'For agent flows, input.input is a string prompt',
         'A cron schedule has no firing ceiling unless maxFirings names one. It ends at its expiresAt, 30 days unless set. One given a ceiling is renewed with renews, which keeps its expiresAt',
         "A run that renews the schedule which started it needs that schedule's id: put { $schedule: 'id' } in the schedule's input",
+        'A create with the target and name of an active schedule replaces it. Arming the next wake under the same name leaves one wake, not two. A schedule that must run beside another of the same target needs its own name',
       ],
       minimalExampleInput: {
         name: 'Check tax reports',
