@@ -78,13 +78,10 @@ async function diffOf(
       '`host.harness.run` result reports.',
     { patchRef: input.patchRef },
   );
-  // A stored ref carries its kind, so another step's payload is refused
+  // The kind is in the ref itself, so another step's payload is refused
   // without reading it — and never reaches git to fail there in git's words.
-  // An inline ref is how a run reports a small diff: it carries the caller's
-  // own bytes, so it reaches no other payload and is read as it is.
   const ref = parsePayloadRef(input.patchRef);
-  const isPatch = ref?.form === 'inline' || (ref?.form === 'object' && ref.payloadKind === 'patch');
-  if (!isPatch) return notADiff;
+  if (ref?.form !== 'object' || ref.payloadKind !== 'patch') return notADiff;
   let stored: unknown;
   try {
     stored = await ctx.readPayload(input.patchRef);

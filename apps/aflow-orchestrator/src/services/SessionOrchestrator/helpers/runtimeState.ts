@@ -6,6 +6,10 @@ import {
   type StateValueRef,
   type StepUsageBreakdown,
   type RunUsageSummary,
+  type StepDefinition,
+  type TransitionConditionContext,
+  evaluateTransitionCondition,
+  parseTransitionCondition,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
@@ -81,6 +85,109 @@ export function writeInlineVar(
     },
     version: meta.version ?? 1,
   };
+}
+
+/**
+ * Build the context a transition edge's `when` reads: the step's `output` and
+ * the inline values of `state`. A variable held as a payload reference is left
+ * out, so a condition on it reads as missing. `unroutableEdgeError` refuses
+ * an edge routing would reach that reads one.
+ */
+export function transitionConditionContext(
+  runtimeState: SessionHotState['runtimeState'],
+  output: unknown,
+): TransitionConditionContext {
+  const state: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(runtimeState?.variables ?? {})) {
+    const ref = (entry as { ref?: { kind?: string; value?: unknown } } | undefined)?.ref;
+    if (ref?.kind === 'inline') state[key] = ref.value;
+  }
+  return { output, state };
+}
+
+/**
+ * Error code a run fails under when a `when` reads a value it cannot read: a
+ * state variable held by reference, or a step output that could not be read.
+ */
+export const REF_STATE_ROUTING_FAILED = 'REF_STATE_ROUTING_FAILED';
+
+/**
+ * A step's output could not be read and a `when` on its success edges reads
+ * it. The run fails rather than take a branch the real output may contradict.
+ */
+export class UnreadOutputRoutingError extends Error {
+  readonly code = REF_STATE_ROUTING_FAILED;
+
+  constructor(
+    readonly stepId: string,
+    cause: unknown,
+  ) {
+    super(
+      `Step ${stepId} succeeded but its output could not be read, and a transition ` +
+        `condition reads the output: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+    this.name = 'UnreadOutputRoutingError';
+  }
+}
+
+/**
+ * A `when` on a step's edges reads a state variable held as a payload
+ * reference. The run fails rather than take a branch the stored value may
+ * contradict.
+ */
+export class RefStateRoutingError extends Error {
+  readonly code = REF_STATE_ROUTING_FAILED;
+
+  constructor(
+    readonly stepId: string,
+    readonly variable: string,
+  ) {
+    super(
+      `Step ${stepId} has a transition condition that reads state.${variable}, but ` +
+        `state.${variable} is held as a payload reference and a condition reads only ` +
+        `inline state. Branch on the step's output or on a small inline variable.`,
+    );
+    this.name = 'RefStateRoutingError';
+  }
+}
+
+/**
+ * The error for the first edge routing would reach whose `when` reads a value
+ * it cannot read, or null when routing settles before any such edge. Edges
+ * are walked in the order `resolveNextStep` takes them. An edge after one
+ * without a `when`, or after one whose `when` holds, never fails the run. A
+ * state variable held as a payload reference, or an output that could not be
+ * read, would read as missing: a negated condition on it would hold and a
+ * comparison would fail.
+ */
+export function unroutableEdgeError(
+  stepId: string,
+  edges: StepDefinition['onSuccess']['next'] | undefined,
+  runtimeState: SessionHotState['runtimeState'],
+  context: TransitionConditionContext,
+  unreadOutput: { cause: unknown } | null = null,
+): RefStateRoutingError | UnreadOutputRoutingError | null {
+  const variables = runtimeState?.variables ?? {};
+  const ordered = [...(edges ?? [])].sort((a, b) => b.priority - a.priority);
+  for (const edge of ordered) {
+    if (!edge.when) return null;
+    const [root, variable] = parseTransitionCondition(edge.when)?.path ?? [];
+    if (unreadOutput && root?.kind === 'key' && root.key === 'output') {
+      return new UnreadOutputRoutingError(stepId, unreadOutput.cause);
+    }
+    if (
+      root?.kind === 'key' &&
+      root.key === 'state' &&
+      variable?.kind === 'key' &&
+      Object.prototype.hasOwnProperty.call(variables, variable.key)
+    ) {
+      const ref = (variables[variable.key] as { ref?: { kind?: string } } | undefined)?.ref;
+      if (ref?.kind !== 'inline') return new RefStateRoutingError(stepId, variable.key);
+    }
+    if (evaluateTransitionCondition(edge.when, context)) return null;
+  }
+  return null;
 }
 
 // ============================================================================

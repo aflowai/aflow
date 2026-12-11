@@ -1,4 +1,8 @@
 import { getOperation } from '../catalog/registry.js';
+import {
+  failureTransitionConditionError,
+  transitionConditionError,
+} from './transitionCondition.js';
 
 // ---------------------------------------------------------------------------
 // Types — intentionally loose so both frontend (plain objects) and backend
@@ -277,6 +281,27 @@ function validateConsistency(flow: LooseFlow, issues: ValidationIssue[]): void {
   // All transitions must reference valid step IDs
   for (let i = 0; i < (flow.steps?.length ?? 0); i++) {
     const step = flow.steps![i]!;
+    for (const [field, transition] of [
+      ['onSuccess', step.onSuccess],
+      ['onFailure', step.onFailure],
+    ] as const) {
+      for (const edge of getEdges(transition)) {
+        const conditionError =
+          typeof edge.when !== 'string'
+            ? null
+            : (transitionConditionError(edge.when) ??
+              (field === 'onFailure' ? failureTransitionConditionError(edge.when) : null));
+        if (conditionError) {
+          issues.push({
+            level: 'error',
+            path: `steps[${String(i)}].${field}`,
+            stepId: step.stepId,
+            message: conditionError,
+            code: 'INVALID_TRANSITION_CONDITION',
+          });
+        }
+      }
+    }
     for (const edge of getEdges(step.onSuccess)) {
       if (edge.stepId !== null && !stepIdSet.has(edge.stepId)) {
         issues.push({

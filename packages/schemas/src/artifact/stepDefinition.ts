@@ -8,6 +8,10 @@ import { StepTypeSchema } from './operationDefinition.js';
 import { SideEffectDeclarationSchema } from '../runtime/sideEffects.js';
 import { PermissionSetSchema } from '../runtime/permissions.js';
 import { RetryPolicySchema, TimeoutPolicySchema } from '../runtime/retryPolicy.js';
+import {
+  failureTransitionConditionError,
+  transitionConditionError,
+} from './transitionCondition.js';
 
 // ============================================================================
 // Step Role
@@ -33,11 +37,32 @@ export const NextStepEdgeSchema = z.object({
   description: z.string().max(500).optional(),
 
   /**
-   * Condition expression to evaluate.
-   * If omitted, this edge is the default/fallback.
-   * Expression has access to: output, state, context
+   * Condition the edge is taken on. If omitted, this edge is the default/fallback.
+   * Grammar (evaluateTransitionCondition): `<path>`, `!<path>`, or
+   * `<path> <op> <literal>`. A path starts with `output` (the step's output) or
+   * `state` (inline state variables) and continues with `.key` and `[index]`.
+   * Ops: == != === !== > >= < <= (strict equality, ordering on numbers only).
+   * Literals: quoted string, number, true, false, null. An unreadable
+   * expression is false, so the next edge is tried. A missing path makes
+   * `<path>` false, `!<path>` true and every comparison false, `== null`
+   * included, so `== null` matches only a stored null.
+   * `state` holds the values from before this step's outputMapping. A variable
+   * the step maps reads its previous value, so branch on `output` for it. An
+   * output that cannot be read fails the run where routing reaches a success
+   * `when` that reads it. Routing that reaches a `when` on a `state` variable
+   * held as a payload reference fails the run too. An edge after the one
+   * routing takes is never reached. A `when` outside the grammar, or on another root, fails this
+   * schema, so saving refuses it. A failed step has no output, so saving also
+   * refuses an onFailure `when` that reads `output`.
    */
-  when: z.string().max(1000).optional(),
+  when: z
+    .string()
+    .max(1000)
+    .superRefine((expression, ctx) => {
+      const error = transitionConditionError(expression);
+      if (error) ctx.addIssue({ code: z.ZodIssueCode.custom, message: error });
+    })
+    .optional(),
 
   /** Priority if multiple conditions match (higher = evaluated first) */
   priority: z.number().int().min(0).max(100).default(50),
@@ -90,7 +115,14 @@ export type OnSuccess = z.infer<typeof OnSuccessSchema>;
 export const OnFailureSchema = z.preprocess(
   normalizeTransition,
   z.object({
-    next: z.array(NextStepEdgeSchema).default([]),
+    next: z
+      .array(
+        NextStepEdgeSchema.superRefine((edge, ctx) => {
+          const error = edge.when === undefined ? null : failureTransitionConditionError(edge.when);
+          if (error) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['when'], message: error });
+        }),
+      )
+      .default([]),
   }),
 );
 

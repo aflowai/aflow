@@ -12,7 +12,7 @@ import type { AflowError } from '@aflow/schemas';
 import { markRunInactive } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import type { HarnessDeps } from '../cybernetic/WorkflowRunHarness.js';
-import { failRun } from './handlers/failRun.js';
+import { failRun, type FailRunOptions } from './handlers/failRun.js';
 import { createForceCompleteInFlightStep } from './lifecycle/forceCompleteInFlightStep.js';
 import { createInterruptRun } from './lifecycle/interruptRun.js';
 import { createCancelRun } from './lifecycle/cancelRun.js';
@@ -82,9 +82,10 @@ export function createSessionOrchestrator(deps: {
     errorCode: string,
     errorMessage: string,
     classification?: AflowError['classification'],
+    options?: FailRunOptions,
   ): Promise<void> {
     guardrailGate?.cleanupRun(tenantId, runId);
-    await failRun(redis, tenantId, runId, errorCode, errorMessage, classification);
+    await failRun(redis, tenantId, runId, errorCode, errorMessage, classification, options);
     await markRunInactive(redis, tenantId, runId).catch(() => {});
     manifestService?.updateStatus(runId, tenantId, 'FAILED');
   }

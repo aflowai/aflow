@@ -13,6 +13,10 @@ import {
 } from '../runtime/ids.js';
 import { StepDefinitionSchema, type StepDefinition } from './stepDefinition.js';
 import { StateVariableSchema, validateStateVariables } from './stateVariable.js';
+import {
+  evaluateTransitionCondition,
+  type TransitionConditionContext,
+} from './transitionCondition.js';
 
 // ============================================================================
 // Agent Metadata
@@ -434,37 +438,25 @@ export function getUnreachableSteps(flow: AgentDefinition): StepId[] {
 
 /**
  * Resolve the next step ID based on step result and conditions.
- * Returns null if no matching transition (terminal) or on error.
+ * Edges are tried by priority (higher first, declaration order on a tie). An
+ * edge without `when` is taken, and an edge with `when` is taken only where
+ * its condition holds against `context`. Returns null when no edge matches.
  *
  * @param step - The step definition
  * @param result - "success" or "failure"
- * @param context - Context object for condition evaluation (optional)
+ * @param context - Roots a `when` path reads (`output`, `state`)
  */
 export function resolveNextStep(
   step: StepDefinition,
   result: 'success' | 'failure',
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Reserved for future condition evaluation
-  context?: Record<string, unknown>,
+  context: TransitionConditionContext = {},
 ): StepId | null {
   const edges = result === 'success' ? step.onSuccess.next : step.onFailure.next;
-
-  // Sort by priority (higher first)
   const sortedEdges = [...edges].sort((a, b) => b.priority - a.priority);
-
-  for (const edge of sortedEdges) {
-    // If no condition, this is the default
-    if (!edge.when) {
-      return edge.stepId;
-    }
-
-    // TODO: Implement condition evaluation
-    // For now, skip conditional edges without a proper evaluator
-    // In production, you'd evaluate edge.when against context
-  }
-
-  // No matching edge found - check for default (no condition)
-  const defaultEdge = sortedEdges.find((e) => !e.when);
-  return defaultEdge?.stepId ?? null;
+  const match = sortedEdges.find(
+    (edge) => !edge.when || evaluateTransitionCondition(edge.when, context),
+  );
+  return match?.stepId ?? null;
 }
 
 // ============================================================================

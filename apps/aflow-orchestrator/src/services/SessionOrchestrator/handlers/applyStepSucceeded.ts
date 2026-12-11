@@ -22,7 +22,6 @@ import type {
   StepUsageBreakdown,
 } from '@aflow/schemas';
 import {
-  resolveNextStep,
   getOperation,
   UI_APPLET_GET_OPERATION_ID,
   UI_APPLET_INSTANTIATE_OPERATION_ID,
@@ -46,11 +45,13 @@ import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
 import { routeSessionPauseToSubscribers } from './pausedSessionRouting.js';
 import { recordToolFailure, recordToolSuccess } from './toolFailureAccounting.js';
+import { routeStepSuccess } from './successRouting.js';
 import {
   accumulateUsageSummary,
   applyOutputMapping,
   buildOutputVariables,
   readInlineVar,
+  transitionConditionContext,
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
@@ -197,6 +198,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   const isEndFlowOp =
     result.operationId === 'agent.control.end' || stepDef?.operation === 'agent.control.end';
 
+  // Read before routing: an edge's `when` reads the step's output.
+  const outputRead = await readStepOutput(payloadStore, result.outputRef);
+  const conditionContext = transitionConditionContext(currentRuntimeState, outputRead.output);
+  const routeOnSuccess = (): Promise<StepId | null> =>
+    routeStepSuccess(params, outputRead, conditionContext);
+
   // Per-execution routing for agent.control.run_step: look up the dynamic step
   // tagged with `_routing:<stepExecutionId>`. This avoids the shared-mutation
   // bug where parallel invoke_steps calls would all patch onSuccess and the
@@ -212,20 +219,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         `[applyStepSucceeded] No dynamic step found with _routing:${result.stepExecutionId} — ` +
           `falling back to normal routing`,
       );
-      nextStepId = resolveNextStep(
-        agentDef.steps.find((s) => s.stepId === result.stepId) ??
-          ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
-        'success',
-      );
+      nextStepId = await routeOnSuccess();
     }
   } else if (isEndFlowOp) {
     nextStepId = null;
   } else {
-    nextStepId = resolveNextStep(
-      agentDef.steps.find((s) => s.stepId === result.stepId) ??
-        ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
-      'success',
-    );
+    nextStepId = await routeOnSuccess();
   }
   const isTerminal = nextStepId === null;
 
@@ -320,7 +319,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
     readError: outputReadError,
   } = unreadOutput
     ? { output: undefined, presentation: undefined, readError: unreadOutput.cause }
-    : await readStepOutput(payloadStore, result.outputRef);
+    : outputRead;
 
   // Plan 264 §4.13: a successful ui.applet.get is an explicit act of attention,
   // so it points the session's applet focus at that instance — set here, where

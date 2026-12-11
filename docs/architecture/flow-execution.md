@@ -51,8 +51,8 @@ Primary responsibilities:
 - **Scheduling and transitions**
   - Schedule steps (`StepScheduled`) and enqueue executor jobs (or dispatch inline operations).
   - On result consumption (`applyResult`), decide the next transition:
-    - success → `resolveNextStep(stepDef, 'success')`
-    - failure → retry / onFailure route / terminal fail
+    - success → `resolveNextStep(stepDef, 'success', { output, state })` — the highest-priority edge whose `when` holds, or that has none. `state` is read before this step's outputMapping. An output that cannot be read fails the run under `REF_STATE_ROUTING_FAILED` where routing reaches a `when` that reads it, and so does a state variable held as a payload reference. Edges are tried in priority order, so an edge after the one taken is never reached. The step success is recorded first, and a workflow-runner run then reaches its harness as FAILED. A completion successor never comes from an edge with a `when`.
+    - failure → retry / onFailure route (its `when` reads only `state`, and saving refuses one on `output`. A `when` routing reaches on a state variable held as a payload reference fails the run under `REF_STATE_ROUTING_FAILED`) / terminal fail
     - pause → unify into `input_required`
 
 Non-responsibilities:

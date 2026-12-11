@@ -14,7 +14,7 @@
 import { z } from 'zod';
 import { coerceJsonObjectArg } from './jsonObjectArg.js';
 
-import { PayloadRefSchema } from '../runtime/payloadRef.js';
+import { PayloadRefSchema, STORED_PAYLOAD_REF_PATTERN } from '../runtime/payloadRef.js';
 import { HostHarnessBrowserSchema } from './hostHarnessBrowser.js';
 import {
   HOST_HARNESS_BRIDGE_LOG_REF_FIELD,
@@ -733,12 +733,24 @@ export const HostPushChangesSchema = HostChangeCountSchema.extend({
 export const HostFilePatchInputSchema = z
   .object({
     bindingId: HostBindingRef,
-    patchRef: PayloadRefSchema.optional().describe(
-      'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
-        'verbatim. A small diff comes back as an `inline:` reference and a large one as a ' +
-        "stored one, and both are taken as they are. This is how a commission's change is " +
-        'passed on, whatever its size. Give this or `patch`, never both.',
-    ),
+    patchRef: z
+      .string()
+      .regex(
+        new RegExp(STORED_PAYLOAD_REF_PATTERN),
+        'A stored reference only — the `patchRef` a `host.harness.run` result reports, ' +
+          "verbatim. An `inline:` reference is refused. To pass a run's diff as text, give " +
+          '`patch` as `{"$ref": "state.run/patch"}`, which holds the whole diff while the ' +
+          "run's `patchTruncated` is false.",
+      )
+      .optional()
+      .describe(
+        'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
+          'verbatim. A run stores its diff whatever its size, so this is a stored reference ' +
+          "and never an `inline:` one. This is how a commission's change is passed on. To " +
+          'pass a diff as text, give `patch` as `{"$ref": "state.run/patch"}`, which holds ' +
+          "the whole diff while the run's `patchTruncated` is false. Give this or `patch`, " +
+          'never both.',
+      ),
     patch: z
       .string()
       .min(1)
