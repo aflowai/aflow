@@ -2172,6 +2172,30 @@ describe("a commission's diff taken by reference", () => {
       expect(committed).toBe(body);
     }, 60_000);
 
+    it('refuses `patch` as expired when its `$ref` leaves the stored reference', async () => {
+      const { state, store, stored } = await heldRun();
+      stored.delete(REF);
+      const call = {
+        bindingId: 'hb',
+        patch: { $ref: 'state.commission/patchRef' },
+        commit: { branch: 'aflow/expired', message: 'expired' },
+      };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patch']).toBe(REF);
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('validation');
+      const message = result.error?.message ?? '';
+      expect(message).toContain('stored diffs expire');
+      expect(message).toContain('Commission the change again');
+      expect(message).not.toContain('No valid patches');
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    }, 60_000);
+
     it('refuses `patchRef` as a `$ref`, which resolves to the diff text', async () => {
       const { state, store, stored } = await heldRun();
       const call = { bindingId: 'hb', patchRef: { $ref: 'state.commission/patchRef' } };

@@ -26,7 +26,12 @@ import {
   validationError,
   internalError,
 } from '@aflow/executor-runtime';
-import { HostFilePatchInputSchema, parsePayloadRef, type AflowError } from '@aflow/schemas';
+import {
+  HostFilePatchInputSchema,
+  parsePayloadRef,
+  STORED_PAYLOAD_REF_PATTERN,
+  type AflowError,
+} from '@aflow/schemas';
 
 import {
   HostBindingError,
@@ -63,6 +68,17 @@ async function failure(ctx: ExecutorContext, error: unknown): Promise<StepResult
 /** How a unified diff opens: git's own header, or a plain one. */
 const UNIFIED_DIFF_START = /^(?:diff --git |--- )/;
 
+const STORED_REF = new RegExp(STORED_PAYLOAD_REF_PATTERN);
+
+/** The refusal for a stored diff that could not be read, named by the field that carried it. */
+function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
+  return validationError(
+    `The diff \`${field}\` names could not be read — stored diffs expire, and this one is ` +
+      'gone or was never stored. Commission the change again for a fresh `patchRef`.',
+    { [field]: ref },
+  );
+}
+
 /**
  * The diff the call names, as text: the bytes it carried, or the stored diff its
  * `patchRef` points at. A ref is read through the job's own tenant, so one
@@ -72,7 +88,13 @@ async function diffOf(
   ctx: ExecutorContext,
   input: z.infer<typeof HostFilePatchInputSchema>,
 ): Promise<string | AflowError> {
-  if (input.patchRef === undefined) return input.patch ?? '';
+  if (input.patchRef === undefined) {
+    // A flow's `$ref` to a result's `patchRef` resolves to the diff text. When
+    // the stored diff is gone, the resolver leaves the reference itself.
+    const patch = input.patch?.trim();
+    if (patch !== undefined && STORED_REF.test(patch)) return storedDiffGone('patch', patch);
+    return input.patch ?? '';
+  }
   const notADiff = validationError(
     '`patchRef` names a payload that is not a diff. Pass the `patchRef` a ' +
       '`host.harness.run` result reports.',
@@ -87,11 +109,7 @@ async function diffOf(
     stored = await ctx.readPayload(input.patchRef);
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
-    return validationError(
-      'The diff `patchRef` names could not be read — stored diffs expire, and this one is ' +
-        'gone or was never stored. Commission the change again for a fresh `patchRef`.',
-      { patchRef: input.patchRef },
-    );
+    return storedDiffGone('patchRef', input.patchRef);
   }
   if (typeof stored !== 'string' || !UNIFIED_DIFF_START.test(stored)) return notADiff;
   if (Buffer.byteLength(stored, 'utf8') > DIFF_CEILING_BYTES) {
