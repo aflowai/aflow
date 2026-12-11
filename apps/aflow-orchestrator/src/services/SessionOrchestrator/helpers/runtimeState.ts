@@ -1,6 +1,7 @@
 import {
   MediaAssetSchema,
   RuntimeStateValueSchema,
+  parsePayloadRef,
   type AgentDefinition,
   type StateVariable,
   type StateValueRef,
@@ -8,7 +9,7 @@ import {
   type RunUsageSummary,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
-import type { PayloadStore } from '@aflow/payload-store';
+import { contentAddressForJson, type PayloadStore } from '@aflow/payload-store';
 import type { TenantId, SessionId, StepExecutionId, PayloadRef } from '@aflow/schemas';
 
 /** Max serialized size for inline state variable values (32KB).
@@ -510,14 +511,88 @@ export async function resolveOutputToValueRef(
 // Output mapping
 // ============================================================================
 
+/** What a mapping key selects from a step's output. */
+type SelectedOutput = { found: true; value: unknown } | { found: false };
+
+/**
+ * Read the value an outputMapping key names out of a step's output.
+ *
+ * The key is a dot-separated path into the output — `content` selects
+ * `output.content`, `result.items.0` selects the first item of
+ * `output.result.items`. A numeric segment indexes an array. No key selects
+ * the whole output, so a step stores only what its author named.
+ */
+export function selectOutputPath(output: unknown, path: string): SelectedOutput {
+  let current: unknown = output;
+  for (const segment of path.split('.')) {
+    if (segment.length === 0) return { found: false };
+    if (Array.isArray(current)) {
+      if (!/^\d+$/.test(segment)) return { found: false };
+      const index = Number(segment);
+      if (index >= current.length) return { found: false };
+      current = current[index];
+    } else if (current !== null && typeof current === 'object') {
+      if (!Object.prototype.hasOwnProperty.call(current, segment)) return { found: false };
+      current = (current as Record<string, unknown>)[segment];
+    } else {
+      return { found: false };
+    }
+  }
+  return current === undefined ? { found: false } : { found: true, value: current };
+}
+
+/**
+ * Turn the value a mapping key selected into the ref its variable stores.
+ *
+ * A value under the inline budget is inlined. A larger one is stored on its
+ * own, at its content address under the output's tenant, so the variable
+ * references the selected value and never the whole output. The content lane
+ * needs only the tenant, which the output ref carries, and two keys of one
+ * step cannot overwrite each other there as they would on the run-scoped
+ * `state_variable` path. An output whose ref names no tenant is an inline ref,
+ * and anything selected from one is inlined.
+ */
+async function selectedValueToStateRef(
+  payloadStore: PayloadStore,
+  outputRef: string,
+  value: unknown,
+  semanticType: string | undefined,
+): Promise<Record<string, unknown>> {
+  const serialized = JSON.stringify(value);
+  const parsed = parsePayloadRef(outputRef);
+  if (serialized.length < MAX_INLINE_STATE_VALUE_BYTES || parsed?.form !== 'object') {
+    const ref: Record<string, unknown> = { kind: 'inline', value };
+    if (semanticType) ref['semanticType'] = semanticType;
+    return ref;
+  }
+
+  const payloadRef = await payloadStore.storeContentAddressed({
+    tenantId: parsed.tenantId as TenantId,
+    contentHash: contentAddressForJson(value),
+    kind: 'state_variable',
+    data: value,
+  });
+  const preview =
+    typeof value === 'string'
+      ? { text: value.slice(0, 200) }
+      : { json: truncateForPreview(value, 2048) };
+  const ref: Record<string, unknown> = { kind: 'ref', payloadRef, preview };
+  if (semanticType) ref['semanticType'] = semanticType;
+  return ref;
+}
+
 /**
  * Apply output mapping from a step's output to the runtime state.
  * Returns the updated runtimeState and a RuntimeStatePatch for events.
  *
  * Rules:
- * - If the step has outputMapping, use it to set variables.
- * - If no outputMapping and this is the terminal step, set the implicit "result" variable.
- * - Small outputs are inlined; large outputs stay as PayloadRefs.
+ * - If the step has outputMapping, each key is a path into the output (see
+ *   `selectOutputPath`) and its value names the state variable. The variable
+ *   stores only the value at that path. A path the output does not hold
+ *   leaves its variable as it was and reports no change for it.
+ * - If no outputMapping and this is the terminal step, the whole output goes
+ *   to the first declared output variable.
+ * - Small values are inlined. Large values stay as PayloadRefs.
  */
 export async function applyOutputMapping(
   payloadStore: PayloadStore,
@@ -541,12 +616,20 @@ export async function applyOutputMapping(
   const newVariables = { ...runtimeState.variables };
 
   if (outputMapping && outputRef) {
-    // Explicit output mapping: map step output fields to state variables
-    for (const [_outputField, statePath] of Object.entries(outputMapping)) {
-      const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
+    // Explicit output mapping: each key names the output path its variable stores
+    const output = await payloadStore.retrieve(outputRef);
+    for (const [outputPath, statePath] of Object.entries(outputMapping)) {
+      const selected = selectOutputPath(output, outputPath);
+      if (!selected.found) continue;
 
+      const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
       const varDef = stateVars.find((v) => v.variableId === varKey);
-      const valueRef = await resolveOutputToValueRef(payloadStore, outputRef, varDef?.semanticType);
+      const valueRef = await selectedValueToStateRef(
+        payloadStore,
+        outputRef,
+        selected.value,
+        varDef?.semanticType,
+      );
       const stateValue = {
         ref: valueRef,
         updatedAtMs: nowMs,
