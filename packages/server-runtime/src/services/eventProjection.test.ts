@@ -192,8 +192,8 @@ describe('projectPostgresEventToApi — Plan 146 contract: envelope-driven proje
       }),
     };
     const projected = projectPostgresEventToApi(rowFromEvent(event, 42));
-    expect(projected.data.pauseContract?.kind).toBe('waiting_on_workflow_run');
-    expect(projected.sequenceNumber).toBe(42);
+    expect(projected?.data.pauseContract?.kind).toBe('waiting_on_workflow_run');
+    expect(projected?.sequenceNumber).toBe(42);
   });
 
   it('Redis ≡ Postgres projection across the reducer-relevant event matrix', () => {
@@ -303,8 +303,8 @@ describe('projectPostgresEventToApi — Plan 146 contract: envelope-driven proje
       const fromPostgres = projectPostgresEventToApi(rowFromEvent(event, 123));
       // Postgres path overrides sequenceNumber from the column; everything
       // else has to match byte-for-byte.
-      expect(fromPostgres.sequenceNumber).toBe(123);
-      expect({ ...fromPostgres, sequenceNumber: 0 }).toEqual(fromRedis);
+      expect(fromPostgres?.sequenceNumber).toBe(123);
+      expect(fromPostgres && { ...fromPostgres, sequenceNumber: 0 }).toEqual(fromRedis);
     }
   });
 

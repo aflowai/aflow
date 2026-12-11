@@ -327,6 +327,7 @@ export async function beforeFrom(
     const rows = durableHasOlder ? fetched.slice(fetched.length - need) : fetched;
     for (const row of rows) {
       const projected = projectPostgresEventToApi(row);
+      if (projected === null) continue;
       // Dedupe on the PROJECTED id, as the forward path does — the row's own
       // id and the projected one are not guaranteed to agree.
       if (seen.has(projected.eventId)) continue;
@@ -454,11 +455,13 @@ async function durablePageWithRedisTail(
   let nextCursor = fallbackCursor;
 
   for (const row of pageRows) {
-    const projected = projectPostgresEventToApi(row);
-    events.push(projected);
-    eventCursors.push(cursorFromPostgresRow(row));
-    seen.add(projected.eventId);
+    // The position moves past a row left out, or the next page reads it again.
     nextCursor = cursorFromPostgresRow(row);
+    const projected = projectPostgresEventToApi(row);
+    if (projected === null) continue;
+    events.push(projected);
+    eventCursors.push(nextCursor);
+    seen.add(projected.eventId);
   }
 
   // Only reach for Redis once the durable page is exhausted; while `hasMore`

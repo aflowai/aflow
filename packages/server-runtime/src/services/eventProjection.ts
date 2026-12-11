@@ -1,4 +1,4 @@
-import type { SessionEvent as RedisRunEvent } from '@aflow/redis';
+import { SessionEventSchema, type SessionEvent as RedisRunEvent } from '@aflow/redis';
 import type { ProjectionSpec, ApiSessionEvent, SessionId, PauseContract } from '@aflow/schemas';
 import { PauseContractSchema } from '@aflow/schemas';
 import type { EventLogRow } from '@aflow/database';
@@ -130,7 +130,16 @@ const _POSTGRES_TO_API_SPEC: ProjectionSpec<EventLogRow> = {
 
 void _POSTGRES_TO_API_SPEC;
 
-export function projectPostgresEventToApi(event: EventLogRow): ApiSessionEvent {
+/**
+ * Project a durable row, or `null` when its envelope is not a `SessionEvent`.
+ *
+ * The flush stores an entry it cannot parse as it found it (`toRawEventLogRow`
+ * in the projection worker), so the envelope is checked here against the same
+ * schema the Redis reader applies. A row that fails is left out, as the Redis
+ * reader leaves out the entry it came from. Served unchecked, one such row
+ * fails the whole page against `ApiSessionEventSchema`.
+ */
+export function projectPostgresEventToApi(event: EventLogRow): ApiSessionEvent | null {
   const envelope = event.envelope as Partial<RedisRunEvent> | null;
   if (!envelope || typeof envelope !== 'object' || !envelope.eventId) {
     throw new Error(
@@ -138,6 +147,14 @@ export function projectPostgresEventToApi(event: EventLogRow): ApiSessionEvent {
         `Postgres replay requires a full SessionEvent body in event_log.envelope.`,
     );
   }
-  const api = projectRedisEventToApi(envelope as RedisRunEvent);
+  const parsed = SessionEventSchema.safeParse(envelope);
+  if (!parsed.success) {
+    console.warn(
+      `[eventProjection] event_log row ${event.eventId} (${String(envelope.eventType)}) is not a SessionEvent; left out of the page`,
+      parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+    );
+    return null;
+  }
+  const api = projectRedisEventToApi(parsed.data);
   return { ...api, sequenceNumber: event.sequenceNumber };
 }
