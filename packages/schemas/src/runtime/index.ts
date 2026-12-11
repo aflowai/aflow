@@ -37,6 +37,7 @@ export * from './subagentHandoff.js';
 export * from './mcpCredentialFailure.js';
 export * from './recoveryEvents.js';
 export * from './snapshot.js';
+export * from './snapshotStep.js';
 export * from './asyncJob.js';
 export * from './pauseTypes.js';
 export * from './runAccessGrant.js';
