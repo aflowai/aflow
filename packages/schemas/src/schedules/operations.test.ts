@@ -71,3 +71,32 @@ describe('FlowScheduleCreateInputSchema — maxFirings', () => {
     expect(jsonSchema.required ?? []).not.toContain('maxFirings');
   });
 });
+
+describe('FlowScheduleCreateInputSchema — scheduledAt', () => {
+  const oneShot = (scheduledAt: string) =>
+    FlowScheduleCreateInputSchema.safeParse({
+      name: 'one-shot-offset',
+      action: 'start_run',
+      target: { kind: 'platform-role', systemRole: 'cybernetic-helmsman' },
+      scheduledAt,
+      input: {},
+    });
+
+  it('accepts a UTC offset and normalises it to the same instant in UTC', () => {
+    const parsed = oneShot('2027-01-15T12:00:00-05:00');
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.scheduledAt).toBe('2027-01-15T17:00:00.000Z');
+  });
+
+  it('accepts a Z datetime and keeps its instant', () => {
+    const parsed = oneShot('2027-01-15T17:00:00Z');
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.scheduledAt).toBe('2027-01-15T17:00:00.000Z');
+  });
+
+  it('refuses a string that is not an ISO datetime', () => {
+    const parsed = oneShot('next tuesday at noon');
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['scheduledAt']);
+  });
+});

@@ -221,8 +221,12 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
 
   // --- Trigger (exactly one of scheduledAt, cron, or onFlowComplete) ---
 
-  /** One-shot: fire once at this datetime (ISO 8601). */
-  scheduledAt: z.string().datetime().optional(),
+  /** One-shot: fire once at this datetime (ISO 8601, `Z` or a UTC offset), stored as the UTC instant. */
+  scheduledAt: z
+    .string()
+    .datetime({ offset: true })
+    .transform((value) => new Date(value).toISOString())
+    .optional(),
 
   /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
   cron: z.string().max(100).optional(),
