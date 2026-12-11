@@ -3,7 +3,7 @@
  * maps to stores only the value at that path. These cases hold a downstream
  * step to receiving what the author named and nothing beside it.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createMemoryPayloadStore, type PayloadStore } from '@aflow/payload-store';
 import { isRunScopedPayloadRef, parsePayloadRef } from '@aflow/schemas';
 import type { AgentDefinition, SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
@@ -16,6 +16,7 @@ import {
   applyOutputMapping,
   selectOutputPath,
 } from '../runtimeState.js';
+import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
 
 const TENANT = 'tenant-output-mapping' as TenantId;
 const SESSION = 'run-output-mapping' as SessionId;
@@ -224,6 +225,69 @@ describe('applyOutputMapping', () => {
     expect(failure).toBeInstanceOf(OutputMappingError);
     expect((failure as OutputMappingError).code).toBe(OUTPUT_MAPPING_FAILED);
     expect((failure as OutputMappingError).message).toContain('outputMapping');
+  });
+
+  it('reads the output again after a transient read failure', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const outputRef = await storeOutput(payloadStore, OUTPUT);
+    const retrieve = payloadStore.retrieve.bind(payloadStore);
+    let failures = 1;
+    const flakyStore: PayloadStore = {
+      ...payloadStore,
+      retrieve: (ref) => {
+        if (failures > 0) {
+          failures -= 1;
+          return Promise.reject(new Error('connection reset'));
+        }
+        return retrieve(ref);
+      },
+    };
+
+    const { updatedState } = await apply(flakyStore, { response: 'state.reply' }, outputRef);
+
+    expect(refOf(updatedState, 'reply')['value']).toBe('The lantern is lit.');
+  });
+
+  it('fails under the output mapping code when a large selected value cannot be stored', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const longReply = 'the lantern burns on. '.repeat(2000);
+    const outputRef = await storeOutput(payloadStore, { ...OUTPUT, response: longReply });
+    const failingStore: PayloadStore = {
+      ...payloadStore,
+      retrieve: payloadStore.retrieve.bind(payloadStore),
+      store: () => Promise.reject(new Error('bucket unavailable')),
+    };
+
+    const failure = await apply(failingStore, { response: 'state.reply' }, outputRef).catch(
+      (err: unknown) => err,
+    );
+
+    expect(failure).toBeInstanceOf(OutputMappingError);
+    expect((failure as OutputMappingError).code).toBe(OUTPUT_MAPPING_FAILED);
+    expect((failure as OutputMappingError).message).toContain('store the value at "response"');
+  });
+
+  it('logs a warning naming each key the output holds no path for', async () => {
+    const payloadStore = createMemoryPayloadStore();
+    const outputRef = await storeOutput(payloadStore, OUTPUT);
+    const warn = vi.spyOn(getOrchestratorLogger(), 'warn').mockImplementation(() => {});
+
+    try {
+      await apply(
+        payloadStore,
+        { response: 'state.reply', content: 'state.score', 'items.5': 'firstItem' },
+        outputRef,
+      );
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('"content", "items.5"');
+      expect(warn.mock.calls[0]?.[1]).toMatchObject({
+        stepId: STEP_ID,
+        unmatchedPaths: ['content', 'items.5'],
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('keeps the whole output for a terminal step without a mapping', async () => {

@@ -10,6 +10,7 @@ import {
 import type { SessionHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import type { TenantId, SessionId, StepExecutionId, PayloadRef } from '@aflow/schemas';
+import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 
 /** Max serialized size for inline state variable values (32KB).
  * Raised from 4KB to accommodate structured data like operations catalogs (~15KB)
@@ -561,15 +562,38 @@ export class OutputMappingError extends Error {
 
   constructor(
     readonly stepId: string,
+    failure: string,
     cause: unknown,
   ) {
     super(
-      `Step ${stepId} succeeded but its outputMapping could not read the step output: ${
+      `Step ${stepId} succeeded but its outputMapping could not ${failure}: ${
         cause instanceof Error ? cause.message : String(cause)
       }`,
       { cause },
     );
     this.name = 'OutputMappingError';
+  }
+}
+
+/**
+ * Delays before each further read of a mapped step's output. Nothing retries
+ * the read once the run has failed, so a transient store error gets these
+ * attempts before the mapping fails the run.
+ */
+const OUTPUT_READ_RETRY_DELAYS_MS = [100, 400];
+
+async function retrieveOutputForMapping(
+  payloadStore: PayloadStore,
+  outputRef: string,
+): Promise<unknown> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await payloadStore.retrieve(outputRef);
+    } catch (err) {
+      const delayMs = OUTPUT_READ_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
 }
 
@@ -621,8 +645,9 @@ async function selectedValueToStateRef(
  * - If the step has outputMapping, each key is a path into the output (see
  *   `selectOutputPath`) and its value names the state variable. The variable
  *   stores only the value at that path. A path the output does not hold
- *   leaves its variable as it was and reports no change for it. An output
- *   that cannot be read throws `OutputMappingError`.
+ *   leaves its variable as it was, reports no change for it and logs a
+ *   warning naming the key. An output that cannot be read after its retries,
+ *   or a selected value that cannot be stored, throws `OutputMappingError`.
  * - On the terminal step, with no outputMapping or with one that matched no
  *   path, the whole output goes to the first declared output variable. No
  *   mapping key selects the whole output, so a flow that wants it declares no
@@ -655,23 +680,32 @@ export async function applyOutputMapping(
     // Explicit output mapping: each key names the output path its variable stores
     let output: unknown;
     try {
-      output = await payloadStore.retrieve(outputRef);
+      output = await retrieveOutputForMapping(payloadStore, outputRef);
     } catch (err) {
-      throw new OutputMappingError(stepId, err);
+      throw new OutputMappingError(stepId, 'read the step output', err);
     }
+    const unmatchedPaths: string[] = [];
     for (const [entryIndex, [outputPath, statePath]] of Object.entries(outputMapping).entries()) {
       const selected = selectOutputPath(output, outputPath);
-      if (!selected.found) continue;
+      if (!selected.found) {
+        unmatchedPaths.push(outputPath);
+        continue;
+      }
 
       const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
       const varDef = stateVars.find((v) => v.variableId === varKey);
-      const valueRef = await selectedValueToStateRef(
-        payloadStore,
-        execution,
-        entryIndex,
-        selected.value,
-        varDef?.semanticType,
-      );
+      let valueRef: Record<string, unknown>;
+      try {
+        valueRef = await selectedValueToStateRef(
+          payloadStore,
+          execution,
+          entryIndex,
+          selected.value,
+          varDef?.semanticType,
+        );
+      } catch (err) {
+        throw new OutputMappingError(stepId, `store the value at "${outputPath}"`, err);
+      }
       const stateValue = {
         ref: valueRef,
         updatedAtMs: nowMs,
@@ -681,6 +715,20 @@ export async function applyOutputMapping(
 
       newVariables[varKey] = stateValue;
       changed.push({ key: varKey, value: stateValue });
+    }
+    if (unmatchedPaths.length > 0) {
+      getOrchestratorLogger().warn(
+        `[SessionOrchestrator] Step ${stepId} output holds no path for outputMapping keys ` +
+          `${unmatchedPaths.map((p) => `"${p}"`).join(', ')}, so their variables were not written`,
+        {
+          tenantId: execution.tenantId,
+          sessionId: execution.sessionId,
+          stepExecutionId,
+          stepId,
+          unmatchedPaths,
+          isTerminalStep,
+        },
+      );
     }
   }
 

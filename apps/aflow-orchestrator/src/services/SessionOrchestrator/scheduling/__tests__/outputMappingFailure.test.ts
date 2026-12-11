@@ -114,7 +114,11 @@ describe('applyResult — an output mapping that cannot be applied', () => {
 
   it('fails the run under OUTPUT_MAPPING_FAILED when an agent turn throws it', async () => {
     fake.stepDef = stepDef('agent', 'ai.agent.turn');
-    const mappingError = new OutputMappingError('agent', new Error('payload not found'));
+    const mappingError = new OutputMappingError(
+      'agent',
+      'read the step output',
+      new Error('payload not found'),
+    );
     vi.mocked(applyAgentDecision).mockRejectedValueOnce(mappingError);
     const { run, failRunWithCleanup } = applyResult();
 
@@ -132,7 +136,11 @@ describe('applyResult — an output mapping that cannot be applied', () => {
 
   it('fails the run under OUTPUT_MAPPING_FAILED when a step success throws it', async () => {
     fake.stepDef = stepDef('draft', 'ai.text.generate');
-    const mappingError = new OutputMappingError('draft', new Error('payload not found'));
+    const mappingError = new OutputMappingError(
+      'draft',
+      'read the step output',
+      new Error('payload not found'),
+    );
     vi.mocked(applyStepSucceeded).mockRejectedValueOnce(mappingError);
     const { run, failRunWithCleanup } = applyResult();
 
