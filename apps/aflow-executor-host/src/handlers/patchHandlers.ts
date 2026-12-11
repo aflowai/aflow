@@ -30,8 +30,8 @@ import {
 import {
   isPermanentPayloadReadError,
   UnaddressablePayloadRefError,
+  PayloadPermissionError,
   type PayloadDecodeError,
-  type PayloadPermissionError,
 } from '@aflow/payload-store';
 import {
   HostFilePatchInputSchema,
@@ -87,15 +87,32 @@ function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
 }
 
 /**
+ * The store's own words for a failed read go to the log only. They can name a
+ * filesystem path or backend detail, which the refusal an agent reads must not carry.
+ */
+function logStoreFailure(
+  ctx: ExecutorContext,
+  field: 'patch' | 'patchRef',
+  ref: string,
+  error: unknown,
+): void {
+  ctx.log.warn('stored diff read failed', {
+    field,
+    ref,
+    errorName: error instanceof Error ? error.name : typeof error,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+/**
  * The refusal for a stored diff the store could not read, named by the field
  * that carried it. The diff may still be there, and a retry reads the store
  * again, so this is a retryable provider failure. An agent still reads its
  * words, which a `transient` failure would replace.
  */
-function storedDiffUnread(field: 'patch' | 'patchRef', ref: string, error: unknown): AflowError {
-  const reason = error instanceof Error ? error.message : String(error);
+function storedDiffUnread(field: 'patch' | 'patchRef', ref: string): AflowError {
   return providerError(
-    `The store could not be read for the diff \`${field}\` names: ${reason}. ` +
+    `The store failed to answer a read of the diff \`${field}\` names. ` +
       'Nothing was applied. Retry the call.',
     { retryable: true, details: { [field]: ref } },
   );
@@ -106,13 +123,10 @@ function storedDiffUnread(field: 'patch' | 'patchRef', ref: string, error: unkno
  * another bucket. No read of it can succeed, so a retry would repeat the same
  * refusal.
  */
-function storedDiffUnaddressable(
-  field: 'patch' | 'patchRef',
-  ref: string,
-  error: UnaddressablePayloadRefError,
-): AflowError {
+function storedDiffUnaddressable(field: 'patch' | 'patchRef', ref: string): AflowError {
   return validationError(
-    `The store cannot address the reference \`${field}\` carries: ${error.message}. ` +
+    `The store cannot address the reference \`${field}\` carries. ` +
+      'It names another bucket or is not a stored reference. ' +
       'Nothing was applied. Pass a stored reference a step reported, such as the ' +
       '`patchRef` a `host.harness.run` result reports.',
     { [field]: ref },
@@ -141,8 +155,12 @@ function storedDiffUnreadable(
   ref: string,
   error: PayloadDecodeError | PayloadPermissionError,
 ): AflowError {
+  const kind =
+    error instanceof PayloadPermissionError
+      ? 'The store was refused read access to it.'
+      : 'Its stored bytes do not decode as JSON.';
   return validationError(
-    `The store holds the diff \`${field}\` names but cannot read it: ${error.message}. ` +
+    `The store holds the diff \`${field}\` names but cannot read it. ${kind} ` +
       'Nothing was applied, and a later read of this reference fails the same way. ' +
       'Commission the change again for a fresh `patchRef`.',
     { [field]: ref },
@@ -162,15 +180,22 @@ async function unreadDiff(
   ref: string,
   readError: unknown,
 ): Promise<AflowError> {
-  if (isPermanentPayloadReadError(readError)) return storedDiffUnreadable(field, ref, readError);
+  if (isPermanentPayloadReadError(readError)) {
+    logStoreFailure(ctx, field, ref, readError);
+    return storedDiffUnreadable(field, ref, readError);
+  }
   let exists: boolean;
   try {
     exists = await ctx.payloadExists(ref);
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
-    return storedDiffUnread(field, ref, error);
+    logStoreFailure(ctx, field, ref, readError);
+    logStoreFailure(ctx, field, ref, error);
+    return storedDiffUnread(field, ref);
   }
-  return exists ? storedDiffUnread(field, ref, readError) : storedDiffGone(field, ref);
+  if (!exists) return storedDiffGone(field, ref);
+  logStoreFailure(ctx, field, ref, readError);
+  return storedDiffUnread(field, ref);
 }
 
 /**
@@ -189,7 +214,8 @@ async function readStoredDiff(
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
     if (error instanceof UnaddressablePayloadRefError) {
-      return storedDiffUnaddressable(field, ref, error);
+      logStoreFailure(ctx, field, ref, error);
+      return storedDiffUnaddressable(field, ref);
     }
     return await unreadDiff(ctx, field, ref, error);
   }

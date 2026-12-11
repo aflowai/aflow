@@ -2085,8 +2085,8 @@ describe("a commission's diff taken by reference", () => {
     expect(first.error?.classification).toBe('provider');
     expect(first.error?.retryable).toBe(true);
     const message = first.error?.message ?? '';
-    expect(message).toContain('The store could not be read for the diff `patchRef` names');
-    expect(message).toContain('connection reset by store');
+    expect(message).toContain('The store failed to answer a read of the diff `patchRef` names');
+    expect(message).not.toContain('connection reset by store');
     expect(message).toContain('Retry the call');
     expect(message).not.toContain('Commission the change again');
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
@@ -2107,7 +2107,8 @@ describe("a commission's diff taken by reference", () => {
     expect(result.error?.classification).toBe('provider');
     expect(result.error?.retryable).toBe(true);
     const message = result.error?.message ?? '';
-    expect(message).toContain('store unavailable');
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('store unavailable');
     expect(message).not.toContain('Commission the change again');
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
@@ -2172,8 +2173,8 @@ describe("a commission's diff taken by reference", () => {
     expect(first.error?.classification).toBe('provider');
     expect(first.error?.retryable).toBe(true);
     const message = first.error?.message ?? '';
-    expect(message).toContain('The store could not be read for the diff `patch` names');
-    expect(message).toContain('connection reset by store');
+    expect(message).toContain('The store failed to answer a read of the diff `patch` names');
+    expect(message).not.toContain('connection reset by store');
     expect(message).toContain('Retry the call');
     expect(message).not.toContain('`patchRef`');
     expect(message).not.toContain('Commission the change again');
@@ -2194,7 +2195,8 @@ describe("a commission's diff taken by reference", () => {
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('provider');
     expect(result.error?.retryable).toBe(true);
-    expect(result.error?.message ?? '').toContain('store unavailable');
+    expect(result.error?.message ?? '').toContain('Retry the call');
+    expect(result.error?.message ?? '').not.toContain('store unavailable');
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
@@ -2498,6 +2500,8 @@ describe("a commission's diff taken by reference", () => {
         expect(result.error?.retryable).toBe(false);
         const message = result.error?.message ?? '';
         expect(message).toContain(`The store cannot address the reference \`${field}\` carries`);
+        expect(message).not.toContain('names bucket');
+        expect(message).not.toContain('Invalid GCS');
         expect(message).not.toContain('Retry');
         expect(message).not.toContain('stored diffs expire');
         expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
@@ -2529,8 +2533,8 @@ describe("a commission's diff taken by reference", () => {
       expect(result.error?.classification).toBe('provider');
       expect(result.error?.retryable).toBe(true);
       const message = result.error?.message ?? '';
-      expect(message).toContain('connection reset by store');
       expect(message).toContain('Retry the call');
+      expect(message).not.toContain('connection reset by store');
       expect(message).not.toContain('cannot address');
       expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
     });
@@ -2575,7 +2579,9 @@ describe("a commission's diff taken by reference", () => {
         expect(result.error?.retryable).toBe(false);
         const message = result.error?.message ?? '';
         expect(message).toContain(`The store holds the diff \`${field}\` names but cannot read it`);
-        expect(message).toContain('is not valid JSON');
+        expect(message).toContain('Its stored bytes do not decode as JSON.');
+        expect(message).not.toContain('is not valid JSON');
+        expect(message).not.toContain(payloads);
         expect(message).not.toContain('Retry');
         expect(message).not.toContain('stored diffs expire');
         expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
@@ -2590,15 +2596,30 @@ describe("a commission's diff taken by reference", () => {
         retrieve: (r) => Promise.reject(new PayloadPermissionError(r, new Error('EACCES'))),
       };
       const captured: Captured = {};
-      const result = await createHostPatchHandler(policyPath).execute(
-        contextOnStore({ bindingId: 'hb', patchRef: ref }, denied, captured),
-      );
+      const warnings: Record<string, unknown>[] = [];
+      const context = {
+        ...(contextOnStore({ bindingId: 'hb', patchRef: ref }, denied, captured) as object),
+        log: {
+          error: () => undefined,
+          warn: (_message: string, data?: Record<string, unknown>) => warnings.push(data ?? {}),
+          info: () => undefined,
+        },
+      } as never;
+      const result = await createHostPatchHandler(policyPath).execute(context);
       expect(result.status).toBe('FAILED');
       expect(result.error?.classification).toBe('validation');
       expect(result.error?.retryable).toBe(false);
       const message = result.error?.message ?? '';
-      expect(message).toContain('The store was refused read access');
+      expect(message).toContain('The store was refused read access to it.');
+      expect(message).not.toContain('EACCES');
       expect(message).not.toContain('Retry');
+      expect(warnings).toContainEqual(
+        expect.objectContaining({
+          field: 'patchRef',
+          errorName: 'PayloadPermissionError',
+          error: expect.stringContaining('EACCES') as unknown,
+        }),
+      );
     });
 
     // Classification reads the error's type, so an untyped error is a store
