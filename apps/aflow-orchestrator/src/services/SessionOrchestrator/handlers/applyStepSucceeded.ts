@@ -51,7 +51,9 @@ import {
   applyOutputMapping,
   buildOutputVariables,
   readInlineVar,
+  successConditionsReadOutput,
   transitionConditionContext,
+  UnreadOutputRoutingError,
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
@@ -199,12 +201,33 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
     result.operationId === 'agent.control.end' || stepDef?.operation === 'agent.control.end';
 
   // Read before routing: an edge's `when` reads the step's output.
-  const {
-    output: retrievedOutput,
-    presentation: presentationForEvent,
-    readError: outputReadError,
-  } = await readStepOutput(payloadStore, result.outputRef);
-  const conditionContext = transitionConditionContext(currentRuntimeState, retrievedOutput);
+  const outputRead = await readStepOutput(payloadStore, result.outputRef);
+  const conditionContext = transitionConditionContext(currentRuntimeState, outputRead.output);
+  const routingStepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
+  // An unread output would read as missing in every `when`. The run fails
+  // rather than take a branch the real output may contradict.
+  const routeOnSuccess = (): StepId | null => {
+    if (outputRead.readError !== undefined && successConditionsReadOutput(routingStepDef)) {
+      const unroutable = new UnreadOutputRoutingError(result.stepId, outputRead.readError);
+      logOrchestratorError(
+        '[SessionOrchestrator] Could not read a step output a transition condition reads',
+        unroutable,
+        {
+          tenantId: result.tenantId,
+          sessionId: result.sessionId,
+          stepExecutionId: result.stepExecutionId,
+          stepId: result.stepId,
+        },
+      );
+      throw unroutable;
+    }
+    return resolveNextStep(
+      routingStepDef ??
+        ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
+      'success',
+      conditionContext,
+    );
+  };
 
   // Per-execution routing for agent.control.run_step: look up the dynamic step
   // tagged with `_routing:<stepExecutionId>`. This avoids the shared-mutation
@@ -221,22 +244,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         `[applyStepSucceeded] No dynamic step found with _routing:${result.stepExecutionId} — ` +
           `falling back to normal routing`,
       );
-      nextStepId = resolveNextStep(
-        agentDef.steps.find((s) => s.stepId === result.stepId) ??
-          ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
-        'success',
-        conditionContext,
-      );
+      nextStepId = routeOnSuccess();
     }
   } else if (isEndFlowOp) {
     nextStepId = null;
   } else {
-    nextStepId = resolveNextStep(
-      agentDef.steps.find((s) => s.stepId === result.stepId) ??
-        ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),
-      'success',
-      conditionContext,
-    );
+    nextStepId = routeOnSuccess();
   }
   const isTerminal = nextStepId === null;
 
@@ -262,13 +275,32 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         currentRuntimeState,
         agentDef,
         result.stepId,
-        result.stepExecutionId,
+        {
+          tenantId: result.tenantId as TenantId,
+          sessionId: result.sessionId as SessionId,
+          stepExecutionId: result.stepExecutionId as StepExecutionId,
+          attempt: result.attempt,
+        },
         result.outputRef ?? undefined,
         isTerminal,
         now,
       );
   let { updatedState } = mappingResult;
-  const { patch } = mappingResult;
+  const { patch, unreadOutput } = mappingResult;
+  const followingStepDef = nextStepId
+    ? agentDef.steps.find((s) => s.stepId === nextStepId)
+    : undefined;
+  const resultGoesToAgent =
+    followingStepDef?.operation === 'ai.agent.turn' && shouldPassResultToAgent(stepState, stepDef);
+  // A tool step whose mapped output is unread keeps its SUCCEEDED state and
+  // reaches the agent as an `unavailable` tool error below. No agent hears
+  // about any other step's unread output, so that one fails the run.
+  if (unreadOutput && !resultGoesToAgent) throw unreadOutput;
+  // Read before later writes extend the patch. With a mapping present,
+  // applyOutputMapping reports only the variables it wrote: the entries whose
+  // path the output held, or a terminal step's first output variable.
+  const outputStoredIn: string[] =
+    stepDef?.outputMapping && !skipOutputMapping ? patch.changed.map((c) => c.key) : [];
 
   if (result.stepId.startsWith('wf_task_') && result.outputRef) {
     const taskIdMatch = /^wf_task_(.+?)_[a-f0-9]{8}$/.exec(result.stepId);
@@ -306,6 +338,13 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let toolSummaryMeta: ToolSummaryMeta | undefined;
   let resolvedOutputForDisplay: unknown = undefined;
   let unreadOutputMetadata: ReturnType<typeof unreadOutputStepMetadata> | undefined;
+  const {
+    output: retrievedOutput,
+    presentation: presentationForEvent,
+    readError: outputReadError,
+  } = unreadOutput
+    ? { output: undefined, presentation: undefined, readError: unreadOutput.cause }
+    : outputRead;
 
   // Plan 264 §4.13: a successful ui.applet.get is an explicit act of attention,
   // so it points the session's applet focus at that instance — set here, where
@@ -347,9 +386,8 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       }
     }
   }
-  if (nextStepId) {
-    const nextStepDef = agentDef.steps.find((s) => s.stepId === nextStepId);
-    if (nextStepDef?.operation === 'ai.agent.turn' && shouldPassResultToAgent(stepState, stepDef)) {
+  if (nextStepId && followingStepDef) {
+    if (resultGoesToAgent) {
       // For dynamic steps (created by agent.control.run_step), attribute the tool
       // result to the parent run_step's stepId so it matches the agent's tool call.
       const isDynamic = stepDef?.tags.includes('dynamic');
@@ -363,15 +401,6 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
 
       // Determine the actual operation that executed (not agent.control.run_step)
       const actualOperationId = stepDef?.operation ?? result.operationId;
-
-      // Determine which state variables the output was stored in via outputMapping
-      const outputStoredIn: string[] = [];
-      if (stepDef?.outputMapping && !skipOutputMapping) {
-        for (const statePath of Object.values(stepDef.outputMapping)) {
-          const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
-          outputStoredIn.push(varKey);
-        }
-      }
 
       const displayedToUser = stepDef?.outputOptions?.displayToUser === true;
 
@@ -427,7 +456,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       // IMPORTANT: Capture the updated state from storeConversation so the
       // history ref is included in the runtime state passed to the next step
       // and in the runtimeStatePatch emitted with the StepSucceeded event.
-      if (isHistoryEnabled(nextStepDef)) {
+      if (isHistoryEnabled(followingStepDef)) {
         try {
           const agentConversation = await loadOrCreateConversation(
             payloadStore,

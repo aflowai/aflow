@@ -288,7 +288,7 @@ For agent tool-call args, use the same syntax with input.fieldName instead of st
 - name?: string — display name
 - description?: string
 - config: Record<string, unknown> — operation-specific params. Use REF(state.varId) for variable refs, REF(input.field) for agent tool-call args.
-- outputMapping?: Record<string, string> — maps output fields to state: { "fieldName": "state.varId" }
+- outputMapping?: Record<string, string> — maps an output path to state: { "field.nested.0": "state.varId" }. The variable stores only the value at that path. To store the whole output of a terminal step, declare no outputMapping on it.
 - outputOptions?: { displayToUser?: bool } — show output to end-user immediately
 - onSuccess: NextStepEdge[] — where to go on success. Empty array [] = terminal step. Example: [{ "stepId": "next-step" }]
 - onFailure: NextStepEdge[] — where to go on failure. Empty array [] = propagate error. Example: [{ "stepId": "agent" }]
@@ -302,7 +302,7 @@ For agent tool-call args, use the same syntax with input.fieldName instead of st
 ### NextStepEdge
 - stepId: string | null — null = terminal/end flow
 - priority: 0-100 (default 50, higher = evaluated first)
-- when?: string — condition the edge is taken on (first match wins). One of "output.<path>", "!state.<path>", or "output.<path> <op> <literal>" with ops == != > >= < <= and a quoted string, number, true, false or null. An unreadable condition or a missing path is false, so the next edge is tried.
+- when?: string — condition the edge is taken on (first match wins). One of "output.<path>", "!state.<path>", or "output.<path> <op> <literal>" with ops == != > >= < <= and a quoted string, number, true, false or null. An unreadable condition or a missing path is false, so the next edge is tried. "state" holds the values from before this step's outputMapping, so branch on "output" for a variable the step maps. An output that cannot be read fails the run where a success condition reads it.
 - description?: string
 
 ### Agent Step Config (ai.agent.turn)

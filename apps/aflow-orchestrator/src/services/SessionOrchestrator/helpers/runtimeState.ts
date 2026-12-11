@@ -6,11 +6,14 @@ import {
   type StateValueRef,
   type StepUsageBreakdown,
   type RunUsageSummary,
+  type StepDefinition,
   type TransitionConditionContext,
+  parseTransitionCondition,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import type { TenantId, SessionId, StepExecutionId, PayloadRef } from '@aflow/schemas';
+import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 
 /** Max serialized size for inline state variable values (32KB).
  * Raised from 4KB to accommodate structured data like operations catalogs (~15KB)
@@ -98,6 +101,37 @@ export function transitionConditionContext(
     if (ref?.kind === 'inline') state[key] = ref.value;
   }
   return { output, state };
+}
+
+/**
+ * Whether a `when` on the step's success edges reads the step's `output`. An
+ * unread output cannot decide such an edge, because a missing path makes a
+ * negated condition true and a comparison false.
+ */
+export function successConditionsReadOutput(step: StepDefinition | undefined): boolean {
+  return (step?.onSuccess.next ?? []).some((edge) => {
+    if (!edge.when) return false;
+    const first = parseTransitionCondition(edge.when)?.path[0];
+    return first?.kind === 'key' && first.key === 'output';
+  });
+}
+
+/**
+ * A step's output could not be read and a `when` on its success edges reads
+ * it. The run fails rather than take a branch the real output may contradict.
+ */
+export class UnreadOutputRoutingError extends Error {
+  constructor(
+    readonly stepId: string,
+    cause: unknown,
+  ) {
+    super(
+      `Step ${stepId} succeeded but its output could not be read, and a transition ` +
+        `condition reads the output: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+    this.name = 'UnreadOutputRoutingError';
+  }
 }
 
 // ============================================================================
@@ -528,43 +562,227 @@ export async function resolveOutputToValueRef(
 // Output mapping
 // ============================================================================
 
+/** What a mapping key selects from a step's output. */
+type SelectedOutput = { found: true; value: unknown } | { found: false };
+
+/**
+ * Read the value an outputMapping key names out of a step's output.
+ *
+ * The key is a dot-separated path into the output — `content` selects
+ * `output.content`, `result.items.0` selects the first item of
+ * `output.result.items`. A numeric segment indexes an array. No key selects
+ * the whole output, so a step stores only what its author named.
+ */
+export function selectOutputPath(output: unknown, path: string): SelectedOutput {
+  let current: unknown = output;
+  for (const segment of path.split('.')) {
+    if (segment.length === 0) return { found: false };
+    if (Array.isArray(current)) {
+      if (!/^\d+$/.test(segment)) return { found: false };
+      const index = Number(segment);
+      if (index >= current.length) return { found: false };
+      current = current[index];
+    } else if (current !== null && typeof current === 'object') {
+      if (!Object.prototype.hasOwnProperty.call(current, segment)) return { found: false };
+      current = (current as Record<string, unknown>)[segment];
+    } else {
+      return { found: false };
+    }
+  }
+  return current === undefined ? { found: false } : { found: true, value: current };
+}
+
+/** The step execution whose output a mapping reads, and under which it stores. */
+export interface OutputMappingExecution {
+  tenantId: TenantId;
+  sessionId: SessionId;
+  stepExecutionId: StepExecutionId;
+  attempt: number;
+}
+
+/** Error code a run fails under when a step's output mapping cannot be applied. */
+export const OUTPUT_MAPPING_FAILED = 'OUTPUT_MAPPING_FAILED';
+
+/**
+ * A step's output could not be mapped into runtime state. A run that fails on
+ * it fails under `OUTPUT_MAPPING_FAILED`, so the failure names the mapping and
+ * not the routing or scheduling that follows it.
+ */
+export class OutputMappingError extends Error {
+  readonly code = OUTPUT_MAPPING_FAILED;
+
+  constructor(
+    readonly stepId: string,
+    failure: string,
+    cause: unknown,
+  ) {
+    super(
+      `Step ${stepId} succeeded but its outputMapping could not ${failure}: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause },
+    );
+    this.name = 'OutputMappingError';
+  }
+}
+
+/**
+ * Delays before each further read of a mapped step's output. A transient store
+ * error gets these attempts before the output counts as unread.
+ */
+const OUTPUT_READ_RETRY_DELAYS_MS = [100, 400];
+
+async function retrieveOutputForMapping(
+  payloadStore: PayloadStore,
+  outputRef: string,
+): Promise<unknown> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await payloadStore.retrieve(outputRef);
+    } catch (err) {
+      const delayMs = OUTPUT_READ_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+/**
+ * Turn the value a mapping key selected into the ref its variable stores.
+ *
+ * A value under the inline budget is inlined. A larger one is stored on its
+ * own and run-scoped, because the payloads route authorizes a ref by its run
+ * and serves no content-addressed ref. Each mapping entry stores under its own
+ * step segment (`<stepExecutionId>:map:<index>`), so two keys of one step
+ * cannot overwrite each other.
+ */
+async function selectedValueToStateRef(
+  payloadStore: PayloadStore,
+  execution: OutputMappingExecution,
+  entryIndex: number,
+  value: unknown,
+  semanticType: string | undefined,
+): Promise<Record<string, unknown>> {
+  const serialized = JSON.stringify(value);
+  if (serialized.length < MAX_INLINE_STATE_VALUE_BYTES) {
+    const ref: Record<string, unknown> = { kind: 'inline', value };
+    if (semanticType) ref['semanticType'] = semanticType;
+    return ref;
+  }
+
+  const payloadRef = await payloadStore.store({
+    tenantId: execution.tenantId,
+    runId: execution.sessionId,
+    stepExecutionId: `${execution.stepExecutionId}:map:${String(entryIndex)}` as StepExecutionId,
+    attempt: execution.attempt,
+    kind: 'state_variable',
+    data: value,
+  });
+  const preview =
+    typeof value === 'string'
+      ? { text: value.slice(0, 200) }
+      : { json: truncateForPreview(value, 2048) };
+  const ref: Record<string, unknown> = { kind: 'ref', payloadRef, preview };
+  if (semanticType) ref['semanticType'] = semanticType;
+  return ref;
+}
+
+/** A paused child, or a fire-and-forget one still running. */
+const UNFINISHED_DELEGATION_STATUSES: ReadonlySet<unknown> = new Set(['PAUSED', 'RUNNING']);
+
+/**
+ * Whether a delegate step's output holds no result because its child has not
+ * finished. Its mapping keys then match nothing by design.
+ */
+function isUnfinishedDelegation(operation: string | undefined, output: unknown): boolean {
+  return (
+    operation === 'agent.control.delegate' &&
+    output !== null &&
+    typeof output === 'object' &&
+    UNFINISHED_DELEGATION_STATUSES.has((output as Record<string, unknown>)['status'])
+  );
+}
+
 /**
  * Apply output mapping from a step's output to the runtime state.
  * Returns the updated runtimeState and a RuntimeStatePatch for events.
  *
  * Rules:
- * - If the step has outputMapping, use it to set variables.
- * - If no outputMapping and this is the terminal step, set the implicit "result" variable.
- * - Small outputs are inlined; large outputs stay as PayloadRefs.
+ * - If the step has outputMapping, each key is a path into the output (see
+ *   `selectOutputPath`) and its value names the state variable. The variable
+ *   stores only the value at that path. A path the output does not hold
+ *   leaves its variable as it was, reports no change for it and logs a
+ *   warning naming the key. A delegation whose child has not finished logs no
+ *   warning, because its output holds no result by design.
+ * - An output that cannot be read after its retries leaves every variable as
+ *   it was and returns `unreadOutput` instead of throwing. A tool step's
+ *   caller then tells the agent the result is unavailable, and any other
+ *   caller throws it. A selected value that cannot be stored throws
+ *   `OutputMappingError`.
+ * - On the terminal step, with no outputMapping or with one that matched no
+ *   path, the whole output goes to the first declared output variable. No
+ *   mapping key selects the whole output, so a flow that wants it declares no
+ *   mapping on its terminal step.
+ * - Small values are inlined. Large values stay as PayloadRefs.
  */
 export async function applyOutputMapping(
   payloadStore: PayloadStore,
   runtimeState: NonNullable<SessionHotState['runtimeState']>,
   agentDef: AgentDefinition,
   stepId: string,
-  stepExecutionId: string,
+  execution: OutputMappingExecution,
   outputRef: string | undefined,
   isTerminalStep: boolean,
   nowMs: number,
 ): Promise<{
   updatedState: NonNullable<SessionHotState['runtimeState']>;
   patch: { version: number; changed: Array<{ key: string; value: unknown }> };
+  /** Set when the mapped output could not be read. No variable was written. */
+  unreadOutput?: OutputMappingError;
 }> {
   const step = agentDef.steps.find((s) => s.stepId === stepId);
   const outputMapping = step?.outputMapping;
   const stateVars = agentDef.stateVariables;
+  const { stepExecutionId } = execution;
 
   const newVersion = runtimeState.version + 1;
   const changed: Array<{ key: string; value: unknown }> = [];
   const newVariables = { ...runtimeState.variables };
 
   if (outputMapping && outputRef) {
-    // Explicit output mapping: map step output fields to state variables
-    for (const [_outputField, statePath] of Object.entries(outputMapping)) {
-      const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
+    // Explicit output mapping: each key names the output path its variable stores
+    let output: unknown;
+    try {
+      output = await retrieveOutputForMapping(payloadStore, outputRef);
+    } catch (err) {
+      return {
+        updatedState: runtimeState,
+        patch: { version: runtimeState.version, changed: [] },
+        unreadOutput: new OutputMappingError(stepId, 'read the step output', err),
+      };
+    }
+    const unmatchedPaths: string[] = [];
+    for (const [entryIndex, [outputPath, statePath]] of Object.entries(outputMapping).entries()) {
+      const selected = selectOutputPath(output, outputPath);
+      if (!selected.found) {
+        unmatchedPaths.push(outputPath);
+        continue;
+      }
 
+      const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
       const varDef = stateVars.find((v) => v.variableId === varKey);
-      const valueRef = await resolveOutputToValueRef(payloadStore, outputRef, varDef?.semanticType);
+      let valueRef: Record<string, unknown>;
+      try {
+        valueRef = await selectedValueToStateRef(
+          payloadStore,
+          execution,
+          entryIndex,
+          selected.value,
+          varDef?.semanticType,
+        );
+      } catch (err) {
+        throw new OutputMappingError(stepId, `store the value at "${outputPath}"`, err);
+      }
       const stateValue = {
         ref: valueRef,
         updatedAtMs: nowMs,
@@ -575,8 +793,26 @@ export async function applyOutputMapping(
       newVariables[varKey] = stateValue;
       changed.push({ key: varKey, value: stateValue });
     }
-  } else if (isTerminalStep && outputRef) {
-    // Terminal step output → first declared output variable
+    if (unmatchedPaths.length > 0 && !isUnfinishedDelegation(step.operation, output)) {
+      getOrchestratorLogger().warn(
+        `[SessionOrchestrator] Step ${stepId} output holds no path for outputMapping keys ` +
+          `${unmatchedPaths.map((p) => `"${p}"`).join(', ')}, so their variables were not written`,
+        {
+          tenantId: execution.tenantId,
+          sessionId: execution.sessionId,
+          stepExecutionId,
+          stepId,
+          unmatchedPaths,
+          isTerminalStep,
+        },
+      );
+    }
+  }
+
+  // Mapping keys are not checked against the output at save time, so a
+  // terminal step whose mapping matched no path keeps the run's output the
+  // way an unmapped terminal step does.
+  if (isTerminalStep && outputRef && changed.length === 0) {
     const firstOutputVar = stateVars.find((v) => v.lifecycle.isOutput);
     if (firstOutputVar) {
       const targetKey = firstOutputVar.variableId;

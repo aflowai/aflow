@@ -40,6 +40,9 @@ export const NextStepEdgeSchema = z.object({
    * Ops: == != === !== > >= < <= (strict equality, ordering on numbers only).
    * Literals: quoted string, number, true, false, null. An unreadable
    * expression or a missing path is false, so the next edge is tried.
+   * `state` holds the values from before this step's outputMapping. A variable
+   * the step maps reads its previous value, so branch on `output` for it. An
+   * output that cannot be read fails the run where a success `when` reads it.
    */
   when: z.string().max(1000).optional(),
 
@@ -255,7 +258,12 @@ export const StepDefinitionSchema = z.object({
   outputMapping: z
     .record(z.string())
     .optional()
-    .describe('Maps step output fields to flow state paths'),
+    .describe(
+      'Maps a dot path into the step output (e.g. "result.items.0") to a flow state variable ("state.varId"). ' +
+        'The variable stores only the value at that path, and a path the output does not hold writes nothing. ' +
+        'No key selects the whole output. A terminal step with no outputMapping, or one whose keys match no path, ' +
+        'stores its whole output in the first declared output variable.',
+    ),
 
   /** Output behaviour options (display to user, etc.) */
   outputOptions: OutputOptionsSchema.optional(),
