@@ -23,6 +23,7 @@ import {
   failureWithError,
   PayloadAccessError,
   permissionError,
+  providerError,
   validationError,
   internalError,
 } from '@aflow/executor-runtime';
@@ -85,24 +86,31 @@ function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
  * `$ref` whose read failed from a reference written as a literal string. The
  * refusal names the read failure first, and sends only a literal to `patchRef`,
  * where a `$ref` would resolve to the diff text and be refused.
+ *
+ * The refusal is retryable, because a retry is what it advises for a failed
+ * read. It is a provider failure, so the runtime retries it and an agent still
+ * reads its words, which a `transient` failure would replace.
  */
 function storedDiffInPatch(ref: string): AflowError {
-  return validationError(
+  return providerError(
     '`patch` holds a stored reference, not diff text, and the diff it names is still ' +
       'stored. A `$ref` leaves the reference in place when its read of the store fails. ' +
       'If a `$ref` gave `patch`, that read failed: keep the `$ref` in `patch` and retry ' +
       'the call. If you wrote the reference as a literal string, send it as `patchRef`.',
-    { patch: ref },
+    { retryable: true, details: { patch: ref } },
   );
 }
 
-/** The refusal for a stored diff in `patch` the store could not be asked about. */
+/**
+ * The refusal for a stored diff in `patch` the store could not be asked about.
+ * A store fault is transient, so this is a retryable provider failure.
+ */
 function storedDiffUnread(ref: string, error: unknown): AflowError {
   const reason = error instanceof Error ? error.message : String(error);
-  return validationError(
+  return providerError(
     `The store could not be read for the diff \`patch\` names: ${reason}. ` +
       'Nothing was applied. Retry the call.',
-    { patch: ref },
+    { retryable: true, details: { patch: ref } },
   );
 }
 

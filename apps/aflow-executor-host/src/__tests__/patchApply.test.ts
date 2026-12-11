@@ -2042,6 +2042,7 @@ describe("a commission's diff taken by reference", () => {
     );
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('validation');
+    expect(result.error?.retryable).toBe(false);
     expect(result.error?.message ?? '').toContain('Commission the change again');
   });
 
@@ -2055,7 +2056,8 @@ describe("a commission's diff taken by reference", () => {
       contextWithStore({ bindingId: 'hb', patch: REF }, new Map([[REF, patch]]), captured, fetched),
     );
     expect(result.status).toBe('FAILED');
-    expect(result.error?.classification).toBe('validation');
+    expect(result.error?.classification).toBe('provider');
+    expect(result.error?.retryable).toBe(true);
     const message = result.error?.message ?? '';
     expect(message).toContain('still stored');
     expect(message).toContain(
@@ -2083,7 +2085,8 @@ describe("a commission's diff taken by reference", () => {
     } as never;
     const result = await createHostPatchHandler(policyPath).execute(context);
     expect(result.status).toBe('FAILED');
-    expect(result.error?.classification).toBe('validation');
+    expect(result.error?.classification).toBe('provider');
+    expect(result.error?.retryable).toBe(true);
     const message = result.error?.message ?? '';
     expect(message).toContain('The store could not be read for the diff `patch` names');
     expect(message).toContain('connection reset by store');
@@ -2134,6 +2137,7 @@ describe("a commission's diff taken by reference", () => {
       );
       expect(result.status).toBe('FAILED');
       expect(result.error?.classification).toBe('validation');
+      expect(result.error?.retryable).toBe(false);
       const message = result.error?.message ?? '';
       expect(message).toContain('`patch` names a stored `output` payload, which is not a diff');
       expect(message).toContain('`patch` takes only a diff');
@@ -2151,6 +2155,7 @@ describe("a commission's diff taken by reference", () => {
     );
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('validation');
+    expect(result.error?.retryable).toBe(false);
     const message = result.error?.message ?? '';
     expect(message).toContain('stored diffs expire');
     expect(message).toContain('Commission the change again');
