@@ -2077,7 +2077,7 @@ describe("a commission's diff taken by reference", () => {
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
-  it('refuses an inline ref and names the run text to pass instead', async () => {
+  it("refuses an inline ref and says to pass the run's diff by reference", async () => {
     const captured: Captured = {};
     const inline = `inline:${Buffer.from(JSON.stringify('diff --git a/x b/x\n')).toString('base64')}`;
     const result = await createHostPatchHandler(policyPath).execute(
@@ -2085,7 +2085,12 @@ describe("a commission's diff taken by reference", () => {
     );
     expect(result.status).toBe('FAILED');
     expect(result.error?.message ?? '').toContain('A stored reference only');
-    expect(result.error?.message ?? '').toContain('state.run/patch');
+    const message = result.error?.message ?? '';
+    expect(message).toContain("Pass the run's diff by reference");
+    expect(message).toContain('the state variable your flow holds');
+    expect(message).toContain('Never pass the diff as inline text');
+    expect(message).not.toMatch(/state\.[A-Za-z_]+\//);
+    expect(message).not.toContain('give `patch` as');
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 

@@ -738,18 +738,18 @@ export const HostFilePatchInputSchema = z
       .regex(
         new RegExp(STORED_PAYLOAD_REF_PATTERN),
         'A stored reference only — the `patchRef` a `host.harness.run` result reports, ' +
-          "verbatim. An `inline:` reference is refused. To pass a run's diff as text, give " +
-          '`patch` as `{"$ref": "state.run/patch"}`, which holds the whole diff while the ' +
-          "run's `patchTruncated` is false.",
+          "verbatim. An `inline:` reference is refused. Pass the run's diff by reference: " +
+          'give `patchRef` as a `$ref` to the `patchRef` of the state variable your flow ' +
+          "holds the run's result in. Never pass the diff as inline text.",
       )
       .optional()
       .describe(
         'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
           'verbatim. A run stores its diff whatever its size, so this is a stored reference ' +
-          "and never an `inline:` one. This is how a commission's change is passed on. To " +
-          'pass a diff as text, give `patch` as `{"$ref": "state.run/patch"}`, which holds ' +
-          "the whole diff while the run's `patchTruncated` is false. Give this or `patch`, " +
-          'never both.',
+          "and never an `inline:` one. This is how a commission's change is passed on. In a " +
+          'flow, give it as a `$ref` to the `patchRef` of the state variable that holds the ' +
+          "run's result. Never pass the run's diff as inline text, here or in `patch`. Give " +
+          'this or `patch`, never both.',
       ),
     patch: z
       .string()

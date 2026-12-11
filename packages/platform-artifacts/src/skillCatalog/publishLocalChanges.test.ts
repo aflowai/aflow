@@ -861,11 +861,21 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     const inline = HostFilePatchInputSchema.safeParse({ ...byRef, patchRef: 'inline:ZGlmZg==' });
     expect(inline.success).toBe(false);
     expect(inline.error?.issues[0]?.message).toContain('A stored reference only');
-    expect(inline.error?.issues[0]?.message).toContain('{"$ref": "state.run/patch"}');
-    // The field says a run's patchRef is always stored, and names the text to pass instead.
-    const refField = HostFilePatchInputSchema.innerType().shape.patchRef.description ?? '';
+    const refusal = inline.error?.issues[0]?.message ?? '';
+    expect(refusal).toContain("Pass the run's diff by reference");
+    expect(refusal).toContain('a `$ref` to the `patchRef` of the state variable');
+    // The field and its refusal name no literal ref, and never send the run's
+    // diff to `patch`, whose own description forbids a commission's text.
+    const fields = HostFilePatchInputSchema.innerType().shape;
+    const refField = fields.patchRef.description ?? '';
     expect(refField).toContain('never an `inline:` one');
-    expect(refField).toContain('{"$ref": "state.run/patch"}');
+    expect(refField).toContain('a `$ref` to the `patchRef` of the state variable');
+    expect(refField).toContain("Never pass the run's diff as inline text, here or in `patch`");
+    expect(fields.patch.description).toContain('Never the `patch` a commission returns');
+    for (const text of [refusal, refField]) {
+      expect(text).not.toMatch(/state\.[A-Za-z_]+\//);
+      expect(text).not.toContain('give `patch` as');
+    }
     expect(runInput('patchRef')?.description).toContain('the `patchRef` its result reports');
     expect(runInput('patch')?.description).toContain('must stay small');
     // Text can be no longer than the run's inputs carry together, and the
