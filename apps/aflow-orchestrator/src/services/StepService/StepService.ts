@@ -632,6 +632,7 @@ export async function applyOutputAndComplete(
       opts?.isTerminalStep ?? false,
       now,
     );
+    if (result.unreadOutput) throw result.unreadOutput;
     updatedState = result.updatedState;
     patch = result.patch;
   }

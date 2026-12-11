@@ -553,9 +553,9 @@ export interface OutputMappingExecution {
 export const OUTPUT_MAPPING_FAILED = 'OUTPUT_MAPPING_FAILED';
 
 /**
- * A step's output could not be mapped into runtime state. The run fails under
- * `OUTPUT_MAPPING_FAILED`, so the failure names the mapping and not the
- * routing or scheduling that follows it.
+ * A step's output could not be mapped into runtime state. A run that fails on
+ * it fails under `OUTPUT_MAPPING_FAILED`, so the failure names the mapping and
+ * not the routing or scheduling that follows it.
  */
 export class OutputMappingError extends Error {
   readonly code = OUTPUT_MAPPING_FAILED;
@@ -576,9 +576,8 @@ export class OutputMappingError extends Error {
 }
 
 /**
- * Delays before each further read of a mapped step's output. Nothing retries
- * the read once the run has failed, so a transient store error gets these
- * attempts before the mapping fails the run.
+ * Delays before each further read of a mapped step's output. A transient store
+ * error gets these attempts before the output counts as unread.
  */
 const OUTPUT_READ_RETRY_DELAYS_MS = [100, 400];
 
@@ -637,6 +636,22 @@ async function selectedValueToStateRef(
   return ref;
 }
 
+/** A paused child, or a fire-and-forget one still running. */
+const UNFINISHED_DELEGATION_STATUSES: ReadonlySet<unknown> = new Set(['PAUSED', 'RUNNING']);
+
+/**
+ * Whether a delegate step's output holds no result because its child has not
+ * finished. Its mapping keys then match nothing by design.
+ */
+function isUnfinishedDelegation(operation: string | undefined, output: unknown): boolean {
+  return (
+    operation === 'agent.control.delegate' &&
+    output !== null &&
+    typeof output === 'object' &&
+    UNFINISHED_DELEGATION_STATUSES.has((output as Record<string, unknown>)['status'])
+  );
+}
+
 /**
  * Apply output mapping from a step's output to the runtime state.
  * Returns the updated runtimeState and a RuntimeStatePatch for events.
@@ -646,8 +661,13 @@ async function selectedValueToStateRef(
  *   `selectOutputPath`) and its value names the state variable. The variable
  *   stores only the value at that path. A path the output does not hold
  *   leaves its variable as it was, reports no change for it and logs a
- *   warning naming the key. An output that cannot be read after its retries,
- *   or a selected value that cannot be stored, throws `OutputMappingError`.
+ *   warning naming the key. A delegation whose child has not finished logs no
+ *   warning, because its output holds no result by design.
+ * - An output that cannot be read after its retries leaves every variable as
+ *   it was and returns `unreadOutput` instead of throwing. A tool step's
+ *   caller then tells the agent the result is unavailable, and any other
+ *   caller throws it. A selected value that cannot be stored throws
+ *   `OutputMappingError`.
  * - On the terminal step, with no outputMapping or with one that matched no
  *   path, the whole output goes to the first declared output variable. No
  *   mapping key selects the whole output, so a flow that wants it declares no
@@ -666,6 +686,8 @@ export async function applyOutputMapping(
 ): Promise<{
   updatedState: NonNullable<SessionHotState['runtimeState']>;
   patch: { version: number; changed: Array<{ key: string; value: unknown }> };
+  /** Set when the mapped output could not be read. No variable was written. */
+  unreadOutput?: OutputMappingError;
 }> {
   const step = agentDef.steps.find((s) => s.stepId === stepId);
   const outputMapping = step?.outputMapping;
@@ -682,7 +704,11 @@ export async function applyOutputMapping(
     try {
       output = await retrieveOutputForMapping(payloadStore, outputRef);
     } catch (err) {
-      throw new OutputMappingError(stepId, 'read the step output', err);
+      return {
+        updatedState: runtimeState,
+        patch: { version: runtimeState.version, changed: [] },
+        unreadOutput: new OutputMappingError(stepId, 'read the step output', err),
+      };
     }
     const unmatchedPaths: string[] = [];
     for (const [entryIndex, [outputPath, statePath]] of Object.entries(outputMapping).entries()) {
@@ -716,7 +742,7 @@ export async function applyOutputMapping(
       newVariables[varKey] = stateValue;
       changed.push({ key: varKey, value: stateValue });
     }
-    if (unmatchedPaths.length > 0) {
+    if (unmatchedPaths.length > 0 && !isUnfinishedDelegation(step.operation, output)) {
       getOrchestratorLogger().warn(
         `[SessionOrchestrator] Step ${stepId} output holds no path for outputMapping keys ` +
           `${unmatchedPaths.map((p) => `"${p}"`).join(', ')}, so their variables were not written`,

@@ -208,7 +208,7 @@ describe('applyOutputMapping', () => {
     await expect(payloadStore.retrieve(notesRef)).resolves.toBe(longNotes);
   });
 
-  it('fails under the output mapping code when the output cannot be read', async () => {
+  it('reports an output it cannot read under the output mapping code and writes nothing', async () => {
     const payloadStore = createMemoryPayloadStore();
     const missingRef = payloadStore.buildRef({
       tenantId: TENANT,
@@ -217,14 +217,20 @@ describe('applyOutputMapping', () => {
       attempt: 0,
       kind: 'output',
     });
+    const state = emptyState();
 
-    const failure = await apply(payloadStore, { response: 'state.reply' }, missingRef).catch(
-      (err: unknown) => err,
+    const { updatedState, patch, unreadOutput } = await apply(
+      payloadStore,
+      { response: 'state.reply' },
+      missingRef,
+      state,
     );
 
-    expect(failure).toBeInstanceOf(OutputMappingError);
-    expect((failure as OutputMappingError).code).toBe(OUTPUT_MAPPING_FAILED);
-    expect((failure as OutputMappingError).message).toContain('outputMapping');
+    expect(unreadOutput).toBeInstanceOf(OutputMappingError);
+    expect(unreadOutput?.code).toBe(OUTPUT_MAPPING_FAILED);
+    expect(unreadOutput?.message).toContain('read the step output');
+    expect(updatedState).toBe(state);
+    expect(patch).toEqual({ version: state.version, changed: [] });
   });
 
   it('reads the output again after a transient read failure', async () => {
@@ -419,10 +425,20 @@ describe.each([
       expect(refOf(completed.updatedState, 'result')['value']).toEqual(CHILD_RESULT);
       expect(completed.patch.changed.map((c) => c.key)).toEqual(['result']);
 
-      for (const output of [DELEGATE_OUTPUTS.paused, DELEGATE_OUTPUTS.fireAndForget]) {
-        const { updatedState, patch } = await run(output);
-        expect(updatedState.variables['result']).toBeUndefined();
-        expect(patch.changed).toEqual([]);
+      const warn = vi.spyOn(getOrchestratorLogger(), 'warn').mockImplementation(() => {});
+      try {
+        for (const output of [DELEGATE_OUTPUTS.paused, DELEGATE_OUTPUTS.fireAndForget]) {
+          const { updatedState, patch } = await run(output);
+          expect(updatedState.variables['result']).toBeUndefined();
+          expect(patch.changed).toEqual([]);
+        }
+        expect(warn).not.toHaveBeenCalled();
+
+        await run({ childSessionId: 'child-1', status: 'SUCCEEDED' });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]?.[1]).toMatchObject({ unmatchedPaths: ['childOutput'] });
+      } finally {
+        warn.mockRestore();
       }
     },
   );

@@ -390,7 +390,7 @@ async function toolResultFor(
   output: unknown,
   retrieve: () => Promise<unknown> = async () => output,
   variables: Record<string, unknown> = {},
-  mapping?: { outputMapping: Record<string, string>; wroteKeys: string[] },
+  mapping?: { outputMapping: Record<string, string>; wroteKeys: string[]; unreadOutput?: Error },
 ): Promise<ToolResultSummary> {
   const runtimeState = { version: 1, variables, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
@@ -399,6 +399,7 @@ async function toolResultFor(
       version: 1,
       changed: (mapping?.wroteKeys ?? []).map((key) => ({ key, value: {} })),
     },
+    ...(mapping?.unreadOutput ? { unreadOutput: mapping.unreadOutput } : {}),
   });
   const step = (stepId: string, type: string, op: string, next: string[]) => ({
     stepId,
@@ -870,6 +871,55 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
     const { metadata } = committedEvent();
     expect(metadata).not.toHaveProperty('outputUnread');
     expect(metadata).not.toHaveProperty('errorMessage');
+  });
+
+  it('gives the agent the unavailable error when the mapping could not read the output', async () => {
+    const retrieve = vi.fn(async () => listed);
+    const unreadOutput = new Error('outputMapping could not read the step output', {
+      cause: new Error('connect ECONNREFUSED 127.0.0.1:6379'),
+    });
+
+    const result = await toolResultFor(
+      'memory.store.query',
+      'memory',
+      listed,
+      retrieve,
+      {},
+      {
+        outputMapping: { items: 'state.items' },
+        wroteKeys: [],
+        unreadOutput,
+      },
+    );
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
+    expect(result.outputStoredIn).toBeUndefined();
+    expect(retrieve).not.toHaveBeenCalled();
+    const event = committedEvent();
+    expect(event.eventType).toBe('StepSucceeded');
+    expect(event.metadata).toMatchObject(unreadOutputStepMetadata('memory.store.query'));
+  });
+});
+
+describe('applyStepSucceeded — an unread mapped output no agent receives', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+  });
+
+  it('throws the mapping error, so the run fails under its code', async () => {
+    const params = makeParams();
+    const unreadOutput = new Error('outputMapping could not read the step output');
+    mockApplyOutputMapping.mockResolvedValue({
+      updatedState: params.currentRuntimeState,
+      patch: { version: 1, changed: [] },
+      unreadOutput,
+    });
+
+    await expect(applyStepSucceeded(params)).rejects.toBe(unreadOutput);
+    expect(mockAtomicCompleteStep).not.toHaveBeenCalled();
+    expect(params.scheduleStep).not.toHaveBeenCalled();
   });
 });
 
