@@ -390,11 +390,16 @@ async function toolResultFor(
   output: unknown,
   retrieve: () => Promise<unknown> = async () => output,
   variables: Record<string, unknown> = {},
+  mapping?: { outputMapping: Record<string, string>; wroteKeys: string[]; unreadOutput?: Error },
 ): Promise<ToolResultSummary> {
   const runtimeState = { version: 1, variables, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
     updatedState: runtimeState,
-    patch: { version: 1, changed: [] },
+    patch: {
+      version: 1,
+      changed: (mapping?.wroteKeys ?? []).map((key) => ({ key, value: {} })),
+    },
+    ...(mapping?.unreadOutput ? { unreadOutput: mapping.unreadOutput } : {}),
   });
   const step = (stepId: string, type: string, op: string, next: string[]) => ({
     stepId,
@@ -407,7 +412,10 @@ async function toolResultFor(
     onSuccess: { next: next.map((n) => ({ stepId: n, priority: 50 })) },
     onFailure: { next: [] },
   });
-  const toolStep = step('tool', stepType, operation, ['agent_loop']);
+  const toolStep = {
+    ...step('tool', stepType, operation, ['agent_loop']),
+    ...(mapping ? { outputMapping: mapping.outputMapping } : {}),
+  };
   const agentStep = step('agent_loop', 'ai', 'ai.agent.turn', []);
   const params: ApplyStepSucceededParams = {
     redis: {} as never,
@@ -864,6 +872,55 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
     expect(metadata).not.toHaveProperty('outputUnread');
     expect(metadata).not.toHaveProperty('errorMessage');
   });
+
+  it('gives the agent the unavailable error when the mapping could not read the output', async () => {
+    const retrieve = vi.fn(async () => listed);
+    const unreadOutput = new Error('outputMapping could not read the step output', {
+      cause: new Error('connect ECONNREFUSED 127.0.0.1:6379'),
+    });
+
+    const result = await toolResultFor(
+      'memory.store.query',
+      'memory',
+      listed,
+      retrieve,
+      {},
+      {
+        outputMapping: { items: 'state.items' },
+        wroteKeys: [],
+        unreadOutput,
+      },
+    );
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
+    expect(result.outputStoredIn).toBeUndefined();
+    expect(retrieve).not.toHaveBeenCalled();
+    const event = committedEvent();
+    expect(event.eventType).toBe('StepSucceeded');
+    expect(event.metadata).toMatchObject(unreadOutputStepMetadata('memory.store.query'));
+  });
+});
+
+describe('applyStepSucceeded — an unread mapped output no agent receives', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+  });
+
+  it('throws the mapping error, so the run fails under its code', async () => {
+    const params = makeParams();
+    const unreadOutput = new Error('outputMapping could not read the step output');
+    mockApplyOutputMapping.mockResolvedValue({
+      updatedState: params.currentRuntimeState,
+      patch: { version: 1, changed: [] },
+      unreadOutput,
+    });
+
+    await expect(applyStepSucceeded(params)).rejects.toBe(unreadOutput);
+    expect(mockAtomicCompleteStep).not.toHaveBeenCalled();
+    expect(params.scheduleStep).not.toHaveBeenCalled();
+  });
 });
 
 describe('readStepOutput — the wait between reads', () => {
@@ -948,5 +1005,49 @@ describe('readStepOutput — the wait between reads', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('applyStepSucceeded — the variables a tool result reports as written', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+    mockDecrementShardActiveRuns.mockResolvedValue(undefined);
+    mockRemoveBarrierWatchdog.mockResolvedValue(undefined);
+    mockBuildToolResultSummaryWithMeta.mockReturnValue({
+      text: 'summary-text',
+      meta: { kind: 'generic', chars: 12, continuationEmitted: false },
+    });
+  });
+
+  it('lists only the mapping entries whose path the output held', async () => {
+    const result = await toolResultFor(
+      'api.http.call',
+      'api',
+      { status: 200 },
+      undefined,
+      {},
+      {
+        outputMapping: { status: 'state.httpStatus', 'body.items': 'state.items' },
+        wroteKeys: ['httpStatus'],
+      },
+    );
+    expect(result.outputStoredIn).toEqual(['httpStatus']);
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope!.wroteVariables?.map((v) => v.variableKey)).toEqual(['httpStatus']);
+  });
+
+  it('lists no variable when no mapping entry wrote', async () => {
+    const result = await toolResultFor(
+      'api.http.call',
+      'api',
+      { status: 200 },
+      undefined,
+      {},
+      { outputMapping: { 'body.items': 'state.items' }, wroteKeys: [] },
+    );
+    expect(result.outputStoredIn).toBeUndefined();
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope!.wroteVariables).toBeUndefined();
   });
 });

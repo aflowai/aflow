@@ -251,7 +251,12 @@ export const StepDefinitionSchema = z.object({
   outputMapping: z
     .record(z.string())
     .optional()
-    .describe('Maps step output fields to flow state paths'),
+    .describe(
+      'Maps a dot path into the step output (e.g. "result.items.0") to a flow state variable ("state.varId"). ' +
+        'The variable stores only the value at that path, and a path the output does not hold writes nothing. ' +
+        'No key selects the whole output. A terminal step with no outputMapping, or one whose keys match no path, ' +
+        'stores its whole output in the first declared output variable.',
+    ),
 
   /** Output behaviour options (display to user, etc.) */
   outputOptions: OutputOptionsSchema.optional(),
