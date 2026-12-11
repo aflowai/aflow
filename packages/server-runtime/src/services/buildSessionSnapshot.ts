@@ -6,6 +6,7 @@ import type {
   ApiSessionEvent,
   TenantId,
   SessionId,
+  SnapshotStep,
   WorkflowRunDetailOutput,
 } from '@aflow/schemas';
 import { buildWorkflowRunDetail } from '@aflow/cybernetic-runtime';
@@ -16,7 +17,7 @@ import { foldEventsToSnapshot } from './foldSessionEvents.js';
 import { hydrateSnapshotRuns } from './hydrateSnapshotRuns.js';
 import { readSimulatedBindings } from './readSimulatedBindings.js';
 import { createSessionTailService } from './sessionTail.js';
-import { failedRunDisplay, projectSnapshotSteps, type SnapshotStep } from './snapshotSteps.js';
+import { failedRunDisplay, projectSnapshotSteps } from './snapshotSteps.js';
 import { buildSessionCatchupEvents } from './workflowRunCatchup.js';
 
 /**

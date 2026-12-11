@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   ErrorClassificationSchema,
   getFailedRunFallbackMessage,
@@ -9,7 +8,16 @@ import {
   toFailedRunDisplay,
   WRITE_PREVIEW_MAX_CHARS,
 } from '@aflow/schemas';
-import type { AflowError, ApiSessionEvent, UserFacingError } from '@aflow/schemas';
+import type {
+  AflowError,
+  ApiSessionEvent,
+  SnapshotStep,
+  SnapshotStepError,
+  SnapshotStepOutput,
+  SnapshotStepStatus,
+  SnapshotValueType,
+  UserFacingError,
+} from '@aflow/schemas';
 
 /**
  * The longest redacted JSON a step output may carry inline in the snapshot.
@@ -17,93 +25,6 @@ import type { AflowError, ApiSessionEvent, UserFacingError } from '@aflow/schema
  * output past it is replaced by its size and type, and the step stays listed.
  */
 export const SNAPSHOT_STEP_OUTPUT_MAX_CHARS = WRITE_PREVIEW_MAX_CHARS;
-
-export const SnapshotStepStatusSchema = z.enum([
-  'scheduled',
-  'running',
-  'paused',
-  'retrying',
-  'succeeded',
-  'failed',
-]);
-
-export const SnapshotValueTypeSchema = z.enum([
-  'object',
-  'array',
-  'string',
-  'number',
-  'boolean',
-  'null',
-]);
-
-/**
- * What the snapshot shows of one step's output. Every variant but `value`
- * stands in for an output the snapshot does not carry, and says why.
- */
-export const SnapshotStepOutputSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('value'),
-    /** The output with the value of every sensitive-looking key replaced by `[redacted]`. */
-    value: z.unknown(),
-    /** Bytes of the stored output, before redaction. */
-    bytes: z.number().int().nonnegative(),
-    /** Whether redaction replaced at least one value. */
-    redacted: z.boolean(),
-  }),
-  z.object({
-    kind: z.literal('omitted'),
-    /**
-     * `too_large`: the redacted JSON runs past `SNAPSHOT_STEP_OUTPUT_MAX_CHARS`.
-     * `undecodable`: the inline bytes are not JSON, so nothing can be redacted.
-     */
-    reason: z.enum(['too_large', 'undecodable']),
-    bytes: z.number().int().nonnegative(),
-    /** JSON type of the output, `null` where it does not decode. */
-    type: SnapshotValueTypeSchema.nullable(),
-  }),
-  z.object({
-    kind: z.literal('stored'),
-    /** The payload store holds the output. The snapshot does not read it. */
-    payloadRef: z.string(),
-    /** `bin` is a binary payload. `null` where the ref is not in canonical form. */
-    encoding: z.enum(['json', 'bin']).nullable(),
-    /** Whether `GET /v1/payloads?ref=` serves this ref. */
-    readable: z.boolean(),
-  }),
-]);
-
-export const SnapshotStepErrorSchema = z.object({
-  code: z.string().nullable(),
-  /**
-   * The step's own message where its classification may be shown, and the
-   * generic failure message otherwise, by the rule the session failure follows.
-   */
-  message: z.string(),
-  retryable: z.boolean().nullable(),
-});
-
-export const SnapshotStepSchema = z.object({
-  stepExecutionId: z.string(),
-  stepId: z.string().nullable(),
-  stepName: z.string().nullable(),
-  stepType: z.string().nullable(),
-  operationId: z.string().nullable(),
-  attempt: z.number().int().positive().nullable(),
-  status: SnapshotStepStatusSchema,
-  /** Timestamp of the step's first event in the page. */
-  firstSeenAt: z.string(),
-  /** Timestamp of the step's latest event in the page. */
-  lastSeenAt: z.string(),
-  /** `null` until the step succeeds, and for a step that produced no output ref. */
-  output: SnapshotStepOutputSchema.nullable(),
-  /** `null` unless the step's latest event is a failure. */
-  error: SnapshotStepErrorSchema.nullable(),
-});
-
-export type SnapshotStepStatus = z.infer<typeof SnapshotStepStatusSchema>;
-export type SnapshotStepOutput = z.infer<typeof SnapshotStepOutputSchema>;
-export type SnapshotStepError = z.infer<typeof SnapshotStepErrorSchema>;
-export type SnapshotStep = z.infer<typeof SnapshotStepSchema>;
 
 /**
  * What a stored error shows, by the rule the SessionFailed fold applies. The
@@ -147,7 +68,7 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
   }
 }
 
-function valueType(value: unknown): z.infer<typeof SnapshotValueTypeSchema> {
+function valueType(value: unknown): SnapshotValueType {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'array';
   const type = typeof value;
@@ -170,6 +91,11 @@ export function projectStepOutput(ref: string): SnapshotStepOutput {
   const decoded = parseJson(body.text);
   if (!decoded.ok) {
     return { kind: 'omitted', reason: 'undecodable', bytes: body.bytes, type: null };
+  }
+  // redactSensitive replaces the values of sensitive keys and returns a string
+  // as it is. The write preview never shows a raw string body for that reason.
+  if (typeof decoded.value === 'string') {
+    return { kind: 'omitted', reason: 'unredactable', bytes: body.bytes, type: 'string' };
   }
   const value = redactSensitive(decoded.value);
   const json = JSON.stringify(value);

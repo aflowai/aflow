@@ -9,6 +9,8 @@ import type {
   HostContext,
   LiveDeltaChannel,
   RealtimeTopicSubscribe,
+  SnapshotStep,
+  SnapshotStepStatus,
 } from '@aflow/schemas';
 import {
   CHAT_MISMATCH_CODE,
@@ -110,6 +112,52 @@ function encodeInline(value: unknown): string {
 function decodeInline(ref: string): unknown {
   if (!ref.startsWith('inline:')) return undefined;
   return JSON.parse(atob(ref.slice('inline:'.length))) as unknown;
+}
+
+/**
+ * The steps the server's snapshot lists for these events. The script fails no
+ * step, and each output it writes is a small inline object with no sensitive
+ * key, so each output is shown as its value with nothing redacted.
+ */
+function snapshotSteps(events: readonly StoredEvent[]): SnapshotStep[] {
+  const steps = new Map<string, SnapshotStep>();
+  for (const { event } of events) {
+    const status: SnapshotStepStatus | undefined =
+      event.eventType === 'StepScheduled'
+        ? 'scheduled'
+        : event.eventType === 'StepSucceeded'
+          ? 'succeeded'
+          : undefined;
+    const stepExecutionId = event.stepExecutionId;
+    if (status === undefined || stepExecutionId === undefined) continue;
+    const prior = steps.get(stepExecutionId);
+    const metadata = event.metadata;
+    const operationId = metadata?.['operationId'];
+    const stepName = metadata?.['stepName'];
+    const payloadRef = event.data.payloadRef;
+    steps.set(stepExecutionId, {
+      stepExecutionId,
+      stepId: null,
+      stepName: typeof stepName === 'string' ? stepName : (prior?.stepName ?? null),
+      stepType: null,
+      operationId: typeof operationId === 'string' ? operationId : (prior?.operationId ?? null),
+      attempt: null,
+      status,
+      firstSeenAt: prior?.firstSeenAt ?? event.timestamp,
+      lastSeenAt: event.timestamp,
+      output:
+        status === 'succeeded' && payloadRef !== undefined
+          ? {
+              kind: 'value',
+              value: decodeInline(payloadRef),
+              bytes: atob(payloadRef.slice('inline:'.length)).length,
+              redacted: false,
+            }
+          : null,
+      error: null,
+    });
+  }
+  return [...steps.values()];
 }
 
 function chunks(text: string): string[] {
@@ -395,6 +443,7 @@ export class ScriptedSidecar {
     const snapshot = this.foldOf(session.id);
     return json(200, {
       snapshot,
+      steps: snapshotSteps(session.events),
       tailCursor: session.events.at(-1)?.cursor ?? null,
       olderCursor: null,
       hasOlder: false,

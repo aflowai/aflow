@@ -16,6 +16,7 @@ import {
   ChatIdSchema,
   SimulationRunInputSchema,
   SessionMetadataSchema,
+  SnapshotStepSchema,
   type StepExecutionId,
   type SessionAgentTarget,
 } from '@aflow/schemas';
@@ -23,7 +24,6 @@ import { buildInlineAgentDefinition, createSessionService } from '../services/se
 import { ChatMismatchError } from '../services/chatScope.js';
 import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
-import { SnapshotStepSchema } from '../services/snapshotSteps.js';
 import { buildActorContext } from '../utils/actorContext.js';
 import { isPersonPrincipal, refusedStartMode, StartModeSchema } from '../utils/interactiveUser.js';
 import { classifyRunServiceError } from '../lib/errors.js';

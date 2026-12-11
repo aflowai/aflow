@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiSessionEvent, SessionId } from '@aflow/schemas';
-import { getFailedRunFallbackMessage } from '@aflow/schemas';
+import { getFailedRunFallbackMessage, SnapshotStepSchema } from '@aflow/schemas';
 import {
   SNAPSHOT_STEP_OUTPUT_MAX_CHARS,
-  SnapshotStepSchema,
   projectSnapshotSteps,
   projectStepOutput,
 } from './snapshotSteps.js';
@@ -195,13 +194,17 @@ describe('projectSnapshotSteps', () => {
           willRetry: true,
         },
       ),
-      event('StepSucceeded', FETCH, { stepId: 'fetch', attempt: 2, payloadRef: inline('ok') }),
+      event('StepSucceeded', FETCH, {
+        stepId: 'fetch',
+        attempt: 2,
+        payloadRef: inline({ ok: true }),
+      }),
     ]);
     expect(steps[0]).toMatchObject({
       status: 'succeeded',
       attempt: 2,
       error: null,
-      output: { kind: 'value', value: 'ok' },
+      output: { kind: 'value', value: { ok: true } },
     });
   });
 });
@@ -228,6 +231,26 @@ describe('projectStepOutput', () => {
       reason: 'too_large',
       bytes: Buffer.byteLength(JSON.stringify(big)),
       type: 'object',
+    });
+  });
+
+  it('stands in the size and type for an output that is a top-level JSON string', () => {
+    const text = 'Authorization: Bearer sk-live-1';
+    const output = projectStepOutput(inline(text));
+    expect(output).toEqual({
+      kind: 'omitted',
+      reason: 'unredactable',
+      bytes: Buffer.byteLength(JSON.stringify(text)),
+      type: 'string',
+    });
+    expect(JSON.stringify(output)).not.toContain('sk-live-1');
+  });
+
+  it('keeps a string nested under a key the rule does not name', () => {
+    expect(projectStepOutput(inline({ note: 'hello' }))).toMatchObject({
+      kind: 'value',
+      value: { note: 'hello' },
+      redacted: false,
     });
   });
 

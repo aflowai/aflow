@@ -12,7 +12,8 @@ import { getFailedRunFallbackMessage } from '@aflow/schemas';
 import type { AuthUser } from '../plugins/auth.js';
 import type * as SessionTail from '../services/sessionTail.js';
 import type * as SessionSpaceAccess from '../lib/sessionSpaceAccess.js';
-import { SNAPSHOT_STEP_OUTPUT_MAX_CHARS, SnapshotStepSchema } from '../services/snapshotSteps.js';
+import { SnapshotStepSchema } from '@aflow/schemas';
+import { SNAPSHOT_STEP_OUTPUT_MAX_CHARS } from '../services/snapshotSteps.js';
 
 const TENANT = '00000000-0000-4000-8000-000000000001';
 const SPACE = '00000000-0000-4000-8000-000000000002';
