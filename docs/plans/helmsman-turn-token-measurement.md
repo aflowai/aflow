@@ -27,7 +27,7 @@ The owner asked whether Helmsman sessions draw a lot of tokens. One long-lived H
 | `sessions.total_tokens`     | 0                                    |
 | `step_executions.cost_json` | empty                                |
 
-Over 99% of what is paid for is the prompt, and it is resent on every turn. Postgres holds none of it for a live conversation. So no operator surface can show what a conversation that never ends has spent.
+By token count, over 99% of each turn is the prompt, and it is resent on every turn. Postgres holds none of it for a live conversation. So no operator surface can show what a conversation that never ends has spent.
 
 ## Sources
 
@@ -260,4 +260,4 @@ Both rows take the mean prompt of 111,060 and the mean completion of 367. A cach
 
 The stored `tokenEstimate` of the same eight turns tests §1. Where it puts tool schemas, the system prompt or history outside the ranges above, §1 is wrong. Where it ranks another item among the three largest, §1 is wrong.
 
-A1 tests §2. Suppose the hashes of tools, system prompt and every context tier stay the same on turns that still read about 14,000 from cache. Then no content change explains the miss, and routing or the provider's own rules remain. Suppose only the volatile hash changes on those turns. Then the cached prefix should hold the tools, the system prompt and the stable context. A read near 14,000 would then mean the token estimates of §2.4 are wrong, or the provider stops short of a matching prefix. A reviewer grades this file against [the plans guide](./README.md).
+A1 tests §2. Suppose the hashes of tools, system prompt and every context tier stay the same on turns that still read about 14,000 from cache. Then no content change explains the miss, and routing or the provider's own rules remain. Suppose only the volatile hash changes on those turns. Then the cached prefix should hold the tools, the system prompt and the stable context. A read near 14,000 would then mean the token estimates of §2.4 are wrong, or the provider stops short of a matching prefix.

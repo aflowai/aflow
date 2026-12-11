@@ -19,14 +19,11 @@ import type {
   AgentDefinition,
   SimulatedFulfillmentReport,
   StepDefinition,
-  StepOutputPresentation,
   StepUsageBreakdown,
 } from '@aflow/schemas';
 import {
   resolveNextStep,
   getOperation,
-  findStepImages,
-  StepOutputPresentationSchema,
   UI_APPLET_GET_OPERATION_ID,
   UI_APPLET_INSTANTIATE_OPERATION_ID,
   UiAppletGetOutputSchema,
@@ -48,7 +45,7 @@ import type { ScheduleStepParams, ToolResultSummary } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
 import { routeSessionPauseToSubscribers } from './pausedSessionRouting.js';
-import { recordToolSuccess } from './toolFailureAccounting.js';
+import { recordToolFailure, recordToolSuccess } from './toolFailureAccounting.js';
 import {
   accumulateUsageSummary,
   applyOutputMapping,
@@ -57,13 +54,12 @@ import {
   writeInlineVar,
 } from '../helpers/runtimeState.js';
 import { buildToolResultSummaryWithMeta, type ToolSummaryMeta } from '../helpers/outputSummary.js';
-import { toolResultObservation } from '../helpers/toolResultObservation.js';
 import {
-  DISCOVERY_SCOPE_VAR,
-  TOOL_SURFACE_VAR,
-  type DiscoveryScope,
-} from '../helpers/agentTurn.js';
-import { checkPlatformOpScope } from './inlineOps/catalogToolPromote.js';
+  buildSucceededToolResult,
+  readStepOutput,
+  unreadOutputStepMetadata,
+  unreadOutputToolError,
+} from './succeededToolResult.js';
 import {
   isHistoryEnabled,
   loadOrCreateConversation,
@@ -88,14 +84,6 @@ import {
 
 function eventId(): string {
   return crypto.randomUUID();
-}
-
-function extractPresentation(output: unknown): StepOutputPresentation | undefined {
-  if (!output || typeof output !== 'object' || Array.isArray(output)) return undefined;
-  const candidate = (output as Record<string, unknown>)['presentation'];
-  if (!candidate) return undefined;
-  const parsed = StepOutputPresentationSchema.safeParse(candidate);
-  return parsed.success ? parsed.data : undefined;
 }
 
 export interface ApplyStepSucceededParams {
@@ -306,17 +294,12 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   let toolResultsForAgent: ToolResultSummary[] | undefined;
   let toolSummaryMeta: ToolSummaryMeta | undefined;
   let resolvedOutputForDisplay: unknown = undefined;
-  let presentationForEvent: StepOutputPresentation | undefined;
-  let retrievedOutput: unknown = undefined;
-  if (result.outputRef) {
-    try {
-      retrievedOutput = await payloadStore.retrieve(result.outputRef);
-      presentationForEvent = extractPresentation(retrievedOutput);
-    } catch {
-      /* best-effort — missing presentation just means the reducer treats
-         the output as `summarize` (the default). */
-    }
-  }
+  let unreadOutputMetadata: ReturnType<typeof unreadOutputStepMetadata> | undefined;
+  const {
+    output: retrievedOutput,
+    presentation: presentationForEvent,
+    readError: outputReadError,
+  } = await readStepOutput(payloadStore, result.outputRef);
 
   // Plan 264 §4.13: a successful ui.applet.get is an explicit act of attention,
   // so it points the session's applet focus at that instance — set here, where
@@ -398,13 +381,21 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         toolCallIdFromRuntimeMap(updatedState, result.stepExecutionId);
       let matchedToolCallId = preResolvedToolCallId ?? result.stepExecutionId;
 
-      let resolvedOutput: unknown = undefined;
-      if (result.outputRef) {
-        try {
-          resolvedOutput = await payloadStore.retrieve(result.outputRef);
-        } catch {
-          /* ignore */
-        }
+      const resolvedOutput: unknown = retrievedOutput;
+      const unreadError =
+        outputReadError !== undefined ? unreadOutputToolError(actualOperationId) : undefined;
+      if (outputReadError !== undefined) {
+        unreadOutputMetadata = unreadOutputStepMetadata(actualOperationId);
+        logOrchestratorError(
+          '[SessionOrchestrator] Could not read a tool output back for the agent',
+          outputReadError,
+          {
+            tenantId: result.tenantId,
+            sessionId: result.sessionId,
+            stepExecutionId: result.stepExecutionId,
+            stepId: result.stepId,
+          },
+        );
       }
 
       if (displayedToUser && resolvedOutput != null) {
@@ -450,11 +441,11 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
           const toolCallId = preResolvedToolCallId ?? historyMatchedId;
           matchedToolCallId = toolCallId;
 
-          const historySummary = summarizeOutput()?.text;
+          const historySummary = unreadError?.message ?? summarizeOutput()?.text;
           const historyToolResult: AiToolResult = {
             toolCallId,
             name: attributionStepId,
-            status: 'SUCCEEDED',
+            status: unreadError ? 'FAILED' : 'SUCCEEDED',
             summary: historySummary ? { text: historySummary } : undefined,
             resultMeta: {
               operationId: actualOperationId,
@@ -462,7 +453,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
               displayedToUser,
               ...(durationMs != null ? { durationMs } : {}),
             },
-            ...(result.outputRef ? { outputRef: result.outputRef } : {}),
+            ...(result.outputRef && !unreadError ? { outputRef: result.outputRef } : {}),
           };
           agentConversation.messages.push(
             createMessage('tool', undefined, {
@@ -507,7 +498,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         }
       }
 
-      if (result.outputRef && matchedToolCallId) {
+      if (result.outputRef && matchedToolCallId && !unreadError) {
         const indexVarKey = '_tool_outputs';
         const currentIndex = readInlineVar<Record<string, string | ToolOutputEntry>>(
           updatedState,
@@ -535,94 +526,58 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         patch.changed.push({ key: indexVarKey, value: updatedState.variables[indexVarKey] });
       }
 
-      const toolSummary = summarizeOutput()?.text;
       toolSummaryMeta = summarizeOutput()?.meta;
-      const toolResult: ToolResultSummary = {
+      const toolResult = buildSucceededToolResult({
         toolCallId: matchedToolCallId,
-        toolId: attributionStepId,
-        name: attributionStepId,
-        status: 'SUCCEEDED',
-        ...(toolSummary != null ? { summary: toolSummary } : {}),
+        attributionStepId,
         operationId: actualOperationId,
+        summary: summarizeOutput()?.text,
         displayedToUser,
-      };
-      if (outputStoredIn.length > 0) toolResult.outputStoredIn = outputStoredIn;
-      if (durationMs != null) toolResult.durationMs = durationMs;
-      if (result.outputRef) {
-        toolResult.hasOutputRef = true;
-        // Surface detected fields so agents know exact virtual paths available
-        const outputFields =
-          resolvedOutput != null ? detectOutputFields(resolvedOutput) : undefined;
-        if (outputFields && outputFields.length > 0) {
-          toolResult.outputFields = outputFields;
-        }
-      }
-      const opDescriptor = getOperation(actualOperationId);
-      if (opDescriptor?.imageOutputPaths && resolvedOutput != null) {
-        const { images, withheld } = findStepImages(resolvedOutput, opDescriptor.imageOutputPaths, {
-          tenantId: result.tenantId,
-          runId: result.sessionId,
-          stepExecutionId: result.stepExecutionId,
-        });
-        if (images.length > 0) toolResult.images = images;
-        if (withheld.length > 0) toolResult.imagesWithheld = withheld;
-      }
-      if (opDescriptor?.observation && resolvedOutput != null) {
-        const observation = toolResultObservation(
-          opDescriptor.observation,
-          resolvedOutput,
-          matchedToolCallId,
-          actualOperationId,
-        );
-        if (observation) toolResult.observation = observation;
-      }
-      const followUp = opDescriptor?.usage.followUp;
-      if (followUp && followUp.length > 0) {
-        // A next step the agent would be refused is worse than none: it reads
-        // as the platform's own recommendation. Reachable means on this turn's
-        // surface or promotable under its discovery scope; a run carrying
-        // neither is not an agent turn and keeps every follow-up.
-        const surface = readInlineVar<string[]>(
-          updatedState,
-          `${TOOL_SURFACE_VAR}.${nextStepId}`,
-          [],
-        );
-        const scope = readInlineVar<DiscoveryScope | null>(updatedState, DISCOVERY_SCOPE_VAR, null);
-        const reachable = (opId: string): boolean =>
-          surface.includes(opId) ||
-          (scope ? checkPlatformOpScope(opId, scope) === null : surface.length === 0);
-        const steps: Array<{ action: string; note: string }> = [];
-        for (const f of followUp) {
-          if (steps.length >= 3) break;
-          if (f.condition === 'always') {
-            steps.push({ action: f.operationId, note: f.note });
-          } else {
-            const targetOp = getOperation(f.operationId);
-            if (targetOp && targetOp.agentTool && !targetOp.internal && reachable(f.operationId)) {
-              steps.push({
-                action: f.operationId,
-                note:
-                  f.note +
-                  (targetOp.privileged ? ' (use catalog.tool.search to check availability)' : ''),
-              });
-            }
-          }
-        }
-        if (steps.length > 0) toolResult.nextSteps = steps;
-      }
-
-      toolResultsForAgent = [toolResult];
-
-      const clearedFailureVars = recordToolSuccess(updatedState, nextStepId, attributionStepId, {
-        nowMs: now,
-        stepExecutionId: result.stepExecutionId,
-        stepId: result.stepId,
+        outputStoredIn,
+        durationMs,
+        hasOutputRef: Boolean(result.outputRef),
+        resolvedOutput,
+        scope: result,
+        updatedState,
+        nextStepId,
       });
-      if (clearedFailureVars) {
+
+      if (unreadError) {
+        toolResultsForAgent = [
+          {
+            toolCallId: matchedToolCallId,
+            toolId: attributionStepId,
+            name: attributionStepId,
+            status: 'FAILED',
+            operationId: actualOperationId,
+            error: unreadError,
+            ...(durationMs != null ? { durationMs } : {}),
+          },
+        ];
         updatedState = {
           ...updatedState,
-          variables: clearedFailureVars,
+          variables: recordToolFailure(
+            updatedState,
+            nextStepId,
+            attributionStepId,
+            unreadError.message,
+            { nowMs: now, stepExecutionId: result.stepExecutionId, stepId: result.stepId },
+          ),
         };
+      } else {
+        toolResultsForAgent = [toolResult];
+
+        const clearedFailureVars = recordToolSuccess(updatedState, nextStepId, attributionStepId, {
+          nowMs: now,
+          stepExecutionId: result.stepExecutionId,
+          stepId: result.stepId,
+        });
+        if (clearedFailureVars) {
+          updatedState = {
+            ...updatedState,
+            variables: clearedFailureVars,
+          };
+        }
       }
     }
   }
@@ -861,6 +816,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       ...(hasDisplayTag ? { displayOutput: true } : {}),
       ...(stepUsage ? { costJson: stepUsage } : {}),
       ...(toolSummaryMeta ? { toolSummary: toolSummaryMeta } : {}),
+      ...(unreadOutputMetadata ?? {}),
       ...fulfillmentMeta,
       ...(hasDisplayTag && resolvedOutputForDisplay != null
         ? (() => {

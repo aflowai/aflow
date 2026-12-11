@@ -35,18 +35,16 @@ export function buildResolveContext(
         const stateKey = RUN_STATE_KEY(tenantId, runId);
         const raw = await deps.redis.hget(stateKey, 'runtimeState');
         if (!raw) return null;
-        try {
-          const state = JSON.parse(raw) as {
-            variables?: Record<string, { ref?: { kind: string; value?: unknown } } | undefined>;
-          };
-          const entry = state.variables?.['_tool_outputs'];
-          if (entry?.ref?.kind === 'inline' && typeof entry.ref.value === 'object') {
-            return entry.ref.value as ToolOutputIndex;
-          }
-          return null;
-        } catch {
-          return null;
+        // An unparseable state is not an empty index: answering null here
+        // lists /run/outputs as empty, so the parse error propagates.
+        const state = JSON.parse(raw) as {
+          variables?: Record<string, { ref?: { kind: string; value?: unknown } } | undefined>;
+        };
+        const entry = state.variables?.['_tool_outputs'];
+        if (entry?.ref?.kind === 'inline' && typeof entry.ref.value === 'object') {
+          return entry.ref.value as ToolOutputIndex;
         }
+        return null;
       },
     },
   };

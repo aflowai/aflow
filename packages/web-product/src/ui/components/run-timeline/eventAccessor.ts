@@ -15,6 +15,7 @@ export function ev(event: SessionEvent) {
     inputRef: (event.metadata?.['inputRef'] ?? d?.['inputRef']) as string | undefined,
     errorMessage: (event.metadata?.['errorMessage'] ?? d?.['errorMessage']) as string | undefined,
     willRetry: (d?.['willRetry'] ?? event.metadata?.['willRetry']) as boolean | undefined,
+    outputUnread: (event.metadata?.['outputUnread'] ?? d?.['outputUnread']) === true,
     stepType: d?.stepType,
     stepId: d?.stepId,
     outputRef: (d?.payloadRef ?? d?.['outputRef']) as string | undefined,
