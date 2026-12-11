@@ -267,11 +267,31 @@ describe("a commission's diff travels by reference", () => {
       );
       const both = HostFilePatchInputSchema.safeParse({ ...at, patch: 'diff\n', patchRef: ref });
       expect(both.success).toBe(false);
-      expect(both.error?.issues[0]?.message).toContain('not both');
-      expect(both.error?.issues[0]?.message).toContain(
-        "keep `patch`, as a `$ref` to the `patchRef` of the run's result, and drop `patchRef`",
+      const bothText = both.error?.issues[0]?.message ?? '';
+      expect(bothText).toContain('not both');
+      expect(bothText).toContain(
+        "A publication that passes the run's `patchRef` value as `patchRef` drops `patch`",
       );
+      expect(bothText).toContain(
+        "A flow that gives `patch` a `$ref` to a result's `patchRef` drops `patchRef`",
+      );
+      expect(bothText).toContain('Never give `patchRef` a `$ref`');
     }
+  });
+
+  it('keeps `patchRef` when both fields carry a literal stored reference', () => {
+    const both = HostFilePatchInputSchema.safeParse({
+      bindingId: 'hb_x',
+      patch: ref,
+      patchRef: ref,
+      commit: { branch: 'aflow/fix', message: 'Fix' },
+    });
+    expect(both.success).toBe(false);
+    const message = both.error?.issues[0]?.message ?? '';
+    expect(message).toContain('not both');
+    expect(message).toContain('Both hold a stored reference, so keep `patchRef`');
+    expect(message).toContain('and drop `patch`');
+    expect(message).not.toContain('drops `patchRef`');
   });
 
   it('takes as `patch` every diff a run stores, up to the 8 MB a run keeps', () => {
@@ -341,13 +361,17 @@ describe("a commission's diff travels by reference", () => {
     );
     const shape = HostHarnessRunOutputSchema.shape;
     expect(shape.patchRef.description).toContain('This is what a publication takes');
+    // The publication's direct path and a flow's `$ref` path, both taught.
     expect(shape.patchRef.description).toContain(
-      'Give the publication `patch` as a `$ref` to this field',
+      'A publication passes this value as its `patchRef`, as it is',
     );
-    expect(shape.patchRef.description).toContain('Never give it in `patchRef`');
-    expect(shape.patchRef.description).not.toContain('pass it on as `patchRef`');
+    expect(shape.patchRef.description).toContain(
+      'A flow holding this result in a state variable gives the publication `patch` as a `$ref` to this field',
+    );
+    expect(shape.patchRef.description).toContain('Never give `patchRef` a `$ref`');
+    expect(shape.patch.description).toContain('Never copy it into a publication');
     expect(shape.patch.description).toContain(
-      'Never copy it into a publication, which takes `patch` as a `$ref` to `patchRef`',
+      'A publication takes the `patchRef` value as its `patchRef`, or in a flow `patch` as a `$ref` to `patchRef`',
     );
     expect(shape.patchTruncated.description).toContain('`patchRef` holds all of it');
 
@@ -357,6 +381,10 @@ describe("a commission's diff travels by reference", () => {
     expect(input.properties['patchRef']?.description).toContain(
       'the `patchRef` a `host.harness.run` result reports',
     );
+    expect(input.properties['patchRef']?.description).toContain(
+      "A publication passes the run's `patchRef` value here as it is",
+    );
+    expect(input.properties['patchRef']?.description).toContain('Never give this a `$ref`');
     expect(input.properties['patch']?.description).toContain(
       "give a `$ref` to that result's `patchRef`",
     );

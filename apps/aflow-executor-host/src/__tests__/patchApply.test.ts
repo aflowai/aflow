@@ -2045,7 +2045,7 @@ describe("a commission's diff taken by reference", () => {
     expect(result.error?.message ?? '').toContain('Commission the change again');
   });
 
-  it('refuses a live stored ref written into `patch`, saying to resend it in `patchRef`', async () => {
+  it('refuses a live stored ref in `patch`, naming a failed `$ref` read before `patchRef`', async () => {
     const patch = await diffFor(async (d) => {
       await writeFile(join(d, 'a.txt'), 'one\nSTILL STORED\nthree\n');
     });
@@ -2058,8 +2058,68 @@ describe("a commission's diff taken by reference", () => {
     expect(result.error?.classification).toBe('validation');
     const message = result.error?.message ?? '';
     expect(message).toContain('still stored');
-    expect(message).toContain('Send the same reference again in `patchRef`');
+    expect(message).toContain(
+      'If a `$ref` gave `patch`, that read failed: keep the `$ref` in `patch` and retry the call',
+    );
+    expect(message).toContain(
+      'If you wrote the reference as a literal string, send it as `patchRef`',
+    );
     expect(message).not.toContain('Commission the change again');
+    expect(fetched).toEqual([]);
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('names a failed store read of a stored ref in `patch` and says to retry', async () => {
+    const captured: Captured = {};
+    const fetched: string[] = [];
+    const context = {
+      ...(contextWithStore(
+        { bindingId: 'hb', patch: REF },
+        new Map(),
+        captured,
+        fetched,
+      ) as object),
+      payloadExists: () => Promise.reject(new Error('connection reset by store')),
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('validation');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('The store could not be read for the diff `patch` names');
+    expect(message).toContain('connection reset by store');
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('`patchRef`');
+    expect(message).not.toContain('Commission the change again');
+    expect(fetched).toEqual([]);
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it("refuses a stored ref in `patch` to another tenant's diff as a permission", async () => {
+    const captured: Captured = {};
+    const fetched: string[] = [];
+    const asked: string[] = [];
+    const context = {
+      ...(contextWithStore(
+        { bindingId: 'hb', patch: REF },
+        new Map(),
+        captured,
+        fetched,
+      ) as object),
+      payloadExists: (ref: string) => {
+        asked.push(ref);
+        return Promise.reject(
+          new PayloadAccessError('Payload reference belongs to another tenant.', {}),
+        );
+      },
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('permission');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('another tenant');
+    expect(message).not.toContain('stored diffs expire');
+    expect(message).not.toContain('`patchRef`');
+    expect(asked).toEqual([REF]);
     expect(fetched).toEqual([]);
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
@@ -2077,7 +2137,7 @@ describe("a commission's diff taken by reference", () => {
       const message = result.error?.message ?? '';
       expect(message).toContain('`patch` names a stored `output` payload, which is not a diff');
       expect(message).toContain('`patch` takes only a diff');
-      expect(message).not.toContain('Send the same reference again');
+      expect(message).not.toContain('send it as `patchRef`');
       expect(message).not.toContain('Commission the change again');
       expect(fetched).toEqual([]);
     }
@@ -2094,7 +2154,7 @@ describe("a commission's diff taken by reference", () => {
     const message = result.error?.message ?? '';
     expect(message).toContain('stored diffs expire');
     expect(message).toContain('Commission the change again');
-    expect(message).not.toContain('Send the same reference again');
+    expect(message).not.toContain('send it as `patchRef`');
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
@@ -2151,9 +2211,11 @@ describe("a commission's diff taken by reference", () => {
     expect(result.status).toBe('FAILED');
     const message = result.error?.message ?? '';
     expect(message).toContain('A stored reference only');
-    expect(message).toContain('a `$ref` resolves to the diff text and never to the reference');
     expect(message).toContain(
-      "give `patch`, not `patchRef`, as a `$ref` to the `patchRef` of the state variable that holds the run's result",
+      'A `$ref` given as `patchRef` resolves to the diff text, not to the reference',
+    );
+    expect(message).toContain(
+      "A flow holding the run's result in a state variable gives `patch` a `$ref` to that result's `patchRef`",
     );
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
@@ -2266,7 +2328,9 @@ describe("a commission's diff taken by reference", () => {
         contextWithStore(resolved, stored, captured),
       );
       expect(result.status).toBe('FAILED');
-      expect(result.error?.message ?? '').toContain('give `patch`, not `patchRef`');
+      expect(result.error?.message ?? '').toContain(
+        'A `$ref` given as `patchRef` resolves to the diff text',
+      );
       expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
     }, 60_000);
   });

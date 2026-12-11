@@ -832,6 +832,17 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     );
     expect(both.success).toBe(false);
     expect(both.error?.issues[0]?.message).toContain('not both');
+    expect(both.error?.issues[0]?.message).toContain(
+      "A publication that passes the run's `patchRef` value as `patchRef` drops `patch`",
+    );
+    // The run's `patchRef` bound into both inputs: the refusal keeps `patchRef`.
+    const bothRefs = HostFilePatchInputSchema.safeParse(
+      substituteTemplateBinds(template, { ...inputs, patch: ref, patchRef: ref }, declared),
+    );
+    expect(bothRefs.success).toBe(false);
+    expect(bothRefs.error?.issues[0]?.message).toContain(
+      'Both hold a stored reference, so keep `patchRef`',
+    );
     // A merge alone is a change: published with `mergeFrom` and neither.
     const mergeOnly = substituteTemplateBinds(
       template,
@@ -861,16 +872,19 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     const inline = HostFilePatchInputSchema.safeParse({ ...byRef, patchRef: 'inline:ZGlmZg==' });
     expect(inline.success).toBe(false);
     expect(inline.error?.issues[0]?.message).toContain('A stored reference only');
-    // A `$ref` resolves to the diff text, so the refusal and both fields send a
-    // flow's `$ref` to `patch`. patchApply.test.ts runs that path end to end.
+    // A literal reference is this publication's path. A `$ref` resolves to the
+    // diff text, so the refusal and both fields send a flow's `$ref` to
+    // `patch`. patchApply.test.ts runs that path end to end.
     const refusal = inline.error?.issues[0]?.message ?? '';
+    expect(refusal).toContain('A `$ref` given as `patchRef` resolves to the diff text');
     expect(refusal).toContain(
-      "give `patch`, not `patchRef`, as a `$ref` to the `patchRef` of the state variable that holds the run's result",
+      "A flow holding the run's result in a state variable gives `patch` a `$ref` to that result's `patchRef`",
     );
     const fields = HostFilePatchInputSchema.innerType().shape;
     const refField = fields.patchRef.description ?? '';
     expect(refField).toContain('never an `inline:` one');
-    expect(refField).toContain('so a flow passes the diff in `patch`');
+    expect(refField).toContain("A publication passes the run's `patchRef` value here as it is");
+    expect(refField).toContain('Never give this a `$ref`');
     const patchField = fields.patch.description ?? '';
     expect(patchField).toContain("give a `$ref` to that result's `patchRef`");
     expect(patchField).toContain('Never copy the `patch` text a commission returns');

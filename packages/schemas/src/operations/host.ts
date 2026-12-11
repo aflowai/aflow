@@ -739,6 +739,8 @@ export const HOST_DIFF_CEILING_BYTES = 8 * 1024 * 1024;
 
 const utf8Encoder = new TextEncoder();
 
+const STORED_REF = new RegExp(STORED_PAYLOAD_REF_PATTERN);
+
 /** The size of `text` in bytes of UTF-8, as the executor measures a stored diff. */
 function utf8ByteLength(text: string): number {
   return utf8Encoder.encode(text).length;
@@ -751,17 +753,19 @@ export const HostFilePatchInputSchema = z
       .string()
       .regex(
         new RegExp(STORED_PAYLOAD_REF_PATTERN),
-        'A stored reference only — the `patchRef` a `host.harness.run` result reports, ' +
-          'verbatim. An `inline:` reference is refused. In a flow, a `$ref` resolves to the ' +
-          'diff text and never to the reference. So give `patch`, not `patchRef`, as a `$ref` ' +
-          "to the `patchRef` of the state variable that holds the run's result.",
+        'A stored reference only — the `patchRef` a `host.harness.run` result reports, as ' +
+          'its literal string. An `inline:` reference is refused. A `$ref` given as ' +
+          '`patchRef` resolves to the diff text, not to the reference, so it is refused too. ' +
+          "A flow holding the run's result in a state variable gives `patch` a `$ref` to " +
+          "that result's `patchRef` instead.",
       )
       .optional()
       .describe(
         'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
-          'verbatim. A run stores its diff whatever its size, so this is a stored reference ' +
-          'and never an `inline:` one. A `$ref` resolves to the diff text and never to this ' +
-          'reference, so a flow passes the diff in `patch`. Give this or `patch`, never both.',
+          "as its literal string. A publication passes the run's `patchRef` value here as it " +
+          'is, whatever the size of the diff. It is a stored reference, never an `inline:` ' +
+          'one. Never give this a `$ref`, which resolves to the diff text and is refused. ' +
+          'Give this or `patch`, never both.',
       ),
     patch: z
       .string()
@@ -775,9 +779,9 @@ export const HostFilePatchInputSchema = z
       .describe(
         'A unified diff as text. For a diff the operator hands over, give the text. In a ' +
           'flow that holds a `host.harness.run` result in a state variable, give a `$ref` to ' +
-          "that result's `patchRef`, which resolves to the whole stored diff. Never copy the " +
-          '`patch` text a commission returns, which is cut at a cap. Give this or ' +
-          '`patchRef`, never both.',
+          "that result's `patchRef`, which resolves to the whole stored diff. A literal " +
+          'stored reference goes in `patchRef`, not here. Never copy the `patch` text a ' +
+          'commission returns, which is cut at a cap. Give this or `patchRef`, never both.',
       ),
     mode: z
       .enum(['clean', 'merge'])
@@ -885,10 +889,17 @@ export const HostFilePatchInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['patch'],
-        message:
-          'Give `patch` or `patchRef`, not both — they would be two diffs. For a ' +
-          "commission's change keep `patch`, as a `$ref` to the `patchRef` of the run's " +
-          'result, and drop `patchRef`.',
+        // A stored reference in both is the publication's shape: the run's
+        // `patchRef` value bound into each field. Text in `patch` may be a
+        // flow's resolved `$ref`, so that refusal names both shapes.
+        message: STORED_REF.test(input.patch.trim())
+          ? 'Give `patch` or `patchRef`, not both — they would be two diffs. Both hold a ' +
+            "stored reference, so keep `patchRef`, which takes the run's `patchRef` value as " +
+            'it is, and drop `patch`.'
+          : 'Give `patch` or `patchRef`, not both — they would be two diffs. A publication ' +
+            "that passes the run's `patchRef` value as `patchRef` drops `patch`. A flow that " +
+            "gives `patch` a `$ref` to a result's `patchRef` drops `patchRef`. Never give " +
+            '`patchRef` a `$ref`, which resolves to the diff text.',
       });
     }
   });
@@ -1174,9 +1185,11 @@ export const HostHarnessRunOutputSchema = z.object({
   patchRef: PayloadRefSchema.optional().describe(
     'The whole diff of what the harness changed, against `baseSha` — or against the merge ' +
       'commit, where `merge` says one was made — stored by reference. ' +
-      'This is what a publication takes. Give the publication `patch` as a `$ref` to this ' +
-      'field, which resolves to the whole stored diff. Never give it in `patchRef`, where a ' +
-      '`$ref` is refused, and never copy the `patch` text. ' +
+      'This is what a publication takes. A publication passes this value as its `patchRef`, ' +
+      'as it is. A flow holding this result in a state variable gives the publication ' +
+      '`patch` as a `$ref` to this field, which resolves to the whole stored diff. Never give ' +
+      '`patchRef` a `$ref`, which resolves to the diff text and is refused. Never copy the ' +
+      '`patch` text. ' +
       'Absent when nothing changed, or when the diff was too large to keep, which ' +
       '`boundaryNote` then says. Where nothing changed beside a `merge`, the merge is the ' +
       'whole change, and a publication takes it with `commit.mergeFrom` and no diff.',
@@ -1186,8 +1199,9 @@ export const HostHarnessRunOutputSchema = z.object({
     .optional()
     .describe(
       'The same diff inline, for reading — cut at a cap when `patchTruncated` says so. Never ' +
-        'copy it into a publication, which takes `patch` as a `$ref` to `patchRef`. Absent ' +
-        'when nothing changed.',
+        'copy it into a publication. A publication takes the `patchRef` value as its ' +
+        '`patchRef`, or in a flow `patch` as a `$ref` to `patchRef`. Absent when nothing ' +
+        'changed.',
     ),
   filesChanged: z.number().int().nonnegative(),
   patchTruncated: z

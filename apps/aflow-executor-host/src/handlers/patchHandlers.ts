@@ -79,11 +79,29 @@ function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
   );
 }
 
-/** The refusal for a stored diff that still resolves but arrived in `patch`, not `patchRef`. */
+/**
+ * The refusal for a stored diff that is still there but arrived in `patch` as
+ * its reference. The handler sees only the resolved call, so it cannot tell a
+ * `$ref` whose read failed from a reference written as a literal string. The
+ * refusal names the read failure first, and sends only a literal to `patchRef`,
+ * where a `$ref` would resolve to the diff text and be refused.
+ */
 function storedDiffInPatch(ref: string): AflowError {
   return validationError(
-    '`patch` holds a stored reference, not diff text. The diff it names is still stored, ' +
-      'so there is nothing to redo. Send the same reference again in `patchRef`.',
+    '`patch` holds a stored reference, not diff text, and the diff it names is still ' +
+      'stored. A `$ref` leaves the reference in place when its read of the store fails. ' +
+      'If a `$ref` gave `patch`, that read failed: keep the `$ref` in `patch` and retry ' +
+      'the call. If you wrote the reference as a literal string, send it as `patchRef`.',
+    { patch: ref },
+  );
+}
+
+/** The refusal for a stored diff in `patch` the store could not be asked about. */
+function storedDiffUnread(ref: string, error: unknown): AflowError {
+  const reason = error instanceof Error ? error.message : String(error);
+  return validationError(
+    `The store could not be read for the diff \`patch\` names: ${reason}. ` +
+      'Nothing was applied. Retry the call.',
     { patch: ref },
   );
 }
@@ -101,15 +119,18 @@ function storedOtherInPatch(ref: string, kind: string): AflowError {
 /**
  * Whether a stored diff a reference in `patch` names is still there, asked
  * without fetching it. A refusal of another tenant's payload keeps its own
- * words, and any other failure reads as an expired diff.
+ * words. A store that fails to answer is named as a failed read, not an
+ * expired diff, since the diff may still be there.
  */
 async function storedDiffInPatchState(ctx: ExecutorContext, ref: string): Promise<AflowError> {
+  let exists: boolean;
   try {
-    return (await ctx.payloadExists(ref)) ? storedDiffInPatch(ref) : storedDiffGone('patch', ref);
+    exists = await ctx.payloadExists(ref);
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
-    return storedDiffGone('patch', ref);
+    return storedDiffUnread(ref, error);
   }
+  return exists ? storedDiffInPatch(ref) : storedDiffGone('patch', ref);
 }
 
 /**
@@ -140,9 +161,9 @@ async function diffOf(
 ): Promise<string | AflowError> {
   if (input.patchRef === undefined) {
     // A flow's `$ref` to a result's `patchRef` resolves to the diff text. When
-    // the stored diff is gone, the resolver leaves the reference itself. A
-    // reference that still resolves got there another way, so its diff is
-    // not lost and only the field is wrong. A reference to another kind of
+    // the resolver's read fails, for any reason, it leaves the reference
+    // itself. A reference whose diff is still stored came from a failed read
+    // or was written as a literal string. A reference to another kind of
     // payload is refused by the kind its name carries, without a read.
     const patch = input.patch?.trim();
     if (patch !== undefined && STORED_REF.test(patch)) {
