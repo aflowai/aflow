@@ -149,20 +149,28 @@ function storedOtherInPatch(ref: string, kind: string | undefined): AflowError {
  * The refusal for a stored diff the store holds but names as permanently
  * unreadable, such as bytes that do not decode or a read it may not make. A
  * retry reads the same bytes with the same access, so it would fail the same way.
+ * Each kind names its own remedy. A fresh diff replaces bytes that do not
+ * decode. A denied read is not one diff's fault. Access belongs to the store
+ * and the executor's credential or file mode, so a fresh diff written to the
+ * same store is denied again, and only the operator can grant the access.
  */
 function storedDiffUnreadable(
   field: 'patch' | 'patchRef',
   ref: string,
   error: PayloadDecodeError | PayloadPermissionError,
 ): AflowError {
-  const kind =
+  const kindAndRemedy =
     error instanceof PayloadPermissionError
-      ? 'The store was refused read access to it.'
-      : 'Its stored bytes do not decode as JSON.';
+      ? 'The store was refused read access to it. ' +
+        'Nothing was applied, and every read from this store fails the same way ' +
+        "until the executor's credential or file mode is granted read access to it. " +
+        'That change is outside your reach. Report it to the operator instead of ' +
+        'retrying or commissioning the change again, since a fresh diff lands in the same store.'
+      : 'Its stored bytes do not decode as JSON. ' +
+        'Nothing was applied, and a later read of this reference fails the same way. ' +
+        'Commission the change again for a fresh `patchRef`.';
   return validationError(
-    `The store holds the diff \`${field}\` names but cannot read it. ${kind} ` +
-      'Nothing was applied, and a later read of this reference fails the same way. ' +
-      'Commission the change again for a fresh `patchRef`.',
+    `The store holds the diff \`${field}\` names but cannot read it. ${kindAndRemedy}`,
     { [field]: ref },
   );
 }

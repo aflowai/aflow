@@ -2580,6 +2580,8 @@ describe("a commission's diff taken by reference", () => {
         const message = result.error?.message ?? '';
         expect(message).toContain(`The store holds the diff \`${field}\` names but cannot read it`);
         expect(message).toContain('Its stored bytes do not decode as JSON.');
+        expect(message).toContain('Commission the change again for a fresh `patchRef`.');
+        expect(message).not.toContain('operator');
         expect(message).not.toContain('is not valid JSON');
         expect(message).not.toContain(payloads);
         expect(message).not.toContain('Retry');
@@ -2611,6 +2613,11 @@ describe("a commission's diff taken by reference", () => {
       expect(result.error?.retryable).toBe(false);
       const message = result.error?.message ?? '';
       expect(message).toContain('The store was refused read access to it.');
+      expect(message).toContain(
+        "until the executor's credential or file mode is granted read access to it.",
+      );
+      expect(message).toContain('Report it to the operator instead of retrying or commissioning');
+      expect(message).not.toContain('Commission the change again');
       expect(message).not.toContain('EACCES');
       expect(message).not.toContain('Retry');
       expect(warnings).toContainEqual(
