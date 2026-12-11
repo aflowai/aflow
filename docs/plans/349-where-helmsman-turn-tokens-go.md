@@ -2,12 +2,61 @@
 
 **Status:** a measurement, with no code change. The owner chooses which candidate in §5 to build, if any.
 
-**Builds on:** Plan 324 (the tool schema budget), Plan 331 (the always-on Helmsman). The retention section numbers cited in source comments (§4.1 to §4.10) and Plan 259 (reasoning continuity) predate the published archive, so they are cited by number and not quoted.
+**Builds on:** Plan 324 (the tool schema budget), Plan 331 (the always-on Helmsman), Plan 337 (the decision card). The retention section numbers cited in source comments (§4.1 to §4.10) and Plan 259 (reasoning continuity) predate the published archive, so they are cited by number and not quoted.
 
 **Leaves alone:**
 
 - Every file of code. No constant named here has changed.
 - The decision of what to build, which is the owner's.
+
+## Decision card
+
+**What changes**
+
+- Today: a Helmsman turn draws about 91,000 tokens, and over 99% of them are prompt. About 13% of the prompt is read from cache.
+- After: the owner has picked a candidate from §5 to build, and the plan states what it is expected to save per turn.
+
+**Why**
+
+- The owner asked whether Helmsman sessions draw a lot of tokens. One conversation resent 77,000 to 99,000 uncached prompt tokens on every turn.
+- No operator surface shows what a conversation that never ends has spent. `sessions.total_tokens` reads 0 for it.
+
+**What it affects**
+
+- Nothing until the owner picks. The document changes no code.
+- `apps/aflow-executor-ai`: A1 records hashes in `agentTurn.ts`, A3 reorders `conversationStateStore.ts` and A4 adds a breakpoint in `agentTurnModel.ts`.
+- `apps/aflow-executor-ai`: B and C change constants in `retentionPolicy.ts`.
+- `packages/ai-client`: A2 adds a key in `fireworks.ts`.
+- The Helmsman's pinned tool set and system prompt: D and E shorten them.
+
+**Risks**
+
+- A1 saves nothing alone. Mitigation: the hashes are computed already, and only recording them is new.
+- A2 is untested, and pinning one conversation to a replica may concentrate load there. It does nothing if the cause is content or the provider is not Fireworks.
+- A3 moves the attention block to a user-role message, so its instructions may carry less weight. Mitigation: the block stays unstored, as host context is under Plan 348 §5.5.
+- A4 takes a breakpoint from one system tier, and a cache write costs more than an uncached read. A turn that is never followed pays more than today.
+- A5 takes the agent's sense of time from prefix blocks. Mitigation: the current time note at the tail can carry absolute times.
+- B clears and compacts more often, so history misses the cache more often and a long run may lose its working set. It saves less money once A2 to A5 land.
+- C may clear a result the agent still needs, which costs a turn and the result again.
+- D makes promotions more frequent. One extra promotion costs more than many turns of its saving.
+- E may let behaviour drift where the prose taught something no schema carries.
+
+**Open questions**
+
+- Which candidate in §5 does the owner build first? Recommended: A1. Its risk is small, and its result decides between A2 to A5, the candidates with the largest ceilings.
+- Does the owner build B before A1 reports? Recommended: no. B saves less money once a cache change lands, and its costs fall on the cache it would then undercut.
+
+**Not done on purpose**
+
+- No file of code changes, and no constant named here has changed.
+- No live session of its own was read. Every number not marked Live is an estimate.
+- No Runner or Coach session was measured. §4 gives code-derived figures and names the read that would replace them.
+- No record of a live conversation's spend is proposed as a ranked candidate. §5 lists it outside the per-turn ranking.
+
+**Done when**
+
+- The owner has picked a candidate from §5, or has declined all of them.
+- The stored `tokenEstimate` of the eight measured turns has been read against §1, as "How it is proven" describes.
 
 ## The problem
 
@@ -249,11 +298,11 @@ Both rows take the mean prompt of 111,060 and the mean completion of 367. A cach
 
 ## What this document does not settle
 
-- The model and provider of the measured conversation, which the `model` field beside the stored `tokenEstimate` gives.
-- The real split of §1, which the stored `tokenEstimate` gives.
-- Which block ends the cached prefix, which A1 gives.
-- The Runner and Coach numbers, which a debug read of one session each gives.
-- Whether a Fireworks affinity key raises the read share, which only a trial shows.
+- The model and provider of the measured conversation, which the `model` field beside the stored `tokenEstimate` gives. Recommended: read it from the eight measured turns before any candidate is built. A2 holds only on Fireworks, and A4 only on Anthropic.
+- The real split of §1, which the stored `tokenEstimate` gives. Recommended: read it in the same pass as the model. History is about 80,000 of 111,060 by the estimate, and the split shows whether C is worth measuring.
+- Which block ends the cached prefix, which A1 gives. Recommended: build A1 first. The mean cache read of 14,016 sits near the tool schemas alone, and no content change in the code explains that.
+- The Runner and Coach numbers, which a debug read of one session each gives. Recommended: read a Coach session first. Its fixed prompt of about 36,200 tokens is ten times the Runner's 3,700.
+- Whether a Fireworks affinity key raises the read share, which only a trial shows. Recommended: run the trial only if the `model` field names Fireworks and A1 shows no block moved on turns that still miss.
 
 ## How it is proven
 
