@@ -752,7 +752,7 @@ export const HostFilePatchInputSchema = z
     patch: z
       .string()
       .min(1)
-      .max(4 * 1024 * 1024)
+      .max(8 * 1024 * 1024)
       .optional()
       .describe(
         'A unified diff as text. For a diff the operator hands over, give the text. In a ' +

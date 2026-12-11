@@ -270,6 +270,18 @@ describe("a commission's diff travels by reference", () => {
     }
   });
 
+  it('takes as `patch` every diff a run stores, up to the 8 MB a run keeps', () => {
+    const ceiling = 8 * 1024 * 1024;
+    const header = 'diff --git a/x b/x\n';
+    const atCeiling = header + 'x'.repeat(ceiling - header.length);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atCeiling }).success,
+    ).toBe(true);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: `${atCeiling}x` }).success,
+    ).toBe(false);
+  });
+
   it('refuses a `patchRef` that is not a payload reference', () => {
     expect(
       HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patchRef: 'the diff' }).success,
