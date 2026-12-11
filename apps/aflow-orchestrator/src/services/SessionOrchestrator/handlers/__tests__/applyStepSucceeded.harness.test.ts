@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockAtomicCompleteStep = vi.fn();
 const mockDecrementShardActiveRuns = vi.fn();
@@ -29,12 +29,15 @@ vi.mock('../../helpers/recoveryEmitter.js', () => ({
 const mockApplyOutputMapping = vi.fn();
 const mockBuildOutputVariables = vi.fn().mockReturnValue([]);
 const mockAccumulateUsageSummary = vi.fn().mockReturnValue(undefined);
+const readFallback = (_state: unknown, _key: string, fallback: unknown) => fallback;
+const mockReadInlineVar = vi.fn(readFallback);
+const mockWriteInlineVar = vi.fn();
 vi.mock('../../helpers/runtimeState.js', () => ({
   accumulateUsageSummary: (...args: unknown[]) => mockAccumulateUsageSummary(...args),
   applyOutputMapping: (...args: unknown[]) => mockApplyOutputMapping(...args),
   buildOutputVariables: (...args: unknown[]) => mockBuildOutputVariables(...args),
-  readInlineVar: (_state: unknown, _key: string, fallback: unknown) => fallback,
-  writeInlineVar: vi.fn(),
+  readInlineVar: (...args: [unknown, string, unknown]) => mockReadInlineVar(...args),
+  writeInlineVar: (...args: unknown[]) => mockWriteInlineVar(...args),
 }));
 
 const mockBuildToolResultSummary = vi.fn().mockReturnValue(undefined);
@@ -48,10 +51,13 @@ vi.mock('../../helpers/outputSummary.js', () => ({
     mockBuildToolResultSummaryWithMeta(...args),
 }));
 
+const mockIsHistoryEnabled = vi.fn(() => false);
+const mockLoadOrCreateConversation = vi.fn();
+const mockStoreConversation = vi.fn();
 vi.mock('../../helpers/aiHistory.js', () => ({
-  isHistoryEnabled: () => false,
-  loadOrCreateConversation: vi.fn(),
-  storeConversation: vi.fn(),
+  isHistoryEnabled: () => mockIsHistoryEnabled(),
+  loadOrCreateConversation: (...args: unknown[]) => mockLoadOrCreateConversation(...args),
+  storeConversation: (...args: unknown[]) => mockStoreConversation(...args),
 }));
 
 vi.mock('../../helpers/delegationState.js', () => ({
@@ -107,6 +113,19 @@ vi.mock('@aflow/database', async (importOriginal) => {
 import { toolResultMessage } from '@aflow/schemas';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import { buildToolResultEnvelopes } from '../../helpers/toolResultEnvelope.js';
+import {
+  OUTPUT_READ_RETRY_BASE_MS,
+  OUTPUT_READ_RETRY_MAX_MS,
+  outputReadRetryDelayMs,
+  readStepOutput,
+  unreadOutputStepMetadata,
+  unreadOutputToolError,
+} from '../succeededToolResult.js';
+import {
+  MAX_CONSECUTIVE_TOOL_FAILURES,
+  toolFailureVarKeys,
+  toolsOverFailureCap,
+} from '../toolFailureAccounting.js';
 import type { ToolResultSummary } from '../../types.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
@@ -369,8 +388,10 @@ async function toolResultFor(
   operation: string,
   stepType: string,
   output: unknown,
+  retrieve: () => Promise<unknown> = async () => output,
+  variables: Record<string, unknown> = {},
 ): Promise<ToolResultSummary> {
-  const runtimeState = { version: 1, variables: {}, updatedAtMs: 0 } as never;
+  const runtimeState = { version: 1, variables, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
     updatedState: runtimeState,
     patch: { version: 1, changed: [] },
@@ -390,7 +411,7 @@ async function toolResultFor(
   const agentStep = step('agent_loop', 'ai', 'ai.agent.turn', []);
   const params: ApplyStepSucceededParams = {
     redis: {} as never,
-    payloadStore: { retrieve: vi.fn(async () => output) } as never,
+    payloadStore: { retrieve: vi.fn(retrieve) } as never,
     db: {} as never,
     result: {
       tenantId: TENANT,
@@ -674,5 +695,258 @@ describe('applyStepSucceeded — observations in a tool result (Plan 320 D9)', (
     const { pageId: _pageId, ...keyless } = acted;
     const result = await toolResultFor('browser.page.act', 'browser', keyless);
     expect(result.observation).toBeUndefined();
+  });
+});
+
+describe('applyStepSucceeded — a tool output the payload store cannot return', () => {
+  const listed = {
+    items: [{ entryType: 'document', path: '/portfolio/theses/cycles/2026-12-08/a.json' }],
+    nextCursor: '/portfolio/theses/cycles/2026-12-08/a.json',
+  };
+  const unreachable = () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:6379'));
+
+  const resetHelpers = () => {
+    mockReadInlineVar.mockImplementation(readFallback);
+    mockWriteInlineVar.mockImplementation(() => undefined);
+    mockIsHistoryEnabled.mockImplementation(() => false);
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetHelpers();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+    mockBuildToolResultSummaryWithMeta.mockReturnValue({
+      text: 'summary-text',
+      meta: { kind: 'generic', chars: 12, continuationEmitted: false },
+    });
+  });
+
+  afterEach(resetHelpers);
+
+  const committedVariables = (): Record<string, unknown> => {
+    const runUpdates = mockAtomicCompleteStep.mock.calls[0]![3] as {
+      runtimeState: { variables: Record<string, unknown> };
+    };
+    return runUpdates.runtimeState.variables;
+  };
+
+  it('fails the agent’s call instead of reporting a success with no content', async () => {
+    const result = await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+    expect(result.status).toBe('FAILED');
+    expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
+    expect(result.error?.message).toMatch(/not an empty result/);
+    expect(result.error?.message).toMatch(/only reads/);
+    expect(result.summary).toBeUndefined();
+    expect(result.hasOutputRef).toBeUndefined();
+    expect(mockBuildToolResultSummaryWithMeta).not.toHaveBeenCalled();
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope?.nextExpectedFromAgent?.[0]?.action).toBe('retry');
+  });
+
+  it.each([
+    ['store.listing.install', 'store'],
+    // Declared idempotent, yet the agent's repeat is a new step that sends again.
+    ['channel.message.send', 'channel'],
+  ])(
+    'tells the agent a %s may have taken effect, and not to repeat it blindly',
+    async (op, type) => {
+      const result = await toolResultFor(op, type, { ok: true }, unreachable);
+      expect(result.status).toBe('FAILED');
+      expect(result.error).toMatchObject({ error: 'unavailable', retry: false });
+      expect(result.error?.message).toMatch(/not an empty result/);
+      expect(result.error?.message).toMatch(/may have already happened/);
+      expect(result.error?.message).toMatch(/Check whether the effect is in place first/);
+      expect(result.error?.message).not.toMatch(/Retry the same call/);
+      const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+      expect(envelope?.nextExpectedFromAgent?.[0]?.action).not.toBe('retry');
+    },
+  );
+
+  it('counts the failure toward the tool failure caps', async () => {
+    const actual = await vi.importActual<typeof import('../../helpers/runtimeState.js')>(
+      '../../helpers/runtimeState.js',
+    );
+    mockReadInlineVar.mockImplementation(actual.readInlineVar as typeof readFallback);
+    mockWriteInlineVar.mockImplementation(actual.writeInlineVar as (...args: unknown[]) => void);
+    const message = unreadOutputToolError('memory.store.query').message;
+    const keys = toolFailureVarKeys('agent_loop');
+    const prior = MAX_CONSECUTIVE_TOOL_FAILURES - 1;
+    const variables: Record<string, unknown> = {};
+    const meta = { nowMs: 0, stepExecutionId: 'earlier', stepId: 'tool' };
+    actual.writeInlineVar(variables, keys.consecutive, { tool: prior }, meta);
+    actual.writeInlineVar(variables, keys.messages, { tool: message }, meta);
+    actual.writeInlineVar(variables, keys.live, { tool: prior }, meta);
+
+    await toolResultFor('memory.store.query', 'memory', listed, unreachable, variables);
+
+    const state = { version: 1, variables: committedVariables(), updatedAtMs: 0 };
+    expect(toolsOverFailureCap(state as never, 'agent_loop', ['tool'])).toEqual([
+      { toolId: 'tool', consecutive: MAX_CONSECUTIVE_TOOL_FAILURES, live: prior + 1 },
+    ]);
+  });
+
+  it('keeps the output out of the _tool_outputs index and the history entry', async () => {
+    const conversation = { messages: [] as Array<{ toolResult?: Record<string, unknown> }> };
+    mockIsHistoryEnabled.mockImplementation(() => true);
+    mockLoadOrCreateConversation.mockResolvedValue(conversation);
+    mockStoreConversation.mockImplementation(async (_store: unknown, _rec: unknown, state) => ({
+      updatedState: state,
+      patchEntries: [],
+    }));
+
+    const result = await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+
+    expect(committedVariables()['_tool_outputs']).toBeUndefined();
+    const entry = conversation.messages.at(-1)?.toolResult;
+    expect(entry).toMatchObject({
+      status: 'FAILED',
+      summary: { text: result.error?.message },
+    });
+    expect(entry).not.toHaveProperty('outputRef');
+  });
+
+  it('indexes and records a readable output, as before', async () => {
+    const conversation = { messages: [] as Array<{ toolResult?: Record<string, unknown> }> };
+    mockIsHistoryEnabled.mockImplementation(() => true);
+    mockLoadOrCreateConversation.mockResolvedValue(conversation);
+    mockStoreConversation.mockImplementation(async (_store: unknown, _rec: unknown, state) => ({
+      updatedState: state,
+      patchEntries: [],
+    }));
+
+    await toolResultFor('memory.store.query', 'memory', listed);
+
+    expect(committedVariables()['_tool_outputs']).toBeDefined();
+    const entry = conversation.messages.at(-1)?.toolResult;
+    expect(entry).toMatchObject({ status: 'SUCCEEDED', summary: { text: 'summary-text' } });
+    expect(entry?.['outputRef']).toEqual(expect.stringContaining('output.json'));
+  });
+
+  it('answers from a second read when the first one fails', async () => {
+    let reads = 0;
+    const result = await toolResultFor('memory.store.query', 'memory', listed, async () => {
+      reads++;
+      if (reads === 1) throw new Error('connect ECONNREFUSED 127.0.0.1:6379');
+      return listed;
+    });
+    expect(reads).toBe(2);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.summary).toBe('summary-text');
+  });
+
+  it('reports a listing it can read as a success, as before', async () => {
+    const result = await toolResultFor('memory.store.query', 'memory', listed);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.error).toBeUndefined();
+    expect(result.summary).toBe('summary-text');
+    expect(result.hasOutputRef).toBe(true);
+  });
+
+  const committedEvent = (): { eventType: string; metadata: Record<string, unknown> } =>
+    mockAtomicCompleteStep.mock.calls[0]![4] as {
+      eventType: string;
+      metadata: Record<string, unknown>;
+    };
+
+  it('marks the step’s own event so the run view does not show a clean success', async () => {
+    await toolResultFor('memory.store.query', 'memory', listed, unreachable);
+
+    const event = committedEvent();
+    expect(event.eventType).toBe('StepSucceeded');
+    expect(event.metadata).toMatchObject(unreadOutputStepMetadata('memory.store.query'));
+    expect(event.metadata['errorMessage']).toMatch(/could not be read back/);
+  });
+
+  it('leaves the event of a step with a readable output unmarked', async () => {
+    await toolResultFor('memory.store.query', 'memory', listed);
+
+    const { metadata } = committedEvent();
+    expect(metadata).not.toHaveProperty('outputUnread');
+    expect(metadata).not.toHaveProperty('errorMessage');
+  });
+});
+
+describe('readStepOutput — the wait between reads', () => {
+  const ref = 'gs://aflow-payloads/output.json';
+  const fault = () => new Error('connect ECONNREFUSED 127.0.0.1:6379');
+
+  it('waits before the second read, not before the first', async () => {
+    const order: string[] = [];
+    let reads = 0;
+    const store = {
+      retrieve: vi.fn(async () => {
+        order.push(`read ${String(++reads)}`);
+        if (reads === 1) throw fault();
+        return { ok: true };
+      }),
+    };
+    const wait = vi.fn(async (ms: number) => {
+      order.push(`wait ${String(ms)}`);
+    });
+
+    const read = await readStepOutput(store as never, ref, wait);
+
+    expect(read.output).toEqual({ ok: true });
+    expect(read.readError).toBeUndefined();
+    expect(order).toEqual(['read 1', `wait ${String(OUTPUT_READ_RETRY_BASE_MS)}`, 'read 2']);
+  });
+
+  it('does not wait when the first read succeeds', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn(async () => ({ ok: true })) };
+
+    await readStepOutput(store as never, ref, wait);
+
+    expect(wait).not.toHaveBeenCalled();
+    expect(store.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the error after two reads and one wait', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn(() => Promise.reject(fault())) };
+
+    const read = await readStepOutput(store as never, ref, wait);
+
+    expect(read.readError).toBeInstanceOf(Error);
+    expect(store.retrieve).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads nothing and waits for nothing without an output ref', async () => {
+    const wait = vi.fn(async () => undefined);
+    const store = { retrieve: vi.fn() };
+
+    const read = await readStepOutput(store as never, undefined, wait);
+
+    expect(read).toEqual({ output: undefined, presentation: undefined, readError: undefined });
+    expect(store.retrieve).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it('doubles the wait per failure up to a ceiling', () => {
+    expect(outputReadRetryDelayMs(1)).toBe(OUTPUT_READ_RETRY_BASE_MS);
+    expect(outputReadRetryDelayMs(2)).toBe(2 * OUTPUT_READ_RETRY_BASE_MS);
+    expect(outputReadRetryDelayMs(50)).toBe(OUTPUT_READ_RETRY_MAX_MS);
+  });
+
+  it('waits for real by default', async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const store = {
+        retrieve: vi.fn(async () => {
+          if (++reads === 1) throw fault();
+          return { ok: true };
+        }),
+      };
+      const pending = readStepOutput(store as never, ref);
+      await vi.advanceTimersByTimeAsync(OUTPUT_READ_RETRY_BASE_MS - 1);
+      expect(store.retrieve).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({ output: { ok: true } });
+      expect(store.retrieve).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
