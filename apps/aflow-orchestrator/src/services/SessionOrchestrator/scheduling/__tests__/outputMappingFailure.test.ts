@@ -7,7 +7,8 @@
  * REF_STATE_ROUTING_FAILED, logged once. Its step failure is recorded first,
  * and the run reaches its harness or parent. A succeeded step whose `when`
  * reads such a variable, or an output that could not be read, fails the run
- * under the same code, and a workflow-runner run then reaches its harness.
+ * under the same code, logged once with failRun's own line left out, and a
+ * workflow-runner run then reaches its harness.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,8 +47,20 @@ vi.mock('@aflow/redis', async (importOriginal) => {
       }),
     ),
     markRunInactive: vi.fn(() => Promise.resolve()),
+    updateSessionState: vi.fn(() => Promise.resolve()),
+    appendSessionEvent: vi.fn(() => Promise.resolve()),
+    markSessionDirty: vi.fn(() => Promise.resolve()),
   };
 });
+
+vi.mock('../../helpers/recoveryEmitter.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../helpers/recoveryEmitter.js')>();
+  return { ...actual, buildRunStatusChangedRecoveryEvent: vi.fn(() => Promise.resolve([])) };
+});
+
+vi.mock('../../handlers/forwardChildEvent.js', () => ({
+  forwardEventToParent: vi.fn(() => Promise.resolve()),
+}));
 
 vi.mock('../../../StepService/index.js', () => ({
   failStep: vi.fn(() => Promise.resolve()),
@@ -88,10 +101,15 @@ vi.mock('../../handlers/applyStepSucceeded.js', () => ({
   applyStepSucceeded: vi.fn(),
 }));
 
+vi.mock('../../handlers/applyHistoryUpdate.js', () => ({
+  applyHistoryUpdate: vi.fn((...args: unknown[]) => Promise.resolve(args[7]) as Promise<unknown>),
+}));
+
 import { applyAgentDecision } from '../../handlers/applyAgentDecision.js';
 import { applyStepSucceeded } from '../../handlers/applyStepSucceeded.js';
 import { enqueuePendingAndReconcile } from '../../handlers/enqueueDelegationCompletion.js';
 import { failStep } from '../../../StepService/index.js';
+import { failRun } from '../../handlers/failRun.js';
 import { routeRunnerTerminalToHarness } from '../../../cybernetic/WorkflowRunHarness.js';
 import {
   OUTPUT_MAPPING_FAILED,
@@ -140,8 +158,13 @@ function succeeded(stepId: string, operationId: string): StepResultMessage {
   } as unknown as StepResultMessage;
 }
 
+// The real failRun stands behind failRunWithCleanup, so a test counts every
+// error line a failed run writes, failRun's own included.
 function applyResult() {
-  const failRunWithCleanup = vi.fn(() => Promise.resolve());
+  const failRunWithCleanup = vi.fn<SessionOrchestratorBindings['failRunWithCleanup']>(
+    (tenantId, runId, errorCode, errorMessage, classification, options) =>
+      failRun({} as never, tenantId, runId, errorCode, errorMessage, classification, options),
+  );
   const bindings = {
     deps: { redis: {} as never, payloadStore: {} as never, consumerName: 'test', db: {} as never },
     harnessDeps: {} as never,
@@ -176,6 +199,8 @@ describe('applyResult — an output mapping that cannot be applied', () => {
       SESSION,
       OUTPUT_MAPPING_FAILED,
       mappingError.message,
+      undefined,
+      { alreadyLogged: true },
     );
     expect(applyStepSucceeded).not.toHaveBeenCalled();
   });
@@ -198,6 +223,8 @@ describe('applyResult — an output mapping that cannot be applied', () => {
       SESSION,
       OUTPUT_MAPPING_FAILED,
       mappingError.message,
+      undefined,
+      { alreadyLogged: true },
     );
   });
 });
@@ -323,8 +350,10 @@ describe('applyResult — a success condition that reads a value it cannot read'
         SESSION,
         REF_STATE_ROUTING_FAILED,
         routingError.message,
+        undefined,
+        { alreadyLogged: true },
       );
-      expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(logOrchestratorError).mock.calls).toHaveLength(1);
       expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
         expect.stringContaining('transition condition'),
         routingError,
@@ -347,11 +376,15 @@ describe('applyResult — a success condition that reads a value it cannot read'
       SESSION,
       REF_STATE_ROUTING_FAILED,
       routingError.message,
+      undefined,
+      { alreadyLogged: true },
     );
-    const routingLogs = vi
-      .mocked(logOrchestratorError)
-      .mock.calls.filter(([, err]) => err === routingError);
-    expect(routingLogs).toHaveLength(1);
+    expect(vi.mocked(logOrchestratorError).mock.calls).toHaveLength(1);
+    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
+      expect.stringContaining('transition condition'),
+      routingError,
+      expect.objectContaining({ stepId: 'agent' }),
+    );
   });
 
   it.each([

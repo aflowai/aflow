@@ -100,7 +100,9 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     };
     const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
       logFlowAuthorError(err, resultCtx);
-      await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message);
+      await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message, undefined, {
+        alreadyLogged: true,
+      });
     };
 
     // A harness step's terminal transition ends its bridge (Plan 328 D2): the
