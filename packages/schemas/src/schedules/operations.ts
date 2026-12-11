@@ -494,12 +494,12 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .describe(
       'The whole run input, replacing the stored one. agent.schedule.get returns it under the same name.',
     ),
-  expiresAt: z
-    .string()
-    .datetime()
+  expiresAt: utcInstantDatetime('expiresAt')
     .nullable()
     .optional()
-    .describe('Recurring schedules require an expiry and cannot clear it.'),
+    .describe(
+      'ISO 8601 with Z or a UTC offset, stored as the UTC instant. Recurring schedules require an expiry and cannot clear it.',
+    ),
   maxFirings: z
     .number()
     .int()
