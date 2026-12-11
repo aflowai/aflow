@@ -95,19 +95,19 @@ The debug excerpt does not name the model or the provider. The default for every
 
 The table splits a mean last-8-turn prompt of 111,060 tokens. Each row names its source.
 
-| Item                                                | Tokens                                  | Source                                                                                   |
-| --------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Tool schemas, pinned                                | 13,795                                  | Live, estimated at 3.5 characters a token                                                |
-| Tool schemas, pinned, cross-check                   | 13,192                                  | Scanner, `tools.helmsman.community-local.native_fc`                                      |
-| Tool schemas, promoted                              | not in the excerpt, at most 10,205      | Code-derived: 24,000 less 13,795                                                         |
-| System prompt, Helmsman sections                    | 6,825                                   | Scanner, against `baseline-space`                                                        |
-| System prompt, the native function-calling wrapper  | 772                                     | Code-derived, `buildNativeFCSystemPrompt`                                                |
-| `SpaceContext` and `DiscoverableTools`, stable tier | not measured                            | Code-derived: set by the space's memories, integrations, skills and triggers             |
-| `FlowRunContext`, run-stable tier                   | about 100 to 300                        | Code-derived                                                                             |
-| `HelmsmanAttention`, volatile tier                  | not measured                            | Code-derived: set by the plan, runs and pending items                                    |
-| Active memory pair, personal spaces only            | at most about 1,300                     | Code-derived: 4,096 bytes of statements plus the frame                                   |
-| Tail: the current time note and host context        | under 50, and host context when present | Code-derived                                                                             |
-| Conversation history                                | about 80,000 to 87,000                  | Derived: 111,060 less the rows above, with the unmeasured context put at 3,000 to 10,000 |
+| Item                                                | Tokens                                  | Source                                                                                                                                                       |
+| --------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tool schemas, pinned                                | 13,795                                  | Live, estimated at 3.5 characters a token                                                                                                                    |
+| Tool schemas, pinned, cross-check                   | 13,192                                  | Scanner, `tools.helmsman.community-local.native_fc`                                                                                                          |
+| Tool schemas, promoted                              | not in the excerpt, at most 10,205      | Code-derived: 24,000 less 13,795                                                                                                                             |
+| System prompt, Helmsman sections                    | 6,825                                   | Scanner, against `baseline-space`                                                                                                                            |
+| System prompt, the native function-calling wrapper  | 772                                     | Code-derived, `buildNativeFCSystemPrompt`                                                                                                                    |
+| `SpaceContext` and `DiscoverableTools`, stable tier | not measured                            | Code-derived: set by the space's memories, integrations, skills and triggers                                                                                 |
+| `FlowRunContext`, run-stable tier                   | about 100 to 300                        | Code-derived                                                                                                                                                 |
+| `HelmsmanAttention`, volatile tier                  | not measured                            | Code-derived: set by the plan, runs and pending items                                                                                                        |
+| Active memory pair, personal spaces only            | at most about 1,300                     | Code-derived: 4,096 bytes of statements plus the frame                                                                                                       |
+| Tail: the current time note and host context        | under 50, and host context when present | Code-derived                                                                                                                                                 |
+| Conversation history                                | about 68,000 to 87,000                  | Derived: 111,060 less the rows above. The unmeasured context is put at 3,000 to 10,000. Promoted schemas and the memory pair run from none to their maximum. |
 
 The system prompt totals about 7,600 tokens. Its largest section is `registerMapping` at 4,450 tokens (scanner). Governance and the self-model count 100 and 88 in the scanner's space, and a real space may write more.
 
@@ -121,7 +121,7 @@ So tool results are probably the largest kind in history. The stored estimate in
 
 **The three largest items**, by the estimate above:
 
-1. Conversation history, about 80,000 to 87,000, with tool results probably the largest part of it.
+1. Conversation history, about 68,000 to 87,000, with tool results probably the largest part of it.
 2. Tool schemas, 13,795 pinned.
 3. The system prompt, about 7,600.
 
@@ -245,8 +245,8 @@ The ceilings of A2 to A5 overlap, and they do not add. Each reaches its ceiling 
 | ----- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------- |
 | A1    | Log each request's block hashes beside `promptCaching`            | 0, and it decides between A2 to A5                                          | Measurement                 | Nothing                                               |
 | 1. A2 | Send a Fireworks session-affinity key per conversation            | Up to about 91,000 to 96,000                                                | Uncached to cache read      | The model runs on Fireworks, and routing is the cause |
-| 2. A3 | Move the volatile tier after history, as an unstored tail message | Up to the history, about 80,000 to 87,000, on turns where that tier changed | Uncached to cache read      | The provider caches beyond the system messages        |
-| 3. A4 | Add a breakpoint on the conversation for Anthropic                | Up to the history, about 80,000 to 87,000                                   | Uncached to cache read      | The model runs on Anthropic                           |
+| 2. A3 | Move the volatile tier after history, as an unstored tail message | Up to the history, about 68,000 to 87,000, on turns where that tier changed | Uncached to cache read      | The provider caches beyond the system messages        |
+| 3. A4 | Add a breakpoint on the conversation for Anthropic                | Up to the history, about 68,000 to 87,000                                   | Uncached to cache read      | The model runs on Anthropic                           |
 | 4. A5 | Remove time-varying text from prefix blocks                       | Up to the history and context, on turns where only that text moved          | Uncached to cache read      | That text is what changes                             |
 | 5. B  | Lower the Helmsman's working budget from 185,904 to about 120,000 | About 39,000                                                                | Sent                        | The prompt scales with the budget                     |
 | 6. C  | Clear mid-size tool results sooner                                | Not measured. Each result cleared saves its size less a note of up to 200.  | Sent                        | Mid-size results fill much of history                 |
@@ -299,7 +299,7 @@ Both rows take the mean prompt of 111,060 and the mean completion of 367. A cach
 ## What this document does not settle
 
 - The model and provider of the measured conversation, which the `model` field beside the stored `tokenEstimate` gives. Recommended: read it from the eight measured turns before any candidate is built. A2 holds only on Fireworks, and A4 only on Anthropic.
-- The real split of §1, which the stored `tokenEstimate` gives. Recommended: read it in the same pass as the model. History is about 80,000 of 111,060 by the estimate, and the split shows whether C is worth measuring.
+- The real split of §1, which the stored `tokenEstimate` gives. Recommended: read it in the same pass as the model. History is about 68,000 to 87,000 of 111,060 by the estimate, and the split shows whether C is worth measuring.
 - Which block ends the cached prefix, which A1 gives. Recommended: build A1 first. The mean cache read of 14,016 sits near the tool schemas alone, and no content change in the code explains that.
 - The Runner and Coach numbers, which a debug read of one session each gives. Recommended: read a Coach session first. Its fixed prompt of about 36,200 tokens is ten times the Runner's 3,700.
 - Whether a Fireworks affinity key raises the read share, which only a trial shows. Recommended: run the trial only if the `model` field names Fireworks and A1 shows no block moved on turns that still miss.
