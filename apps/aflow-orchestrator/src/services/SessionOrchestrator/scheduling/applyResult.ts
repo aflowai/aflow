@@ -2,7 +2,6 @@ import {
   type StepDefinition,
   type AflowError,
   calculateRetryDelay,
-  resolveNextStep,
   toFailedRunDisplay,
   toFailedRunDisplayFromUnknown,
   toAgentToolError,
@@ -32,14 +31,10 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import {
-  OutputMappingError,
-  getVariableVersion,
-  refStateRoutingError,
-  transitionConditionContext,
-} from '../helpers/runtimeState.js';
+import { OutputMappingError, getVariableVersion } from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
+import { resolveFailureNextStep } from './failureRoute.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
 import { applyAgentDecision } from '../handlers/applyAgentDecision.js';
 import {
@@ -661,37 +656,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
         // Check if this step has an onFailure route — if so, continue to the next
         // step instead of failing the entire run.
-        const unroutable = refStateRoutingError(
-          result.stepId,
-          stepDef.onFailure.next,
-          runState.runtimeState,
-        );
-        if (unroutable) {
-          logOrchestratorError(
-            '[SessionOrchestrator] Could not read a value a transition condition reads',
-            unroutable,
-            {
-              tenantId: result.tenantId,
-              sessionId: result.sessionId,
-              stepExecutionId: result.stepExecutionId,
-              stepId: result.stepId,
-            },
-          );
-          throw unroutable;
-        }
-        let failureNextStepId = resolveNextStep(
-          stepDef,
-          'failure',
-          transitionConditionContext(runState.runtimeState, undefined),
-        );
-        // Guard against accidental self-loops (e.g. ai-1 -> ai-1) which can cause
-        // infinite rescheduling on persistent failures.
-        if (failureNextStepId === result.stepId) {
-          getOrchestratorLogger().warn(
-            `Step ${result.stepId} onFailure resolved to itself; treating as terminal failure`,
-          );
-          failureNextStepId = null;
-        }
+        const failureNextStepId = resolveFailureNextStep(result, stepDef, runState.runtimeState);
 
         if (failureNextStepId) {
           getOrchestratorLogger().debug(
