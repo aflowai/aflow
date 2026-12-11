@@ -1,5 +1,4 @@
 import {
-  type StepDefinition,
   type AflowError,
   calculateRetryDelay,
   toFailedRunDisplay,
@@ -31,15 +30,12 @@ import {
   bumpSpaceContextGen,
   stepTypeInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import {
-  OutputMappingError,
-  RefStateRoutingError,
-  UnreadOutputRoutingError,
-  getVariableVersion,
-} from '../helpers/runtimeState.js';
+import { RefStateRoutingError, getVariableVersion } from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
 import { resolveFailureNextStep } from './failureRoute.js';
+import { type FlowAuthorError, isFlowAuthorError, logFlowAuthorError } from './flowAuthorError.js';
+import { mergeDynamicSteps } from './mergeDynamicSteps.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
 import { applyAgentDecision } from '../handlers/applyAgentDecision.js';
 import {
@@ -74,16 +70,6 @@ import {
 } from '../../harnessBridge/calls.js';
 import { HOST_HARNESS_RUN_OPERATION_ID } from '../../gates/harnessBridgeGating.js';
 
-type FlowAuthorError = OutputMappingError | RefStateRoutingError | UnreadOutputRoutingError;
-
-function isFlowAuthorError(err: unknown): err is FlowAuthorError {
-  return (
-    err instanceof OutputMappingError ||
-    err instanceof RefStateRoutingError ||
-    err instanceof UnreadOutputRoutingError
-  );
-}
-
 export function createApplyResult(bindings: SessionOrchestratorBindings) {
   const { deps, harnessDeps, failRunWithCleanup } = bindings;
   const { db, redis, payloadStore, guardrailGate, manifestService, snapshotService } = deps;
@@ -103,23 +89,13 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     // From here on, sessionId is guaranteed present.
     const sessionId = result.sessionId;
 
-    // A flow-author error fails the run under its own code, logged once here.
-    const logFlowAuthorError = (err: FlowAuthorError): void => {
-      logOrchestratorError(
-        err instanceof OutputMappingError
-          ? `[SessionOrchestrator] Output mapping failed for run ${sessionId}`
-          : `[SessionOrchestrator] Could not read a value a transition condition reads for run ${sessionId}`,
-        err,
-        {
-          tenantId: result.tenantId,
-          sessionId,
-          stepExecutionId: result.stepExecutionId,
-          stepId: err.stepId,
-        },
-      );
+    const resultCtx = {
+      tenantId: result.tenantId,
+      sessionId,
+      stepExecutionId: result.stepExecutionId,
     };
     const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
-      logFlowAuthorError(err);
+      logFlowAuthorError(err, resultCtx);
       await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message);
     };
 
@@ -291,28 +267,8 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           runState.agentVersion,
         );
 
-        // Merge dynamic steps for PAUSED path (agent-invoked steps may not be in flow def)
-        if (runState.dynamicSteps) {
-          try {
-            const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-            for (const ds of dynamicSteps) {
-              const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-              if (existingIdx >= 0) {
-                agentDef.steps[existingIdx] = ds;
-              } else {
-                agentDef.steps.push(ds);
-              }
-            }
-          } catch {
-            getOrchestratorLogger().debug(
-              '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
-              {
-                tenantId: result.tenantId,
-                sessionId: result.sessionId,
-              },
-            );
-          }
-        }
+        // Agent-invoked steps may not be in the flow definition.
+        mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
 
         const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId) ?? {
           stepId: result.stepId,
@@ -505,28 +461,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           runState.agentVersion,
         );
 
-        // Merge dynamic steps from Redis (same as SUCCEEDED path)
-        if (runState.dynamicSteps) {
-          try {
-            const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-            for (const ds of dynamicSteps) {
-              const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-              if (existingIdx >= 0) {
-                agentDef.steps[existingIdx] = ds;
-              } else {
-                agentDef.steps.push(ds);
-              }
-            }
-          } catch {
-            getOrchestratorLogger().debug(
-              '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
-              {
-                tenantId: result.tenantId,
-                sessionId: result.sessionId,
-              },
-            );
-          }
-        }
+        mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
 
         // Use find (not getStepDefinition which throws) — agent-invoked dynamic
         // steps may not be in dynamicSteps or the flow definition (e.g., subflow
@@ -952,7 +887,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           : toFailedRunDisplayFromUnknown(new Error(runError.message), displayContext);
 
         if (routingError) {
-          logFlowAuthorError(routingError);
+          logFlowAuthorError(routingError, resultCtx);
         } else {
           logOrchestratorError(
             `[SessionOrchestrator] Run ${result.sessionId} failed at step ${result.stepId} (${result.operationId})`,
@@ -1078,31 +1013,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         runState.agentVersion,
       );
 
-      // Merge dynamic steps (from agent.control.run_step) stored in Redis hot state.
-      // These are not persisted to Postgres, so they must be re-injected on every
-      // result consumer iteration. Dynamic entries may override static steps
-      // (e.g., run_step's patched onSuccess routing to a dynamic step).
-      if (runState.dynamicSteps) {
-        try {
-          const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-          for (const ds of dynamicSteps) {
-            const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-            if (existingIdx >= 0) {
-              agentDef.steps[existingIdx] = ds; // Override static def
-            } else {
-              agentDef.steps.push(ds); // New dynamic step
-            }
-          }
-        } catch {
-          getOrchestratorLogger().debug(
-            '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
-            {
-              tenantId: result.tenantId,
-              sessionId: result.sessionId,
-            },
-          );
-        }
-      }
+      mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
 
       const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
 
