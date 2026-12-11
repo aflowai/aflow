@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HOST_DIFF_CEILING_BYTES,
   HostFilePatchInputSchema,
   HostHarnessRunInputSchema,
   HostHarnessRunOutputSchema,
@@ -279,6 +280,30 @@ describe("a commission's diff travels by reference", () => {
     ).toBe(true);
     expect(
       HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: `${atCeiling}x` }).success,
+    ).toBe(false);
+  });
+
+  it('measures `patch` in bytes of UTF-8, the unit the executor ceiling counts', () => {
+    expect(HOST_DIFF_CEILING_BYTES).toBe(8 * 1024 * 1024);
+    const header = 'diff --git a/x b/x\n';
+    // '€' is one UTF-16 code unit and three bytes of UTF-8.
+    const euros = Math.floor((HOST_DIFF_CEILING_BYTES - header.length) / 3);
+    const pad = HOST_DIFF_CEILING_BYTES - header.length - euros * 3;
+    const atCeiling = header + '€'.repeat(euros) + 'x'.repeat(pad);
+    expect(Buffer.byteLength(atCeiling, 'utf8')).toBe(HOST_DIFF_CEILING_BYTES);
+    expect(atCeiling.length).toBeLessThan(HOST_DIFF_CEILING_BYTES / 2);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: atCeiling }).success,
+    ).toBe(true);
+    // One more character of one code unit is three bytes past the ceiling.
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: `${atCeiling}€` }).success,
+    ).toBe(false);
+    // Text the old code-unit count admitted is refused once it is over 8 MB of UTF-8.
+    const overInBytes = header + '€'.repeat(euros + 1);
+    expect(overInBytes.length).toBeLessThan(HOST_DIFF_CEILING_BYTES);
+    expect(
+      HostFilePatchInputSchema.safeParse({ bindingId: 'hb_x', patch: overInBytes }).success,
     ).toBe(false);
   });
 

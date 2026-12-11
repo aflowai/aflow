@@ -730,6 +730,20 @@ export const HostPushChangesSchema = HostChangeCountSchema.extend({
     'where `pushRange` is and the diff could be read.',
 );
 
+/**
+ * The largest diff a run keeps and a patch applies, in bytes of UTF-8. The host
+ * executor takes its ceiling from this, so `patch` and `patchRef` refuse a diff
+ * at the same size.
+ */
+export const HOST_DIFF_CEILING_BYTES = 8 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+/** The size of `text` in bytes of UTF-8, as the executor measures a stored diff. */
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
 export const HostFilePatchInputSchema = z
   .object({
     bindingId: HostBindingRef,
@@ -752,7 +766,11 @@ export const HostFilePatchInputSchema = z
     patch: z
       .string()
       .min(1)
-      .max(8 * 1024 * 1024)
+      .refine(
+        (text) => utf8ByteLength(text) <= HOST_DIFF_CEILING_BYTES,
+        `The diff is over the ${String(HOST_DIFF_CEILING_BYTES / (1024 * 1024))} MB of UTF-8 ` +
+          'a patch applies, the same ceiling `patchRef` holds.',
+      )
       .optional()
       .describe(
         'A unified diff as text. For a diff the operator hands over, give the text. In a ' +
