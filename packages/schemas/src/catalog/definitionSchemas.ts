@@ -154,6 +154,14 @@ const FLOW_VALIDATION_RULES: DefinitionValidationRuleDescriptor[] = [
     layer: 'consistency',
   },
   {
+    ruleId: 'INVALID_TRANSITION_CONDITION',
+    severity: 'error',
+    summary:
+      'A transition edge when must parse against the condition grammar and read a path under output or state',
+    paths: ['steps[*].onSuccess', 'steps[*].onFailure'],
+    layer: 'consistency',
+  },
+  {
     ruleId: 'INVALID_RESUME_TARGET',
     severity: 'error',
     summary: 'onResume.continueToStepId must reference an existing step',
@@ -302,7 +310,7 @@ For agent tool-call args, use the same syntax with input.fieldName instead of st
 ### NextStepEdge
 - stepId: string | null — null = terminal/end flow
 - priority: 0-100 (default 50, higher = evaluated first)
-- when?: string — condition the edge is taken on (first match wins). One of "output.<path>", "!state.<path>", or "output.<path> <op> <literal>" with ops == != > >= < <= and a quoted string, number, true, false or null. An unreadable condition or a missing path is false, so the next edge is tried. "state" holds the values from before this step's outputMapping, so branch on "output" for a variable the step maps. An output that cannot be read fails the run where a success condition reads it.
+- when?: string — condition the edge is taken on (first match wins). One of "output.<path>", "!state.<path>", or "output.<path> <op> <literal>" with ops == != > >= < <= and a quoted string, number, true, false or null. An unreadable condition or a missing path is false, so the next edge is tried. "state" holds the values from before this step's outputMapping, so branch on "output" for a variable the step maps. An output that cannot be read fails the run where a success condition reads it. A condition that reads a state variable held as a payload reference fails the run too. Saving refuses a condition outside this grammar or on a root other than "output" or "state".
 - description?: string
 
 ### Agent Step Config (ai.agent.turn)

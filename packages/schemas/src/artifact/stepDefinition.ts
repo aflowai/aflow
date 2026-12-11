@@ -8,6 +8,7 @@ import { StepTypeSchema } from './operationDefinition.js';
 import { SideEffectDeclarationSchema } from '../runtime/sideEffects.js';
 import { PermissionSetSchema } from '../runtime/permissions.js';
 import { RetryPolicySchema, TimeoutPolicySchema } from '../runtime/retryPolicy.js';
+import { transitionConditionError } from './transitionCondition.js';
 
 // ============================================================================
 // Step Role
@@ -43,8 +44,18 @@ export const NextStepEdgeSchema = z.object({
    * `state` holds the values from before this step's outputMapping. A variable
    * the step maps reads its previous value, so branch on `output` for it. An
    * output that cannot be read fails the run where a success `when` reads it.
+   * A `when` that reads a `state` variable held as a payload reference fails
+   * the run too. A `when` outside the grammar, or on another root, fails this
+   * schema, so saving refuses it.
    */
-  when: z.string().max(1000).optional(),
+  when: z
+    .string()
+    .max(1000)
+    .superRefine((expression, ctx) => {
+      const error = transitionConditionError(expression);
+      if (error) ctx.addIssue({ code: z.ZodIssueCode.custom, message: error });
+    })
+    .optional(),
 
   /** Priority if multiple conditions match (higher = evaluated first) */
   priority: z.number().int().min(0).max(100).default(50),

@@ -27,12 +27,13 @@ Checks basic structure: required fields present, correct types, no duplicates.
 
 Checks graph integrity: transitions point to real steps, all steps reachable.
 
-| Rule ID                     | Level   | What it checks                                           |
-| --------------------------- | ------- | -------------------------------------------------------- |
-| `INVALID_START_STEP`        | error   | `startStepId` not found in `steps[]`                     |
-| `INVALID_TRANSITION_TARGET` | error   | `onSuccess`/`onFailure` references non-existent step     |
-| `INVALID_RESUME_TARGET`     | error   | `onResume.continueToStepId` references non-existent step |
-| `UNREACHABLE_STEP`          | warning | Step not reachable from `startStepId` via BFS            |
+| Rule ID                        | Level   | What it checks                                                                       |
+| ------------------------------ | ------- | ------------------------------------------------------------------------------------ |
+| `INVALID_START_STEP`           | error   | `startStepId` not found in `steps[]`                                                 |
+| `INVALID_TRANSITION_TARGET`    | error   | `onSuccess`/`onFailure` references non-existent step                                 |
+| `INVALID_TRANSITION_CONDITION` | error   | An edge `when` is outside the grammar or reads a root other than `output` or `state` |
+| `INVALID_RESUME_TARGET`        | error   | `onResume.continueToStepId` references non-existent step                             |
+| `UNREACHABLE_STEP`             | warning | Step not reachable from `startStepId` via BFS                                        |
 
 ### Layer 3 — Binding validation (requires catalog)
 

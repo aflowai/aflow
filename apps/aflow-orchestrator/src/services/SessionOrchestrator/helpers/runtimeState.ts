@@ -89,7 +89,8 @@ export function writeInlineVar(
 /**
  * Build the context a transition edge's `when` reads: the step's `output` and
  * the inline values of `state`. A variable held as a payload reference is left
- * out, so a condition on it reads as missing.
+ * out, so a condition on it reads as missing. `refStateRoutingError` refuses
+ * the edges that read one.
  */
 export function transitionConditionContext(
   runtimeState: SessionHotState['runtimeState'],
@@ -132,6 +133,48 @@ export class UnreadOutputRoutingError extends Error {
     );
     this.name = 'UnreadOutputRoutingError';
   }
+}
+
+/**
+ * A `when` on a step's edges reads a state variable held as a payload
+ * reference. The run fails rather than take a branch the stored value may
+ * contradict.
+ */
+export class RefStateRoutingError extends Error {
+  constructor(
+    readonly stepId: string,
+    readonly variable: string,
+  ) {
+    super(
+      `Step ${stepId} has a transition condition that reads state.${variable}, but ` +
+        `state.${variable} is held as a payload reference and a condition reads only ` +
+        `inline state. Branch on the step's output or on a small inline variable.`,
+    );
+    this.name = 'RefStateRoutingError';
+  }
+}
+
+/**
+ * The error for the first `when` on `edges` that reads a state variable held
+ * as a payload reference, or null when every such read is inline. The
+ * condition context leaves those variables out, so a negated condition on one
+ * would hold and a comparison would fail.
+ */
+export function refStateRoutingError(
+  stepId: string,
+  edges: StepDefinition['onSuccess']['next'] | undefined,
+  runtimeState: SessionHotState['runtimeState'],
+): RefStateRoutingError | null {
+  const variables = runtimeState?.variables ?? {};
+  for (const edge of edges ?? []) {
+    if (!edge.when) continue;
+    const [root, variable] = parseTransitionCondition(edge.when)?.path ?? [];
+    if (root?.kind !== 'key' || root.key !== 'state' || variable?.kind !== 'key') continue;
+    if (!Object.prototype.hasOwnProperty.call(variables, variable.key)) continue;
+    const ref = (variables[variable.key] as { ref?: { kind?: string } } | undefined)?.ref;
+    if (ref?.kind !== 'inline') return new RefStateRoutingError(stepId, variable.key);
+  }
+  return null;
 }
 
 // ============================================================================

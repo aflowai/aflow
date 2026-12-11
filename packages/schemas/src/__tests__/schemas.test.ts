@@ -781,6 +781,54 @@ describe('AgentDefinitionSchema', () => {
       expect(evaluateTransitionCondition('output.constructor', context)).toBe(false);
     });
 
+    function stepWithWhen(when: string) {
+      return {
+        stepId: 'my-step',
+        stepType: 'ai',
+        operation: 'ai.generate',
+        onSuccess: { next: [{ stepId: 'next', when }] },
+      };
+    }
+
+    it.each(['output.ok && state.ready', 'output.score > high', '!context.approved', 'ok'])(
+      'refuses to save a when %j outside the grammar or its roots',
+      (when) => {
+        const result = StepDefinitionSchema.safeParse(stepWithWhen(when));
+        expect(result.success).toBe(false);
+        expect(result.error?.issues[0]?.path).toEqual(['onSuccess', 'next', 0, 'when']);
+        expect(result.error?.issues[0]?.message).toContain(when);
+      },
+    );
+
+    it.each(['output.flag', '!state.approved', "output.items[0].id == 'a'", 'state.n >= 2'])(
+      'saves a when %j inside the grammar',
+      (when) => {
+        expect(StepDefinitionSchema.safeParse(stepWithWhen(when)).success).toBe(true);
+      },
+    );
+
+    it('refuses to save a flow whose failure edge carries a when outside the grammar', () => {
+      const result = AgentDefinitionSchema.safeParse({
+        flowId: 'flow-1',
+        schemaVersion: 1,
+        version: '1',
+        metadata: { name: 'Flow' },
+        startStepId: 'a',
+        steps: [
+          {
+            stepId: 'a',
+            stepType: 'ai',
+            operation: 'ai.generate',
+            onFailure: { next: [{ stepId: null, when: 'attempts < 3' }] },
+          },
+        ],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues.map((i) => i.path.join('.'))).toEqual([
+        'steps.0.onFailure.next.0.when',
+      ]);
+    });
+
     it('should return null for terminal step', () => {
       const step = StepDefinitionSchema.parse({
         stepId: 'my-step',

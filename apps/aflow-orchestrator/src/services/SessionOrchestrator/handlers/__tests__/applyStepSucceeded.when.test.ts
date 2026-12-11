@@ -34,7 +34,7 @@ import type { SessionHotState, StepHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import type { ScheduleStepParams } from '../../types.js';
-import { UnreadOutputRoutingError } from '../../helpers/runtimeState.js';
+import { RefStateRoutingError, UnreadOutputRoutingError } from '../../helpers/runtimeState.js';
 import { logOrchestratorError } from '../../../../lib/orchestratorLogger.js';
 
 const TENANT = '11111111-1111-4111-9111-111111111111';
@@ -146,9 +146,22 @@ describe('a flow branching on a when edge', () => {
     expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: inline('live') })).toBe('publish');
   });
 
-  it('treats a state variable held as a payload reference as missing', async () => {
-    const byRef = { ref: { kind: 'payload', ref: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
-    expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: byRef })).toBe('publish');
+  it('fails the run and logs instead of routing on a state variable held by reference', async () => {
+    const byRef = { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
+    const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+    await expect(
+      applyStepSucceeded(params({ patchRef: 'ref-1' }, { mode: byRef }, scheduleStep)),
+    ).rejects.toThrow(RefStateRoutingError);
+    expect(scheduleStep).not.toHaveBeenCalled();
+    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
+      expect.stringContaining('Could not read a value a transition condition reads'),
+      expect.any(RefStateRoutingError),
+      expect.objectContaining({ stepId: 'commission' }),
+    );
+  });
+
+  it('routes on a missing state variable as before', async () => {
+    expect(await nextStepFor({ patchRef: 'ref-1' }, {})).toBe('publish');
   });
 });
 
@@ -194,7 +207,7 @@ describe('a when edge on an output that cannot be read', () => {
     );
     expect(scheduleStep).not.toHaveBeenCalled();
     expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
-      expect.stringContaining('Could not read a step output a transition condition reads'),
+      expect.stringContaining('Could not read a value a transition condition reads'),
       expect.any(UnreadOutputRoutingError),
       expect.objectContaining({ stepId: 'commission' }),
     );

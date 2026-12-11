@@ -69,8 +69,24 @@ Terminal step (flow ends): `"onSuccess": []` or `"onSuccess": [{ "stepId": null 
 
 - `stepId`: StepId | null (null = terminal)
 - `description?`: string
-- `when?`: string (condition expression)
+- `when?`: string — the condition the edge is taken on, in the grammar below. An edge without one is the default.
 - `priority`: number (0-100, default: 50)
+
+**`when` grammar** (`packages/schemas/src/artifact/transitionCondition.ts`):
+
+- A condition is `<path>`, `!<path>`, or `<path> <op> <literal>`. No other form parses, and nothing in it runs as code.
+- A path starts with `output` (the step's output) or `state` (inline state variables), then `.key` and `[index]` segments: `output.items[0].id`.
+- Ops are `==`, `!=`, `===`, `!==`, `>`, `>=`, `<` and `<=`. Equality is strict. Ordering compares numbers only.
+- A literal is a quoted string, a number, `true`, `false` or `null`.
+- Edges are tried by priority, higher first. The first edge whose `when` holds, or that has none, is taken.
+- A missing path makes `<path>` false, `!<path>` true and every comparison false.
+- `state` holds the values from before this step's `outputMapping`. Branch on `output` for a variable the step maps.
+- A run fails where a success `when` reads an output that cannot be read.
+- A run fails where a `when` reads a state variable held as a payload reference.
+- Saving refuses a `when` outside the grammar or on another root (`INVALID_TRANSITION_CONDITION`).
+- A completion successor never comes from an edge with a `when`.
+
+Examples: `output.approved`, `!output.patchRef`, `output.score >= 0.8`, `state.mode == 'dry'`.
 
 **OnResume:**
 

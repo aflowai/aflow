@@ -51,7 +51,7 @@ Primary responsibilities:
 - **Scheduling and transitions**
   - Schedule steps (`StepScheduled`) and enqueue executor jobs (or dispatch inline operations).
   - On result consumption (`applyResult`), decide the next transition:
-    - success → `resolveNextStep(stepDef, 'success', { output, state })` — the highest-priority edge whose `when` holds, or that has none. `state` is read before this step's outputMapping. An output that cannot be read fails the run where a `when` reads it.
+    - success → `resolveNextStep(stepDef, 'success', { output, state })` — the highest-priority edge whose `when` holds, or that has none. `state` is read before this step's outputMapping. An output that cannot be read fails the run where a `when` reads it, and so does a state variable held as a payload reference. A completion successor never comes from an edge with a `when`.
     - failure → retry / onFailure route (its `when` reads `state`) / terminal fail
     - pause → unify into `input_required`
 

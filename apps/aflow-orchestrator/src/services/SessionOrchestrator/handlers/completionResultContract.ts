@@ -23,6 +23,10 @@ export function completionContinuationEdges(
   agentDef: AgentDefinition,
 ): StepDefinition['onSuccess']['next'] {
   return stepDef.onSuccess.next.filter((edge) => {
+    // A completion is routed before its result is stored, so no `when` has an
+    // output to read. A negated condition would hold on the missing output and
+    // claim the hand-off, so a conditional edge is never a successor.
+    if (edge.when) return false;
     const target = agentDef.steps.find((s) => s.stepId === edge.stepId);
     if (!target) return false;
     if (target.onSuccess.next.some((n) => n.stepId === stepDef.stepId)) return false;
@@ -42,7 +46,7 @@ export function completionContinuationEdges(
  * terminal agent verb (agent.control.submit_output / .end) is invoked by the
  * agent itself. The remaining continuation edges resolve by the normal
  * priority semantics, so a route-back tool edge can never shadow a declared
- * successor.
+ * successor. An edge carrying a `when` is never a continuation edge.
  *
  * Successor routing applies only under completionPolicy
  * 'must_complete_or_block' — the policy that binds completion to the graph's

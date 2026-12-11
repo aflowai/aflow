@@ -51,6 +51,7 @@ import {
   applyOutputMapping,
   buildOutputVariables,
   readInlineVar,
+  refStateRoutingError,
   successConditionsReadOutput,
   transitionConditionContext,
   UnreadOutputRoutingError,
@@ -204,13 +205,17 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   const outputRead = await readStepOutput(payloadStore, result.outputRef);
   const conditionContext = transitionConditionContext(currentRuntimeState, outputRead.output);
   const routingStepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
-  // An unread output would read as missing in every `when`. The run fails
-  // rather than take a branch the real output may contradict.
+  // An unread output or a state variable held by reference would read as
+  // missing in a `when`. The run fails rather than take a branch the real
+  // value may contradict.
   const routeOnSuccess = (): StepId | null => {
-    if (outputRead.readError !== undefined && successConditionsReadOutput(routingStepDef)) {
-      const unroutable = new UnreadOutputRoutingError(result.stepId, outputRead.readError);
+    const unroutable =
+      outputRead.readError !== undefined && successConditionsReadOutput(routingStepDef)
+        ? new UnreadOutputRoutingError(result.stepId, outputRead.readError)
+        : refStateRoutingError(result.stepId, routingStepDef?.onSuccess.next, currentRuntimeState);
+    if (unroutable) {
       logOrchestratorError(
-        '[SessionOrchestrator] Could not read a step output a transition condition reads',
+        '[SessionOrchestrator] Could not read a value a transition condition reads',
         unroutable,
         {
           tenantId: result.tenantId,
