@@ -120,10 +120,29 @@ function durableOnlyPort(): TailAfterPort {
 
 vi.mock('../services/sessions.js', () => ({
   createSessionService: () => ({
-    getSessionEventsBefore: async (_t: unknown, _s: unknown, _before: unknown, limit: number) => ({
-      kind: 'events',
-      ...(await beforeFrom(durableOnlyPort(), null, limit)),
-    }),
+    getSessionEventsBefore: async (
+      _t: unknown,
+      _s: unknown,
+      before: string | undefined,
+      limit: number,
+    ) => {
+      const decoded = before === undefined ? null : decodeSessionCursor(before);
+      return {
+        kind: 'events',
+        ...(await beforeFrom(
+          durableOnlyPort(),
+          decoded === null
+            ? null
+            : {
+                ...(decoded.eventId !== undefined ? { eventId: decoded.eventId } : {}),
+                ...(decoded.postgresSequence !== undefined
+                  ? { postgresSequence: decoded.postgresSequence }
+                  : {}),
+              },
+          limit,
+        )),
+      };
+    },
     getSessionEvents: async (_t: unknown, _s: unknown, after: string | undefined, limit: number) =>
       tailAfterFrom(durableOnlyPort(), after, limit),
   }),
@@ -152,6 +171,11 @@ interface EventsBody {
   events: Array<Record<string, unknown> & { eventId: string; data: Record<string, unknown> }>;
   nextCursor?: string;
   hasMore: boolean;
+}
+
+interface BackwardBody extends EventsBody {
+  olderCursor?: string;
+  hasOlder: boolean;
 }
 
 describe('GET /v1/sessions/:id/events for a finished flow session', () => {
@@ -199,5 +223,31 @@ describe('GET /v1/sessions/:id/events for a finished flow session', () => {
     expect(body.events.map((e) => e.eventType)).toEqual(['StepScheduled']);
     expect(body.hasMore).toBe(true);
     expect(decodeSessionCursor(body.nextCursor ?? '')?.postgresSequence).toBe(3);
+  });
+
+  it('moves the backward cursor past a page whose durable rows it all leaves out', async () => {
+    const app = await buildApp();
+    const before = encodeSessionCursor({ postgresSequence: 4 });
+    const gap = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events?limit=1&spaceId=${SPACE}&before=${before}`,
+    });
+    expect(gap.statusCode).toBe(200);
+    const gapBody = gap.json<BackwardBody>();
+    expect(gapBody.events).toEqual([]);
+    expect(gapBody.hasOlder).toBe(true);
+    expect(decodeSessionCursor(gapBody.olderCursor ?? '')?.postgresSequence).toBe(3);
+
+    const next = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events?limit=1&spaceId=${SPACE}&before=${gapBody.olderCursor ?? ''}`,
+    });
+    await app.close();
+
+    expect(next.statusCode).toBe(200);
+    const nextBody = next.json<BackwardBody>();
+    expect(nextBody.events.map((e) => e.eventType)).toEqual(['StepScheduled']);
+    expect(nextBody.hasOlder).toBe(true);
+    expect(decodeSessionCursor(nextBody.olderCursor ?? '')?.postgresSequence).toBe(2);
   });
 });

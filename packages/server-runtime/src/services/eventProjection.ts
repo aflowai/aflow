@@ -130,6 +130,8 @@ const _POSTGRES_TO_API_SPEC: ProjectionSpec<EventLogRow> = {
 
 void _POSTGRES_TO_API_SPEC;
 
+const MALFORMED_ENVELOPE_TYPE_SEEN = new Set<string>();
+
 /**
  * Project a durable row, or `null` when its envelope is not a `SessionEvent`.
  *
@@ -149,10 +151,17 @@ export function projectPostgresEventToApi(event: EventLogRow): ApiSessionEvent |
   }
   const parsed = SessionEventSchema.safeParse(envelope);
   if (!parsed.success) {
-    console.warn(
-      `[eventProjection] event_log row ${event.eventId} (${String(envelope.eventType)}) is not a SessionEvent; left out of the page`,
-      parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-    );
+    // Every page that covers a durable row reads it again, so the warning is
+    // kept to once per event type per process, as the Redis reader keeps it.
+    const eventType = String(envelope.eventType);
+    if (!MALFORMED_ENVELOPE_TYPE_SEEN.has(eventType)) {
+      MALFORMED_ENVELOPE_TYPE_SEEN.add(eventType);
+      console.warn(
+        `[eventProjection] event_log row ${event.eventId} (${eventType}) is not a SessionEvent; left out of the page. ` +
+          `Suppressing further warnings for this type in this process.`,
+        parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      );
+    }
     return null;
   }
   const api = projectRedisEventToApi(parsed.data);
