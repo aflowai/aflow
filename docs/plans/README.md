@@ -1,6 +1,6 @@
 # Plans
 
-**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 348 is the newest entry in the index.
+**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 349 is the newest entry in the index.
 
 **Leaves alone:** the plans it indexes, which each keep their own status, the node card `plan.node.create` stores, the writing rules of Plan 333 D2 and the unpublished archive.
 
@@ -140,6 +140,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [346](346-a-revision-is-rehearsed-before-it-counts.md)                      | A revision is rehearsed before it counts                        |
 | [347](347-an-app-runs-the-engine-in-its-own-process.md)                     | An app runs the engine in its own process                       |
 | [348](348-a-host-app-mounts-the-agent-beside-its-own-ui.md)                 | A host app mounts the agent beside its own UI                   |
+| [349](349-where-helmsman-turn-tokens-go.md)                                 | Where Helmsman turn tokens go (a measurement, nothing built)    |
 
 ## What a plan is not
 

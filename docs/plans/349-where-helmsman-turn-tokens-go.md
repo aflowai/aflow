@@ -1,4 +1,4 @@
-# Helmsman turn tokens — a measurement
+# Plan 349 — Where Helmsman turn tokens go
 
 **Status:** a measurement, with no code change. The owner chooses which candidate in §5 to build, if any.
 
@@ -7,7 +7,6 @@
 **Leaves alone:**
 
 - Every file of code. No constant named here has changed.
-- The plans index in [the plans guide](./README.md), because this document is a measurement and not a plan.
 - The decision of what to build, which is the owner's.
 
 ## The problem
