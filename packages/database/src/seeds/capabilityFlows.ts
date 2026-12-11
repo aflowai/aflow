@@ -315,7 +315,7 @@ function buildWorkflowAgent(): CapabilityFlowDefinition {
         description:
           'Delegate a task to another agent. Used for running workflow tasks via delegation.',
         config: {},
-        outputMapping: { result: 'state.result' },
+        outputMapping: { childOutput: 'state.result' },
         outputOptions: { displayToUser: true },
         tags: [],
         onSuccess: { next: [{ stepId: 'agent', priority: 50 }] },
@@ -542,7 +542,7 @@ function buildMlPredictionAgent(): CapabilityFlowDefinition {
           flowId: '${input.flowId}',
           input: '${input.input}',
         },
-        outputMapping: { result: 'state.result' },
+        outputMapping: { childOutput: 'state.result' },
         outputOptions: { displayToUser: true },
         tags: [],
         onSuccess: { next: [{ stepId: 'agent', priority: 50 }] },

@@ -8,6 +8,8 @@ import { createMemoryPayloadStore, type PayloadStore } from '@aflow/payload-stor
 import { isRunScopedPayloadRef, parsePayloadRef } from '@aflow/schemas';
 import type { AgentDefinition, SessionId, StepExecutionId, TenantId } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
+import { CAPABILITY_FLOWS as SEEDED_CAPABILITY_FLOWS } from '@aflow/database';
+import { CAPABILITY_FLOWS as PLATFORM_CAPABILITY_FLOWS } from '@aflow/platform-artifacts';
 import {
   OUTPUT_MAPPING_FAILED,
   OutputMappingError,
@@ -261,4 +263,63 @@ describe('selectOutputPath', () => {
   it('selects a null the output holds', () => {
     expect(selectOutputPath({ answer: null }, 'answer')).toEqual({ found: true, value: null });
   });
+});
+
+/**
+ * The outputs agent.control.delegate reports as SUCCEEDED, in the shapes
+ * resumeParentOnChildComplete, bubbleChildPause and the fire-and-forget branch
+ * of inlineOps/delegate build. Only a completed child carries its result.
+ */
+const CHILD_RESULT = { answer: 'The model scored 0.91 AUC.' };
+const DELEGATE_OUTPUTS = {
+  completed: { childSessionId: 'child-1', status: 'SUCCEEDED', childOutput: CHILD_RESULT },
+  paused: { childSessionId: 'child-1', status: 'PAUSED', pausePrompt: 'Which column?' },
+  fireAndForget: { childSessionId: 'child-1', status: 'RUNNING' },
+};
+
+describe.each([
+  ['platform-artifacts', PLATFORM_CAPABILITY_FLOWS],
+  ['database seed', SEEDED_CAPABILITY_FLOWS],
+])('the delegate steps of the %s capability flows', (_source, flows) => {
+  const delegateFlows = flows.filter((flow) =>
+    flow.steps.some((step) => step['operation'] === 'agent.control.delegate'),
+  );
+
+  it('has delegate steps to hold', () => {
+    expect(delegateFlows.length).toBeGreaterThan(0);
+  });
+
+  it.each(delegateFlows.map((flow) => [flow.flowId, flow] as const))(
+    '%s stores the sub-agent result of a completed delegation in state.result',
+    async (_flowId, flow) => {
+      const def = flow as unknown as AgentDefinition;
+      const delegateStep = flow.steps.find(
+        (step) => step['operation'] === 'agent.control.delegate',
+      )!;
+      const stepId = delegateStep['stepId'] as string;
+      const payloadStore = createMemoryPayloadStore();
+
+      const run = async (output: unknown) =>
+        applyOutputMapping(
+          payloadStore,
+          emptyState(),
+          def,
+          stepId,
+          EXECUTION,
+          await storeOutput(payloadStore, output),
+          false,
+          NOW,
+        );
+
+      const completed = await run(DELEGATE_OUTPUTS.completed);
+      expect(refOf(completed.updatedState, 'result')['value']).toEqual(CHILD_RESULT);
+      expect(completed.patch.changed.map((c) => c.key)).toEqual(['result']);
+
+      for (const output of [DELEGATE_OUTPUTS.paused, DELEGATE_OUTPUTS.fireAndForget]) {
+        const { updatedState, patch } = await run(output);
+        expect(updatedState.variables['result']).toBeUndefined();
+        expect(patch.changed).toEqual([]);
+      }
+    },
+  );
 });

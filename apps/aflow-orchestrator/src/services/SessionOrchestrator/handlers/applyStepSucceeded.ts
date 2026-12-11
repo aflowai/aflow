@@ -263,6 +263,10 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       );
   let { updatedState } = mappingResult;
   const { patch } = mappingResult;
+  // Read before later writes extend the patch. With a mapping present,
+  // applyOutputMapping reports only the entries whose path the output held.
+  const outputStoredIn: string[] =
+    stepDef?.outputMapping && !skipOutputMapping ? patch.changed.map((c) => c.key) : [];
 
   if (result.stepId.startsWith('wf_task_') && result.outputRef) {
     const taskIdMatch = /^wf_task_(.+?)_[a-f0-9]{8}$/.exec(result.stepId);
@@ -362,15 +366,6 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
 
       // Determine the actual operation that executed (not agent.control.run_step)
       const actualOperationId = stepDef?.operation ?? result.operationId;
-
-      // Determine which state variables the output was stored in via outputMapping
-      const outputStoredIn: string[] = [];
-      if (stepDef?.outputMapping && !skipOutputMapping) {
-        for (const statePath of Object.values(stepDef.outputMapping)) {
-          const varKey = statePath.startsWith('state.') ? statePath.slice(6) : statePath;
-          outputStoredIn.push(varKey);
-        }
-      }
 
       const displayedToUser = stepDef?.outputOptions?.displayToUser === true;
 

@@ -390,11 +390,15 @@ async function toolResultFor(
   output: unknown,
   retrieve: () => Promise<unknown> = async () => output,
   variables: Record<string, unknown> = {},
+  mapping?: { outputMapping: Record<string, string>; wroteKeys: string[] },
 ): Promise<ToolResultSummary> {
   const runtimeState = { version: 1, variables, updatedAtMs: 0 } as never;
   mockApplyOutputMapping.mockResolvedValue({
     updatedState: runtimeState,
-    patch: { version: 1, changed: [] },
+    patch: {
+      version: 1,
+      changed: (mapping?.wroteKeys ?? []).map((key) => ({ key, value: {} })),
+    },
   });
   const step = (stepId: string, type: string, op: string, next: string[]) => ({
     stepId,
@@ -407,7 +411,10 @@ async function toolResultFor(
     onSuccess: { next: next.map((n) => ({ stepId: n, priority: 50 })) },
     onFailure: { next: [] },
   });
-  const toolStep = step('tool', stepType, operation, ['agent_loop']);
+  const toolStep = {
+    ...step('tool', stepType, operation, ['agent_loop']),
+    ...(mapping ? { outputMapping: mapping.outputMapping } : {}),
+  };
   const agentStep = step('agent_loop', 'ai', 'ai.agent.turn', []);
   const params: ApplyStepSucceededParams = {
     redis: {} as never,
@@ -948,5 +955,49 @@ describe('readStepOutput — the wait between reads', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('applyStepSucceeded — the variables a tool result reports as written', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAtomicCompleteStep.mockResolvedValue(undefined);
+    mockDecrementShardActiveRuns.mockResolvedValue(undefined);
+    mockRemoveBarrierWatchdog.mockResolvedValue(undefined);
+    mockBuildToolResultSummaryWithMeta.mockReturnValue({
+      text: 'summary-text',
+      meta: { kind: 'generic', chars: 12, continuationEmitted: false },
+    });
+  });
+
+  it('lists only the mapping entries whose path the output held', async () => {
+    const result = await toolResultFor(
+      'api.http.call',
+      'api',
+      { status: 200 },
+      undefined,
+      {},
+      {
+        outputMapping: { status: 'state.httpStatus', 'body.items': 'state.items' },
+        wroteKeys: ['httpStatus'],
+      },
+    );
+    expect(result.outputStoredIn).toEqual(['httpStatus']);
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope!.wroteVariables?.map((v) => v.variableKey)).toEqual(['httpStatus']);
+  });
+
+  it('lists no variable when no mapping entry wrote', async () => {
+    const result = await toolResultFor(
+      'api.http.call',
+      'api',
+      { status: 200 },
+      undefined,
+      {},
+      { outputMapping: { 'body.items': 'state.items' }, wroteKeys: [] },
+    );
+    expect(result.outputStoredIn).toBeUndefined();
+    const [envelope] = buildToolResultEnvelopes([result], 1_700_000_000_000);
+    expect(envelope!.wroteVariables).toBeUndefined();
   });
 });
