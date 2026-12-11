@@ -31,6 +31,11 @@ import { buildSessionCatchupEvents } from './workflowRunCatchup.js';
  * to 30–60 messages — the window a reader opens into — and holds the response
  * under 250 KB on every one of them, including a media-heavy session that
  * reaches 1 MB by 800 events.
+ *
+ * That budget was measured on the fold. The page's `steps` add their own
+ * fields and, across all of them, at most `SNAPSHOT_STEPS_OUTPUT_MAX_CHARS`
+ * (32,000 characters) of output. An older step's output past that bound is
+ * replaced by its size and type.
  */
 export const SNAPSHOT_PAGE_EVENTS = 200;
 

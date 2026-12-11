@@ -45,8 +45,10 @@ export const SnapshotStepOutputSchema = z.discriminatedUnion('kind', [
      * `undecodable`: the inline bytes are not JSON, so nothing can be redacted.
      * `unredactable`: the output is a top-level JSON string. Redaction reads
      * keys, and a string has none, so a secret in it would show.
+     * `over_budget`: the output fits its own bound, but the outputs of newer
+     * steps in the page have used up the bound on all outputs together.
      */
-    reason: z.enum(['too_large', 'undecodable', 'unredactable']),
+    reason: z.enum(['too_large', 'undecodable', 'unredactable', 'over_budget']),
     bytes: z.number().int().nonnegative(),
     /** JSON type of the output, `null` where it does not decode. */
     type: SnapshotValueTypeSchema.nullable(),

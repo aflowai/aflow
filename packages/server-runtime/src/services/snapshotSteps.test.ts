@@ -3,6 +3,8 @@ import type { ApiSessionEvent, SessionId } from '@aflow/schemas';
 import { getFailedRunFallbackMessage, SnapshotStepSchema } from '@aflow/schemas';
 import {
   SNAPSHOT_STEP_OUTPUT_MAX_CHARS,
+  SNAPSHOT_STEPS_OUTPUT_MAX_CHARS,
+  boundSnapshotStepOutputs,
   projectSnapshotSteps,
   projectStepOutput,
 } from './snapshotSteps.js';
@@ -206,6 +208,71 @@ describe('projectSnapshotSteps', () => {
       error: null,
       output: { kind: 'value', value: { ok: true } },
     });
+  });
+});
+
+describe('the bound on all outputs together', () => {
+  function succeeded(index: number, value: unknown): ApiSessionEvent {
+    const id = `00000000-0000-4000-8000-1${String(index).padStart(11, '0')}`;
+    return event('StepSucceeded', id, {
+      stepId: `step-${String(index)}`,
+      payloadRef: inline(value),
+    });
+  }
+
+  it('holds a page of full outputs to the bound, newest first, and keeps every step listed', () => {
+    const near = { text: 'x'.repeat(SNAPSHOT_STEP_OUTPUT_MAX_CHARS - 20) };
+    const count = 40;
+    const events = Array.from({ length: count }, (_, i) => succeeded(i, near));
+
+    const steps = projectSnapshotSteps(events);
+
+    expect(steps).toHaveLength(count);
+    const carried = steps.filter((s) => s.output?.kind === 'value');
+    const carriedChars = carried.reduce(
+      (sum, s) => sum + (s.output?.kind === 'value' ? JSON.stringify(s.output.value).length : 0),
+      0,
+    );
+    expect(carriedChars).toBeLessThanOrEqual(SNAPSHOT_STEPS_OUTPUT_MAX_CHARS);
+    expect(carried.length).toBe(
+      Math.floor(SNAPSHOT_STEPS_OUTPUT_MAX_CHARS / JSON.stringify(near).length),
+    );
+    expect(carried.map((s) => s.stepId)).toEqual(
+      steps.slice(count - carried.length).map((s) => s.stepId),
+    );
+    expect(steps[0]?.output).toEqual({
+      kind: 'omitted',
+      reason: 'over_budget',
+      bytes: Buffer.byteLength(JSON.stringify(near)),
+      type: 'object',
+    });
+    for (const step of steps) expect(SnapshotStepSchema.parse(step)).toEqual(step);
+  });
+
+  it('carries a small older output that still fits after a large one is stood in', () => {
+    const steps = boundSnapshotStepOutputs(
+      projectSnapshotSteps([
+        succeeded(1, { small: true }),
+        succeeded(2, { text: 'x'.repeat(100) }),
+        succeeded(3, { text: 'y'.repeat(50) }),
+      ]),
+      80,
+    );
+    expect(steps.map((s) => s.output?.kind === 'value' || s.output)).toEqual([
+      true,
+      {
+        kind: 'omitted',
+        reason: 'over_budget',
+        bytes: expect.any(Number) as number,
+        type: 'object',
+      },
+      true,
+    ]);
+  });
+
+  it('leaves a page under the bound as it is', () => {
+    const events = [succeeded(1, { a: 1 }), succeeded(2, [1, 2, 3])];
+    expect(projectSnapshotSteps(events).map((s) => s.output?.kind)).toEqual(['value', 'value']);
   });
 });
 

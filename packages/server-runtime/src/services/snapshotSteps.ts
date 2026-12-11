@@ -27,6 +27,15 @@ import type {
 export const SNAPSHOT_STEP_OUTPUT_MAX_CHARS = WRITE_PREVIEW_MAX_CHARS;
 
 /**
+ * The most redacted JSON the step outputs of one snapshot carry together.
+ * Without it a page of many steps carries a full output for each, and the
+ * snapshot outgrows the budget `SNAPSHOT_PAGE_EVENTS` documents. The newest
+ * steps keep their outputs. An older output past what is left is replaced by
+ * its size and type.
+ */
+export const SNAPSHOT_STEPS_OUTPUT_MAX_CHARS = SNAPSHOT_STEP_OUTPUT_MAX_CHARS * 8;
+
+/**
  * What a stored error shows, by the rule the SessionFailed fold applies. The
  * snapshot's session failure and each step's error read it. An internal, transient or unclassified failure
  * shows the generic message, never its own text, because that text is written
@@ -167,11 +176,47 @@ const STATUS_BY_EVENT: Partial<Record<string, SnapshotStepStatus>> = {
 };
 
 /**
+ * Hold the outputs the steps carry to `maxChars` of redacted JSON together.
+ * The step seen last keeps its output first. An output past what is left is
+ * replaced by its size and type, and its step stays listed.
+ */
+export function boundSnapshotStepOutputs(
+  steps: readonly SnapshotStep[],
+  maxChars: number,
+): SnapshotStep[] {
+  const bounded = [...steps];
+  const newestFirst = bounded
+    .map((step, index) => ({ step, index }))
+    .sort((a, b) => b.step.lastSeenAt.localeCompare(a.step.lastSeenAt) || b.index - a.index);
+  let left = maxChars;
+  for (const { step, index } of newestFirst) {
+    const output = step.output;
+    if (output?.kind !== 'value') continue;
+    const chars = JSON.stringify(output.value).length;
+    if (chars <= left) {
+      left -= chars;
+      continue;
+    }
+    bounded[index] = {
+      ...step,
+      output: {
+        kind: 'omitted',
+        reason: 'over_budget',
+        bytes: output.bytes,
+        type: valueType(output.value),
+      },
+    };
+  }
+  return bounded;
+}
+
+/**
  * The steps the page's events name, in the order each first appears.
  *
  * Read from the page the conversation folds, so the steps and the conversation
  * share one watermark. A step whose events all precede the page is not listed,
- * and the snapshot's `hasOlder` says that such history exists.
+ * and the snapshot's `hasOlder` says that such history exists. The outputs
+ * carried are held to `SNAPSHOT_STEPS_OUTPUT_MAX_CHARS` together.
  */
 export function projectSnapshotSteps(events: readonly ApiSessionEvent[]): SnapshotStep[] {
   const steps = new Map<string, SnapshotStep>();
@@ -200,5 +245,5 @@ export function projectSnapshotSteps(events: readonly ApiSessionEvent[]): Snapsh
       error: event.eventType === 'StepFailed' ? projectStepError(event) : null,
     });
   }
-  return [...steps.values()];
+  return boundSnapshotStepOutputs([...steps.values()], SNAPSHOT_STEPS_OUTPUT_MAX_CHARS);
 }
