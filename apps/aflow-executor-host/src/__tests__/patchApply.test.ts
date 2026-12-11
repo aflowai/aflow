@@ -1789,19 +1789,25 @@ describe('measuring what a push of the commit would add', () => {
 describe("a commission's diff taken by reference", () => {
   const REF = 'gs://file-store/tenants/t_1/runs/r_1/steps/s_1/attempt/1/patch.json';
 
-  /** The job's input at its own ref, and every other ref read from `stored`. */
+  /**
+   * The job's input at its own ref, and every other ref read from `stored`.
+   * Each stored ref fetched whole is recorded in `fetched`.
+   */
   function contextWithStore(
     input: unknown,
     stored: ReadonlyMap<string, unknown>,
     captured: Captured,
+    fetched: string[] = [],
   ): never {
     return {
       ...(contextFor(input, captured) as object),
       readPayload: (ref: string) => {
         if (ref === 'inline:x') return Promise.resolve(input);
+        fetched.push(ref);
         if (!stored.has(ref)) return Promise.reject(new Error(`Payload not found: ${ref}`));
         return Promise.resolve(stored.get(ref));
       },
+      payloadExists: (ref: string) => Promise.resolve(stored.has(ref)),
     } as never;
   }
 
@@ -2044,8 +2050,9 @@ describe("a commission's diff taken by reference", () => {
       await writeFile(join(d, 'a.txt'), 'one\nSTILL STORED\nthree\n');
     });
     const captured: Captured = {};
+    const fetched: string[] = [];
     const result = await createHostPatchHandler(policyPath).execute(
-      contextWithStore({ bindingId: 'hb', patch: REF }, new Map([[REF, patch]]), captured),
+      contextWithStore({ bindingId: 'hb', patch: REF }, new Map([[REF, patch]]), captured, fetched),
     );
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('validation');
@@ -2053,6 +2060,27 @@ describe("a commission's diff taken by reference", () => {
     expect(message).toContain('still stored');
     expect(message).toContain('Send the same reference again in `patchRef`');
     expect(message).not.toContain('Commission the change again');
+    expect(fetched).toEqual([]);
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('refuses a stored ref to another kind of payload in `patch`, naming its kind', async () => {
+    const output = REF.replace(/patch\.json$/, 'output.json');
+    for (const stored of [new Map([[output, { patchRef: REF }]]), new Map<string, unknown>()]) {
+      const captured: Captured = {};
+      const fetched: string[] = [];
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore({ bindingId: 'hb', patch: output }, stored, captured, fetched),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('validation');
+      const message = result.error?.message ?? '';
+      expect(message).toContain('`patch` names a stored `output` payload, which is not a diff');
+      expect(message).toContain('`patch` takes only a diff');
+      expect(message).not.toContain('Send the same reference again');
+      expect(message).not.toContain('Commission the change again');
+      expect(fetched).toEqual([]);
+    }
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 

@@ -55,6 +55,7 @@ export async function readBindingEndpoint(
     traceId: job.traceId,
     operationId: job.operationId,
     readPayload: <T>() => Promise.resolve(input as T),
+    payloadExists: () => Promise.resolve(false),
     writePayload: (kind, data) =>
       deps.payloadStore.store({
         tenantId,

@@ -886,8 +886,9 @@ export const HostFilePatchInputSchema = z
         code: z.ZodIssueCode.custom,
         path: ['patch'],
         message:
-          'Give `patchRef` or `patch`, not both — they would be two diffs. For a ' +
-          "commission's change keep `patchRef` and drop `patch`.",
+          'Give `patch` or `patchRef`, not both — they would be two diffs. For a ' +
+          "commission's change keep `patch`, as a `$ref` to the `patchRef` of the run's " +
+          'result, and drop `patchRef`.',
       });
     }
   });
@@ -1173,7 +1174,9 @@ export const HostHarnessRunOutputSchema = z.object({
   patchRef: PayloadRefSchema.optional().describe(
     'The whole diff of what the harness changed, against `baseSha` — or against the merge ' +
       'commit, where `merge` says one was made — stored by reference. ' +
-      'This is what a publication takes — pass it on as `patchRef`, never the `patch` text. ' +
+      'This is what a publication takes. Give the publication `patch` as a `$ref` to this ' +
+      'field, which resolves to the whole stored diff. Never give it in `patchRef`, where a ' +
+      '`$ref` is refused, and never copy the `patch` text. ' +
       'Absent when nothing changed, or when the diff was too large to keep, which ' +
       '`boundaryNote` then says. Where nothing changed beside a `merge`, the merge is the ' +
       'whole change, and a publication takes it with `commit.mergeFrom` and no diff.',
@@ -1183,7 +1186,8 @@ export const HostHarnessRunOutputSchema = z.object({
     .optional()
     .describe(
       'The same diff inline, for reading — cut at a cap when `patchTruncated` says so. Never ' +
-        'what a publication takes; that is `patchRef`. Absent when nothing changed.',
+        'copy it into a publication, which takes `patch` as a `$ref` to `patchRef`. Absent ' +
+        'when nothing changed.',
     ),
   filesChanged: z.number().int().nonnegative(),
   patchTruncated: z

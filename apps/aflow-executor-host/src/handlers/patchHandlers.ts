@@ -88,6 +88,30 @@ function storedDiffInPatch(ref: string): AflowError {
   );
 }
 
+/** The refusal for a stored reference in `patch` that names a payload other than a diff. */
+function storedOtherInPatch(ref: string, kind: string): AflowError {
+  return validationError(
+    `\`patch\` names a stored \`${kind}\` payload, which is not a diff. ` +
+      '`patch` takes only a diff. In a flow, give it as a `$ref` to the `patchRef` of the ' +
+      "state variable that holds the run's result.",
+    { patch: ref },
+  );
+}
+
+/**
+ * Whether a stored diff a reference in `patch` names is still there, asked
+ * without fetching it. A refusal of another tenant's payload keeps its own
+ * words, and any other failure reads as an expired diff.
+ */
+async function storedDiffInPatchState(ctx: ExecutorContext, ref: string): Promise<AflowError> {
+  try {
+    return (await ctx.payloadExists(ref)) ? storedDiffInPatch(ref) : storedDiffGone('patch', ref);
+  } catch (error) {
+    if (error instanceof PayloadAccessError) return error.toAflowError();
+    return storedDiffGone('patch', ref);
+  }
+}
+
 /**
  * The stored payload a reference names. A refusal of another tenant's payload
  * keeps its own words, and any other failure reads as an expired diff.
@@ -118,11 +142,15 @@ async function diffOf(
     // A flow's `$ref` to a result's `patchRef` resolves to the diff text. When
     // the stored diff is gone, the resolver leaves the reference itself. A
     // reference that still resolves got there another way, so its diff is
-    // not lost and only the field is wrong.
+    // not lost and only the field is wrong. A reference to another kind of
+    // payload is refused by the kind its name carries, without a read.
     const patch = input.patch?.trim();
     if (patch !== undefined && STORED_REF.test(patch)) {
-      const read = await readStored(ctx, 'patch', patch);
-      return 'stored' in read ? storedDiffInPatch(patch) : read;
+      const ref = parsePayloadRef(patch);
+      if (ref?.form === 'object' && ref.payloadKind !== 'patch') {
+        return storedOtherInPatch(patch, ref.payloadKind);
+      }
+      return await storedDiffInPatchState(ctx, patch);
     }
     return input.patch ?? '';
   }

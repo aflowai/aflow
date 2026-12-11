@@ -268,6 +268,9 @@ describe("a commission's diff travels by reference", () => {
       const both = HostFilePatchInputSchema.safeParse({ ...at, patch: 'diff\n', patchRef: ref });
       expect(both.success).toBe(false);
       expect(both.error?.issues[0]?.message).toContain('not both');
+      expect(both.error?.issues[0]?.message).toContain(
+        "keep `patch`, as a `$ref` to the `patchRef` of the run's result, and drop `patchRef`",
+      );
     }
   });
 
@@ -338,7 +341,14 @@ describe("a commission's diff travels by reference", () => {
     );
     const shape = HostHarnessRunOutputSchema.shape;
     expect(shape.patchRef.description).toContain('This is what a publication takes');
-    expect(shape.patch.description).toContain('Never what a publication takes');
+    expect(shape.patchRef.description).toContain(
+      'Give the publication `patch` as a `$ref` to this field',
+    );
+    expect(shape.patchRef.description).toContain('Never give it in `patchRef`');
+    expect(shape.patchRef.description).not.toContain('pass it on as `patchRef`');
+    expect(shape.patch.description).toContain(
+      'Never copy it into a publication, which takes `patch` as a `$ref` to `patchRef`',
+    );
     expect(shape.patchTruncated.description).toContain('`patchRef` holds all of it');
 
     const input = toJsonSchemaSync(HostFilePatchInputSchema) as {
