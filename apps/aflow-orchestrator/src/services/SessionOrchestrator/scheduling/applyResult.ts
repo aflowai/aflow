@@ -34,6 +34,7 @@ import {
 import {
   OutputMappingError,
   RefStateRoutingError,
+  UnreadOutputRoutingError,
   getVariableVersion,
 } from '../helpers/runtimeState.js';
 import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
@@ -73,6 +74,16 @@ import {
 } from '../../harnessBridge/calls.js';
 import { HOST_HARNESS_RUN_OPERATION_ID } from '../../gates/harnessBridgeGating.js';
 
+type FlowAuthorError = OutputMappingError | RefStateRoutingError | UnreadOutputRoutingError;
+
+function isFlowAuthorError(err: unknown): err is FlowAuthorError {
+  return (
+    err instanceof OutputMappingError ||
+    err instanceof RefStateRoutingError ||
+    err instanceof UnreadOutputRoutingError
+  );
+}
+
 export function createApplyResult(bindings: SessionOrchestratorBindings) {
   const { deps, harnessDeps, failRunWithCleanup } = bindings;
   const { db, redis, payloadStore, guardrailGate, manifestService, snapshotService } = deps;
@@ -93,9 +104,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     const sessionId = result.sessionId;
 
     // A flow-author error fails the run under its own code, logged once here.
-    const failRunOnFlowAuthorError = async (
-      err: OutputMappingError | RefStateRoutingError,
-    ): Promise<void> => {
+    const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
       logOrchestratorError(
         err instanceof OutputMappingError
           ? `[SessionOrchestrator] Output mapping failed for run ${sessionId}`
@@ -1143,7 +1152,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           // un-acked so redelivery retries it — failing the run here would
           // destroy a pause that replay can still deliver.
           if (isDelegationUpsertFailure(err)) throw err;
-          if (err instanceof OutputMappingError) {
+          if (isFlowAuthorError(err)) {
             await failRunOnFlowAuthorError(err);
             return;
           }
@@ -1269,7 +1278,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         });
       } catch (err) {
         if (isDelegationUpsertFailure(err)) throw err;
-        if (err instanceof OutputMappingError) {
+        if (isFlowAuthorError(err)) {
           await failRunOnFlowAuthorError(err);
           return;
         }

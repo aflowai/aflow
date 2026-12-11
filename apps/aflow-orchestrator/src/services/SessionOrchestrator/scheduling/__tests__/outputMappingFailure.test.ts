@@ -4,7 +4,8 @@
  * step. The handlers that apply the mapping are stand-ins that throw, so the
  * assertions read how applyResult fails the run. A failed step whose onFailure
  * `when` reads a state variable held by reference fails its run under
- * REF_STATE_ROUTING_FAILED, logged once.
+ * REF_STATE_ROUTING_FAILED, logged once. A succeeded step whose `when` reads
+ * such a variable, or an output that could not be read, fails the same way.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -74,6 +75,7 @@ import {
   OutputMappingError,
   REF_STATE_ROUTING_FAILED,
   RefStateRoutingError,
+  UnreadOutputRoutingError,
 } from '../../helpers/runtimeState.js';
 import { logOrchestratorError } from '../../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../../lifecycle/context.js';
@@ -216,5 +218,66 @@ describe('applyResult — an onFailure condition on a state variable held by ref
       expect.any(RefStateRoutingError),
       expect.objectContaining({ stepId: 'fetch' }),
     );
+  });
+});
+
+describe('applyResult — a success condition that reads a value it cannot read', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fake.stepDef = null;
+    fake.variables = {};
+  });
+
+  it.each([
+    ['a state variable held by reference', () => new RefStateRoutingError('draft', 'mode')],
+    [
+      'an output that could not be read',
+      () => new UnreadOutputRoutingError('draft', new Error('store unavailable')),
+    ],
+  ])(
+    'fails the run under REF_STATE_ROUTING_FAILED and logs it once on %s',
+    async (_label, makeError) => {
+      fake.stepDef = stepDef('draft', 'ai.text.generate');
+      const routingError = makeError();
+      vi.mocked(applyStepSucceeded).mockRejectedValueOnce(routingError);
+      const { run, failRunWithCleanup } = applyResult();
+
+      await run({ result: succeeded('draft', 'ai.text.generate'), messageId: '1-0' });
+
+      expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
+      expect(failRunWithCleanup).toHaveBeenCalledWith(
+        TENANT,
+        SESSION,
+        REF_STATE_ROUTING_FAILED,
+        routingError.message,
+      );
+      expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
+        expect.stringContaining('transition condition'),
+        routingError,
+        expect.objectContaining({ stepId: 'draft' }),
+      );
+    },
+  );
+
+  it('fails the run under REF_STATE_ROUTING_FAILED when an agent turn hands off to the success path', async () => {
+    fake.stepDef = stepDef('agent', 'ai.agent.turn');
+    const routingError = new RefStateRoutingError('agent', 'mode');
+    vi.mocked(applyAgentDecision).mockRejectedValueOnce(routingError);
+    const { run, failRunWithCleanup } = applyResult();
+
+    await run({ result: succeeded('agent', 'ai.agent.turn'), messageId: '1-0' });
+
+    expect(failRunWithCleanup).toHaveBeenCalledTimes(1);
+    expect(failRunWithCleanup).toHaveBeenCalledWith(
+      TENANT,
+      SESSION,
+      REF_STATE_ROUTING_FAILED,
+      routingError.message,
+    );
+    const routingLogs = vi
+      .mocked(logOrchestratorError)
+      .mock.calls.filter(([, err]) => err === routingError);
+    expect(routingLogs).toHaveLength(1);
   });
 });

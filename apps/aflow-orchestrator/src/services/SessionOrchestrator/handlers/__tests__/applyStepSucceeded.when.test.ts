@@ -34,7 +34,11 @@ import type { SessionHotState, StepHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { applyStepSucceeded, type ApplyStepSucceededParams } from '../applyStepSucceeded.js';
 import type { ScheduleStepParams } from '../../types.js';
-import { RefStateRoutingError, UnreadOutputRoutingError } from '../../helpers/runtimeState.js';
+import {
+  REF_STATE_ROUTING_FAILED,
+  RefStateRoutingError,
+  UnreadOutputRoutingError,
+} from '../../helpers/runtimeState.js';
 import { logOrchestratorError } from '../../../../lib/orchestratorLogger.js';
 
 const TENANT = '11111111-1111-4111-9111-111111111111';
@@ -146,18 +150,15 @@ describe('a flow branching on a when edge', () => {
     expect(await nextStepFor({ patchRef: 'ref-1' }, { mode: inline('live') })).toBe('publish');
   });
 
-  it('fails the run and logs instead of routing on a state variable held by reference', async () => {
+  it('throws RefStateRoutingError for applyResult to log, instead of routing on a state variable held by reference', async () => {
+    vi.mocked(logOrchestratorError).mockClear();
     const byRef = { ref: { kind: 'ref', payloadRef: 'gcs://x' }, updatedAtMs: NOW, version: 1 };
     const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
-    await expect(
-      applyStepSucceeded(params({ patchRef: 'ref-1' }, { mode: byRef }, scheduleStep)),
-    ).rejects.toThrow(RefStateRoutingError);
+    const routed = applyStepSucceeded(params({ patchRef: 'ref-1' }, { mode: byRef }, scheduleStep));
+    await expect(routed).rejects.toThrow(RefStateRoutingError);
+    await expect(routed).rejects.toMatchObject({ code: REF_STATE_ROUTING_FAILED });
     expect(scheduleStep).not.toHaveBeenCalled();
-    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
-      expect.stringContaining('Could not read a value a transition condition reads'),
-      expect.any(RefStateRoutingError),
-      expect.objectContaining({ stepId: 'commission' }),
-    );
+    expect(vi.mocked(logOrchestratorError)).not.toHaveBeenCalled();
   });
 
   it('routes on a missing state variable as before', async () => {
@@ -168,6 +169,7 @@ describe('a flow branching on a when edge', () => {
 describe('a when edge on an output that cannot be read', () => {
   beforeEach(() => {
     vi.stubEnv('RECOVERY_EVENTS_ENABLED', 'false');
+    vi.mocked(logOrchestratorError).mockClear();
   });
 
   afterEach(() => {
@@ -195,23 +197,22 @@ describe('a when edge on an output that cannot be read', () => {
   it.each([
     ['a negated condition', '!output.approved'],
     ['a null comparison', 'output.patchRef == null'],
-  ])('fails the run and logs instead of routing on %s', async (_label, when) => {
-    const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
-    const next = [
-      { stepId: 'report-no-patch', when, priority: 80 },
-      { stepId: 'publish', priority: 50 },
-    ] as StepDefinition['onSuccess']['next'];
+  ])(
+    'throws UnreadOutputRoutingError for applyResult to log, instead of routing on %s',
+    async (_label, when) => {
+      const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);
+      const next = [
+        { stepId: 'report-no-patch', when, priority: 80 },
+        { stepId: 'publish', priority: 50 },
+      ] as StepDefinition['onSuccess']['next'];
 
-    await expect(applyStepSucceeded(unreadable(next, scheduleStep))).rejects.toThrow(
-      UnreadOutputRoutingError,
-    );
-    expect(scheduleStep).not.toHaveBeenCalled();
-    expect(vi.mocked(logOrchestratorError)).toHaveBeenCalledWith(
-      expect.stringContaining('Could not read a value a transition condition reads'),
-      expect.any(UnreadOutputRoutingError),
-      expect.objectContaining({ stepId: 'commission' }),
-    );
-  });
+      const routed = applyStepSucceeded(unreadable(next, scheduleStep));
+      await expect(routed).rejects.toThrow(UnreadOutputRoutingError);
+      await expect(routed).rejects.toMatchObject({ code: REF_STATE_ROUTING_FAILED });
+      expect(scheduleStep).not.toHaveBeenCalled();
+      expect(vi.mocked(logOrchestratorError)).not.toHaveBeenCalled();
+    },
+  );
 
   it('routes as before when no condition reads the output', async () => {
     const scheduleStep = vi.fn(async (_p: ScheduleStepParams) => STEP_EXEC as never);

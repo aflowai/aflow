@@ -207,25 +207,13 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   const routingStepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
   // An unread output or a state variable held by reference would read as
   // missing in a `when`. The run fails rather than take a branch the real
-  // value may contradict.
+  // value may contradict. applyResult logs the error once and fails the run.
   const routeOnSuccess = (): StepId | null => {
     const unroutable =
       outputRead.readError !== undefined && successConditionsReadOutput(routingStepDef)
         ? new UnreadOutputRoutingError(result.stepId, outputRead.readError)
         : refStateRoutingError(result.stepId, routingStepDef?.onSuccess.next, currentRuntimeState);
-    if (unroutable) {
-      logOrchestratorError(
-        '[SessionOrchestrator] Could not read a value a transition condition reads',
-        unroutable,
-        {
-          tenantId: result.tenantId,
-          sessionId: result.sessionId,
-          stepExecutionId: result.stepExecutionId,
-          stepId: result.stepId,
-        },
-      );
-      throw unroutable;
-    }
+    if (unroutable) throw unroutable;
     return resolveNextStep(
       routingStepDef ??
         ({ onSuccess: { next: [] }, onFailure: { next: [] } } as unknown as StepDefinition),

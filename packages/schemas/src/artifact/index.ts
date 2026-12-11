@@ -4,6 +4,7 @@
  */
 
 export * from './operationDefinition.js';
+export * from './comparison.js';
 export * from './transitionCondition.js';
 export * from './stepDefinition.js';
 export * from './stateVariable.js';

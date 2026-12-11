@@ -118,10 +118,18 @@ export function successConditionsReadOutput(step: StepDefinition | undefined): b
 }
 
 /**
+ * Error code a run fails under when a `when` reads a value it cannot read: a
+ * state variable held by reference, or a step output that could not be read.
+ */
+export const REF_STATE_ROUTING_FAILED = 'REF_STATE_ROUTING_FAILED';
+
+/**
  * A step's output could not be read and a `when` on its success edges reads
  * it. The run fails rather than take a branch the real output may contradict.
  */
 export class UnreadOutputRoutingError extends Error {
+  readonly code = REF_STATE_ROUTING_FAILED;
+
   constructor(
     readonly stepId: string,
     cause: unknown,
@@ -134,9 +142,6 @@ export class UnreadOutputRoutingError extends Error {
     this.name = 'UnreadOutputRoutingError';
   }
 }
-
-/** Error code a run fails under when a `when` reads a state variable held by reference. */
-export const REF_STATE_ROUTING_FAILED = 'REF_STATE_ROUTING_FAILED';
 
 /**
  * A `when` on a step's edges reads a state variable held as a payload

@@ -3,6 +3,8 @@
  * parser, its evaluator and the save-time parse.
  */
 
+import { type ComparisonOp, hasComparisonOperator, splitComparison } from './comparison.js';
+
 /**
  * Context a transition edge's `when` reads. Its keys are the roots a path may
  * start with — the orchestrator supplies `output` and `state`.
@@ -12,8 +14,6 @@ export type TransitionConditionContext = Record<string, unknown>;
 /** The roots a saved `when` path may start with. */
 export const TRANSITION_CONDITION_ROOTS = ['output', 'state'] as const;
 
-type TransitionComparisonOp = '==' | '!=' | '>' | '>=' | '<' | '<=';
-
 type TransitionPathSegment = { kind: 'key'; key: string } | { kind: 'index'; index: number };
 
 export type ParsedTransitionCondition =
@@ -21,14 +21,12 @@ export type ParsedTransitionCondition =
   | {
       kind: 'comparison';
       path: TransitionPathSegment[];
-      op: TransitionComparisonOp;
+      op: ComparisonOp;
       rhs: string | number | boolean | null;
     };
 
-const TRANSITION_OPERATOR_PATTERN = /(===|!==|==|!=|>=|<=|>|<)/;
 const TRANSITION_SEGMENT_PATTERN = /^([A-Za-z_$][\w$-]*)?((?:\[\d+\])*)$/;
 const TRANSITION_INDEXER_PATTERN = /\[(\d+)\]/g;
-const TRANSITION_NUMBER_LITERAL = /^-?\d+(\.\d+)?$/;
 
 function parseTransitionPath(raw: string): TransitionPathSegment[] | null {
   const path = raw.trim();
@@ -49,36 +47,21 @@ function parseTransitionPath(raw: string): TransitionPathSegment[] | null {
   return segments;
 }
 
-function parseTransitionLiteral(raw: string): { value: string | number | boolean | null } | null {
-  const s = raw.trim();
-  const quoted = /^'([^']*)'$/.exec(s) ?? /^"([^"]*)"$/.exec(s);
-  if (quoted) return { value: quoted[1] ?? '' };
-  if (s === 'true') return { value: true };
-  if (s === 'false') return { value: false };
-  if (s === 'null') return { value: null };
-  if (TRANSITION_NUMBER_LITERAL.test(s)) return { value: parseFloat(s) };
-  return null;
-}
-
 /**
  * Parse a transition edge's `when`. Returns null for anything outside the
  * grammar on `NextStepEdgeSchema.when`.
  */
 export function parseTransitionCondition(expression: string): ParsedTransitionCondition | null {
   const trimmed = expression.trim();
-  const opMatch = TRANSITION_OPERATOR_PATTERN.exec(trimmed);
-  if (!opMatch) {
+  if (!hasComparisonOperator(trimmed)) {
     const negated = trimmed.startsWith('!');
     const path = parseTransitionPath(negated ? trimmed.slice(1) : trimmed);
     return path ? { kind: 'truthy', path, negated } : null;
   }
-  const rawOp = opMatch[1] ?? '';
-  const path = parseTransitionPath(trimmed.slice(0, opMatch.index));
-  const rhs = parseTransitionLiteral(trimmed.slice(opMatch.index + rawOp.length));
-  if (!path || !rhs) return null;
-  const op = (rawOp === '===' ? '==' : rawOp === '!==' ? '!=' : rawOp) as TransitionComparisonOp;
-  if (op !== '==' && op !== '!=' && typeof rhs.value !== 'number') return null;
-  return { kind: 'comparison', path, op, rhs: rhs.value };
+  const split = splitComparison(trimmed, { strictEqualityAliases: true });
+  const path = split ? parseTransitionPath(split.lhs) : null;
+  if (!split || !path) return null;
+  return { kind: 'comparison', path, op: split.op, rhs: split.rhs.value };
 }
 
 /**
