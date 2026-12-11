@@ -22,6 +22,10 @@ import { publishActionCenterWake } from '@aflow/redis';
 import type { ActionCenterContext } from '../services/actionCenter/types.js';
 import { isInteractiveUser, isPersonPrincipal } from '../utils/interactiveUser.js';
 import { projectActionCenterItem } from '../services/actionCenter/authz.js';
+import {
+  WithheldActionCenterItemSchema,
+  fitActionCenterItems,
+} from '../services/actionCenter/responseGuard.js';
 
 const ErrorSchema = z.object({
   error: z.string(),
@@ -94,7 +98,10 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
             .optional(),
         }),
         response: {
-          200: z.object({ items: z.array(ActionCenterItemSchema) }),
+          200: z.object({
+            items: z.array(ActionCenterItemSchema),
+            withheld: z.array(WithheldActionCenterItemSchema).optional(),
+          }),
           401: ErrorSchema,
           503: ErrorSchema,
         },
@@ -109,7 +116,21 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
       let items = await aggregator.list(ctx);
       if (kind) items = items.filter((i) => i.kind === kind);
       if (items.length > limit) items = items.slice(0, limit);
-      return { items };
+      const fitted = fitActionCenterItems(items);
+      if (fitted.clamped.length > 0 || fitted.withheld.length > 0) {
+        request.log.warn(
+          {
+            spaceId,
+            clamped: fitted.clamped.map((i) => ({ id: i.id, fields: i.clampedFields })),
+            withheld: fitted.withheld,
+          },
+          'Action Center items exceeded the response schema',
+        );
+      }
+      return {
+        items: fitted.items,
+        ...(fitted.withheld.length > 0 ? { withheld: fitted.withheld } : {}),
+      };
     },
   );
 
