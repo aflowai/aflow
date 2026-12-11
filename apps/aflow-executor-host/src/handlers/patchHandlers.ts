@@ -79,6 +79,32 @@ function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
   );
 }
 
+/** The refusal for a stored diff that still resolves but arrived in `patch`, not `patchRef`. */
+function storedDiffInPatch(ref: string): AflowError {
+  return validationError(
+    '`patch` holds a stored reference, not diff text. The diff it names is still stored, ' +
+      'so there is nothing to redo. Send the same reference again in `patchRef`.',
+    { patch: ref },
+  );
+}
+
+/**
+ * The stored payload a reference names. A refusal of another tenant's payload
+ * keeps its own words, and any other failure reads as an expired diff.
+ */
+async function readStored(
+  ctx: ExecutorContext,
+  field: 'patch' | 'patchRef',
+  ref: string,
+): Promise<{ readonly stored: unknown } | AflowError> {
+  try {
+    return { stored: await ctx.readPayload(ref) };
+  } catch (error) {
+    if (error instanceof PayloadAccessError) return error.toAflowError();
+    return storedDiffGone(field, ref);
+  }
+}
+
 /**
  * The diff the call names, as text: the bytes it carried, or the stored diff its
  * `patchRef` points at. A ref is read through the job's own tenant, so one
@@ -90,9 +116,14 @@ async function diffOf(
 ): Promise<string | AflowError> {
   if (input.patchRef === undefined) {
     // A flow's `$ref` to a result's `patchRef` resolves to the diff text. When
-    // the stored diff is gone, the resolver leaves the reference itself.
+    // the stored diff is gone, the resolver leaves the reference itself. A
+    // reference that still resolves got there another way, so its diff is
+    // not lost and only the field is wrong.
     const patch = input.patch?.trim();
-    if (patch !== undefined && STORED_REF.test(patch)) return storedDiffGone('patch', patch);
+    if (patch !== undefined && STORED_REF.test(patch)) {
+      const read = await readStored(ctx, 'patch', patch);
+      return 'stored' in read ? storedDiffInPatch(patch) : read;
+    }
     return input.patch ?? '';
   }
   const notADiff = validationError(
@@ -104,13 +135,9 @@ async function diffOf(
   // without reading it — and never reaches git to fail there in git's words.
   const ref = parsePayloadRef(input.patchRef);
   if (ref?.form !== 'object' || ref.payloadKind !== 'patch') return notADiff;
-  let stored: unknown;
-  try {
-    stored = await ctx.readPayload(input.patchRef);
-  } catch (error) {
-    if (error instanceof PayloadAccessError) return error.toAflowError();
-    return storedDiffGone('patchRef', input.patchRef);
-  }
+  const read = await readStored(ctx, 'patchRef', input.patchRef);
+  if (!('stored' in read)) return read;
+  const { stored } = read;
   if (typeof stored !== 'string' || !UNIFIED_DIFF_START.test(stored)) return notADiff;
   if (Buffer.byteLength(stored, 'utf8') > DIFF_CEILING_BYTES) {
     return validationError(

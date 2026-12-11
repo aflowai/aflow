@@ -2039,6 +2039,37 @@ describe("a commission's diff taken by reference", () => {
     expect(result.error?.message ?? '').toContain('Commission the change again');
   });
 
+  it('refuses a live stored ref written into `patch`, saying to resend it in `patchRef`', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nSTILL STORED\nthree\n');
+    });
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore({ bindingId: 'hb', patch: REF }, new Map([[REF, patch]]), captured),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('validation');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('still stored');
+    expect(message).toContain('Send the same reference again in `patchRef`');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('refuses a missing stored ref written into `patch` as an expired diff', async () => {
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore({ bindingId: 'hb', patch: REF }, new Map(), captured),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('validation');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('stored diffs expire');
+    expect(message).toContain('Commission the change again');
+    expect(message).not.toContain('Send the same reference again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
   it('refuses a ref to something that is not a diff', async () => {
     const captured: Captured = {};
     const result = await createHostPatchHandler(policyPath).execute(
