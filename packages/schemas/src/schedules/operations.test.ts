@@ -99,4 +99,10 @@ describe('FlowScheduleCreateInputSchema — scheduledAt', () => {
     expect(parsed.success).toBe(false);
     if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['scheduledAt']);
   });
+
+  it('refuses an offset the datetime format admits but Date cannot read, without throwing', () => {
+    const parsed = oneShot('2027-01-15T12:00:00+24:00');
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['scheduledAt']);
+  });
 });

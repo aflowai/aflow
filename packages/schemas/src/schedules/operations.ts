@@ -225,7 +225,17 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
   scheduledAt: z
     .string()
     .datetime({ offset: true })
-    .transform((value) => new Date(value).toISOString())
+    .transform((value, ctx) => {
+      const instant = new Date(value);
+      if (Number.isNaN(instant.getTime())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'scheduledAt is not a valid datetime (out-of-range UTC offset)',
+        });
+        return z.NEVER;
+      }
+      return instant.toISOString();
+    })
     .optional(),
 
   /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
