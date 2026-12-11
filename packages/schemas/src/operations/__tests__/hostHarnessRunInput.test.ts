@@ -366,12 +366,20 @@ describe("a commission's diff travels by reference", () => {
       'A publication passes this value as its `patchRef`, as it is',
     );
     expect(shape.patchRef.description).toContain(
-      'A flow holding this result in a state variable gives the publication `patch` as a `$ref` to this field',
+      'A flow holding this result in a state variable gives the `patch` of its `host.file.patch` step a `$ref` to this field',
     );
+    // The `$ref` goes on the step that applies the change, never a skill's run input.
+    expect(shape.patchRef.description).toContain(
+      'Never pass it through a run input of a skill or workflow, which cannot carry a large diff',
+    );
+    expect(shape.patchRef.description).not.toContain('gives the publication');
     expect(shape.patchRef.description).toContain('Never give `patchRef` a `$ref`');
     expect(shape.patch.description).toContain('Never copy it into a publication');
     expect(shape.patch.description).toContain(
-      'A publication takes the `patchRef` value as its `patchRef`, or in a flow `patch` as a `$ref` to `patchRef`',
+      'A publication takes the `patchRef` value as its `patchRef`.',
+    );
+    expect(shape.patch.description).toContain(
+      'A flow gives the `patch` of its `host.file.patch` step a `$ref` to `patchRef`, never a run input of a skill or workflow',
     );
     expect(shape.patchTruncated.description).toContain('`patchRef` holds all of it');
 

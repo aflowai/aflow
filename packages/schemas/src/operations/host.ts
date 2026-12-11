@@ -1186,10 +1186,11 @@ export const HostHarnessRunOutputSchema = z.object({
     'The whole diff of what the harness changed, against `baseSha` — or against the merge ' +
       'commit, where `merge` says one was made — stored by reference. ' +
       'This is what a publication takes. A publication passes this value as its `patchRef`, ' +
-      'as it is. A flow holding this result in a state variable gives the publication ' +
-      '`patch` as a `$ref` to this field, which resolves to the whole stored diff. Never give ' +
-      '`patchRef` a `$ref`, which resolves to the diff text and is refused. Never copy the ' +
-      '`patch` text. ' +
+      'as it is. A flow holding this result in a state variable gives the `patch` of its ' +
+      '`host.file.patch` step a `$ref` to this field. That `$ref` resolves to the whole ' +
+      'stored diff. Never pass it through a run input of a skill or workflow, which cannot ' +
+      'carry a large diff. Never give `patchRef` a `$ref`, which resolves to the diff text ' +
+      'and is refused. Never copy the `patch` text. ' +
       'Absent when nothing changed, or when the diff was too large to keep, which ' +
       '`boundaryNote` then says. Where nothing changed beside a `merge`, the merge is the ' +
       'whole change, and a publication takes it with `commit.mergeFrom` and no diff.',
@@ -1200,8 +1201,8 @@ export const HostHarnessRunOutputSchema = z.object({
     .describe(
       'The same diff inline, for reading — cut at a cap when `patchTruncated` says so. Never ' +
         'copy it into a publication. A publication takes the `patchRef` value as its ' +
-        '`patchRef`, or in a flow `patch` as a `$ref` to `patchRef`. Absent when nothing ' +
-        'changed.',
+        '`patchRef`. A flow gives the `patch` of its `host.file.patch` step a `$ref` to ' +
+        '`patchRef`, never a run input of a skill or workflow. Absent when nothing changed.',
     ),
   filesChanged: z.number().int().nonnegative(),
   patchTruncated: z
