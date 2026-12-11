@@ -38,6 +38,8 @@ vi.mock('../../helpers/runtimeState.js', () => ({
   buildOutputVariables: (...args: unknown[]) => mockBuildOutputVariables(...args),
   readInlineVar: (...args: [unknown, string, unknown]) => mockReadInlineVar(...args),
   writeInlineVar: (...args: unknown[]) => mockWriteInlineVar(...args),
+  transitionConditionContext: () => ({}),
+  unroutableEdgeError: () => null,
 }));
 
 const mockBuildToolResultSummary = vi.fn().mockReturnValue(undefined);
@@ -895,7 +897,8 @@ describe('applyStepSucceeded — a tool output the payload store cannot return',
     expect(result.status).toBe('FAILED');
     expect(result.error).toMatchObject({ error: 'unavailable', retry: true });
     expect(result.outputStoredIn).toBeUndefined();
-    expect(retrieve).not.toHaveBeenCalled();
+    // The one read is the routing read ahead of the mapping. None follows it.
+    expect(retrieve).toHaveBeenCalledTimes(1);
     const event = committedEvent();
     expect(event.eventType).toBe('StepSucceeded');
     expect(event.metadata).toMatchObject(unreadOutputStepMetadata('memory.store.query'));

@@ -64,7 +64,8 @@ sequenceDiagram
     RC->>FES: applyResult(tenantId, result)
     FES->>HS: updateStepState(SUCCEEDED, outputRef)
     FES->>ES: StepCompleted event
-    FES->>FES: resolveNextStep(stepDef, 'success')
+    FES->>FES: resolveNextStep(stepDef, 'success', { output, state })
+    Note over FES: Highest-priority edge whose when holds, or that has none.<br/>state is read before this step's outputMapping.<br/>An unreadable output or a payload-ref state variable a when reaches<br/>fails the run under REF_STATE_ROUTING_FAILED
     RC->>RS: ackStepResult(id)
   end
 

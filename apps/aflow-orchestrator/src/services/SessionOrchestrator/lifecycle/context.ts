@@ -7,6 +7,7 @@ import type { SnapshotService } from '../../SnapshotService.js';
 import type { ShardManager } from '../../ShardManager.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import type { HarnessDeps } from '../../cybernetic/WorkflowRunHarness.js';
+import type { FailRunOptions } from '../handlers/failRun.js';
 import type { ApplyResultParams, ScheduleStepParams, SessionOrchestrator } from '../types.js';
 
 /** Factory-injected dependencies shared by lifecycle/scheduling modules. */
@@ -55,6 +56,7 @@ export interface SessionOrchestratorBindings {
     errorCode: string,
     errorMessage: string,
     classification?: AflowError['classification'],
+    options?: FailRunOptions,
   ) => Promise<void>;
   cancelRun: (
     params: Parameters<SessionOrchestrator['cancelRun']>[0],
