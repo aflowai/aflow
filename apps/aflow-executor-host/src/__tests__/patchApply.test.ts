@@ -16,7 +16,11 @@ import {
   resolveRefsRecursive,
   type RuntimeStateVariables,
 } from '@aflow/input-resolution';
-import { createFilePayloadStore, type PayloadStore } from '@aflow/payload-store';
+import {
+  createFilePayloadStore,
+  PayloadPermissionError,
+  type PayloadStore,
+} from '@aflow/payload-store';
 import { hostPushRequestHash } from '@aflow/redis';
 import {
   HOST_FULL_SHA_PATTERN,
@@ -2529,6 +2533,91 @@ describe("a commission's diff taken by reference", () => {
       expect(message).toContain('Retry the call');
       expect(message).not.toContain('cannot address');
       expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    });
+  });
+
+  describe('a read the store names as permanent is refused without a retry', () => {
+    function contextOnStore(input: unknown, store: PayloadStore, captured: Captured): never {
+      return {
+        ...(contextFor(input, captured) as object),
+        readPayload: (ref: string) =>
+          ref === 'inline:x' ? Promise.resolve(input) : store.retrieve(ref as PayloadRef),
+        payloadExists: (ref: string) => store.exists(ref as PayloadRef),
+      } as never;
+    }
+
+    async function storedDiff(store: PayloadStore): Promise<PayloadRef> {
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'a.txt'), 'one\nSTORED\nthree\n');
+      });
+      return await store.store({
+        tenantId: 't_1' as TenantId,
+        runId: 'r_1' as SessionId,
+        stepExecutionId: 's_1' as StepExecutionId,
+        attempt: 1,
+        kind: 'patch',
+        data: patch,
+      });
+    }
+
+    for (const field of ['patch', 'patchRef'] as const) {
+      it(`refuses a stored diff in \`${field}\` whose bytes do not decode as non-retryable`, async () => {
+        const payloads = join(base, 'payloads');
+        const store = createFilePayloadStore({ rootDir: payloads });
+        const ref = await storedDiff(store);
+        await writeFile(join(payloads, ref.slice('gs://file-store/'.length)), '"diff --git a');
+        const captured: Captured = {};
+        const result = await createHostPatchHandler(policyPath).execute(
+          contextOnStore({ bindingId: 'hb', [field]: ref }, store, captured),
+        );
+        expect(result.status).toBe('FAILED');
+        expect(result.error?.classification).toBe('validation');
+        expect(result.error?.retryable).toBe(false);
+        const message = result.error?.message ?? '';
+        expect(message).toContain(`The store holds the diff \`${field}\` names but cannot read it`);
+        expect(message).toContain('is not valid JSON');
+        expect(message).not.toContain('Retry');
+        expect(message).not.toContain('stored diffs expire');
+        expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+      });
+    }
+
+    it('refuses a read the store was denied as non-retryable', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const ref = await storedDiff(store);
+      const denied: PayloadStore = {
+        ...store,
+        retrieve: (r) => Promise.reject(new PayloadPermissionError(r, new Error('EACCES'))),
+      };
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextOnStore({ bindingId: 'hb', patchRef: ref }, denied, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('validation');
+      expect(result.error?.retryable).toBe(false);
+      const message = result.error?.message ?? '';
+      expect(message).toContain('The store was refused read access');
+      expect(message).not.toContain('Retry');
+    });
+
+    // Classification reads the error's type, so an untyped error is a store
+    // fault whatever its words say.
+    it('keeps an untyped failure retryable even when its message reads as permanent', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const ref = await storedDiff(store);
+      const failing: PayloadStore = {
+        ...store,
+        retrieve: () => Promise.reject(new Error('permission denied: invalid JSON')),
+      };
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextOnStore({ bindingId: 'hb', patch: ref }, failing, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('provider');
+      expect(result.error?.retryable).toBe(true);
+      expect(result.error?.message ?? '').toContain('Retry the call');
     });
   });
 });

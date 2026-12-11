@@ -3,7 +3,7 @@
  * durability is the property it exists for, and a mocked filesystem would not
  * demonstrate it.
  */
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,6 +12,9 @@ import {
   contentAddressForJson,
   createFilePayloadStore,
   encodeInlinePayloadRef,
+  isPermanentPayloadReadError,
+  PayloadDecodeError,
+  PayloadPermissionError,
   type PayloadStore,
   UnaddressablePayloadRefError,
 } from '../store.js';
@@ -117,6 +120,32 @@ describe('createFilePayloadStore', () => {
     await expect(store.retrieve(theirs)).rejects.toBeInstanceOf(UnaddressablePayloadRefError);
     await expect(store.exists(theirs)).rejects.toBeInstanceOf(UnaddressablePayloadRefError);
   });
+
+  it('names stored bytes that do not decode as a permanent decode error', async () => {
+    const ref = await store.store({ ...target, data: { ok: true } });
+    await writeFile(join(root, ref.slice('gs://file-store/'.length)), '{"ok": tru');
+    const read = store.retrieve(ref);
+    await expect(read).rejects.toBeInstanceOf(PayloadDecodeError);
+    await expect(read).rejects.toBeInstanceOf(SyntaxError);
+    await expect(read).rejects.toSatisfy(isPermanentPayloadReadError);
+  });
+
+  // Root reads a file whatever its mode, so the refusal cannot be staged there.
+  it.skipIf(process.getuid?.() === 0)(
+    'names a file the process may not read as a permanent permission error',
+    async () => {
+      const ref = await store.store({ ...target, data: { ok: true } });
+      const path = join(root, ref.slice('gs://file-store/'.length));
+      await chmod(path, 0o000);
+      try {
+        const read = store.retrieve(ref);
+        await expect(read).rejects.toBeInstanceOf(PayloadPermissionError);
+        await expect(read).rejects.toSatisfy(isPermanentPayloadReadError);
+      } finally {
+        await chmod(path, 0o600);
+      }
+    },
+  );
 
   // A URL that does not resolve fails in the browser, far from the cause —
   // and this backend is what a shipped appliance runs on.

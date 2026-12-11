@@ -27,7 +27,12 @@ import {
   validationError,
   internalError,
 } from '@aflow/executor-runtime';
-import { UnaddressablePayloadRefError } from '@aflow/payload-store';
+import {
+  isPermanentPayloadReadError,
+  UnaddressablePayloadRefError,
+  type PayloadDecodeError,
+  type PayloadPermissionError,
+} from '@aflow/payload-store';
 import {
   HostFilePatchInputSchema,
   parsePayloadRef,
@@ -127,7 +132,26 @@ function storedOtherInPatch(ref: string, kind: string | undefined): AflowError {
 }
 
 /**
- * Why a stored diff could not be read, asked of the store without fetching it.
+ * The refusal for a stored diff the store holds but names as permanently
+ * unreadable, such as bytes that do not decode or a read it may not make. A
+ * retry reads the same bytes with the same access, so it would fail the same way.
+ */
+function storedDiffUnreadable(
+  field: 'patch' | 'patchRef',
+  ref: string,
+  error: PayloadDecodeError | PayloadPermissionError,
+): AflowError {
+  return validationError(
+    `The store holds the diff \`${field}\` names but cannot read it: ${error.message}. ` +
+      'Nothing was applied, and a later read of this reference fails the same way. ' +
+      'Commission the change again for a fresh `patchRef`.',
+    { [field]: ref },
+  );
+}
+
+/**
+ * Why a stored diff could not be read. A failure the store names as permanent
+ * is refused as such. Otherwise the store is asked without fetching the diff.
  * A diff the store no longer holds has expired. One it still holds, or a store
  * that fails to answer, is a failed read a retry can recover. A refusal of
  * another tenant's payload keeps its own words.
@@ -138,6 +162,7 @@ async function unreadDiff(
   ref: string,
   readError: unknown,
 ): Promise<AflowError> {
+  if (isPermanentPayloadReadError(readError)) return storedDiffUnreadable(field, ref, readError);
   let exists: boolean;
   try {
     exists = await ctx.payloadExists(ref);
@@ -151,8 +176,8 @@ async function unreadDiff(
 /**
  * The stored payload a reference names, read from the store. A refusal of
  * another tenant's payload keeps its own words. A reference the store cannot
- * address is a caller error. Any other failed read is an expired diff or a
- * store fault a retry can recover, told apart by the store.
+ * address is a caller error. Any other failed read is a permanent failure the
+ * store names, an expired diff or a store fault a retry can recover.
  */
 async function readStoredDiff(
   ctx: ExecutorContext,

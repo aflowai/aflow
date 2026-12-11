@@ -366,6 +366,64 @@ export class UnaddressablePayloadRefError extends Error {
 }
 
 /**
+ * A stored payload whose bytes do not decode as the JSON `retrieve` returns.
+ * The bytes stay as they are, so every later read fails the same way.
+ *
+ * It extends `SyntaxError` because a reader that asks only whether the parse
+ * failed already tells a corrupt payload apart by that type.
+ */
+export class PayloadDecodeError extends SyntaxError {
+  readonly transient = false;
+
+  constructor(payloadRef: PayloadRef, cause: unknown) {
+    super(
+      `Stored payload at ${payloadRef} is not valid JSON: ` +
+        (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    );
+    this.name = 'PayloadDecodeError';
+  }
+}
+
+/**
+ * A read the store's backend refused for want of access, such as a file the
+ * process may not open or an object the credential may not read. Access does
+ * not change between retries, so a later read fails the same way.
+ */
+export class PayloadPermissionError extends Error {
+  readonly transient = false;
+
+  constructor(payloadRef: PayloadRef, cause: unknown) {
+    super(
+      `The store was refused read access to ${payloadRef}: ` +
+        (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    );
+    this.name = 'PayloadPermissionError';
+  }
+}
+
+/** Whether a failed read is one the store names as permanent, so a retry reads it no better. */
+export function isPermanentPayloadReadError(
+  error: unknown,
+): error is PayloadDecodeError | PayloadPermissionError {
+  return error instanceof PayloadDecodeError || error instanceof PayloadPermissionError;
+}
+
+function parseStoredJson(text: string, payloadRef: PayloadRef): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    throw new PayloadDecodeError(payloadRef, err);
+  }
+}
+
+function isAccessDenied(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+/**
  * Resolve a ref to the object path this store may act on.
  *
  * The ref must parse as canonical and must name this store's own bucket:
@@ -506,8 +564,16 @@ export function createPayloadStore(config: PayloadStoreConfig): PayloadStore {
       const path = objectPathForStore(payloadRef, config.bucketName);
       const file = bucket.file(path);
 
-      const [contents] = await file.download();
-      return JSON.parse(contents.toString('utf-8')) as unknown;
+      let contents: Buffer;
+      try {
+        [contents] = await file.download();
+      } catch (err) {
+        if ((err as { code?: unknown } | undefined)?.code === 403) {
+          throw new PayloadPermissionError(payloadRef, err);
+        }
+        throw err;
+      }
+      return parseStoredJson(contents.toString('utf-8'), payloadRef);
     },
 
     async storeBytes(params) {
@@ -882,9 +948,10 @@ export function createFilePayloadStore(config: FilePayloadStoreConfig): PayloadS
       }
       try {
         const raw = await readFile(fileStorePath(rootDir, payloadRef), 'utf-8');
-        return JSON.parse(raw) as unknown;
+        return parseStoredJson(raw, payloadRef);
       } catch (err) {
         if (isMissing(err)) throw new Error(`Payload not found: ${payloadRef}`);
+        if (isAccessDenied(err)) throw new PayloadPermissionError(payloadRef, err);
         throw err;
       }
     },
@@ -1081,7 +1148,7 @@ export function createRedisPayloadStore(
         throw new Error(`Payload not found: ${payloadRef}`);
       }
 
-      return JSON.parse(data) as unknown;
+      return parseStoredJson(data, payloadRef);
     },
 
     async storeBytes(params) {
