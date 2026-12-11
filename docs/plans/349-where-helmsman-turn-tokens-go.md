@@ -249,7 +249,7 @@ Both rows take the mean prompt of 111,060 and the mean completion of 367. A cach
 
 ## What this document does not settle
 
-- The model and provider of the measured conversation.
+- The model and provider of the measured conversation, which the `model` field beside the stored `tokenEstimate` gives.
 - The real split of §1, which the stored `tokenEstimate` gives.
 - Which block ends the cached prefix, which A1 gives.
 - The Runner and Coach numbers, which a debug read of one session each gives.
