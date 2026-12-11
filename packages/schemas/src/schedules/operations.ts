@@ -186,6 +186,28 @@ function refuseRenewalExtras(raw: unknown, ctx: z.RefinementCtx): unknown {
   return raw;
 }
 
+/**
+ * An ISO 8601 datetime with `Z` or a UTC offset, normalised to the UTC
+ * instant. The datetime format admits offsets such as `+24:00` that Date
+ * cannot read; those are reported as a validation issue naming `field`.
+ */
+function utcInstantDatetime(field: string) {
+  return z
+    .string()
+    .datetime({ offset: true })
+    .transform((value, ctx) => {
+      const instant = new Date(value);
+      if (Number.isNaN(instant.getTime())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${field} is not a valid datetime (out-of-range UTC offset)`,
+        });
+        return z.NEVER;
+      }
+      return instant.toISOString();
+    });
+}
+
 const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
   renews: z
     .string()
@@ -222,21 +244,7 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
   // --- Trigger (exactly one of scheduledAt, cron, or onFlowComplete) ---
 
   /** One-shot: fire once at this datetime (ISO 8601, `Z` or a UTC offset), stored as the UTC instant. */
-  scheduledAt: z
-    .string()
-    .datetime({ offset: true })
-    .transform((value, ctx) => {
-      const instant = new Date(value);
-      if (Number.isNaN(instant.getTime())) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'scheduledAt is not a valid datetime (out-of-range UTC offset)',
-        });
-        return z.NEVER;
-      }
-      return instant.toISOString();
-    })
-    .optional(),
+  scheduledAt: utcInstantDatetime('scheduledAt').optional(),
 
   /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
   cron: z.string().max(100).optional(),
@@ -285,8 +293,8 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
       `How many times this schedule may fire before it expires. Omit it and a cron schedule has no firing ceiling: it runs until its expiresAt or until its owner deletes it. An onFlowComplete schedule stops after ${String(EVENT_SCHEDULE_MAX_FIRINGS)} firings without one, and may name at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)}. A one-shot (scheduledAt) always fires exactly once regardless. The conversation that created the schedule is told before a ceiling or an expiresAt ends it.`,
     ),
 
-  /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
-  expiresAt: z.string().datetime().optional(),
+  /** Auto-expire after this datetime (ISO 8601, `Z` or a UTC offset), stored as the UTC instant. Auto-set for recurring schedules if omitted. */
+  expiresAt: utcInstantDatetime('expiresAt').optional(),
 
   /** Arbitrary metadata */
   metadata: z.record(z.unknown()).optional(),
