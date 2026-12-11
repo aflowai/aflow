@@ -777,11 +777,12 @@ export const HostFilePatchInputSchema = z
       )
       .optional()
       .describe(
-        'A unified diff as text. For a diff the operator hands over, give the text. In a ' +
-          'flow that holds a `host.harness.run` result in a state variable, give a `$ref` to ' +
-          "that result's `patchRef`, which resolves to the whole stored diff. A literal " +
-          'stored reference goes in `patchRef`, not here. Never copy the `patch` text a ' +
-          'commission returns, which is cut at a cap. Give this or `patchRef`, never both.',
+        'A unified diff as text, or a stored reference to one, which the executor reads ' +
+          'from the store. For a diff the operator hands over, give the text. In a flow that ' +
+          'holds a `host.harness.run` result in a state variable, give a `$ref` to that ' +
+          "result's `patchRef`, which resolves to the whole stored diff. Never copy the " +
+          '`patch` text a commission returns, which is cut at a cap. Give this or ' +
+          '`patchRef`, never both.',
       ),
     mode: z
       .enum(['clean', 'merge'])

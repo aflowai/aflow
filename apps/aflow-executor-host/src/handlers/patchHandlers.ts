@@ -81,29 +81,10 @@ function storedDiffGone(field: 'patch' | 'patchRef', ref: string): AflowError {
 }
 
 /**
- * The refusal for a stored diff that is still there but arrived in `patch` as
- * its reference. The handler sees only the resolved call, so it cannot tell a
- * `$ref` whose read failed from a reference written as a literal string. The
- * refusal names the read failure first, and sends only a literal to `patchRef`,
- * where a `$ref` would resolve to the diff text and be refused.
- *
- * The refusal is retryable, because a retry is what it advises for a failed
- * read. It is a provider failure, so the runtime retries it and an agent still
- * reads its words, which a `transient` failure would replace.
- */
-function storedDiffInPatch(ref: string): AflowError {
-  return providerError(
-    '`patch` holds a stored reference, not diff text, and the diff it names is still ' +
-      'stored. A `$ref` leaves the reference in place when its read of the store fails. ' +
-      'If a `$ref` gave `patch`, that read failed: keep the `$ref` in `patch` and retry ' +
-      'the call. If you wrote the reference as a literal string, send it as `patchRef`.',
-    { retryable: true, details: { patch: ref } },
-  );
-}
-
-/**
- * The refusal for a stored diff in `patch` the store could not be asked about.
- * A store fault is transient, so this is a retryable provider failure.
+ * The refusal for a stored diff in `patch` the store could not read. The diff
+ * may still be there, and a retry reads the store again, so this is a
+ * retryable provider failure. An agent still reads its words, which a
+ * `transient` failure would replace.
  */
 function storedDiffUnread(ref: string, error: unknown): AflowError {
   const reason = error instanceof Error ? error.message : String(error);
@@ -115,22 +96,28 @@ function storedDiffUnread(ref: string, error: unknown): AflowError {
 }
 
 /** The refusal for a stored reference in `patch` that names a payload other than a diff. */
-function storedOtherInPatch(ref: string, kind: string): AflowError {
+function storedOtherInPatch(ref: string, kind: string | undefined): AflowError {
   return validationError(
-    `\`patch\` names a stored \`${kind}\` payload, which is not a diff. ` +
-      '`patch` takes only a diff. In a flow, give it as a `$ref` to the `patchRef` of the ' +
-      "state variable that holds the run's result.",
+    (kind === undefined || kind === 'patch'
+      ? '`patch` names a stored payload whose content is not a diff. '
+      : `\`patch\` names a stored \`${kind}\` payload, which is not a diff. `) +
+      '`patch` takes only diff text or a stored reference to a diff, such as the ' +
+      '`patchRef` a `host.harness.run` result reports.',
     { patch: ref },
   );
 }
 
 /**
- * Whether a stored diff a reference in `patch` names is still there, asked
- * without fetching it. A refusal of another tenant's payload keeps its own
- * words. A store that fails to answer is named as a failed read, not an
- * expired diff, since the diff may still be there.
+ * Why a stored diff in `patch` could not be read, asked of the store without
+ * fetching it. A diff the store no longer holds has expired. One it still
+ * holds, or a store that fails to answer, is a failed read a retry can
+ * recover. A refusal of another tenant's payload keeps its own words.
  */
-async function storedDiffInPatchState(ctx: ExecutorContext, ref: string): Promise<AflowError> {
+async function unreadDiffInPatch(
+  ctx: ExecutorContext,
+  ref: string,
+  readError: unknown,
+): Promise<AflowError> {
   let exists: boolean;
   try {
     exists = await ctx.payloadExists(ref);
@@ -138,7 +125,38 @@ async function storedDiffInPatchState(ctx: ExecutorContext, ref: string): Promis
     if (error instanceof PayloadAccessError) return error.toAflowError();
     return storedDiffUnread(ref, error);
   }
-  return exists ? storedDiffInPatch(ref) : storedDiffGone('patch', ref);
+  return exists ? storedDiffUnread(ref, readError) : storedDiffGone('patch', ref);
+}
+
+/**
+ * The diff a stored reference in `patch` names, read from the store here. A
+ * flow's `$ref` leaves the reference itself when the resolver's read fails,
+ * and a caller may write one by hand. The handler reads it either way, so a
+ * retry after a store fault reads the store afresh. A reference whose name
+ * carries another payload kind is refused without a read.
+ */
+async function storedDiffInPatch(ctx: ExecutorContext, ref: string): Promise<string | AflowError> {
+  const parsed = parsePayloadRef(ref);
+  const kind = parsed?.form === 'object' ? parsed.payloadKind : undefined;
+  if (kind !== undefined && kind !== 'patch') return storedOtherInPatch(ref, kind);
+  let stored: unknown;
+  try {
+    stored = await ctx.readPayload(ref);
+  } catch (error) {
+    if (error instanceof PayloadAccessError) return error.toAflowError();
+    return await unreadDiffInPatch(ctx, ref, error);
+  }
+  if (typeof stored !== 'string' || !UNIFIED_DIFF_START.test(stored)) {
+    return storedOtherInPatch(ref, kind);
+  }
+  if (Buffer.byteLength(stored, 'utf8') > DIFF_CEILING_BYTES) {
+    return validationError(
+      `The diff \`patch\` names is over the ${String(DIFF_CEILING_BYTES / (1024 * 1024))} MB ` +
+        'a patch applies.',
+      { patch: ref },
+    );
+  }
+  return stored;
 }
 
 /**
@@ -147,20 +165,19 @@ async function storedDiffInPatchState(ctx: ExecutorContext, ref: string): Promis
  */
 async function readStored(
   ctx: ExecutorContext,
-  field: 'patch' | 'patchRef',
   ref: string,
 ): Promise<{ readonly stored: unknown } | AflowError> {
   try {
     return { stored: await ctx.readPayload(ref) };
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
-    return storedDiffGone(field, ref);
+    return storedDiffGone('patchRef', ref);
   }
 }
 
 /**
  * The diff the call names, as text: the bytes it carried, or the stored diff its
- * `patchRef` points at. A ref is read through the job's own tenant, so one
+ * `patch` or `patchRef` points at. A ref is read through the job's own tenant, so one
  * naming another tenant's payload is refused before anything is fetched.
  */
 async function diffOf(
@@ -168,19 +185,8 @@ async function diffOf(
   input: z.infer<typeof HostFilePatchInputSchema>,
 ): Promise<string | AflowError> {
   if (input.patchRef === undefined) {
-    // A flow's `$ref` to a result's `patchRef` resolves to the diff text. When
-    // the resolver's read fails, for any reason, it leaves the reference
-    // itself. A reference whose diff is still stored came from a failed read
-    // or was written as a literal string. A reference to another kind of
-    // payload is refused by the kind its name carries, without a read.
     const patch = input.patch?.trim();
-    if (patch !== undefined && STORED_REF.test(patch)) {
-      const ref = parsePayloadRef(patch);
-      if (ref?.form === 'object' && ref.payloadKind !== 'patch') {
-        return storedOtherInPatch(patch, ref.payloadKind);
-      }
-      return await storedDiffInPatchState(ctx, patch);
-    }
+    if (patch !== undefined && STORED_REF.test(patch)) return await storedDiffInPatch(ctx, patch);
     return input.patch ?? '';
   }
   const notADiff = validationError(
@@ -192,7 +198,7 @@ async function diffOf(
   // without reading it — and never reaches git to fail there in git's words.
   const ref = parsePayloadRef(input.patchRef);
   if (ref?.form !== 'object' || ref.payloadKind !== 'patch') return notADiff;
-  const read = await readStored(ctx, 'patchRef', input.patchRef);
+  const read = await readStored(ctx, input.patchRef);
   if (!('stored' in read)) return read;
   const { stored } = read;
   if (typeof stored !== 'string' || !UNIFIED_DIFF_START.test(stored)) return notADiff;
