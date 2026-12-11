@@ -288,6 +288,7 @@ export async function beforeFrom(
 
   // Older-from-durable first, so the result stays chronological.
   let durableHasOlder = false;
+  let oldestSkippedCursor: string | undefined;
   if (hot.entries.length < limit) {
     const need = limit - hot.entries.length;
     // Older than the HOT WINDOW, not older than the caller's cursor.
@@ -327,6 +328,10 @@ export async function beforeFrom(
     const rows = durableHasOlder ? fetched.slice(fetched.length - need) : fetched;
     for (const row of rows) {
       const projected = projectPostgresEventToApi(row);
+      if (projected === null) {
+        oldestSkippedCursor ??= cursorFromPostgresRow(row);
+        continue;
+      }
       // Dedupe on the PROJECTED id, as the forward path does — the row's own
       // id and the projected one are not guaranteed to agree.
       if (seen.has(projected.eventId)) continue;
@@ -353,7 +358,10 @@ export async function beforeFrom(
   }
 
   const hasOlder = hot.hasOlder || durableHasOlder || overflow > 0;
-  const olderCursor = eventCursors[0];
+  // A page whose durable rows were all left out has no event to anchor on.
+  // The oldest row it read is then the position to walk back from, or the
+  // caller sees `hasOlder` with no way past the gap.
+  const olderCursor = eventCursors[0] ?? oldestSkippedCursor;
 
   return {
     events,
@@ -454,11 +462,13 @@ async function durablePageWithRedisTail(
   let nextCursor = fallbackCursor;
 
   for (const row of pageRows) {
-    const projected = projectPostgresEventToApi(row);
-    events.push(projected);
-    eventCursors.push(cursorFromPostgresRow(row));
-    seen.add(projected.eventId);
+    // The position moves past a row left out, or the next page reads it again.
     nextCursor = cursorFromPostgresRow(row);
+    const projected = projectPostgresEventToApi(row);
+    if (projected === null) continue;
+    events.push(projected);
+    eventCursors.push(nextCursor);
+    seen.add(projected.eventId);
   }
 
   // Only reach for Redis once the durable page is exhausted; while `hasMore`
