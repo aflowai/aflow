@@ -354,6 +354,18 @@ export function decodeInlinePayloadRef(payloadRef: PayloadRef): unknown {
 }
 
 /**
+ * A ref this store cannot address: it does not parse as canonical, or it names
+ * a bucket other than the store's own. No read of it can succeed, so a caller
+ * that tells it apart from a failed read need not retry it.
+ */
+export class UnaddressablePayloadRefError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnaddressablePayloadRefError';
+  }
+}
+
+/**
  * Resolve a ref to the object path this store may act on.
  *
  * The ref must parse as canonical and must name this store's own bucket:
@@ -364,10 +376,12 @@ export function decodeInlinePayloadRef(payloadRef: PayloadRef): unknown {
 function objectPathForStore(payloadRef: PayloadRef, bucketName: string): string {
   const parsed = parsePayloadRef(payloadRef);
   if (parsed?.form !== 'object') {
-    throw new Error(`Invalid GCS payload_ref format: ${payloadRef}`);
+    throw new UnaddressablePayloadRefError(`Invalid GCS payload_ref format: ${payloadRef}`);
   }
   if (parsed.bucket !== bucketName) {
-    throw new Error(`payload_ref names bucket "${parsed.bucket}", store serves "${bucketName}"`);
+    throw new UnaddressablePayloadRefError(
+      `payload_ref names bucket "${parsed.bucket}", store serves "${bucketName}"`,
+    );
   }
   return parsed.objectPath;
 }

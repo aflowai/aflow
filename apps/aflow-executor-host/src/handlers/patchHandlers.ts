@@ -27,6 +27,7 @@ import {
   validationError,
   internalError,
 } from '@aflow/executor-runtime';
+import { UnaddressablePayloadRefError } from '@aflow/payload-store';
 import {
   HostFilePatchInputSchema,
   parsePayloadRef,
@@ -95,6 +96,24 @@ function storedDiffUnread(field: 'patch' | 'patchRef', ref: string, error: unkno
   );
 }
 
+/**
+ * The refusal for a reference the store cannot address, such as one naming
+ * another bucket. No read of it can succeed, so a retry would repeat the same
+ * refusal.
+ */
+function storedDiffUnaddressable(
+  field: 'patch' | 'patchRef',
+  ref: string,
+  error: UnaddressablePayloadRefError,
+): AflowError {
+  return validationError(
+    `The store cannot address the reference \`${field}\` carries: ${error.message}. ` +
+      'Nothing was applied. Pass a stored reference a step reported, such as the ' +
+      '`patchRef` a `host.harness.run` result reports.',
+    { [field]: ref },
+  );
+}
+
 /** The refusal for a stored reference in `patch` that names a payload other than a diff. */
 function storedOtherInPatch(ref: string, kind: string | undefined): AflowError {
   return validationError(
@@ -131,8 +150,9 @@ async function unreadDiff(
 
 /**
  * The stored payload a reference names, read from the store. A refusal of
- * another tenant's payload keeps its own words. Any other failed read is an
- * expired diff or a store fault a retry can recover, told apart by the store.
+ * another tenant's payload keeps its own words. A reference the store cannot
+ * address is a caller error. Any other failed read is an expired diff or a
+ * store fault a retry can recover, told apart by the store.
  */
 async function readStoredDiff(
   ctx: ExecutorContext,
@@ -143,6 +163,9 @@ async function readStoredDiff(
     return { stored: await ctx.readPayload(ref) };
   } catch (error) {
     if (error instanceof PayloadAccessError) return error.toAflowError();
+    if (error instanceof UnaddressablePayloadRefError) {
+      return storedDiffUnaddressable(field, ref, error);
+    }
     return await unreadDiff(ctx, field, ref, error);
   }
 }

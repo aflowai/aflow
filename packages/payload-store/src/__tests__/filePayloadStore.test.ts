@@ -13,6 +13,7 @@ import {
   createFilePayloadStore,
   encodeInlinePayloadRef,
   type PayloadStore,
+  UnaddressablePayloadRefError,
 } from '../store.js';
 import { resolvePayloadStore } from '../resolve.js';
 
@@ -113,6 +114,8 @@ describe('createFilePayloadStore', () => {
     const mine = store.buildRef(target);
     const theirs = mine.replace('file-store', 'redis-store') as PayloadRef;
     await expect(store.retrieve(theirs)).rejects.toThrow(/names bucket/);
+    await expect(store.retrieve(theirs)).rejects.toBeInstanceOf(UnaddressablePayloadRefError);
+    await expect(store.exists(theirs)).rejects.toBeInstanceOf(UnaddressablePayloadRefError);
   });
 
   // A URL that does not resolve fails in the browser, far from the cause —

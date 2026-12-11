@@ -16,8 +16,16 @@ import {
   resolveRefsRecursive,
   type RuntimeStateVariables,
 } from '@aflow/input-resolution';
+import { createFilePayloadStore, type PayloadStore } from '@aflow/payload-store';
 import { hostPushRequestHash } from '@aflow/redis';
-import { HOST_FULL_SHA_PATTERN, HostPushBaseMergeSchema } from '@aflow/schemas';
+import {
+  HOST_FULL_SHA_PATTERN,
+  HostPushBaseMergeSchema,
+  type PayloadRef,
+  type SessionId,
+  type StepExecutionId,
+  type TenantId,
+} from '@aflow/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchMergeSource, mergeIntoCheckout } from '../baseMerge.js';
@@ -2454,5 +2462,73 @@ describe("a commission's diff taken by reference", () => {
     const result = await createHostPatchHandler(policyPath).execute(context);
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('permission');
+  });
+
+  describe('a reference the store cannot address is a caller error, not a store fault', () => {
+    /** The job's input at its own ref, and every other ref read through a real file store. */
+    function contextOnStore(input: unknown, store: PayloadStore, captured: Captured): never {
+      return {
+        ...(contextFor(input, captured) as object),
+        readPayload: (ref: string) =>
+          ref === 'inline:x' ? Promise.resolve(input) : store.retrieve(ref as PayloadRef),
+        payloadExists: (ref: string) => store.exists(ref as PayloadRef),
+      } as never;
+    }
+
+    const foreign = REF.replace('gs://file-store/', 'gs://other-bucket/');
+    const cases: readonly { field: 'patch' | 'patchRef'; ref: string }[] = [
+      { field: 'patchRef', ref: foreign },
+      { field: 'patch', ref: foreign },
+      { field: 'patch', ref: 'gs://my-bucket/fix.patch' },
+    ];
+
+    for (const { field, ref } of cases) {
+      it(`refuses ${ref} in \`${field}\` as non-retryable, without telling the caller to retry`, async () => {
+        const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+        const captured: Captured = {};
+        const result = await createHostPatchHandler(policyPath).execute(
+          contextOnStore({ bindingId: 'hb', [field]: ref }, store, captured),
+        );
+        expect(result.status).toBe('FAILED');
+        expect(result.error?.classification).toBe('validation');
+        expect(result.error?.retryable).toBe(false);
+        const message = result.error?.message ?? '';
+        expect(message).toContain(`The store cannot address the reference \`${field}\` carries`);
+        expect(message).not.toContain('Retry');
+        expect(message).not.toContain('stored diffs expire');
+        expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+      });
+    }
+
+    it('keeps a failed read of a reference in its own bucket retryable', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'a.txt'), 'one\nIN BUCKET\nthree\n');
+      });
+      const ref = await store.store({
+        tenantId: 't_1' as TenantId,
+        runId: 'r_1' as SessionId,
+        stepExecutionId: 's_1' as StepExecutionId,
+        attempt: 1,
+        kind: 'patch',
+        data: patch,
+      });
+      const failing: PayloadStore = {
+        ...store,
+        retrieve: () => Promise.reject(new Error('connection reset by store')),
+      };
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextOnStore({ bindingId: 'hb', patchRef: ref }, failing, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('provider');
+      expect(result.error?.retryable).toBe(true);
+      const message = result.error?.message ?? '';
+      expect(message).toContain('connection reset by store');
+      expect(message).toContain('Retry the call');
+      expect(message).not.toContain('cannot address');
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    });
   });
 });

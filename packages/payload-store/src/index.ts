@@ -28,6 +28,7 @@ export {
   createMemoryPayloadStore,
   createRedisPayloadStore,
   createFilePayloadStore,
+  UnaddressablePayloadRefError,
 } from './store.js';
 
 export {
