@@ -384,8 +384,13 @@ describe("a commission's diff travels by reference", () => {
     );
     // The `$ref` goes on the step that applies the change, never a skill's run input.
     expect(shape.patchRef.description).toContain(
-      'Never pass it through a run input of a skill or workflow, which cannot carry a large diff',
+      'Never pass that `$ref` through a run input of a skill or workflow, which cannot carry a large diff',
     );
+    // The ban is on the `$ref`, never the value a publication takes as a run input.
+    expect(shape.patchRef.description).toContain(
+      'A publication does take the `patchRef` value itself as a run input',
+    );
+    expect(shape.patchRef.description).not.toContain('Never pass it through');
     expect(shape.patchRef.description).not.toContain('gives the publication');
     expect(shape.patchRef.description).toContain('Never give `patchRef` a `$ref`');
     expect(shape.patch.description).toContain('Never copy it into a publication');

@@ -1197,8 +1197,9 @@ export const HostHarnessRunOutputSchema = z.object({
       'This is what a publication takes. A publication passes this value as its `patchRef`, ' +
       'as it is. A flow holding this result in a state variable gives the `patch` of its ' +
       '`host.file.patch` step a `$ref` to this field. That `$ref` resolves to the whole ' +
-      'stored diff. Never pass it through a run input of a skill or workflow, which cannot ' +
-      'carry a large diff. Never give `patchRef` a `$ref`, which resolves to the diff text ' +
+      'stored diff. Never pass that `$ref` through a run input of a skill or workflow, which ' +
+      'cannot carry a large diff. A publication does take the `patchRef` value itself as a ' +
+      'run input. Never give `patchRef` a `$ref`, which resolves to the diff text ' +
       'and is refused. Never copy the `patch` text. ' +
       'Absent when nothing changed, or when the diff was too large to keep, which ' +
       '`boundaryNote` then says. Where nothing changed beside a `merge`, the merge is the ' +
