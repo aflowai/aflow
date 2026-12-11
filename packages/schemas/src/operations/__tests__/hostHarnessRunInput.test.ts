@@ -310,7 +310,9 @@ describe("a commission's diff travels by reference", () => {
     expect(input.properties['patchRef']?.description).toContain(
       'the `patchRef` a `host.harness.run` result reports',
     );
-    expect(input.properties['patch']?.description).toContain('pass its `patchRef` instead');
+    expect(input.properties['patch']?.description).toContain(
+      "give a `$ref` to that result's `patchRef`",
+    );
   });
 });
 

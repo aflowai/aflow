@@ -738,18 +738,16 @@ export const HostFilePatchInputSchema = z
       .regex(
         new RegExp(STORED_PAYLOAD_REF_PATTERN),
         'A stored reference only — the `patchRef` a `host.harness.run` result reports, ' +
-          "verbatim. An `inline:` reference is refused. Pass the run's diff by reference: " +
-          'give `patchRef` as a `$ref` to the `patchRef` of the state variable your flow ' +
-          "holds the run's result in. Never pass the diff as inline text.",
+          'verbatim. An `inline:` reference is refused. In a flow, a `$ref` resolves to the ' +
+          'diff text and never to the reference. So give `patch`, not `patchRef`, as a `$ref` ' +
+          "to the `patchRef` of the state variable that holds the run's result.",
       )
       .optional()
       .describe(
         'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
           'verbatim. A run stores its diff whatever its size, so this is a stored reference ' +
-          "and never an `inline:` one. This is how a commission's change is passed on. In a " +
-          'flow, give it as a `$ref` to the `patchRef` of the state variable that holds the ' +
-          "run's result. Never pass the run's diff as inline text, here or in `patch`. Give " +
-          'this or `patch`, never both.',
+          'and never an `inline:` one. A `$ref` resolves to the diff text and never to this ' +
+          'reference, so a flow passes the diff in `patch`. Give this or `patch`, never both.',
       ),
     patch: z
       .string()
@@ -757,9 +755,11 @@ export const HostFilePatchInputSchema = z
       .max(4 * 1024 * 1024)
       .optional()
       .describe(
-        'A unified diff as text, for a diff the operator hands over. Never the `patch` a ' +
-          'commission returns, which is cut at a cap — pass its `patchRef` instead. Give ' +
-          'this or `patchRef`, never both.',
+        'A unified diff as text. For a diff the operator hands over, give the text. In a ' +
+          'flow that holds a `host.harness.run` result in a state variable, give a `$ref` to ' +
+          "that result's `patchRef`, which resolves to the whole stored diff. Never copy the " +
+          '`patch` text a commission returns, which is cut at a cap. Give this or ' +
+          '`patchRef`, never both.',
       ),
     mode: z
       .enum(['clean', 'merge'])

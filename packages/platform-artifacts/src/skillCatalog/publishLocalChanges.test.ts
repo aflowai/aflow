@@ -861,20 +861,21 @@ describe('Publish Local Changes — the patch becomes a branch, then a pull requ
     const inline = HostFilePatchInputSchema.safeParse({ ...byRef, patchRef: 'inline:ZGlmZg==' });
     expect(inline.success).toBe(false);
     expect(inline.error?.issues[0]?.message).toContain('A stored reference only');
+    // A `$ref` resolves to the diff text, so the refusal and both fields send a
+    // flow's `$ref` to `patch`. patchApply.test.ts runs that path end to end.
     const refusal = inline.error?.issues[0]?.message ?? '';
-    expect(refusal).toContain("Pass the run's diff by reference");
-    expect(refusal).toContain('a `$ref` to the `patchRef` of the state variable');
-    // The field and its refusal name no literal ref, and never send the run's
-    // diff to `patch`, whose own description forbids a commission's text.
+    expect(refusal).toContain(
+      "give `patch`, not `patchRef`, as a `$ref` to the `patchRef` of the state variable that holds the run's result",
+    );
     const fields = HostFilePatchInputSchema.innerType().shape;
     const refField = fields.patchRef.description ?? '';
     expect(refField).toContain('never an `inline:` one');
-    expect(refField).toContain('a `$ref` to the `patchRef` of the state variable');
-    expect(refField).toContain("Never pass the run's diff as inline text, here or in `patch`");
-    expect(fields.patch.description).toContain('Never the `patch` a commission returns');
-    for (const text of [refusal, refField]) {
+    expect(refField).toContain('so a flow passes the diff in `patch`');
+    const patchField = fields.patch.description ?? '';
+    expect(patchField).toContain("give a `$ref` to that result's `patchRef`");
+    expect(patchField).toContain('Never copy the `patch` text a commission returns');
+    for (const text of [refusal, refField, patchField]) {
       expect(text).not.toMatch(/state\.[A-Za-z_]+\//);
-      expect(text).not.toContain('give `patch` as');
     }
     expect(runInput('patchRef')?.description).toContain('the `patchRef` its result reports');
     expect(runInput('patch')?.description).toContain('must stay small');

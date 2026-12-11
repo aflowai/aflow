@@ -11,6 +11,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { PayloadAccessError } from '@aflow/executor-runtime';
+import {
+  type PayloadRetriever,
+  resolveRefsRecursive,
+  type RuntimeStateVariables,
+} from '@aflow/input-resolution';
 import { hostPushRequestHash } from '@aflow/redis';
 import { HOST_FULL_SHA_PATTERN, HostPushBaseMergeSchema } from '@aflow/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +38,7 @@ import {
   INLINE_DIFF_CAP_BYTES,
   prepareWorktree,
   removeWorktree,
+  utf8Prefix,
 } from '../worktree.js';
 
 const run = promisify(execFile);
@@ -2077,21 +2083,109 @@ describe("a commission's diff taken by reference", () => {
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
-  it("refuses an inline ref and says to pass the run's diff by reference", async () => {
+  it('refuses an inline ref and names the `$ref` a flow gives `patch`', async () => {
     const captured: Captured = {};
     const inline = `inline:${Buffer.from(JSON.stringify('diff --git a/x b/x\n')).toString('base64')}`;
     const result = await createHostPatchHandler(policyPath).execute(
       contextFor({ bindingId: 'hb', patchRef: inline }, captured),
     );
     expect(result.status).toBe('FAILED');
-    expect(result.error?.message ?? '').toContain('A stored reference only');
     const message = result.error?.message ?? '';
-    expect(message).toContain("Pass the run's diff by reference");
-    expect(message).toContain('the state variable your flow holds');
-    expect(message).toContain('Never pass the diff as inline text');
-    expect(message).not.toMatch(/state\.[A-Za-z_]+\//);
-    expect(message).not.toContain('give `patch` as');
+    expect(message).toContain('A stored reference only');
+    expect(message).toContain('a `$ref` resolves to the diff text and never to the reference');
+    expect(message).toContain(
+      "give `patch`, not `patchRef`, as a `$ref` to the `patchRef` of the state variable that holds the run's result",
+    );
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  /**
+   * The path the refusal names, run end to end: a flow holds a run's result in
+   * a state variable, the orchestrator's ref resolver resolves the call, and
+   * the resolved input reaches the handler. The diff is past the inline cap,
+   * so only the stored copy commits whole.
+   */
+  describe("a flow holding the run's result in a state variable", () => {
+    const OUTPUT_REF = 'gs://file-store/tenants/t_1/runs/r_1/steps/s_1/attempt/1/output.json';
+
+    async function heldRun(): Promise<{
+      body: string;
+      state: RuntimeStateVariables;
+      store: PayloadRetriever;
+      stored: Map<string, unknown>;
+    }> {
+      const lines = Array.from(
+        { length: 45_000 },
+        (_, i) => `line ${String(i)} of a change larger than any inline copy of it`,
+      );
+      const body = `${lines.join('\n')}\n`;
+      const work = await mkdtemp(join(tmpdir(), 'aflow-diffsrc-'));
+      await git(root, 'worktree', 'add', '--detach', work, 'HEAD');
+      await writeFile(join(work, 'large.txt'), body);
+      await git(work, 'add', '-A');
+      const { stdout: patch } = await run('git', ['-C', work, 'diff', '--cached'], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      await git(root, 'worktree', 'remove', '--force', work);
+      expect(Buffer.byteLength(patch, 'utf8')).toBeGreaterThan(INLINE_DIFF_CAP_BYTES);
+      // Shaped as host.harness.run reports it: the whole diff stored, a cut copy inline.
+      const result = {
+        baseSha: (await git(root, 'rev-parse', 'HEAD')).trim(),
+        patchRef: REF,
+        patch: utf8Prefix(patch, INLINE_DIFF_CAP_BYTES),
+        patchTruncated: true,
+        filesChanged: 1,
+      };
+      const stored = new Map<string, unknown>([
+        [REF, patch],
+        [OUTPUT_REF, result],
+      ]);
+      const store: PayloadRetriever = {
+        retrieve: (ref) =>
+          stored.has(ref)
+            ? Promise.resolve(stored.get(ref))
+            : Promise.reject(new Error(`Payload not found: ${ref}`)),
+      };
+      const state = { variables: { commission: { ref: { kind: 'ref', payloadRef: OUTPUT_REF } } } };
+      return { body, state, store, stored };
+    }
+
+    it('commits the whole diff when `patch` is a `$ref` to the result’s `patchRef`', async () => {
+      const { body, state, store, stored } = await heldRun();
+      const call = {
+        bindingId: 'hb',
+        patch: { $ref: 'state.commission/patchRef' },
+        commit: { branch: 'aflow/held', message: 'held' },
+      };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patch']).toBe(stored.get(REF));
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('SUCCEEDED');
+      expect(captured.output?.['state']).toBe('applied');
+      const { stdout: committed } = await run('git', ['-C', root, 'show', 'aflow/held:large.txt'], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      expect(committed).toBe(body);
+    }, 60_000);
+
+    it('refuses `patchRef` as a `$ref`, which resolves to the diff text', async () => {
+      const { state, store, stored } = await heldRun();
+      const call = { bindingId: 'hb', patchRef: { $ref: 'state.commission/patchRef' } };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patchRef']).toBe(stored.get(REF));
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.message ?? '').toContain('give `patch`, not `patchRef`');
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    }, 60_000);
   });
 
   it("refuses a ref to another tenant's payload as a permission, not a missing diff", async () => {

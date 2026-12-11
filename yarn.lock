@@ -102,6 +102,7 @@ __metadata:
   resolution: "@aflow/aflow-executor-host@workspace:apps/aflow-executor-host"
   dependencies:
     "@aflow/executor-runtime": "workspace:*"
+    "@aflow/input-resolution": "workspace:*"
     "@aflow/lib": "workspace:*"
     "@aflow/observability": "workspace:*"
     "@aflow/payload-store": "workspace:*"
