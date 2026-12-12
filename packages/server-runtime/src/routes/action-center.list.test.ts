@@ -13,6 +13,10 @@ import {
 } from '@aflow/schemas';
 import type { ActionCenterAggregator } from '../services/actionCenter/aggregator.js';
 import { ActionCenterResolveError } from '../services/actionCenter/types.js';
+import {
+  WITHHELD_LIST_MAX_ENTRIES,
+  fitActionCenterItems,
+} from '../services/actionCenter/responseGuard.js';
 
 const SPACE_ID = '00000000-0000-0000-0000-000000000002';
 const RUN_ID = '9d6e31bb-0000-4000-8000-000000000010';
@@ -316,6 +320,60 @@ describe('the identity and compare-and-set fields of an item', () => {
         reason: expect.stringContaining('summary read failed'),
       },
     ]);
+  });
+
+  it('names at most a bounded number of withheld items and counts the rest', async () => {
+    const broken = Array.from({ length: WITHHELD_LIST_MAX_ENTRIES + 30 }, (_, i) =>
+      item(`broken-${i}`, { title: '' }),
+    );
+    const response = await list([...broken, item('kept')]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id: string }[];
+      withheldOmitted: number;
+    }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toHaveLength(WITHHELD_LIST_MAX_ENTRIES);
+    expect(body.withheld.at(-1)!.id).toBe(`broken-${WITHHELD_LIST_MAX_ENTRIES - 1}`);
+    expect(body.withheldOmitted).toBe(30);
+  });
+
+  it('sends no omitted count when every withheld item is named', async () => {
+    const response = await list([item('kept'), item('broken', { title: '' })]);
+
+    const body = response.json<{ withheld: unknown[]; withheldOmitted?: number }>();
+    expect(body.withheld).toHaveLength(1);
+    expect(body.withheldOmitted).toBeUndefined();
+  });
+});
+
+describe('fitActionCenterItems withheld bound', () => {
+  it('stops naming withheld items once their reasons pass the character budget', () => {
+    const broken = [item('a', { title: '' }), item('b', { title: '' }), item('c', { title: '' })];
+    const one = fitActionCenterItems([broken[0]!]).withheld[0]!.reason.length;
+
+    const fitted = fitActionCenterItems([...broken, item('kept')], Number.POSITIVE_INFINITY, {
+      entries: 10,
+      reasonChars: one * 2 + 1,
+    });
+
+    expect(fitted.items.map((i) => i.id)).toEqual(['kept']);
+    expect(fitted.withheld.map((w) => w.id)).toEqual(['a', 'b']);
+    expect(fitted.withheldOmitted).toBe(1);
+  });
+
+  it('counts no withheld item past the served cut', () => {
+    const fitted = fitActionCenterItems(
+      [item('a', { title: '' }), item('b'), item('c', { title: '' })],
+      1,
+      { entries: 0, reasonChars: 0 },
+    );
+
+    expect(fitted.items.map((i) => i.id)).toEqual(['b']);
+    expect(fitted.withheld).toEqual([]);
+    expect(fitted.withheldOmitted).toBe(1);
   });
 });
 

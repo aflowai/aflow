@@ -86,34 +86,68 @@ function fitOrThrow(item: ActionCenterItem): FittedActionCenterItem {
 }
 
 /**
+ * The most withheld entries one listing names, and the most reason text they
+ * carry between them. Every item before the cut is read, so without a bound a
+ * space with many broken items would name each one in a single response.
+ */
+export const WITHHELD_LIST_MAX_ENTRIES = 50;
+export const WITHHELD_LIST_MAX_REASON_CHARS = 20_000;
+
+export interface WithheldBound {
+  entries: number;
+  reasonChars: number;
+}
+
+const UNBOUNDED: WithheldBound = {
+  entries: Number.POSITIVE_INFINITY,
+  reasonChars: Number.POSITIVE_INFINITY,
+};
+
+/**
  * Fit every item of a list. Withheld items leave `items` and join `withheld`.
  * `limit` caps the items served, not the items read. A withheld item takes no
  * slot, so a list cut at the limit serves exactly `limit` items, which is how
  * the client's `keepWhole` rule tells a cut list from a whole one. Items past
- * the cut are neither served nor named as withheld.
+ * the cut are neither served nor named as withheld. `bound` caps the withheld
+ * entries named. Once an entry would pass either bound, it and every later
+ * withheld item before the cut are counted in `withheldOmitted` instead.
  */
 export function fitActionCenterItems(
   items: readonly ActionCenterItem[],
   limit: number = Number.POSITIVE_INFINITY,
+  bound: WithheldBound = UNBOUNDED,
 ): {
   items: ActionCenterItem[];
   clamped: ActionCenterItem[];
   withheld: WithheldActionCenterItem[];
+  withheldOmitted: number;
 } {
   const fitted: ActionCenterItem[] = [];
   const clamped: ActionCenterItem[] = [];
   const withheld: WithheldActionCenterItem[] = [];
+  let withheldOmitted = 0;
+  let reasonChars = 0;
   for (const item of items) {
     if (fitted.length >= limit) break;
     const result = fitActionCenterItem(item);
     if (result.fit === 'withheld') {
-      withheld.push(result.withheld);
+      const nextChars = reasonChars + result.withheld.reason.length;
+      if (
+        withheldOmitted === 0 &&
+        withheld.length < bound.entries &&
+        nextChars <= bound.reasonChars
+      ) {
+        withheld.push(result.withheld);
+        reasonChars = nextChars;
+      } else {
+        withheldOmitted += 1;
+      }
       continue;
     }
     fitted.push(result.item);
     if (result.fit === 'clamped') clamped.push(result.item);
   }
-  return { items: fitted, clamped, withheld };
+  return { items: fitted, clamped, withheld, withheldOmitted };
 }
 
 function clampAt(
