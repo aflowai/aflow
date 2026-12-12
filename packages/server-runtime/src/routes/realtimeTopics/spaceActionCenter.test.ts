@@ -1,7 +1,7 @@
 import type { Database } from '@aflow/database';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionCenterItem, ServerRealtimeMessage, TenantId } from '@aflow/schemas';
-import { StreamKeys } from '@aflow/schemas';
+import { ACTION_CENTER_SUMMARY_MAX_CHARS, StreamKeys } from '@aflow/schemas';
 import { createFakeRedisBus, type FakeRedisBus } from './__tests__/fakeRedisBus.js';
 
 let bus: FakeRedisBus;
@@ -46,7 +46,9 @@ const SPACE_ID = '00000000-0000-0000-0000-0000000000a1';
 const EDITOR = 'user-editor';
 const VIEWER = 'user-viewer';
 const TENANT_ADMIN = 'user-tenant-admin';
-const INVITEE = 'user-invitee';
+// Uuids, as the origin schema requires: the topic withholds an item that breaks it.
+const INVITEE = '00000000-0000-4000-8000-0000000000e1';
+const INVITE_SESSION = '00000000-0000-4000-8000-0000000000e2';
 
 /** Space role per test user — the mocked actor resolver reads this. */
 const ROLES: Record<string, 'admin' | 'editor' | 'viewer'> = {
@@ -111,12 +113,12 @@ function tenantGrantItem(): PooledItem {
 
 function invitationItem(inviteeUserId: string): PooledItem {
   return {
-    id: `session-invite:sess-1:${inviteeUserId}`,
+    id: `session-invite:${INVITE_SESSION}:${inviteeUserId}`,
     spaceId: SPACE_ID,
     kind: 'session_invitation',
     origin: {
       type: 'session_invitation',
-      sessionId: 'sess-1',
+      sessionId: INVITE_SESSION,
       inviteeUserId,
       generation: 1,
     },
@@ -867,7 +869,7 @@ describe('space.action_center per-reader projection', () => {
     await Promise.all([invitee.result.start?.(), bystander.result.start?.()]);
     await converge();
 
-    const id = `session-invite:sess-1:${INVITEE}`;
+    const id = `session-invite:${INVITE_SESSION}:${INVITEE}`;
     expect(observed(invitee.emitted).get(id)?.allowedActions).toEqual(['approve', 'reject']);
     expect(observed(bystander.emitted).has(id)).toBe(false);
 
@@ -887,10 +889,72 @@ describe('space.action_center per-reader projection', () => {
     await publishWake();
     await converge();
 
-    const id = `session-invite:sess-1:${INVITEE}`;
+    const id = `session-invite:${INVITE_SESSION}:${INVITEE}`;
     expect(observed(invitee.emitted).has(id)).toBe(true);
     expect(observed(bystander.emitted).has(id)).toBe(false);
 
     await Promise.all([invitee.result.cleanup(), bystander.result.cleanup()]);
+  });
+});
+
+describe('space.action_center response guard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bus = createFakeRedisBus();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function longItem(): PooledItem {
+    return {
+      ...approvalItem({ id: 'step:long' }),
+      summary: 's'.repeat(ACTION_CENTER_SUMMARY_MAX_CHARS + 10),
+    };
+  }
+
+  function brokenItem(): PooledItem {
+    return { ...approvalItem({ id: 'step:broken' }), title: '' };
+  }
+
+  it('snapshots the marked card the REST listing serves and names an unfit item', async () => {
+    const agg = makeAggregator([approvalItem(), longItem(), brokenItem()]);
+    const handler = makeHandler(agg);
+    const { result, emitted } = await subscribeOne({ handler });
+    await result.start?.();
+    await converge();
+
+    const snap = emitted.find((m) => m.type === 'snapshot');
+    const data = (snap as { data: { items: ActionCenterItem[]; withheld?: unknown } }).data;
+    expect(data.items.map((i) => i.id).sort()).toEqual(['step:long', 'step:step-1']);
+    const long = data.items.find((i) => i.id === 'step:long')!;
+    expect(long.summary).toHaveLength(ACTION_CENTER_SUMMARY_MAX_CHARS);
+    expect(long.clampedFields).toEqual(['summary']);
+    expect(data.withheld).toEqual([
+      { id: 'step:broken', kind: 'human_approval', reason: expect.stringContaining('title') },
+    ]);
+
+    await result.cleanup();
+  });
+
+  it('names an unfit item in the insert that would have carried it', async () => {
+    const agg = makeAggregator([]);
+    const handler = makeHandler(agg);
+    const { result, emitted } = await subscribeOne({ handler });
+    await result.start?.();
+    await converge();
+
+    agg.setShared([brokenItem()]);
+    await publishWake();
+    await converge();
+
+    const insert = deltas(emitted).find((d) => d.kind === 'insert') as
+      { items: ActionCenterItem[]; withheld?: { id?: string }[] } | undefined;
+    expect(insert?.items).toEqual([]);
+    expect(insert?.withheld?.map((w) => w.id)).toEqual(['step:broken']);
+
+    await result.cleanup();
   });
 });

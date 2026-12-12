@@ -1,6 +1,10 @@
 'use client';
 
-import type { ActionCenterItem, ActionCenterFocusEvent } from './use-action-center-types.js';
+import type {
+  ActionCenterItem,
+  ActionCenterFocusEvent,
+  WithheldActionCenterItem,
+} from './use-action-center-types.js';
 import { getRealtimeClient } from '../lib/realtimeClient.js';
 
 const MAX_RECONNECT_ATTEMPTS = 8;
@@ -25,8 +29,18 @@ export interface BrokerContext {
   isSessionExpired: () => boolean;
 }
 
-export type SnapshotCallback = (items: ActionCenterItem[]) => void;
-export type ItemsUpdateCallback = (items: ActionCenterItem[]) => void;
+/**
+ * `withheld` names the items the server could not send as cards. A snapshot's
+ * list replaces the cached one, and an update's list merges into it.
+ */
+export type SnapshotCallback = (
+  items: ActionCenterItem[],
+  withheld: WithheldActionCenterItem[],
+) => void;
+export type ItemsUpdateCallback = (
+  items: ActionCenterItem[],
+  withheld: WithheldActionCenterItem[],
+) => void;
 export type ResolveCallback = (itemIds: string[]) => void;
 export type FocusCallback = (event: ActionCenterFocusEvent) => void;
 export type StatusCallback = (status: ConnectionStatus) => void;
@@ -113,6 +127,25 @@ function fanout<T>(set: Set<(arg: T) => void>, arg: T, label: string): void {
   }
 }
 
+function fanoutItems(
+  set: Set<SnapshotCallback | ItemsUpdateCallback>,
+  items: ActionCenterItem[],
+  withheld: WithheldActionCenterItem[],
+  label: string,
+): void {
+  for (const listener of set) {
+    try {
+      listener(items, withheld);
+    } catch (err) {
+      console.error(`[action-center-broker] ${label} listener threw:`, err);
+    }
+  }
+}
+
+function withheldOf(raw: unknown): WithheldActionCenterItem[] {
+  return Array.isArray(raw) ? (raw as WithheldActionCenterItem[]) : [];
+}
+
 function scheduleReconnectWithBackoff(entry: BrokerEntry): void {
   if (!entry.shouldReconnect) return;
   const attempt = entry.reconnectAttempt;
@@ -192,15 +225,20 @@ function connect(entry: BrokerEntry): void {
     { kind: 'space.action_center', spaceId: entry.spaceId },
     {
       onSnapshot: (data) => {
-        const items = (data as { items?: unknown }).items;
+        const { items, withheld } = data as { items?: unknown; withheld?: unknown };
         if (Array.isArray(items)) {
           entry.reconnectAttempt = 0;
-          fanout(entry.listeners.snapshot, items as ActionCenterItem[], 'snapshot');
+          fanoutItems(
+            entry.listeners.snapshot,
+            items as ActionCenterItem[],
+            withheldOf(withheld),
+            'snapshot',
+          );
         }
       },
       onEvent: (raw) => {
         const ev = raw as
-          | { kind: 'insert' | 'update'; items: ActionCenterItem[] }
+          | { kind: 'insert' | 'update'; items: ActionCenterItem[]; withheld?: unknown }
           | { kind: 'resolve'; itemIds: string[] }
           | { kind: 'focus'; message: ActionCenterFocusEvent }
           | null;
@@ -210,7 +248,7 @@ function connect(entry: BrokerEntry): void {
           case 'insert':
           case 'update':
             if (Array.isArray(ev.items)) {
-              fanout(entry.listeners.update, ev.items, 'update');
+              fanoutItems(entry.listeners.update, ev.items, withheldOf(ev.withheld), 'update');
             }
             break;
           case 'resolve':

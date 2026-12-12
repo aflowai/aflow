@@ -33,16 +33,37 @@ vi.mock('../providers.js', () => ({
   }),
   useSpace: () => ({ activeSpaceId: 'space-1', activeSpace: { id: 'space-1', slug: 'main' } }),
 }));
+const broker = vi.hoisted(() => ({
+  update: null as
+    | ((
+        items: Array<{ id: string }>,
+        withheld: Array<{ id?: string; kind: string; reason: string }>,
+      ) => void)
+    | null,
+  refetches: 0,
+}));
+
 vi.mock('../../hooks/useApiQuery.js', () => ({
   useApiQuery: (opts: { path: string }) => {
     query.paths.push(opts.path);
-    return { ...query.result, refetch: () => Promise.resolve() };
+    return {
+      ...query.result,
+      refetch: () => {
+        broker.refetches += 1;
+        return Promise.resolve();
+      },
+    };
   },
 }));
 vi.mock('../../hooks/action-center-broker.js', () => ({
   acquire: () => undefined,
   release: () => undefined,
-  subscribeItemsUpdate: () => () => undefined,
+  subscribeItemsUpdate: (_spaceId: string, listener: NonNullable<typeof broker.update>) => {
+    broker.update = listener;
+    return () => {
+      broker.update = null;
+    };
+  },
   subscribeResolve: () => () => undefined,
 }));
 
@@ -58,6 +79,8 @@ beforeEach(() => {
   root = createRoot(container);
   query.result = { data: undefined, error: null, isError: false };
   query.paths = [];
+  broker.update = null;
+  broker.refetches = 0;
 });
 
 afterEach(() => {
@@ -101,6 +124,66 @@ describe('InlineFocusedItem', () => {
     expect(container.textContent).toContain('Review the draft');
     expect(container.textContent).toContain('No longer pending');
     expect(container.textContent).toContain('Act on it under Pending in the Workbench.');
+  });
+
+  it('reads the item again and shows it withheld where an update withholds it', () => {
+    query.result = {
+      data: { id: 'step:exec-1', title: 'Approve the send', status: 'open' },
+      error: null,
+      isError: false,
+    };
+    render({ itemId: 'step:exec-1' });
+    expect(container.textContent).toContain('Paused stepPending');
+
+    act(() => {
+      broker.update?.(
+        [],
+        [{ id: 'step:exec-1', kind: 'human_approval', reason: 'origin.token: too long' }],
+      );
+    });
+
+    expect(broker.refetches).toBe(1);
+    expect(container.textContent).toContain('Paused stepNot shown as a card');
+    expect(container.textContent).toContain('origin.token: too long');
+    expect(container.textContent).not.toContain('Paused stepPending');
+
+    act(() => {
+      broker.update?.([{ id: 'step:exec-1' }], []);
+    });
+
+    expect(broker.refetches).toBe(2);
+    expect(container.textContent).toContain('Paused stepPending');
+    expect(container.textContent).not.toContain('Not shown as a card');
+  });
+
+  it('ignores an update that withholds another item', () => {
+    query.result = {
+      data: { id: 'step:exec-1', title: 'Approve the send', status: 'open' },
+      error: null,
+      isError: false,
+    };
+    render({ itemId: 'step:exec-1' });
+    act(() => {
+      broker.update?.([], [{ id: 'step:exec-2', kind: 'human_approval', reason: 'r' }]);
+    });
+
+    expect(broker.refetches).toBe(0);
+    expect(container.textContent).toContain('Paused stepPending');
+  });
+
+  it('shows the item withheld where its read answers that the server withholds it', () => {
+    query.result = {
+      data: { id: 'step:exec-1', title: 'Approve the send', status: 'open' },
+      error: {
+        status: 422,
+        body: { error: 'ACTION_CENTER_ITEM_WITHHELD', detail: 'id: too long' },
+      } as { status: number },
+      isError: true,
+    };
+    render({ itemId: 'step:exec-1' });
+
+    expect(container.textContent).toContain('Paused stepNot shown as a card');
+    expect(container.textContent).toContain('id: too long');
   });
 
   it.each([

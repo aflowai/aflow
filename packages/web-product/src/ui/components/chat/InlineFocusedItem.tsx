@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Badge, Card, CardBody, Column, Row, Text, type BadgeVariant } from '@aflow/design-system';
 import {
@@ -62,6 +62,21 @@ const GONE = {
   variant: 'neutral',
 } as const;
 
+/** The state of an item the server could not send as a card. */
+const WITHHELD = { label: 'Not shown as a card', variant: 'warning' } as const;
+
+/**
+ * The reason the detail route gives for an item it withholds. A withheld item
+ * answers 422, and the query keeps the data of its last good read, so the
+ * card reads the error before the data.
+ */
+function readWithheldReason(error: { status: number; body: unknown } | null): string | null {
+  if (error?.status !== 422) return null;
+  const body = error.body as { error?: unknown; detail?: unknown } | undefined;
+  if (body?.error !== 'ACTION_CENTER_ITEM_WITHHELD') return null;
+  return typeof body.detail === 'string' ? body.detail : '';
+}
+
 function kindLabel(itemId: string): string {
   const prefix = ACTION_CENTER_FOCUS_ITEM_ID_PREFIXES.find(
     (p): p is keyof typeof KIND_LABEL => p !== 'proposal' && itemId.startsWith(`${p}:`),
@@ -85,7 +100,9 @@ function planNodeOf(itemId: string): string | null {
  * An Action Center item an agent pointed at, other than a proposal: its kind,
  * its title, its state and where it is acted on. The live item is read the
  * way the proposal card reads it, and read again whenever the Action Center
- * stream says it moved. Where the live item cannot be read, the title the
+ * stream says it moved, served as a card or withheld. A withheld item shows
+ * the server's reason in place of its last state. Where the live item cannot
+ * be read, the title the
  * agent's attention block listed stands in, so the card always names what
  * the agent pointed at.
  */
@@ -100,6 +117,11 @@ export function InlineFocusedItem({ itemId, reason, listed }: InlineFocusedItemP
     enabled: Boolean(activeSpaceId),
   });
   const { refetch } = query;
+  const [streamWithheldOf, setStreamWithheldOf] = useState<{
+    itemId: string;
+    reason: string;
+  } | null>(null);
+  const streamWithheld = streamWithheldOf?.itemId === itemId ? streamWithheldOf.reason : null;
 
   useEffect(() => {
     if (!activeSpaceId) return;
@@ -109,11 +131,24 @@ export function InlineFocusedItem({ itemId, reason, listed }: InlineFocusedItemP
       authFetch,
       isSessionExpired: () => sessionExpired,
     });
-    const unsubUpdate = actionCenterBroker.subscribeItemsUpdate(activeSpaceId, (updates) => {
-      if (updates.some((it) => it.id === itemId)) void refetch();
-    });
+    const unsubUpdate = actionCenterBroker.subscribeItemsUpdate(
+      activeSpaceId,
+      (updates, withheld) => {
+        const withheldEntry = withheld.find((entry) => entry.id === itemId);
+        if (withheldEntry) {
+          setStreamWithheldOf({ itemId, reason: withheldEntry.reason });
+          void refetch();
+        } else if (updates.some((it) => it.id === itemId)) {
+          setStreamWithheldOf(null);
+          void refetch();
+        }
+      },
+    );
     const unsubResolve = actionCenterBroker.subscribeResolve(activeSpaceId, (ids) => {
-      if (ids.includes(itemId)) void refetch();
+      if (ids.includes(itemId)) {
+        setStreamWithheldOf(null);
+        void refetch();
+      }
     });
     return () => {
       unsubUpdate();
@@ -124,7 +159,8 @@ export function InlineFocusedItem({ itemId, reason, listed }: InlineFocusedItemP
 
   const item = query.data;
   const gone = query.error?.status === 404;
-  const state = item ? STATE[item.status] : gone ? GONE : null;
+  const withheldReason = streamWithheld ?? readWithheldReason(query.error);
+  const state = withheldReason !== null ? WITHHELD : item ? STATE[item.status] : gone ? GONE : null;
   const title = item?.title ?? listed?.title ?? itemId;
   const planNode = planNodeOf(itemId);
 
@@ -147,6 +183,11 @@ export function InlineFocusedItem({ itemId, reason, listed }: InlineFocusedItemP
           <Text size="sm" weight="medium">
             {title}
           </Text>
+          {withheldReason !== null ? (
+            <Text size="xs" color="muted">
+              {withheldReason}
+            </Text>
+          ) : null}
           {reason ? (
             <Text size="xs" color="muted" style={{ fontStyle: 'italic' }}>
               {reason}

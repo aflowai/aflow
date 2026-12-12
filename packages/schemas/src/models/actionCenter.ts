@@ -537,6 +537,14 @@ export const ActionCenterItemExtensionSchema = z.union([
 ]);
 export type ActionCenterItemExtension = z.infer<typeof ActionCenterItemExtensionSchema>;
 
+/**
+ * A storage ceiling for an item's summary, not a style guide. A paused
+ * workflow task's summary is its `pauseInstruction`, which holds up to
+ * `PAUSE_INSTRUCTION_MAX_CHARS` (4000), followed by the source's own sentence.
+ * This leaves room above that.
+ */
+export const ACTION_CENTER_SUMMARY_MAX_CHARS = 8_000;
+
 export const ActionCenterItemSchema = z.object({
   /** Deterministic id from the origin. e.g. `step:${stepExecutionId}` or `proposal:${proposalId}`. */
   id: z.string().min(1).max(256),
@@ -547,7 +555,7 @@ export const ActionCenterItemSchema = z.object({
   // Display
   title: z.string().min(1).max(256),
   /** 1–3 sentence operator-facing context. Heavy body data goes via bodyRef. */
-  summary: z.string().min(1).max(2_000),
+  summary: z.string().min(1).max(ACTION_CENTER_SUMMARY_MAX_CHARS),
   /** PayloadRef to full review body (diff text, evidence, large reviewData). */
   bodyRef: z.string().optional(),
   uiHints: ActionCenterUiHintsSchema.optional(),
@@ -584,6 +592,11 @@ export const ActionCenterItemSchema = z.object({
   resolvedBy: z.string().optional(),
   resolution: ActionCenterResolutionSchema.optional(),
   resolutionError: ActionCenterResolutionErrorSchema.optional(),
+  /**
+   * Present when the server cut this item to fit this schema. Each path named
+   * here held more than its ceiling, so the card shows less than its source.
+   */
+  clampedFields: z.array(z.string().max(256)).max(50).optional(),
 });
 export type ActionCenterItem = z.infer<typeof ActionCenterItemSchema>;
 
