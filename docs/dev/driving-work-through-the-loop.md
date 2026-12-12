@@ -306,6 +306,9 @@ with `action: 'start_run'`, target `{ kind: 'platform-role', systemRole:
 stream's root node and its attempt budget, and nothing else. The interval and the stream are
 the operator's knobs, set when the schedule is created and changed on it; the plan picks no
 default for either. `maxFirings` is at most 50, and the operator renews the schedule.
+Each stream's schedule carries a distinct `name`, the stream's own name. A create with the
+same creator, target and name replaces the active pending schedule, so two streams under one
+name leave only the second waking.
 
 Each firing is a Helmsman run whose first call is `plan.node.next` (discoverable, not pinned).
 It walks from the root, by position, into the first open child and on, stopping at a node with
