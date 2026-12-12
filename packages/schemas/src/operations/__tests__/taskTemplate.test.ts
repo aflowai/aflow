@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
 import {
   analyzeInputTemplate,
   isTemplateBindNode,
@@ -481,10 +482,22 @@ describe('$truncate', () => {
     });
   });
 
-  it('counts characters as $length does, never splitting one', () => {
-    expect(substituteTemplateBinds(template, { name: '😀😀😀😀😀😀' }, declared)).toEqual({
-      name: 'run: 😀😀😀😀…',
-    });
+  it('counts UTF-16 code units as a Zod .max() does, never splitting a character', () => {
+    const cap = z.string().max(10);
+    const cut = (name: string) =>
+      (substituteTemplateBinds(template, { name }, declared) as { name: string }).name;
+
+    // 'run: abc😀' is 10 units and 9 code points: it fits and is kept whole.
+    expect(cut('abc😀')).toBe('run: abc😀');
+    // 'run: abcd😀' is 10 code points but 11 units, so it is cut.
+    expect(cut('abcd😀')).toBe('run: abcd…');
+    // The emoji straddles the cut, so it is dropped whole rather than split.
+    expect(cut('abc😀d')).toBe('run: abc…');
+    expect(cut('😀😀😀😀😀😀')).toBe('run: 😀😀…');
+
+    for (const name of ['abc😀', 'abcd😀', 'abc😀d', '😀😀😀😀😀😀']) {
+      expect(cap.safeParse(cut(name)).success).toBe(true);
+    }
   });
 
   it('is absent where the value is absent or null', () => {

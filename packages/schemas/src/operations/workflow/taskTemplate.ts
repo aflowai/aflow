@@ -53,11 +53,12 @@ export const TEMPLATE_JSON_KEY = '$json';
 
 /**
  * `{ "$truncate": [value, maxLength] }` — one string cut to at most `maxLength`
- * characters, counted as `$length` counts them. A longer string keeps its first
- * `maxLength - 1` characters and ends in `…`, so a reader sees the cut. It is
- * absent where the value is absent or null. `maxLength` is a literal integer of
- * at least 1. What keeps a composed name within an input's limit whatever the
- * parts it holds.
+ * UTF-16 code units, counted as a Zod `.max()` counts them. A longer string
+ * keeps the whole characters that fit in `maxLength - 1` units and ends in `…`,
+ * so a reader sees the cut. It never splits a surrogate pair, so an emoji at the
+ * cut is dropped whole. It is absent where the value is absent or null.
+ * `maxLength` is a literal integer of at least 1. What keeps a composed name
+ * within an input's limit whatever the parts it holds.
  */
 export const TEMPLATE_TRUNCATE_KEY = '$truncate';
 
@@ -442,10 +443,16 @@ function substituteOperator(
         `"${TEMPLATE_TRUNCATE_KEY}" at "${path || '(root)'}" cuts a string, and its operand resolved to ${Array.isArray(operand) ? 'an array' : typeof operand}`,
       );
     }
-    // Code points, as `$length` and JSON Schema's maxLength count them.
-    const chars = Array.from(operand);
-    if (chars.length <= maxLength) return operand;
-    return chars.slice(0, maxLength - 1).join('') + TEMPLATE_TRUNCATE_MARK;
+    // UTF-16 code units, as the Zod `.max()` caps this cut is meant to meet
+    // count them. `$length` counts code points and would let an emoji through.
+    if (operand.length <= maxLength) return operand;
+    const budget = maxLength - TEMPLATE_TRUNCATE_MARK.length;
+    let kept = '';
+    for (const char of operand) {
+      if (kept.length + char.length > budget) break;
+      kept += char;
+    }
+    return kept + TEMPLATE_TRUNCATE_MARK;
   }
 
   if (operator === TEMPLATE_JOIN_KEY) {

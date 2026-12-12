@@ -22,7 +22,7 @@ Ask in chat and say what should run and when. The Helmsman can arrange:
 
 A schedule runs as the person who created it, with that person's access.
 
-A schedule the Helmsman creates replaces an active schedule with the same target and the same name. The target is the agent a schedule starts or the run it resumes. The replaced schedule is deleted, never fires again and leaves Triggers. Schedules with different names coexist, even for one target. A paused or expired schedule is not replaced. To keep two schedules of one target side by side, give each its own name.
+A schedule the Helmsman creates replaces an active schedule you created with the same target and the same name. The target is the agent a schedule starts or the run it resumes. The replaced schedule is deleted, never fires again and leaves Triggers. A schedule another person created is never replaced, even with the same target and name. Schedules with different names coexist, even for one target. A paused or expired schedule is not replaced. To keep two schedules of one target side by side, give each its own name.
 
 ## Limits on schedules set up in chat
 

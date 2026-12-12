@@ -31,6 +31,7 @@ const DATABASE_URL = process.env['DATABASE_URL'];
 const SOURCE_SCHEMA = tenantIdToSchemaName('a0000000-0000-0000-0000-000000000001' as TenantId);
 const TENANT = createTenantContext(randomUUID() as TenantId);
 const SPACE = randomUUID();
+const CREATOR = randomUUID();
 const WAIT_FOR_BLOCKED_MS = 10_000;
 
 let handle: ReturnType<typeof createDatabase> | undefined;
@@ -64,6 +65,7 @@ afterAll(async () => {
 function wake(): NewAgentScheduleRow & ScheduleIdentity {
   return {
     spaceId: SPACE,
+    creatorUserId: CREATOR,
     name: 'next-wake',
     action: 'start_run',
     kind: 'one_shot',

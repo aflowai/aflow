@@ -399,11 +399,12 @@ export const HAND_OVER_TASKS = [
     },
     context: ctx('agent.schedule.create'),
     inputTemplate: {
-      // A create replaces the pending schedule of its target and name. The case
-      // and the run make each hand-over's name its own, so a second hand-over
-      // never deletes a first that has not fired. The repository comes last,
-      // so where a long owner and repository would pass the name's cap, the
-      // cut takes from them and keeps the case and the run.
+      // A create replaces the pending schedule of its creator, target and
+      // name. The case and the run make each hand-over's name its own, so a
+      // second hand-over never deletes a first that has not fired. The
+      // repository comes last, so where a long owner and repository would
+      // pass the name's cap, the cut takes from them and keeps the case and
+      // the run.
       name: {
         $truncate: [
           {

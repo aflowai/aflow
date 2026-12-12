@@ -3,11 +3,14 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { type Database, agentSchedules, type NewAgentScheduleRow } from '@aflow/database';
 
 /**
- * What names one schedule: its space, its target and its name. The target is
- * the agent it starts or the run it resumes, so both column sets take part.
+ * What names one schedule: its space, its creator, its target and its name.
+ * The target is the agent it starts or the run it resumes, so both column sets
+ * take part. A schedule runs as its creator with that person's access, so the
+ * creator takes part too and one user's create never removes another's.
  */
 export interface ScheduleIdentity {
   spaceId: string;
+  creatorUserId: string;
   name: string;
   targetKind: 'platform-role' | 'custom-agent' | null;
   targetSystemRole: string | null;
@@ -43,6 +46,7 @@ function identityLockKey(identity: ScheduleIdentity): string {
   return [
     'schedule-identity',
     identity.spaceId,
+    identity.creatorUserId,
     identity.targetKind ?? '',
     identity.targetSystemRole ?? '',
     identity.targetAgentId ?? '',
@@ -65,6 +69,7 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
         .where(
           and(
             eq(agentSchedules.spaceId, identity.spaceId),
+            eq(agentSchedules.creatorUserId, identity.creatorUserId),
             eq(agentSchedules.name, identity.name),
             eq(agentSchedules.status, 'active'),
             sameValue(agentSchedules.targetKind, identity.targetKind),
@@ -94,9 +99,9 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
 
 /**
  * Create a schedule in place of the active one of the same identity, so two
- * sessions that each arm the next wake under one name leave one wake, not two
- * firing together. A schedule of another name or target is left alone, and so
- * is one that is no longer active.
+ * sessions of one creator that each arm the next wake under one name leave one
+ * wake, not two firing together. A schedule of another creator, name or target
+ * is left alone, and so is one that is no longer active.
  */
 export async function createScheduleReplacing(
   store: ScheduleCreateStore,
