@@ -22,6 +22,8 @@ Ask in chat and say what should run and when. The Helmsman can arrange:
 
 A schedule runs as the person who created it, with that person's access.
 
+A schedule the Helmsman creates replaces an active schedule with the same target and the same name. The target is the agent a schedule starts or the run it resumes. The replaced schedule is deleted, never fires again and leaves Triggers. Schedules with different names coexist, even for one target. A paused or expired schedule is not replaced. To keep two schedules of one target side by side, give each its own name.
+
 ## Limits on schedules set up in chat
 
 A schedule the Helmsman creates fires at most once a minute. A repeating one runs until its end date, 30 days after it is set up unless it is given another, and has no limit on how many times it runs unless you ask for one. A schedule that runs when another agent finishes stops after 50 runs at most, or sooner if it is given a lower limit. Before a schedule reaches its end date or its limit, the conversation that set it up is told, so you can move the end date or lift the limit. A schedule that has ended shows as **expired**; ask the Helmsman for a new one, or for a later end date when you set it up.

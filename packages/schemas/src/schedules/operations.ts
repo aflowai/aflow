@@ -6,6 +6,7 @@ import {
   ScheduleKindSchema,
   ScheduleStatusSchema,
   FlowScheduleSchema,
+  SCHEDULE_NAME_MAX_LENGTH,
 } from './schedule.js';
 import { SCHEDULE_RENEWAL_WINDOW } from './renewal.js';
 import { WakeOperationRegistrations } from './wake.js';
@@ -31,9 +32,6 @@ export function eventScheduleCeilingRefusal(maxFirings: number): string {
 
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
-
-/** The most characters a schedule name holds. */
-export const SCHEDULE_NAME_MAX_LENGTH = 200;
 
 /** Minimum cron interval in seconds (60s = 1/min) */
 export const MIN_CRON_INTERVAL_SECONDS = 60;
