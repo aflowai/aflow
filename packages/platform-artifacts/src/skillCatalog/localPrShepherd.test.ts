@@ -4083,6 +4083,14 @@ describe('Local PR Shepherd — what its rules cannot act on goes to the agent',
     expect(refused.statuses.get('claim-hand-over')).toBe('succeeded');
     expect(refused.statuses.get('hand-over-to-agent')).toBe('succeeded');
     expect([...handOvers.keys()].sort()).toEqual([PR_CASE, `${PR_CASES}/merge_refused.json`]);
+    // Each hand-over arms a schedule of its own name, so the second create
+    // does not replace the first while that one has not fired.
+    expect(scheduleOf(conflicting).name).toBe(
+      `Local PR Shepherd hands over aflowai/aflow #94 (does_not_merge, run ${RUN_ID})`,
+    );
+    expect(scheduleOf(refused).name).toBe(
+      `Local PR Shepherd hands over aflowai/aflow #94 (merge_refused, run ${RUN_ID})`,
+    );
 
     // The pass after it ends on the refused head: the same case, not handed over again.
     const after = green({ handoff: readBack(refused), handOvers });
@@ -4273,7 +4281,9 @@ describe('Local PR Shepherd — what its rules cannot act on goes to the agent',
       const brief = briefOf(persisted);
       expect(brief).toContain('open pull requests: 401 — Bad credentials');
       expect(brief).not.toContain('The pull request: #');
-      expect(scheduleOf(persisted).name).toBe('Local PR Shepherd hands over aflowai/aflow');
+      expect(scheduleOf(persisted).name).toBe(
+        `Local PR Shepherd hands over aflowai/aflow (unlisted, run ${RUN_ID})`,
+      );
 
       for (let next = 0; next < 3; next += 1) {
         const again = pass({ listStatus: 401, turn: 94, unlistedForMs: PERSISTS, handOvers });

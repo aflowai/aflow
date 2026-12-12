@@ -306,7 +306,8 @@ describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
     expect(query.params).toEqual([SPACE, 'next-wake', 'active', 'custom-agent', DESK_AGENT]);
   });
 
-  it('holds the identity for the transaction, so two creates of it cannot both miss', async () => {
+  // scheduleCreateReplace.pg.test.ts runs two creates at once against Postgres.
+  it('takes a transaction lock named by the identity', async () => {
     const { tx, recorded } = recordingTx();
 
     await tenantScheduleCreateStore(tx).lockIdentity({

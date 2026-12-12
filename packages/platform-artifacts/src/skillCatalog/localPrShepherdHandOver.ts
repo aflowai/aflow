@@ -361,6 +361,7 @@ export const HAND_OVER_TASKS = [
       ...REPOSITORY,
       bindingId: runInput('bindingId'),
       runId: { kind: 'run_id' as const },
+      handOverCase: out(NAME_HAND_OVER_CASE_TASK, 'decision'),
       now: { kind: 'clock' as const, format: 'iso' as const },
       decision: out('decide', 'decision'),
       reason: out('decide', 'reason'),
@@ -397,6 +398,9 @@ export const HAND_OVER_TASKS = [
     },
     context: ctx('agent.schedule.create'),
     inputTemplate: {
+      // A create replaces the pending schedule of its target and name. The case
+      // and the run make each hand-over's name its own, so a second hand-over
+      // never deletes a first that has not fired.
       name: {
         $concat: [
           'Local PR Shepherd hands over ',
@@ -404,6 +408,11 @@ export const HAND_OVER_TASKS = [
           '/',
           bind('repo'),
           optionalPart(' #', text('number')),
+          ' (',
+          optionalPart(text('handOverCase'), ', '),
+          'run ',
+          bind('runId'),
+          ')',
         ],
       },
       description:
