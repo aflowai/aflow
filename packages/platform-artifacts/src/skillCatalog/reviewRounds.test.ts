@@ -29,13 +29,13 @@ import { PUBLISH_LOCAL_CHANGES } from './publishLocalChanges.js';
 import { AFTER_REVIEW_SETTLE_RULES } from './publishLocalChangesAfterReview.js';
 import { REVIEW_LOCAL_CHANGES, REVIEW_SUMMARY_MAX_LENGTH } from './reviewLocalChanges.js';
 import {
-  FIRST_ROUND_MINOR_REASON,
+  APPROVED_NOTHING_FIRST_REASON,
   FIX_BRIEF_ADDED_MAX_LENGTH,
   FIX_BRIEF_OPENING,
   FIX_BRIEF_REVIEW,
   LATER_ROUND_REASON,
   MAJOR_ALWAYS_REASON,
-  NITS_ONLY_FIRST_REASON,
+  MINORS_REASON,
   NOT_APPROVED_FIRST_REASON,
   REVIEW_ROUNDS,
   REVIEW_ROUNDS_MAX,
@@ -398,20 +398,26 @@ describe('Review Rounds — the rounds rule', () => {
     [
       'round 1, a minor',
       { round: 1, verdict: 'approve', findings: [finding('nit'), finding('minor')] },
-      'fix_before_merge',
-      FIRST_ROUND_MINOR_REASON,
+      'publish_as_is',
+      MINORS_REASON,
+    ],
+    [
+      'round 1, a minor, not approved',
+      { round: 1, verdict: 'request_changes', findings: [finding('minor')] },
+      'publish_as_is',
+      MINORS_REASON,
     ],
     [
       'round 1, nits alone',
       { round: 1, verdict: 'approve', findings: [finding('nit')] },
       'publish_as_is',
-      NITS_ONLY_FIRST_REASON,
+      MINORS_REASON,
     ],
     [
       'round 1, nothing',
       { round: 1, verdict: 'approve', findings: [] },
       'publish_as_is',
-      NITS_ONLY_FIRST_REASON,
+      APPROVED_NOTHING_FIRST_REASON,
     ],
     [
       'round 1, not approved',
@@ -457,7 +463,7 @@ describe('Review Rounds — the rounds rule', () => {
       'round 1, only the needs_setup minor',
       { round: 1, verdict: 'approve', findings: [finding('minor', NEEDS_SETUP_FINDING_KIND)] },
       'publish_as_is',
-      NITS_ONLY_FIRST_REASON,
+      APPROVED_NOTHING_FIRST_REASON,
     ],
   ];
   it.each(cases)('%s', (_name, state, decision, reason) => {
@@ -485,10 +491,10 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
     expect(state['rounds']).toHaveLength(1);
   });
 
-  it('fixes a first-round minor once, then takes a second round of minors as it stands', () => {
+  it('fixes a first-round major once, then takes a second round of minors as it stands', () => {
     const { ran, state } = run({
       reviews: [
-        { verdict: 'approve', findings: [finding('minor')] },
+        { verdict: 'approve', findings: [finding('major')] },
         { verdict: 'approve', findings: [finding('minor')] },
       ],
     });
@@ -530,7 +536,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   });
 
   it('keeps the last reviewed head where a fix round’s review did not finish, and records the review as what stopped', () => {
-    const { ran, state } = run({ reviews: [{ verdict: 'approve', findings: [finding('minor')] }] });
+    const { ran, state } = run({ reviews: [{ verdict: 'approve', findings: [finding('major')] }] });
     expect(ran).toContain('review-2');
     expect(ran).not.toContain('decide-2');
     expect(state).toMatchObject({
@@ -541,7 +547,8 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
     });
   });
 
-  const minorFirst = { verdict: 'approve' as const, findings: [finding('minor')] };
+  const majorFirst = { verdict: 'approve' as const, findings: [finding('major')] };
+  const minorLater = { verdict: 'approve' as const, findings: [finding('minor')] };
   const brokenFixes: Array<['failed' | 'refused' | 'no_patch', StopReason]> = [
     ['failed', 'fix_failed'],
     ['refused', 'fix_failed'],
@@ -550,7 +557,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   it.each(brokenFixes)(
     'tells a round-2 fix that ends %s from the limit, though the decision reads fix_before_merge',
     (fix, why) => {
-      const { ran, state } = run({ reviews: [minorFirst, minorFirst], fixes: { 2: fix } });
+      const { ran, state } = run({ reviews: [majorFirst, minorLater], fixes: { 2: fix } });
       expect(ran).toContain('fix-2');
       expect(ran).not.toContain('review-2');
       expect(state).toMatchObject({
@@ -573,7 +580,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   });
 
   it('records a round whose patch did not apply as what stopped', () => {
-    const { ran, state } = run({ reviews: [minorFirst, minorFirst], conflicts: [2] });
+    const { ran, state } = run({ reviews: [majorFirst, minorLater], conflicts: [2] });
     expect(ran).not.toContain('review-2');
     expect(state).toMatchObject({
       headSha: headOf(1),
@@ -594,7 +601,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   });
 
   it("names the base as the head to grade where the commission's patch did not apply in round 1", () => {
-    const { ran, state } = run({ reviews: [minorFirst], conflicts: [1] });
+    const { ran, state } = run({ reviews: [majorFirst], conflicts: [1] });
     expect(ran).not.toContain('review-1');
     expect(state).toMatchObject({
       headSha: BASE,
@@ -615,7 +622,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   it.each([1, 2])(
     'records a round %i commit that host.file.patch refused as what stopped, and still names the head',
     (round) => {
-      const { ran, state } = run({ reviews: [minorFirst, minorFirst], refusedCommits: [round] });
+      const { ran, state } = run({ reviews: [majorFirst, minorLater], refusedCommits: [round] });
       expect(ran).toContain(`commit-${String(round)}`);
       expect(ran).not.toContain(`review-${String(round)}`);
       expect(ran.at(-1)).toBe('record-stop');
@@ -636,7 +643,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   it.each(['failed', 'cancelled', 'running', 'paused'])(
     'tells a commission whose run is %s from one that reported no patch',
     (status) => {
-      const { ran, state } = run({ reviews: [minorFirst], commissionStatus: status });
+      const { ran, state } = run({ reviews: [majorFirst], commissionStatus: status });
       expect(ran).toEqual(['read-commission', 'record-stop']);
       expect(state['headSha'] ?? null).toBeNull();
       expect(state['stoppedAt']).toEqual(stoppedAt(1, 'commission_not_completed'));
@@ -644,7 +651,7 @@ describe('Review Rounds — rounds on a patch with no remote', () => {
   );
 
   it('reviews nothing from a commission that did not complete, even where it reports a patch', () => {
-    const { ran } = run({ reviews: [minorFirst], commissionStatus: 'failed' });
+    const { ran } = run({ reviews: [majorFirst], commissionStatus: 'failed' });
     expect(ran).not.toContain('commit-1');
     const commit = tasks.find((t) => t.taskId === 'commit-1');
     expect(commit?.when).toMatchObject({
@@ -698,12 +705,13 @@ describe("Review Rounds — the loop's call path", () => {
     );
   });
 
+  const major = { verdict: 'approve' as const, findings: [finding('major')] };
   const minor = { verdict: 'approve' as const, findings: [finding('minor')] };
 
   it('runs a fix round from a brief that leaves room for the longest review summary, with that summary', () => {
     const brief = 'x'.repeat(COMMISSION_BRIEF_MAX_LENGTH - FIX_BRIEF_ADDED_MAX_LENGTH);
     const reviewSummary = 'y'.repeat(REVIEW_SUMMARY_MAX_LENGTH);
-    const { inputs, state } = run({ reviews: [minor, minor], brief, reviewSummary });
+    const { inputs, state } = run({ reviews: [major, minor], brief, reviewSummary });
     const start = WorkflowRunStartInputSchema.parse(inputs.get('fix-2'));
     const task = (start.inputs as Record<string, string>)['task'] ?? '';
     expect(task).toBe(FIX_BRIEF_OPENING + brief + FIX_BRIEF_REVIEW + reviewSummary);
@@ -719,7 +727,7 @@ describe("Review Rounds — the loop's call path", () => {
         FIX_BRIEF_REVIEW.length -
         reviewSummary.length,
     );
-    const { ran, inputs, state } = run({ reviews: [minor, minor], brief, reviewSummary });
+    const { ran, inputs, state } = run({ reviews: [major, minor], brief, reviewSummary });
     expect(inputs.get('fit-2')?.['state']).toMatchObject({ length: COMMISSION_BRIEF_MAX_LENGTH });
     expect(ran).toContain('fix-2');
     expect(state['stoppedAt']).toEqual(stoppedAt(2, 'taken_as_it_stands'));
@@ -741,7 +749,7 @@ describe("Review Rounds — the loop's call path", () => {
   ])(
     'stops at fix_brief_too_long, starting no fix round, for %s',
     (_name, brief, reviewSummary) => {
-      const { ran, state } = run({ reviews: [minor, minor], brief, reviewSummary });
+      const { ran, state } = run({ reviews: [major, minor], brief, reviewSummary });
       expect(ran).toContain('fit-2');
       expect(ran).not.toContain('fix-2');
       expect(state).toMatchObject({
@@ -754,7 +762,7 @@ describe("Review Rounds — the loop's call path", () => {
 
   it('counts the fix brief in characters and its inputs in bytes, as the start checks them', () => {
     const brief = '😀'.repeat(1000);
-    const { ran, inputs } = run({ reviews: [minor, minor], brief, reviewSummary: 'review 1' });
+    const { ran, inputs } = run({ reviews: [major, minor], brief, reviewSummary: 'review 1' });
     expect(ran).toContain('fix-2');
     const start = WorkflowRunStartInputSchema.parse(inputs.get('fix-2'));
     expect(inputs.get('fit-2')?.['state']).toEqual({
@@ -767,7 +775,7 @@ describe("Review Rounds — the loop's call path", () => {
     // Each of these is one character and four bytes.
     const brief = '😀'.repeat(8200);
     const { ran, inputs, state } = run({
-      reviews: [minor, minor],
+      reviews: [major, minor],
       brief,
       reviewSummary: 'review 1',
     });

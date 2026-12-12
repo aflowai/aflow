@@ -28,7 +28,7 @@
     "contentHash": "814ea9d7d423194beaa22fd9e22a10053bd5426d3d352de9df4cfbbc044296df"
   },
   "coding-loop": {
-    "version": 139,
+    "version": 140,
     "contentHash": "c412b48fa51852c42a8325254f8a12c78343e2dddcd628bef2c83be4bba7ffec"
   },
   "coding-pr-loop": {
@@ -112,15 +112,15 @@
     "contentHash": "087550116c8a38b7e2c401dd34a5e8002568a3db0ab8dd8d22ecb2a0e6d83d75"
   },
   "local-publish": {
-    "version": 71,
-    "contentHash": "f182597c02bbd9e0eab012d25069fc70ab481e9264d0922e223cc1dc8e451e50"
+    "version": 72,
+    "contentHash": "3d5816bf6b99df4292c97862a9a354e5e9e8c8aabb489dbc9777f594384dcdc7"
   },
   "local-review-quick-start": {
     "version": 1,
     "contentHash": "3f4d1d30ba290aa0c1375e96fabac69bbdc916d1de5f4148b464fa6d9b1ebf78"
   },
   "local-review-rounds": {
-    "version": 1,
+    "version": 2,
     "contentHash": "e666a0939d9992fa113324d722da596dbfc26c94342b8d40678bd1f63e53fa9e"
   },
   "local-shepherd": {

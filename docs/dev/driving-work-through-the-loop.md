@@ -145,10 +145,9 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    decides by the rounds rule, records, and gates its push on (Plan 315 D22).
    `rule-after-review` looks the case up in the rounds rule's table (`ROUNDS_RULE`,
    `@aflow/schemas`) over the round, the severest finding and the verdict, with no model
-   asked. A blocker or a major is `fix_before_merge` at any round. On the slice's first
-   publication a minor under `approve` or `comment` is `fix_before_merge`. Once its fix
-   round has run, minors and nits alone are `publish_as_is`. An `approve` over nothing, or
-   over nits on the first publication, is `publish_as_is`. Only a case no row covers
+   asked. A blocker or a major is `fix_before_merge` at any round. Minors and nits alone
+   are `publish_as_is` at any round, the slice's first publication included, under every
+   verdict. An `approve` over nothing is `publish_as_is`. Only a case no row covers
    reaches `decide-after-review`, the space's decision model, and an answer below its bar
    holds the branch. `settle-after-review` records the decision. The round is the
    publication's `round` input, 1 by default, which you pass one higher on each

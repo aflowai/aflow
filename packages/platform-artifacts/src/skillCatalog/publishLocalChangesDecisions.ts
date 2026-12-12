@@ -53,7 +53,8 @@ export const AFTER_CHECK_QUESTION = {
  * The cases the measurement asks it of: a review that did not approve,
  * whatever it found, and an approving one with a minor or worse among its
  * findings. The skill asks it only of a case the rounds rule's table leaves
- * open, each of which is a review that did not approve. Its wording is
+ * open. The table covers every finished review today, so the skill asks it of
+ * none until a row is narrowed. Its wording is
  * unchanged from when the skill first asked it, so a new measurement compares
  * with the old.
  */

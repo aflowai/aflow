@@ -63,10 +63,9 @@ import {
   PullRequestFindingsSchema,
   PullRequestGapsSchema,
   pullRequestReviewRecord,
-  ROUNDS_RULE_FIRST_MINOR_REASON,
-  ROUNDS_RULE_LATER_REASON,
   ROUNDS_RULE_MAJOR_REASON,
-  ROUNDS_RULE_NITS_ONLY_REASON,
+  ROUNDS_RULE_MINORS_REASON,
+  ROUNDS_RULE_NOTHING_REASON,
   roundsRuleRound,
   roundsRuleRow,
   roundsRuleSeverest,
@@ -158,6 +157,8 @@ import {
   MODEL_FIX_REASON,
   MODEL_PUBLISH_REASON,
   MODEL_UNDECIDED_REASON,
+  ROUNDS_RULE_DECIDE_RULES,
+  RULE_AFTER_REVIEW_OTHERWISE,
   RULE_AFTER_REVIEW_TASK_ID,
 } from './publishLocalChangesAfterReview.js';
 import {
@@ -5176,28 +5177,36 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       }
     });
 
-    it("a minor on the slice's first publication is fix_before_merge under approve or comment — the one round", () => {
-      for (const review of ['approve', 'comment'] as const) {
-        for (const round of ['absent', 1] as const) {
-          const label = `${review}, round ${String(round)}`;
-          const outcome = reviewedWith({ review, findings: MINORS, round });
-          expectSettled(outcome, 'fix_before_merge', ROUNDS_RULE_FIRST_MINOR_REASON, label);
-          expectKeptLocal(outcome, label);
-          expect(askedModel(outcome), label).toBe(false);
-          // Every finding is handed on, for the fix round's publication to mark,
-          // and the earlier round's closed one goes on beside them.
-          expect(outcome.state['findings'], label).toHaveLength(MINORS.length + 1);
-          expect(outcome.state['findings'], label).toContainEqual(EARLIER);
-        }
+    it('round 1, severest minor, verdict approve decides publish_as_is: pushed with no ask, no override and no model call', () => {
+      for (const round of ['absent', 1] as const) {
+        const label = `round ${String(round)}`;
+        const outcome = reviewedWith({ review: 'approve', findings: MINORS, round });
+        expect(outcome.outputs.get(GRADE_FINDINGS_TASK_ID)?.['decision'], label).toBe('minor');
+        expect(outcome.outputs.get(RULE_AFTER_REVIEW_TASK_ID), label).toEqual({
+          decision: 'publish_as_is',
+          reason: ROUNDS_RULE_MINORS_REASON,
+        });
+        expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, label);
+        expect(askedModel(outcome), label).toBe(false);
+        expect(outcome, label).toMatchObject({ asked: false, pushed: true });
+        expect(outcome.ran, label).not.toContain('approve-push');
+        expect(outcome.state, label).toMatchObject({
+          pushDecision: 'push',
+          overrideCheck: 'none',
+          afterReviewOverride: null,
+        });
+        // The pull request lists the findings left open, the earlier round's closed one beside them.
+        expect(outcome.state['findings'], label).toHaveLength(MINORS.length + 1);
+        expect(outcome.state['findings'], label).toContainEqual(EARLIER);
       }
     });
 
-    it('once a fix round has run, minors and nits alone are publish_as_is under every verdict, with no model call, and the pull request lists them open', () => {
-      for (const review of ['approve', 'comment'] as const) {
-        for (const round of [2, 3, 7] as const) {
+    it('minors and nits alone are publish_as_is at every round, the first included, under every verdict, with no model call, and the pull request lists them open', () => {
+      for (const review of ['approve', 'comment', 'request_changes'] as const) {
+        for (const round of ['absent', 1, 2, 3, 7] as const) {
           const label = `${review}, round ${String(round)}`;
           const outcome = reviewedWith({ review, findings: [SLIP, STALE, NAME], round });
-          expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_LATER_REASON, label);
+          expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, label);
           expect(askedModel(outcome), label).toBe(false);
           expect(outcome, label).toMatchObject({ asked: false, pushed: true });
           expect(outcome.state, label).toMatchObject({
@@ -5238,7 +5247,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       ] as const) {
         const label = `round ${String(round)}`;
         const outcome = reviewedWith({ review: 'comment', findings, round });
-        expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_LATER_REASON, label);
+        expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, label);
         expect(askedModel(outcome), label).toBe(false);
         expect(outcome, label).toMatchObject({ asked: false, pushed: true });
       }
@@ -5258,27 +5267,28 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       }
     });
 
-    it('approve over nothing above a nit is publish_as_is on the first publication, and over nothing at every round: the approve path as it was', () => {
-      for (const [found, findings, rounds] of [
-        ['nothing', [], ['absent', 1, 2, 5]],
-        ['nits alone', [NAME, NIT_TOO], ['absent', 1]],
-        ['as many nits as a review can return', nits(REVIEW_FINDINGS_MAX), ['absent', 1]],
+    it('approve over nothing, or over nits alone, is publish_as_is at every round: the approve path as it was', () => {
+      for (const [found, findings, reason] of [
+        ['nothing', [], ROUNDS_RULE_NOTHING_REASON],
+        ['nits alone', [NAME, NIT_TOO], ROUNDS_RULE_MINORS_REASON],
+        [
+          'as many nits as a review can return',
+          nits(REVIEW_FINDINGS_MAX),
+          ROUNDS_RULE_MINORS_REASON,
+        ],
       ] as const) {
-        for (const round of rounds) {
+        for (const round of ['absent', 1, 2, 5] as const) {
           const label = `${found}, round ${String(round)}`;
           const outcome = reviewedWith({ review: 'approve', findings, round });
-          expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_NITS_ONLY_REASON, label);
+          expectSettled(outcome, 'publish_as_is', reason, label);
           expect(askedModel(outcome), label).toBe(false);
           expect(outcome, label).toMatchObject({ asked: false, pushed: true });
           expect(outcome.state['pushDecision'], label).toBe('push');
         }
       }
-      expect(ROUNDS_RULE_NITS_ONLY_REASON).toBe(
-        'nits-only review: the rounds rule ends the rounds',
-      );
     });
 
-    it("never takes a fix round for the review's needs_setup finding, hands it on to none, and still takes one for a real minor beside it (Plan 320 D21)", () => {
+    it("never takes a fix round for the review's needs_setup finding, hands it on to none, and still takes one for a real major beside it (Plan 320 D21)", () => {
       const setup = {
         kind: NEEDS_SETUP_FINDING_KIND,
         severity: 'minor',
@@ -5287,7 +5297,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
         evidence: 'The range changes `src/web/Checkout.vue`, which matches the folder’s `uiPaths`.',
       } as Finding;
       const alone = reviewedWith({ review: 'approve', findings: [NAME, setup] });
-      expectSettled(alone, 'publish_as_is', ROUNDS_RULE_NITS_ONLY_REASON, 'needs_setup alone');
+      expectSettled(alone, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, 'needs_setup alone');
       expect(alone.outputs.get(GRADE_FINDINGS_TASK_ID)?.['decision']).toBe('nit');
       expect(alone).toMatchObject({ asked: false, pushed: true });
       expect(alone.state['pushDecision']).toBe('push');
@@ -5299,15 +5309,15 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       const described = HostCommitDescribeInputSchema.parse(alone.inputs.get('describe-pr'));
       expect(described.review?.findings?.at(-1)).toMatchObject({ kind: NEEDS_SETUP_FINDING_KIND });
 
-      const beside = reviewedWith({ review: 'approve', findings: [SLIP, setup] });
-      expectSettled(
-        beside,
-        'fix_before_merge',
-        ROUNDS_RULE_FIRST_MINOR_REASON,
-        'a minor beside it',
-      );
+      // A real minor beside it is graded a minor, and publishes as it stands.
+      const minor = reviewedWith({ review: 'approve', findings: [SLIP, setup] });
+      expect(minor.outputs.get(GRADE_FINDINGS_TASK_ID)?.['decision']).toBe('minor');
+      expectSettled(minor, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, 'a minor beside it');
+
+      const beside = reviewedWith({ review: 'approve', findings: [LEAK, setup] });
+      expectSettled(beside, 'fix_before_merge', ROUNDS_RULE_MAJOR_REASON, 'a major beside it');
       expect(PullRequestFindingsSchema.parse(beside.state['findings']).map((f) => f.claim)).toEqual(
-        [SLIP.claim, EARLIER.claim],
+        [LEAK.claim, EARLIER.claim],
       );
       // `fixRound.findings` is the composition's, so the round is handed the
       // change's own findings alone; whoever briefs it from the review run is
@@ -5316,7 +5326,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
         PullRequestFindingsSchema.parse(beside.outputs.get('describe-pr')?.['findings']).map(
           (f) => f.claim,
         ),
-      ).toEqual([SLIP.claim, EARLIER.claim]);
+      ).toEqual([LEAK.claim, EARLIER.claim]);
       const declared = (id: string) =>
         wf.stateVariables.find((v) => v.variableId === id)?.description ?? '';
       for (const told of [
@@ -5355,11 +5365,11 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
   });
 
   describe('a case no row covers reaches the decision model, and only such a case', () => {
-    // A review short of approve over nothing could not judge the range: it
-    // is the publication's own decision, never the rounds rule's model.
-    const UNCOVERED_CASES = [
+    // The cases the model once decided on round 1, which the table now covers.
+    const FORMERLY_UNCOVERED = [
       ['round 1, comment over nits', { review: 'comment', findings: [NAME], round: 1 }],
       ['round 1, request_changes over nits', { review: 'request_changes', findings: [NAME] }],
+      ['round 1, request_changes over minors', { review: 'request_changes', findings: MINORS }],
     ] as const;
 
     it('asks the space’s decision model, named by no step, the review’s question at its bar', () => {
@@ -5383,35 +5393,48 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       expect([...decisions].sort()).toEqual([...AFTER_REVIEW_ROUTES].sort());
     });
 
-    for (const [name, scenario] of UNCOVERED_CASES) {
-      it(`${name}: takes the model's answer above its bar, and holds the branch below it or where the step fails`, () => {
-        const ruled = reviewedWith(scenario);
-        expect(ruled.outputs.get(RULE_AFTER_REVIEW_TASK_ID)?.['decision']).toBe('uncovered');
-
-        for (const [answer, decision, reason] of [
-          [{ value: 'publish_as_is', confidence: 0.9 }, 'publish_as_is', MODEL_PUBLISH_REASON],
-          [{ value: 'fix_before_merge', confidence: 0.9 }, 'fix_before_merge', MODEL_FIX_REASON],
-          [{ value: 'publish_as_is', confidence: 0.6 }, 'fix_before_merge', MODEL_UNDECIDED_REASON],
-          ['fails', 'fix_before_merge', MODEL_UNDECIDED_REASON],
-        ] as const) {
-          const label = `${name}, ${JSON.stringify(answer)}`;
-          const outcome = reviewedWith({ ...scenario, afterReviewAnswer: answer });
-          expect(askedModel(outcome), label).toBe(true);
-          expectSettled(outcome, decision, reason, label);
-          if (answer === 'fails') {
-            // The step is optional: its failure is recorded, and the run goes on to hold the branch.
-            expect(
-              [...outcome.statuses].filter(([, status]) => status === 'failed'),
-              label,
-            ).toEqual([[DECIDE_AFTER_REVIEW_TASK_ID, 'failed']]);
-            expect(outcome, label).toMatchObject({ asked: false, pushed: false });
-            expect(outcome.state['pushDecision'], label).toBe('keep_local');
-          } else if (decision === 'fix_before_merge') {
-            expectKeptLocal(outcome, label);
-          }
-        }
+    for (const [name, scenario] of FORMERLY_UNCOVERED) {
+      it(`${name}: the table decides publish_as_is, and the model is not asked`, () => {
+        const outcome = reviewedWith({
+          ...scenario,
+          afterReviewAnswer: { value: 'fix_before_merge', confidence: 0.95 },
+        });
+        expect(outcome.outputs.get(RULE_AFTER_REVIEW_TASK_ID)?.['decision'], name).toBe(
+          'publish_as_is',
+        );
+        expectSettled(outcome, 'publish_as_is', ROUNDS_RULE_MINORS_REASON, name);
+        expect(askedModel(outcome), name).toBe(false);
+        expect(outcome, name).toMatchObject({ asked: false, pushed: true });
       });
     }
+
+    it("settles a case no row covers by the model's answer above its bar, and holds the branch below it or where the step fails", () => {
+      // No finished review reaches this today: a review short of approve over
+      // nothing is the publication's own decision. The rules are read as the
+      // settle task reads them, over the one state the table leaves open.
+      const uncovered = { verdict: 'comment', round: 1, severest: 'none' };
+      const rule = (state: Record<string, unknown>) =>
+        decideByRules({
+          state,
+          rules: [...ROUNDS_RULE_DECIDE_RULES],
+          otherwise: RULE_AFTER_REVIEW_OTHERWISE,
+        });
+      expect(rule(uncovered).decision).toBe('uncovered');
+      for (const [answer, decision, reason] of [
+        ['publish_as_is', 'publish_as_is', MODEL_PUBLISH_REASON],
+        ['fix_before_merge', 'fix_before_merge', MODEL_FIX_REASON],
+        [null, 'fix_before_merge', MODEL_UNDECIDED_REASON],
+      ] as const) {
+        expect(
+          decideByRules({
+            state: { ...uncovered, answer },
+            rules: [...AFTER_REVIEW_SETTLE_RULES],
+            otherwise: AFTER_REVIEW_SETTLE_OTHERWISE,
+          }),
+          String(answer),
+        ).toMatchObject({ decision, reason });
+      }
+    });
 
     it('never asks the rounds rule’s model over a review short of approve that named nothing, at any round', () => {
       for (const review of ['comment', 'request_changes'] as const) {
@@ -5551,13 +5574,13 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
     const GITHUB_READS = ['read-override-pr', 'read-override-pin', 'read-override-handoff'];
     const BUDGET_SPENT: OnGitHub = { shepherdDecision: 'abandon' };
 
-    /** Over minors from a review that did not approve: the rule's fix_before_merge, set aside. */
+    /** Over a major from a review that did not approve: the rule's fix_before_merge, set aside. Only a blocker or a major is held, so the push still asks. */
     function overridden(
       override: Override,
       extra: Partial<Scenario> & { round?: Round } = {},
     ): Outcome {
       return reviewedWith({
-        findings: MINORS,
+        findings: [SLIP, LEAK],
         ...extra,
         inputs: { override, ...extra.inputs },
       });
@@ -5594,14 +5617,14 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       for (const taskId of PR_TASKS) expect(declined.ran).not.toContain(taskId);
     });
 
-    it("the hands-off label over fix_before_merge: pushes only where the branch's open pull request carries it", () => {
+    it("the hands-off label over fix_before_merge: the push asks over the major, and only where the branch's open pull request carries it", () => {
       const labelled = overridden(LABEL, { onGitHub: { handsOff: true } });
-      expect(labelled).toMatchObject({ asked: false, pushed: true });
+      expect(labelled).toMatchObject({ asked: true, pushed: true });
       expect(labelled.state).toMatchObject({
         overrideCheck: 'hands_off_label',
         afterReview: 'publish_as_is',
         afterReviewOverride: { ...LABEL, overrode: 'fix_before_merge' },
-        pushDecision: 'push',
+        pushDecision: 'ask',
       });
       expect(labelled.ran).not.toContain('read-override-pin');
 
@@ -5614,14 +5637,14 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
       }
     });
 
-    it("a shepherd rule over fix_before_merge: pushes only where the shepherd's own pinned record holds its budget spent", () => {
+    it("a shepherd rule over fix_before_merge: the push asks over the major, and only where the shepherd's own pinned record holds its budget spent", () => {
       const spent = overridden(SHEPHERD, { onGitHub: BUDGET_SPENT });
-      expect(spent).toMatchObject({ asked: false, pushed: true });
+      expect(spent).toMatchObject({ asked: true, pushed: true });
       expect(spent.state).toMatchObject({
         overrideCheck: 'shepherd_rule',
         afterReview: 'publish_as_is',
         afterReviewOverride: { ...SHEPHERD, overrode: 'fix_before_merge' },
-        pushDecision: 'push',
+        pushDecision: 'ask',
       });
       // Read by the pinned id, and trusted only from the login it was pinned as.
       expect(spent.inputs.get('read-override-handoff')).toMatchObject({
@@ -5715,7 +5738,7 @@ describe("Publish Local Changes — the rounds rule decides a review's findings,
 
     it('is neither checked nor recorded where it sets nothing aside — the decision already publish_as_is, or no findings', () => {
       for (const [label, extra] of [
-        ['publish_as_is after a fix round', { review: 'approve', round: 2 }],
+        ['publish_as_is over minors on round 1', { review: 'approve', findings: MINORS, round: 1 }],
         ['no findings', { review: 'approve', findings: [] }],
       ] as const) {
         const outcome = overridden(LABEL, { ...extra, onGitHub: { handsOff: false } });
@@ -6246,8 +6269,8 @@ describe('Publish Local Changes — a change with no message and no commission i
 });
 
 describe('Publish Local Changes — fix_before_merge hands the fix round its branch and base', () => {
-  const MINOR: Finding = {
-    severity: 'minor',
+  const MAJOR: Finding = {
+    severity: 'major',
     file: 'src/a.ts',
     line: 3,
     claim: 'An edge is unhandled.',
@@ -6259,7 +6282,7 @@ describe('Publish Local Changes — fix_before_merge hands the fix round its bra
       pushApproval: 'unless-unreviewed',
       review: 'request_changes',
       decision: 'approved',
-      findings: [MINOR],
+      findings: [MAJOR],
       commit,
       inputs: { owner: 'aflowai', repo: 'aflow', base: 'main' },
     });
