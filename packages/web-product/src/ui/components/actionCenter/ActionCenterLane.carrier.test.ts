@@ -42,6 +42,7 @@ it('keeps a carrier failure visible after the approved item disappears', () => {
   const state = {
     carrierFailures: [carrierFailure],
     lanes: { connections: [], approvals: [], inputs: [], stale: [] },
+    withheld: [],
     clearCarrierFailures: vi.fn(),
   } as unknown as UseActionCenterResult;
   const html = renderToStaticMarkup(
@@ -52,4 +53,22 @@ it('keeps a carrier failure visible after the approved item disappears', () => {
   expect(html).toContain('Dismiss');
   dismiss.action?.();
   expect(state.clearCarrierFailures).toHaveBeenCalledOnce();
+});
+
+it('names each withheld item by id, kind and reason when no card is pending', () => {
+  const state = {
+    carrierFailures: [],
+    lanes: { connections: [], approvals: [], inputs: [], stale: [] },
+    withheld: [
+      { id: 'step:broken', kind: 'human_approval', reason: 'title: too short' },
+      { kind: 'human_input', reason: 'an identity field is over its ceiling: id: too long' },
+    ],
+  } as unknown as UseActionCenterResult;
+  const html = renderToStaticMarkup(
+    createElement(WorkbenchNeedsAttention, { state, spaceId: 'space' }),
+  );
+  expect(html).toContain('data-action-center-withheld="2"');
+  expect(html).toContain('2 requests could not be shown as cards.');
+  expect(html).toContain('step:broken · human_approval · title: too short');
+  expect(html).toContain('(id over its limit) · human_input');
 });

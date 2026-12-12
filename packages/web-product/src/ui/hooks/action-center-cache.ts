@@ -1,7 +1,7 @@
 // React-free, so tests drive the cache rules through a bare QueryClient.
 import { replaceEqualDeep } from '@tanstack/react-query';
 import { ACTION_CENTER_LIST_LIMIT } from '@aflow/schemas';
-import type { ActionCenterItem } from './use-action-center-types.js';
+import type { ActionCenterItem, WithheldActionCenterItem } from './use-action-center-types.js';
 
 /*
  * The stream's snapshot holds what each Action Center source lists. Each
@@ -12,6 +12,8 @@ import type { ActionCenterItem } from './use-action-center-types.js';
 
 export interface ItemsPayload {
   items?: ActionCenterItem[];
+  /** Items the server could not send as cards. The Action Center names them. */
+  withheld?: WithheldActionCenterItem[];
   /**
    * The stream whose snapshot made the list whole, as `currentStream` in the
    * broker numbers it. Absent where the newest read was a REST read the route
@@ -25,13 +27,48 @@ export function isWhole(payload: ItemsPayload | undefined): boolean {
 }
 
 /** The snapshot's write. The route's limit has not cut it, so the list is whole. */
-export function snapshotPayload(items: ActionCenterItem[], stream: number | null): ItemsPayload {
-  return stream === null ? { items } : { items, wholeOn: stream };
+export function snapshotPayload(
+  items: ActionCenterItem[],
+  stream: number | null,
+  withheld: readonly WithheldActionCenterItem[] = [],
+): ItemsPayload {
+  const base: ItemsPayload = withheld.length > 0 ? { items, withheld: [...withheld] } : { items };
+  return stream === null ? base : { ...base, wholeOn: stream };
 }
 
-/** The cached payload with its items replaced, keeping where the list came from. */
-export function withItems(prev: ItemsPayload | undefined, items: ActionCenterItem[]): ItemsPayload {
-  return prev?.wholeOn === undefined ? { items } : { items, wholeOn: prev.wholeOn };
+/**
+ * The cached payload with its items replaced, keeping where the list came
+ * from. The withheld list is kept unless the write names a new one.
+ */
+export function withItems(
+  prev: ItemsPayload | undefined,
+  items: ActionCenterItem[],
+  withheld: readonly WithheldActionCenterItem[] | undefined = prev?.withheld,
+): ItemsPayload {
+  const base: ItemsPayload =
+    withheld && withheld.length > 0 ? { items, withheld: [...withheld] } : { items };
+  return prev?.wholeOn === undefined ? base : { ...base, wholeOn: prev.wholeOn };
+}
+
+/**
+ * The withheld list after a stream delta or a resolve. An id the delta serves
+ * as a card, withholds again, or closes leaves the old list, and the delta's
+ * own withheld entries join it.
+ */
+export function mergeWithheld(
+  prev: readonly WithheldActionCenterItem[] | undefined,
+  change: {
+    served?: readonly ActionCenterItem[];
+    withheld?: readonly WithheldActionCenterItem[];
+    closedIds?: readonly string[];
+  },
+): WithheldActionCenterItem[] {
+  const gone = new Set<string>();
+  for (const item of change.served ?? []) gone.add(item.id);
+  for (const entry of change.withheld ?? []) if (entry.id !== undefined) gone.add(entry.id);
+  for (const id of change.closedIds ?? []) gone.add(id);
+  const kept = (prev ?? []).filter((entry) => entry.id === undefined || !gone.has(entry.id));
+  return [...kept, ...(change.withheld ?? [])];
 }
 
 /**

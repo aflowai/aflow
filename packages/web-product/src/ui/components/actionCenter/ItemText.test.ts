@@ -102,6 +102,7 @@ function state(): UseActionCenterResult {
     resolveErrorById: {},
     resolve: vi.fn(),
     carrierFailures: [],
+    withheld: [],
   } as unknown as UseActionCenterResult;
 }
 

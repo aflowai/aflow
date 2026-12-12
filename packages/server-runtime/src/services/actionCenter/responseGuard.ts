@@ -2,11 +2,14 @@ import { z } from 'zod';
 import { ActionCenterItemSchema, type ActionCenterItem } from '@aflow/schemas';
 
 /**
- * An item the response could not carry even cut to fit. The listing names it
- * so the card is missing visibly rather than silently.
+ * An item the response could not carry even cut to fit. Every surface that
+ * lists items sends these beside them, and the Action Center names them to
+ * the operator, so a missing card is visible rather than silent. `id` is
+ * absent only when the item's own id is over its ceiling, because a cut id
+ * would name an item no source holds.
  */
 export const WithheldActionCenterItemSchema = z.object({
-  id: z.string().max(256),
+  id: z.string().max(256).optional(),
   kind: z.string().max(64),
   reason: z.string().max(2_000),
 });
@@ -20,15 +23,47 @@ export type FittedActionCenterItem =
 const CUT_MARK = '…';
 
 /**
- * Fit one item to the response schema. Fastify serialises a listing against
- * one schema, so a single item over a ceiling would answer 500 for every card
- * in the space. An over-long string or array is cut to its ceiling and the
- * item names each cut path in `clampedFields`. Any other failure withholds the
- * item and says why.
+ * Paths a cut must never touch. The resolve echoes `origin` back verbatim as
+ * its compare-and-set token and addresses the item by `id`, so a cut value
+ * there names an item or a pause no source holds. The rest decide who may act
+ * and on what.
+ */
+const UNCUT_ROOTS: ReadonlySet<string> = new Set([
+  'id',
+  'spaceId',
+  'kind',
+  'origin',
+  'status',
+  'assignee',
+  'allowedActions',
+  'resolverPolicy',
+  'bodyRef',
+]);
+
+/** Below the roots, a key naming an identity or a reference is never cut either. */
+const UNCUT_KEY = /^(id|.*(Id|Ids|Token|Hash|Ref|Refs))$/;
+
+function isUncutPath(path: ReadonlyArray<string | number>): boolean {
+  const [root] = path;
+  if (typeof root !== 'string' || UNCUT_ROOTS.has(root)) return true;
+  return path.some((key) => typeof key === 'string' && UNCUT_KEY.test(key));
+}
+
+/**
+ * Fit one item to the response schema. Fastify serialises a response against
+ * one schema, so an item over a ceiling would otherwise answer 500. An
+ * over-long display string or array is cut to its ceiling, and the item names
+ * each cut path in `clampedFields`. An identity or compare-and-set field over
+ * its ceiling withholds the item, as does any other failure, and says why.
  */
 export function fitActionCenterItem(item: ActionCenterItem): FittedActionCenterItem {
   const first = ActionCenterItemSchema.safeParse(item);
   if (first.success) return { fit: 'as_is', item };
+
+  const uncut = first.error.issues.filter(
+    (issue) => issue.code === 'too_big' && isUncutPath(issue.path),
+  );
+  if (uncut.length > 0) return withhold(item, uncut, 'an identity field is over its ceiling');
 
   const copy = structuredClone(item) as unknown as Record<string, unknown>;
   const clamped: string[] = [];
@@ -41,12 +76,12 @@ export function fitActionCenterItem(item: ActionCenterItem): FittedActionCenterI
     const marked = { ...copy, clampedFields: clamped.slice(0, 50) };
     const second = ActionCenterItemSchema.safeParse(marked);
     if (second.success) return { fit: 'clamped', item: marked as unknown as ActionCenterItem };
-    return withhold(item, second.error);
+    return withhold(item, second.error.issues);
   }
-  return withhold(item, first.error);
+  return withhold(item, first.error.issues);
 }
 
-/** Fit every item of a listing. Withheld items leave `items` and join `withheld`. */
+/** Fit every item of a list. Withheld items leave `items` and join `withheld`. */
 export function fitActionCenterItems(items: readonly ActionCenterItem[]): {
   items: ActionCenterItem[];
   clamped: ActionCenterItem[];
@@ -102,15 +137,21 @@ function cutString(value: string, max: number): string {
   return `${cut}${CUT_MARK}`;
 }
 
-function withhold(item: ActionCenterItem, error: z.ZodError): FittedActionCenterItem {
-  const reason = error.issues
+function withhold(
+  item: ActionCenterItem,
+  issues: readonly z.ZodIssue[],
+  lead?: string,
+): FittedActionCenterItem {
+  const detail = issues
     .slice(0, 5)
     .map((issue) => `${issue.path.join('.') || '(item)'}: ${issue.message}`)
     .join('; ');
+  const reason = lead ? `${lead}: ${detail}` : detail;
+  const idFits = item.id.length > 0 && item.id.length <= 256;
   return {
     fit: 'withheld',
     withheld: {
-      id: cutString(item.id, 256),
+      ...(idFits ? { id: item.id } : {}),
       kind: cutString(item.kind, 64),
       reason: cutString(reason || 'The item does not match the response schema.', 2_000),
     },

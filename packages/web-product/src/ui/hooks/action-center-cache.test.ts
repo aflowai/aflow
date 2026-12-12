@@ -14,6 +14,7 @@ import {
   isWhole,
   itemsStructuralSharing,
   keepWhole,
+  mergeWithheld,
   snapshotPayload,
   withItems,
   type ItemsPayload,
@@ -200,5 +201,25 @@ describe('keepWhole', () => {
   it('returns a write over a list that was not whole as it is', () => {
     const next = { items: itemsOf(2) };
     expect(keepWhole({ items: itemsOf(1) }, next, 1)).toBe(next);
+  });
+});
+
+describe('the withheld list in the Action Center cache', () => {
+  const entry = (id: string) => ({ id, kind: 'human_approval', reason: 'title: too short' });
+
+  it('keeps the withheld list through withItems and drops it when emptied', () => {
+    const snap = snapshotPayload(itemsOf(1), 1, [entry('w1')]);
+    expect(withItems(snap, itemsOf(2)).withheld).toEqual([entry('w1')]);
+    expect(withItems(snap, itemsOf(2), []).withheld).toBeUndefined();
+  });
+
+  it('drops an entry the delta serves as a card, withholds again, or closes', () => {
+    const prev = [entry('served'), entry('again'), entry('closed'), entry('kept')];
+    const next = mergeWithheld(prev, {
+      served: [item('served')],
+      withheld: [{ ...entry('again'), reason: 'newer' }],
+      closedIds: ['closed'],
+    });
+    expect(next).toEqual([entry('kept'), { ...entry('again'), reason: 'newer' }]);
   });
 });

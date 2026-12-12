@@ -1,6 +1,7 @@
 'use client';
 
 import { CarrierFailures } from '../actionCenter/CarrierFailures.js';
+import { WithheldItems } from '../actionCenter/WithheldItems.js';
 import { useMemo } from 'react';
 import { Badge, Column, Row, Text } from '@aflow/design-system';
 import { PLAN_STATE_LABELS } from '@aflow/schemas';
@@ -44,7 +45,13 @@ export function WorkbenchNeedsAttention({
   const personFor = useSpacePeople(spaceId);
   const stale = state.lanes.stale;
 
-  if (items.length === 0 && stale.length === 0 && !state.carrierFailures?.length) return null;
+  if (
+    items.length === 0 &&
+    stale.length === 0 &&
+    state.withheld.length === 0 &&
+    !state.carrierFailures?.length
+  )
+    return null;
 
   const mine = items.filter((i) => i.audience !== 'someone_else');
   const theirs = items.filter((i) => i.audience === 'someone_else');
@@ -62,6 +69,7 @@ export function WorkbenchNeedsAttention({
     >
       <Column gap="sm">
         <CarrierFailures state={state} />
+        <WithheldItems withheld={state.withheld} />
         {actionable.map((item) => (
           <ActionCenterItemCard key={item.id} item={item} state={state} />
         ))}

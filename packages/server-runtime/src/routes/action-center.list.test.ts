@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_CENTER_SUMMARY_MAX_CHARS, type ActionCenterItem } from '@aflow/schemas';
 import type { ActionCenterAggregator } from '../services/actionCenter/aggregator.js';
+import { ActionCenterResolveError } from '../services/actionCenter/types.js';
 
 const SPACE_ID = '00000000-0000-0000-0000-000000000002';
 const RUN_ID = '9d6e31bb-0000-4000-8000-000000000010';
@@ -50,6 +51,11 @@ function item(id: string, over: Partial<ActionCenterItem> = {}): ActionCenterIte
 }
 
 async function list(items: ActionCenterItem[]) {
+  await mount({ list: vi.fn(async () => items) });
+  return app!.inject({ url: `/v1/spaces/${SPACE_ID}/action-center` });
+}
+
+async function mount(aggregatorFns: Record<string, unknown>): Promise<FastifyInstance> {
   app = Fastify({ logger: false });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -61,10 +67,30 @@ async function list(items: ActionCenterItem[]) {
       isAdmin: true,
     });
   });
-  const aggregator = { list: vi.fn(async () => items) } as unknown as ActionCenterAggregator;
+  const aggregator = aggregatorFns as unknown as ActionCenterAggregator;
   await app.register(actionCenterRoutes, { prefix: '/v1/spaces', aggregator });
   await app.ready();
-  return app.inject({ url: `/v1/spaces/${SPACE_ID}/action-center` });
+  return app;
+}
+
+const LONG_SUMMARY = 's'.repeat(ACTION_CENTER_SUMMARY_MAX_CHARS + 500);
+
+async function resolveItem(
+  current: ActionCenterItem,
+  resolved: ActionCenterItem | Error,
+  claimedOrigin: ActionCenterItem['origin'] = current.origin,
+) {
+  const resolve = vi.fn(async () => {
+    if (resolved instanceof Error) throw resolved;
+    return { item: resolved };
+  });
+  const server = await mount({ get: vi.fn(async () => current), resolve });
+  const response = await server.inject({
+    method: 'POST',
+    url: `/v1/spaces/${SPACE_ID}/action-center/${current.id}/resolve`,
+    payload: { origin: claimedOrigin, resolution: { kind: 'approve' } },
+  });
+  return { response, resolve };
 }
 
 describe('GET /v1/spaces/:spaceId/action-center', () => {
@@ -109,5 +135,132 @@ describe('GET /v1/spaces/:spaceId/action-center', () => {
     expect(body.withheld).toEqual([
       { id: 'broken', kind: 'human_approval', reason: expect.stringContaining('title') },
     ]);
+  });
+});
+
+describe('the identity and compare-and-set fields of an item', () => {
+  it('withholds an item whose origin taskId is over its ceiling rather than cutting it', async () => {
+    const longTask = item('task', {
+      origin: { type: 'workflow_task', runId: RUN_ID, taskId: 't'.repeat(80), pauseVersion: 1 },
+    });
+    const response = await list([item('kept'), longTask]);
+
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; kind: string; reason: string }[];
+    }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toEqual([
+      { id: 'task', kind: 'human_approval', reason: expect.stringContaining('origin.taskId') },
+    ]);
+  });
+
+  it('withholds an item whose pauseToken is over its ceiling, even beside a long summary', async () => {
+    const stepItem = item('step:s-1', {
+      summary: LONG_SUMMARY,
+      origin: {
+        type: 'step',
+        runId: RUN_ID,
+        stepExecutionId: 's-1',
+        sessionId: RUN_ID,
+        pauseVersion: 1,
+        pauseToken: 'p'.repeat(65),
+        operationId: 'user.interaction.approve',
+      },
+    });
+    const response = await list([stepItem]);
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { reason: string }[] }>();
+    expect(body.items).toEqual([]);
+    expect(body.withheld[0]!.reason).toContain('origin.pauseToken');
+  });
+
+  it('names a withheld item without an id when its own id is over its ceiling', async () => {
+    const response = await list([item('i'.repeat(300))]);
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id?: string }[] }>();
+    expect(body.items).toEqual([]);
+    expect(body.withheld).toHaveLength(1);
+    expect(body.withheld[0]!.id).toBeUndefined();
+  });
+});
+
+describe('GET /v1/spaces/:spaceId/action-center/:itemId', () => {
+  it('serves an item over a display ceiling as the same marked card the listing serves', async () => {
+    const server = await mount({ get: vi.fn(async () => item('long', { summary: LONG_SUMMARY })) });
+    const response = await server.inject({ url: `/v1/spaces/${SPACE_ID}/action-center/long` });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<ActionCenterItem>();
+    expect(body.summary).toHaveLength(ACTION_CENTER_SUMMARY_MAX_CHARS);
+    expect(body.clampedFields).toEqual(['summary']);
+  });
+
+  it('answers 422 with the reason for an item no cut can fit', async () => {
+    const server = await mount({ get: vi.fn(async () => item('broken', { title: '' })) });
+    const response = await server.inject({ url: `/v1/spaces/${SPACE_ID}/action-center/broken` });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({
+      error: 'ACTION_CENTER_ITEM_WITHHELD',
+      detail: expect.stringContaining('title'),
+    });
+  });
+});
+
+describe('POST /v1/spaces/:spaceId/action-center/:itemId/resolve', () => {
+  it('commits the decision once and answers with the marked card', async () => {
+    const long = item('long', { summary: LONG_SUMMARY });
+    const { response, resolve } = await resolveItem(long, { ...long, status: 'resolved' });
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ item: ActionCenterItem }>();
+    expect(body.item.clampedFields).toEqual(['summary']);
+    expect(body.item.status).toBe('resolved');
+  });
+
+  it('commits the decision once and names the resolved item it cannot carry', async () => {
+    const current = item('broken');
+    const { response, resolve } = await resolveItem(current, { ...current, title: '' });
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ item?: unknown; withheld: { id: string; reason: string } }>();
+    expect(body.item).toBeUndefined();
+    expect(body.withheld).toMatchObject({ id: 'broken', reason: expect.stringContaining('title') });
+  });
+
+  it('sends the marked card as latestItem on a compare-and-set mismatch', async () => {
+    const long = item('long', { summary: LONG_SUMMARY });
+    const stale = {
+      type: 'workflow_task' as const,
+      runId: RUN_ID,
+      taskId: 'long',
+      pauseVersion: 0,
+    };
+    const { response, resolve } = await resolveItem(long, long, stale);
+
+    expect(resolve).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(409);
+    const body = response.json<{ latestItem: ActionCenterItem }>();
+    expect(body.latestItem.clampedFields).toEqual(['summary']);
+  });
+
+  it('sends the marked card as latestItem when the source reports the item stale', async () => {
+    const long = item('long', { summary: LONG_SUMMARY });
+    const sourceItem = { ...long, resolverAuthority: { kind: 'space' as const } };
+    const error = new ActionCenterResolveError(
+      'STALE_ACTION_CENTER_ITEM',
+      'Moved on.',
+      'stale_target',
+      undefined,
+      sourceItem,
+    );
+    const { response } = await resolveItem(long, error);
+
+    expect(response.statusCode).toBe(409);
+    const body = response.json<{ latestItem: ActionCenterItem }>();
+    expect(body.latestItem.clampedFields).toEqual(['summary']);
   });
 });

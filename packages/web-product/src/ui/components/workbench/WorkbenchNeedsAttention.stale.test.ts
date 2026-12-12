@@ -18,6 +18,7 @@ vi.mock('../actionCenter/ActionCenterLane.js', () => ({
     createElement('article', { 'data-card': item.id }),
 }));
 vi.mock('../actionCenter/CarrierFailures.js', () => ({ CarrierFailures: () => null }));
+vi.mock('../actionCenter/WithheldItems.js', () => ({ WithheldItems: () => null }));
 vi.mock('../actionCenter/AssignControl.js', () => ({ AssignControl: () => null }));
 vi.mock('../actionCenter/ItemText.js', () => ({
   ItemTitleText: ({ item }: { item: ActionCenterItem }) => item.title,
@@ -42,6 +43,7 @@ function staleItem(id: string, allowedActions: ActionCenterItem['allowedActions'
 function render(stale: ActionCenterItem[]): string {
   const state = {
     lanes: { connections: [], approvals: [], inputs: [], stale },
+    withheld: [],
   } as unknown as UseActionCenterResult;
   return renderToStaticMarkup(createElement(WorkbenchNeedsAttention, { state, spaceId: 'space' }));
 }
