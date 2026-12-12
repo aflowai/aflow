@@ -13,7 +13,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** How long one test or hook may run in the check: three times the longest a project gives one. */
+/**
+ * How long one test or hook may run in the check: three times the longest a
+ * project gives one. Vitest starts this clock in its worker, after the run
+ * has taken its heavy-job slot, so a wait for the slot never counts here.
+ */
 export const CHECK_TEST_TIMEOUT_MS = 30_000;
 
 /** Names the file the check's reporter writes what the run ended with to. */

@@ -1,7 +1,7 @@
 /**
  * The tree guards — `scripts/large-files/cli.ts` and `scripts/context-budget/cli.ts`
  * — run under tsx as a loader (`node --import tsx`), never through tsx's own
- * command line, in every root script: `yarn typecheck`, `yarn large-files:*`,
+ * command line, in every root script: `yarn typecheck:ungated`, `yarn large-files:*`,
  * `yarn context:*`. The command line starts the script as a child and opens a
  * socket to talk to it, which the sandbox a coding agent and the check run in
  * refuses (`listen EPERM`); the loader runs it in-process and opens none.
@@ -36,7 +36,7 @@ describe('the tree guards in the root scripts', () => {
         invocations(command, guard).map((invocation) => ({ name, invocation })),
       );
       expect(found.map(({ name }) => name)).toEqual(
-        expect.arrayContaining(['typecheck', expect.stringMatching(/:check$/)]),
+        expect.arrayContaining(['typecheck:ungated', expect.stringMatching(/:check$/)]),
       );
       for (const { name, invocation } of found) {
         expect({ name, invocation }).toEqual({

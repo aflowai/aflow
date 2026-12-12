@@ -74,6 +74,8 @@ COPY tsconfig.base.json ./
 COPY packages/ packages/
 COPY apps/ apps/
 COPY scripts/prod-launcher.mjs scripts/serviceRestart.mjs scripts/release.mjs scripts/postinstall.mjs scripts/rewrap-credentials.mjs scripts/
+# `yarn build` runs under the heavy-job gate. Alone in its container, it takes the first slot at once.
+COPY scripts/heavy-job-gate.mjs scripts/
 
 # Build all packages and apps (topological order)
 # Inlined into the client bundle and into the CSP `connect-src` at build time,
