@@ -19,6 +19,7 @@ import {
   TEMPLATE_JSON_KEY,
   TEMPLATE_LENGTH_KEY,
   TEMPLATE_TEXT_KEY,
+  TEMPLATE_TRUNCATE_KEY,
   templateContainsSubstitution,
   type TemplateOperatorKey,
   toJsonSchemaSync,
@@ -1222,11 +1223,13 @@ function validateTemplateOpInput(
       return;
     }
 
-    // `$text` yields a string whatever scalar its operand resolves to, and
-    // `$json` whatever value.
-    if (node.operator === TEMPLATE_TEXT_KEY || node.operator === TEMPLATE_JSON_KEY) {
-      if (node.operator === TEMPLATE_JSON_KEY)
-        checkNode(node.operands[0], {}, `${operandsPath}[0]`);
+    // `$text` yields a string whatever scalar its operand resolves to, `$json`
+    // whatever value, and `$truncate` from a string it cuts.
+    const op = node.operator;
+    if (op === TEMPLATE_TEXT_KEY || op === TEMPLATE_JSON_KEY || op === TEMPLATE_TRUNCATE_KEY) {
+      if (op === TEMPLATE_JSON_KEY) checkNode(node.operands[0], {}, `${operandsPath}[0]`);
+      if (op === TEMPLATE_TRUNCATE_KEY)
+        checkNode(node.operands[0], STRING_SCHEMA, `${operandsPath}[0]`);
       if (schemaAdmitsString(schemaNode)) return;
       const detail = `Operation task "${task.taskId}" inputTemplate position "${path || '(root)'}" holds a "${node.operator}" node, which yields a string, and "${task.operation ?? ''}" takes no string there.`;
       errors.push({ kind: 'op_input_incompatible', taskIds: [task.taskId], field: path, detail });

@@ -40,6 +40,7 @@ import { getCronMinIntervalSeconds } from './scheduleCron.js';
 import { handleUpdate } from './scheduleUpdateHandler.js';
 import { handleWakeArm, handleWakeCancel } from './scheduleWake.js';
 import { tenantScheduleRecordStore, type ScheduleRecordStore } from './scheduleRecordStore.js';
+import { createScheduleReplacing, tenantScheduleCreateStore } from './scheduleCreateStore.js';
 import {
   claimScheduleCreate,
   MAX_SCHEDULE_CREATES_PER_RUN,
@@ -498,59 +499,43 @@ async function handleCreate(
     : { targetKind: null, targetSystemRole: null, targetAgentId: null };
   const sourceCols = sourceTarget ? (targetToColumns(sourceTarget) as ScheduleTargetCols) : null;
 
-  const rows = await withTenantSchema(db, tenantCtx, async (tx) => {
-    return tx
-      .insert(agentSchedules)
-      .values({
-        spaceId,
-        name: input['name'] as string,
-        description: (input['description'] as string | undefined) ?? null,
-        action,
-        targetKind: targetCols.targetKind,
-        targetSystemRole: targetCols.targetSystemRole,
-        targetAgentId: targetCols.targetAgentId,
-        agentVersion,
-        targetSessionId: targetRunId ?? null,
-        targetStepExecutionId: null,
-        kind,
-        cronExpression: cronExpression ?? null,
-        timezone,
-        scheduledAt,
-        ...(sourceCols
-          ? {
-              sourceKind: sourceCols.targetKind,
-              sourceSystemRole: sourceCols.targetSystemRole,
-              sourceAgentId: sourceCols.targetAgentId,
-            }
-          : {}),
-        sourceStatus: sourceStatus ?? null,
-        inputTemplate: scheduleInput,
-        status: 'active',
-        maxFirings: maxFirings ?? null,
-        firingCount: 0,
-        nextFireAt,
-        expiresAt,
-        lastError: null,
-        createdBy: definitionCreatedBy(context),
-        createdBySessionId: authority.sessionId,
-        metadata: input['metadata'] ?? {},
-        creatorUserId: grant.grantedToUserId,
-        creatorTenantRole: grant.tenantRole,
-        creatorSpaceRole: grant.spaceRole,
-      })
-      .returning({
-        id: agentSchedules.id,
-        name: agentSchedules.name,
-        kind: agentSchedules.kind,
-        status: agentSchedules.status,
-        maxFirings: agentSchedules.maxFirings,
-        nextFireAt: agentSchedules.nextFireAt,
-        expiresAt: agentSchedules.expiresAt,
-        createdAt: agentSchedules.createdAt,
-      });
-  });
+  const created = await withTenantSchema(db, tenantCtx, (tx) =>
+    createScheduleReplacing(tenantScheduleCreateStore(tx), {
+      spaceId,
+      name: input['name'] as string,
+      description: (input['description'] as string | undefined) ?? null,
+      action,
+      targetKind: targetCols.targetKind,
+      targetSystemRole: targetCols.targetSystemRole,
+      targetAgentId: targetCols.targetAgentId,
+      agentVersion,
+      targetSessionId: targetRunId ?? null,
+      targetStepExecutionId: null,
+      kind,
+      cronExpression: cronExpression ?? null,
+      timezone,
+      scheduledAt,
+      sourceKind: sourceCols?.targetKind ?? null,
+      sourceSystemRole: sourceCols?.targetSystemRole ?? null,
+      sourceAgentId: sourceCols?.targetAgentId ?? null,
+      sourceStatus: sourceStatus ?? null,
+      inputTemplate: scheduleInput,
+      status: 'active',
+      maxFirings: maxFirings ?? null,
+      firingCount: 0,
+      nextFireAt,
+      expiresAt,
+      lastError: null,
+      createdBy: definitionCreatedBy(context),
+      createdBySessionId: authority.sessionId,
+      metadata: input['metadata'] ?? {},
+      creatorUserId: grant.grantedToUserId,
+      creatorTenantRole: grant.tenantRole,
+      creatorSpaceRole: grant.spaceRole,
+    }),
+  );
 
-  const row = rows[0];
+  const { row, replacedScheduleIds } = created;
   if (!row) {
     await emitStepError(
       args,
@@ -575,6 +560,7 @@ async function handleCreate(
       nextFireAt: row.nextFireAt ? row.nextFireAt.toISOString() : null,
       expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
+      ...(replacedScheduleIds.length > 0 ? { replacedScheduleIds } : {}),
     },
     startTime,
   );

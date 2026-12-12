@@ -1,6 +1,6 @@
 'use client';
 import { Card, CardBody, Column, Text } from '@aflow/design-system';
-import type { WithheldActionCenterItem } from '../../hooks/use-action-center-types.js';
+import type { WithheldActionCenterItem } from '@aflow/schemas';
 
 /**
  * Names the items the server could not send as cards, so a request that does
@@ -22,8 +22,12 @@ export function WithheldItems({ withheld }: { withheld: readonly WithheldActionC
                 : `${String(count)} requests could not be shown as cards.`}
             </Text>
             {withheld.map((entry, index) => (
-              <Text key={entry.id ?? `withheld-${String(index)}`} size="xs" variant="muted">
-                {`${entry.id ?? '(id over its limit)'} · ${entry.kind} · ${entry.reason}`}
+              <Text
+                key={entry.id ?? entry.idKey ?? `withheld-${String(index)}`}
+                size="xs"
+                variant="muted"
+              >
+                {`${entry.id ?? (entry.idKey !== undefined ? '(id over its limit)' : '(no id)')} · ${entry.kind ?? '(no kind)'} · ${entry.reason}`}
               </Text>
             ))}
           </Column>

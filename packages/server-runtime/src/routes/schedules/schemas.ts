@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   EVENT_SCHEDULE_MAX_FIRINGS,
   eventScheduleCeilingRefusal,
+  SCHEDULE_NAME_MAX_LENGTH,
   ScheduleKindSchema,
   ScheduleStatusSchema,
   ScheduleActionSchema,
@@ -31,7 +32,7 @@ const futureInstant = (label: string) =>
 
 export const CreateScheduleBodySchema = z
   .object({
-    name: z.string().min(1).max(200),
+    name: z.string().min(1).max(SCHEDULE_NAME_MAX_LENGTH),
     description: z.string().max(2000).optional(),
     action: ScheduleActionSchema.default('start_run'),
     flowId: z.string().optional(),
@@ -90,7 +91,7 @@ export const UpdateScheduleBodySchema = z.object({
     .describe(
       'Why the schedule is paused or resumed, stamped on it with who did it — pausing the resident schedule pauses the resident.',
     ),
-  name: z.string().max(200).optional(),
+  name: z.string().max(SCHEDULE_NAME_MAX_LENGTH).optional(),
   description: z.string().max(2000).nullable().optional(),
   cronExpression: z.string().max(100).optional(),
   timezone: z.string().optional(),

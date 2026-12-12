@@ -545,9 +545,60 @@ export type ActionCenterItemExtension = z.infer<typeof ActionCenterItemExtension
  */
 export const ACTION_CENTER_SUMMARY_MAX_CHARS = 8_000;
 
+/** The ceiling of an item's id. A withheld entry carries an id only within it. */
+export const ACTION_CENTER_ITEM_ID_MAX_CHARS = 256;
+
+/** Whether the item schema can carry this id, so a withheld entry can name it by it. */
+export function actionCenterItemIdFits(id: string): boolean {
+  return id.length > 0 && id.length <= ACTION_CENTER_ITEM_ID_MAX_CHARS;
+}
+
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+function fnv1a(text: string, basis: number): number {
+  let hash = basis;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), FNV_PRIME) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * A short key for an item id the item schema cannot carry. A withheld entry
+ * names such an item by this key, and a client computes the same key from the
+ * id a resolve names. Two 32-bit FNV-1a passes over the whole id, the second
+ * seeded by the first, so it runs in the browser and on Node alike.
+ */
+export function actionCenterIdKey(id: string): string {
+  const first = fnv1a(id, FNV_OFFSET_BASIS);
+  const second = fnv1a(id, (first ^ FNV_OFFSET_BASIS) >>> 0);
+  const hex = (n: number): string => n.toString(16).padStart(8, '0');
+  return `${hex(first)}${hex(second)}:${String(id.length)}`;
+}
+
+/**
+ * An item a response could not carry even cut to fit. The listing, the
+ * detail, the resolve and the stream send these beside the items, and the
+ * Action Center names them to the operator, so a missing card is visible
+ * rather than silent. `id` is absent when the item's own id does not fit its
+ * ceiling, because a cut id would name an item no source holds. `idKey` then
+ * names the item, as `actionCenterIdKey` computes it from the whole id, so a
+ * client keeps two such items apart and drops the right one on a resolve. An
+ * id or kind that is not a string leaves its field out, so the entry carries
+ * whatever identity the item has.
+ */
+export const WithheldActionCenterItemSchema = z.object({
+  id: z.string().min(1).max(ACTION_CENTER_ITEM_ID_MAX_CHARS).optional(),
+  idKey: z.string().max(64).optional(),
+  kind: z.string().max(64).optional(),
+  reason: z.string().max(2_000),
+});
+export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;
+
 export const ActionCenterItemSchema = z.object({
   /** Deterministic id from the origin. e.g. `step:${stepExecutionId}` or `proposal:${proposalId}`. */
-  id: z.string().min(1).max(256),
+  id: z.string().min(1).max(ACTION_CENTER_ITEM_ID_MAX_CHARS),
   spaceId: z.string().uuid(),
   kind: ActionCenterItemKindSchema,
   origin: ActionCenterItemOriginSchema,

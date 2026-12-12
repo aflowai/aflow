@@ -957,4 +957,21 @@ describe('space.action_center response guard', () => {
 
     await result.cleanup();
   });
+
+  it('snapshots an item with no id or kind as withheld and serves the rest', async () => {
+    const { id: _id, kind: _kind, ...rest } = approvalItem({ id: 'step:nameless' });
+    const nameless = rest as unknown as PooledItem;
+    const agg = makeAggregator([approvalItem(), nameless]);
+    const handler = makeHandler(agg);
+    const { result, emitted } = await subscribeOne({ handler });
+    await result.start?.();
+    await converge();
+
+    const snap = emitted.find((m) => m.type === 'snapshot');
+    const data = (snap as { data: { items: ActionCenterItem[]; withheld?: unknown } }).data;
+    expect(data.items.map((i) => i.id)).toEqual(['step:step-1']);
+    expect(data.withheld).toEqual([{ reason: expect.stringContaining('id') }]);
+
+    await result.cleanup();
+  });
 });

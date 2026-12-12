@@ -1,19 +1,11 @@
-import { z } from 'zod';
-import { ActionCenterItemSchema, type ActionCenterItem } from '@aflow/schemas';
-
-/**
- * An item the response could not carry even cut to fit. Every surface that
- * lists items sends these beside them, and the Action Center names them to
- * the operator, so a missing card is visible rather than silent. `id` is
- * absent only when the item's own id is over its ceiling, because a cut id
- * would name an item no source holds.
- */
-export const WithheldActionCenterItemSchema = z.object({
-  id: z.string().max(256).optional(),
-  kind: z.string().max(64),
-  reason: z.string().max(2_000),
-});
-export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;
+import type { z } from 'zod';
+import {
+  ActionCenterItemSchema,
+  actionCenterIdKey,
+  actionCenterItemIdFits,
+  type ActionCenterItem,
+  type WithheldActionCenterItem,
+} from '@aflow/schemas';
 
 export type FittedActionCenterItem =
   | { fit: 'as_is'; item: ActionCenterItem }
@@ -55,8 +47,19 @@ function isUncutPath(path: ReadonlyArray<string | number>): boolean {
  * over-long display string or array is cut to its ceiling, and the item names
  * each cut path in `clampedFields`. An identity or compare-and-set field over
  * its ceiling withholds the item, as does any other failure, and says why.
+ * An item the guard cannot read is withheld too, never thrown, so one broken
+ * item cannot fail the response that carries the others.
  */
 export function fitActionCenterItem(item: ActionCenterItem): FittedActionCenterItem {
+  try {
+    return fitOrThrow(item);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return withhold(item, [], `the item could not be read: ${message}`);
+  }
+}
+
+function fitOrThrow(item: ActionCenterItem): FittedActionCenterItem {
   const first = ActionCenterItemSchema.safeParse(item);
   if (first.success) return { fit: 'as_is', item };
 
@@ -81,8 +84,17 @@ export function fitActionCenterItem(item: ActionCenterItem): FittedActionCenterI
   return withhold(item, first.error.issues);
 }
 
-/** Fit every item of a list. Withheld items leave `items` and join `withheld`. */
-export function fitActionCenterItems(items: readonly ActionCenterItem[]): {
+/**
+ * Fit every item of a list. Withheld items leave `items` and join `withheld`.
+ * `limit` caps the items served, not the items read. A withheld item takes no
+ * slot, so a list cut at the limit serves exactly `limit` items, which is how
+ * the client's `keepWhole` rule tells a cut list from a whole one. Items past
+ * the cut are neither served nor named as withheld.
+ */
+export function fitActionCenterItems(
+  items: readonly ActionCenterItem[],
+  limit: number = Number.POSITIVE_INFINITY,
+): {
   items: ActionCenterItem[];
   clamped: ActionCenterItem[];
   withheld: WithheldActionCenterItem[];
@@ -91,6 +103,7 @@ export function fitActionCenterItems(items: readonly ActionCenterItem[]): {
   const clamped: ActionCenterItem[] = [];
   const withheld: WithheldActionCenterItem[] = [];
   for (const item of items) {
+    if (fitted.length >= limit) break;
     const result = fitActionCenterItem(item);
     if (result.fit === 'withheld') {
       withheld.push(result.withheld);
@@ -146,14 +159,30 @@ function withhold(
     .slice(0, 5)
     .map((issue) => `${issue.path.join('.') || '(item)'}: ${issue.message}`)
     .join('; ');
-  const reason = lead ? `${lead}: ${detail}` : detail;
-  const idFits = item.id.length > 0 && item.id.length <= 256;
+  const reason = [lead, detail].filter(Boolean).join(': ');
+  const id = readField(item, 'id');
+  const kind = readField(item, 'kind');
   return {
     fit: 'withheld',
     withheld: {
-      ...(idFits ? { id: item.id } : {}),
-      kind: cutString(item.kind, 64),
+      ...(typeof id !== 'string'
+        ? {}
+        : actionCenterItemIdFits(id)
+          ? { id }
+          : { idKey: actionCenterIdKey(id) }),
+      ...(typeof kind === 'string' ? { kind: cutString(kind, 64) } : {}),
       reason: cutString(reason || 'The item does not match the response schema.', 2_000),
     },
   };
+}
+
+/** One field of an item that may not be an object, or whose read may throw. */
+function readField(item: unknown, key: string): unknown {
+  try {
+    return item !== null && typeof item === 'object'
+      ? (item as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

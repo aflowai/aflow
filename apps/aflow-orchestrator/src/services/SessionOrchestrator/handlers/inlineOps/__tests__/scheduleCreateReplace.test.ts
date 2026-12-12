@@ -1,0 +1,461 @@
+import { randomUUID } from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import RedisMock from 'ioredis-mock';
+import type { Redis } from 'ioredis';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import type { Database, NewAgentScheduleRow } from '@aflow/database';
+import {
+  StepResultMessageSchema,
+  type IdempotencyKey,
+  type SessionId,
+  type StepDefinition,
+  type StepExecutionId,
+  type StepResultMessage,
+  type TenantId,
+  type TraceId,
+} from '@aflow/schemas';
+import { setRunAccessGrant } from '@aflow/redis';
+import type { PayloadStore } from '@aflow/payload-store';
+import type { InlineHandlerArgs } from '../types.js';
+import type { FlowExecutionContext } from '../../../types.js';
+import type {
+  CreatedScheduleRow,
+  ScheduleCreateStore,
+  ScheduleIdentity,
+} from '../scheduleCreateStore.js';
+
+const TENANT = 'a0000000-0000-4000-8000-000000000001' as TenantId;
+const SPACE = 'b0000000-0000-4000-8000-000000000002';
+const CREATOR = '1eab6e64-861a-4b99-b396-74f35b111dbb';
+const OTHER_CREATOR = '2fbc7f75-972b-4cab-8a07-85046c222ecc';
+const DESK_AGENT = 'c0000000-0000-4000-8000-0000000000a1';
+const OTHER_AGENT = 'c0000000-0000-4000-8000-0000000000a2';
+
+type StoredSchedule = NewAgentScheduleRow & ScheduleIdentity & { id: string; status: string };
+
+/** The agent_schedules table as a create sees it, matching identity as the SQL store does. */
+const table = vi.hoisted(() => ({ rows: [] as StoredSchedule[] }));
+
+function sameIdentity(row: StoredSchedule, identity: ScheduleIdentity): boolean {
+  return (
+    row.spaceId === identity.spaceId &&
+    row.creatorUserId === identity.creatorUserId &&
+    row.name === identity.name &&
+    row.kind === identity.kind &&
+    row.targetKind === identity.targetKind &&
+    row.targetSystemRole === identity.targetSystemRole &&
+    row.targetAgentId === identity.targetAgentId &&
+    row.targetSessionId === identity.targetSessionId &&
+    row.sourceKind === identity.sourceKind &&
+    row.sourceSystemRole === identity.sourceSystemRole &&
+    row.sourceAgentId === identity.sourceAgentId
+  );
+}
+
+const memoryStore: ScheduleCreateStore = {
+  lockIdentity: () => Promise.resolve(),
+  retirePending(identity) {
+    const retired: string[] = [];
+    for (const row of table.rows) {
+      if (row.status === 'active' && sameIdentity(row, identity)) {
+        row.status = 'deleted';
+        row.nextFireAt = null;
+        retired.push(row.id);
+      }
+    }
+    return Promise.resolve(retired);
+  },
+  insert(values) {
+    const stored = { ...values, id: randomUUID() } as StoredSchedule;
+    table.rows.push(stored);
+    const created: CreatedScheduleRow = {
+      id: stored.id,
+      name: stored.name,
+      kind: stored.kind,
+      status: stored.status,
+      maxFirings: stored.maxFirings ?? null,
+      nextFireAt: stored.nextFireAt ?? null,
+      expiresAt: stored.expiresAt ?? null,
+      createdAt: new Date(),
+    };
+    return Promise.resolve(created);
+  },
+};
+
+vi.mock('@aflow/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@aflow/database')>();
+  return {
+    ...actual,
+    getDatabase: () => ({}),
+    // The on_completion cycle check reads the table through select(): it finds no reverse schedule.
+    withTenantSchema: (_db: unknown, _ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        select: () => ({
+          from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
+        }),
+      }),
+  };
+});
+
+vi.mock('../scheduleCreateStore.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../scheduleCreateStore.js')>();
+  return { ...actual, tenantScheduleCreateStore: () => memoryStore };
+});
+
+const { handleScheduleCrudInline } = await import('../scheduleCrud.js');
+const { tenantScheduleCreateStore } = await vi.importActual<
+  typeof import('../scheduleCreateStore.js')
+>('../scheduleCreateStore.js');
+
+const helmsman = { kind: 'platform-role', systemRole: 'cybernetic-helmsman' } as const;
+const desk = { kind: 'custom-agent', agentId: DESK_AGENT } as const;
+
+function wake(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    name: 'next-wake',
+    action: 'start_run',
+    target: desk,
+    scheduledAt: new Date(Date.now() + 3_600_000).toISOString(),
+    input: { input: 'wake' },
+    ...overrides,
+  };
+}
+
+/** A schedule of the desk agent that fires when `source` finishes. */
+function afterRunOf(source: unknown, overrides: Record<string, unknown> = {}) {
+  return wake({ scheduledAt: undefined, onFlowComplete: { target: source }, ...overrides });
+}
+
+let redis: Redis;
+let runId: SessionId;
+
+beforeEach(async () => {
+  table.rows = [];
+  redis = new RedisMock() as unknown as Redis;
+  await redis.flushall();
+  await runAs(CREATOR);
+});
+
+/** Later creates come from a new run granted to `userId`. */
+async function runAs(userId: string): Promise<void> {
+  runId = randomUUID() as SessionId;
+  await setRunAccessGrant(redis, TENANT, runId, {
+    spaceId: SPACE,
+    accessLevel: 'write',
+    grantedToUserId: userId,
+    tenantRole: 'admin',
+    spaceRole: 'admin',
+    grantedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    capabilities: {
+      allowedCapabilities: [],
+      deniedCapabilities: [],
+      allowedRiskModifiers: [],
+      deniedRiskModifiers: [],
+      allowPrivileged: false,
+    },
+    resourceScopes: [],
+  });
+}
+
+async function create(input: Record<string, unknown>): Promise<StepResultMessage> {
+  const before = await stepResults();
+  const context: FlowExecutionContext = {
+    tenantId: TENANT,
+    runId,
+    agentDefinition: { metadata: { custom: {} } } as never,
+    traceId: 'trace-sched' as TraceId,
+    spaceId: SPACE,
+  };
+  const args: InlineHandlerArgs = {
+    redis,
+    payloadStore: {
+      retrieve: () => Promise.resolve(input),
+      shouldStore: () => false,
+    } as unknown as PayloadStore,
+    context,
+    stepDef: {
+      stepId: 'create-schedule',
+      stepType: 'agent',
+      operation: 'agent.schedule.create',
+      config: {},
+    } as unknown as StepDefinition,
+    stepExecutionId: randomUUID() as StepExecutionId,
+    idempotencyKey: randomUUID() as IdempotencyKey,
+    resolvedInputRef: 'inline:e30=',
+    attempt: 1,
+    scheduledAtMs: Date.now(),
+  };
+  await handleScheduleCrudInline(args);
+  const after = await stepResults();
+  expect(after).toHaveLength(before.length + 1);
+  return after[after.length - 1]!;
+}
+
+async function stepResults(): Promise<StepResultMessage[]> {
+  const keys = (await redis.keys('aflow:shard:*:results')) as string[];
+  const results: StepResultMessage[] = [];
+  for (const key of keys) {
+    const entries = (await redis.xrange(key, '-', '+')) as Array<[string, string[]]>;
+    for (const [, fields] of entries) {
+      const fieldObj: Record<string, unknown> = {};
+      for (let i = 0; i < fields.length; i += 2) {
+        const k = fields[i];
+        const v = fields[i + 1];
+        if (k === undefined || v === undefined) continue;
+        try {
+          fieldObj[k] = JSON.parse(v);
+        } catch {
+          fieldObj[k] = v;
+        }
+      }
+      results.push(StepResultMessageSchema.parse(fieldObj));
+    }
+  }
+  return results;
+}
+
+async function outputOf(result: StepResultMessage): Promise<Record<string, unknown>> {
+  expect(result.status).toBe('SUCCEEDED');
+  const ref = result.outputRef;
+  expect(ref?.startsWith('inline:')).toBe(true);
+  return JSON.parse(Buffer.from(ref!.slice('inline:'.length), 'base64').toString('utf8')) as Record<
+    string,
+    unknown
+  >;
+}
+
+const pending = () => table.rows.filter((row) => row.status === 'active');
+
+describe('agent.schedule.create — a schedule is named by its creator, target, name, kind and source', () => {
+  it('a create with the target and name of a pending schedule replaces it', async () => {
+    const first = await outputOf(await create(wake()));
+    expect(first['replacedScheduleIds']).toBeUndefined();
+
+    const second = await outputOf(await create(wake()));
+
+    expect(second['replacedScheduleIds']).toEqual([first['scheduleId']]);
+    expect(pending().map((row) => row.id)).toEqual([second['scheduleId']]);
+    const replaced = table.rows.find((row) => row.id === first['scheduleId']);
+    expect(replaced?.status).toBe('deleted');
+    expect(replaced?.nextFireAt).toBeNull();
+  });
+
+  it('the same creator re-arming from a later run replaces its own pending schedule', async () => {
+    const first = await outputOf(await create(wake({ target: helmsman })));
+    await runAs(CREATOR);
+
+    const rearmed = await outputOf(await create(wake({ target: helmsman })));
+
+    expect(rearmed['replacedScheduleIds']).toEqual([first['scheduleId']]);
+    expect(pending().map((row) => row.id)).toEqual([rearmed['scheduleId']]);
+  });
+
+  it('schedules of one target and name from two creators coexist', async () => {
+    const mine = await outputOf(await create(wake({ name: 'daily-digest', target: helmsman })));
+    await runAs(OTHER_CREATOR);
+
+    const theirs = await outputOf(await create(wake({ name: 'daily-digest', target: helmsman })));
+
+    expect(theirs['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => [row.id, row.creatorUserId])).toEqual([
+      [mine['scheduleId'], CREATOR],
+      [theirs['scheduleId'], OTHER_CREATOR],
+    ]);
+  });
+
+  it('schedules of one target under different names coexist', async () => {
+    await create(wake({ name: 'desk-shepherd', scheduledAt: undefined, cron: '*/5 * * * *' }));
+    const oneOff = await outputOf(await create(wake({ name: 'one-off-wake' })));
+
+    expect(oneOff['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => row.name)).toEqual(['desk-shepherd', 'one-off-wake']);
+  });
+
+  it('schedules of one name for different targets coexist', async () => {
+    await create(wake());
+    const other = await outputOf(
+      await create(wake({ target: { kind: 'custom-agent', agentId: OTHER_AGENT } })),
+    );
+    const role = await outputOf(await create(wake({ target: helmsman })));
+
+    expect(other['replacedScheduleIds']).toBeUndefined();
+    expect(role['replacedScheduleIds']).toBeUndefined();
+    expect(pending()).toHaveLength(3);
+  });
+
+  it('a cron schedule and an on_completion schedule of one target and name coexist', async () => {
+    const cron = await outputOf(
+      await create(wake({ name: 'desk-run', scheduledAt: undefined, cron: '*/5 * * * *' })),
+    );
+    const followUp = await outputOf(await create(afterRunOf(helmsman, { name: 'desk-run' })));
+
+    expect(followUp['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => [row.id, row.kind])).toEqual([
+      [cron['scheduleId'], 'cron'],
+      [followUp['scheduleId'], 'on_completion'],
+    ]);
+  });
+
+  it('on_completion schedules of one target and name from different sources coexist', async () => {
+    const afterHelmsman = await outputOf(await create(afterRunOf(helmsman)));
+    const afterOther = await outputOf(
+      await create(afterRunOf({ kind: 'custom-agent', agentId: OTHER_AGENT })),
+    );
+
+    expect(afterOther['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => [row.id, row.sourceSystemRole, row.sourceAgentId])).toEqual([
+      [afterHelmsman['scheduleId'], 'cybernetic-helmsman', null],
+      [afterOther['scheduleId'], null, OTHER_AGENT],
+    ]);
+  });
+
+  it('an on_completion create of the same source replaces the pending one', async () => {
+    const first = await outputOf(await create(afterRunOf(helmsman)));
+
+    const second = await outputOf(await create(afterRunOf(helmsman)));
+
+    expect(second['replacedScheduleIds']).toEqual([first['scheduleId']]);
+    expect(pending().map((row) => row.id)).toEqual([second['scheduleId']]);
+  });
+
+  it('a schedule that has fired does not block a new one of the same identity', async () => {
+    const first = await outputOf(await create(wake()));
+    const fired = table.rows.find((row) => row.id === first['scheduleId'])!;
+    fired.status = 'expired';
+    fired.firingCount = 1;
+
+    const second = await outputOf(await create(wake()));
+
+    expect(second['replacedScheduleIds']).toBeUndefined();
+    expect(fired.status).toBe('expired');
+    expect(pending().map((row) => row.id)).toEqual([second['scheduleId']]);
+  });
+});
+
+describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
+  function recordingTx() {
+    const recorded = { executed: [] as SQL[], where: [] as SQL[], set: [] as unknown[] };
+    const tx = {
+      execute: (statement: SQL) => {
+        recorded.executed.push(statement);
+        return Promise.resolve([]);
+      },
+      update: () => ({
+        set: (values: unknown) => {
+          recorded.set.push(values);
+          return {
+            where: (condition: SQL) => {
+              recorded.where.push(condition);
+              return { returning: () => Promise.resolve([{ id: 'old' }]) };
+            },
+          };
+        },
+      }),
+    };
+    return { tx: tx as unknown as Database, recorded };
+  }
+
+  const render = (statement: SQL) => new PgDialect().sqlToQuery(statement);
+
+  const identity: ScheduleIdentity = {
+    spaceId: SPACE,
+    creatorUserId: CREATOR,
+    name: 'next-wake',
+    kind: 'on_completion',
+    targetKind: 'custom-agent',
+    targetSystemRole: null,
+    targetAgentId: DESK_AGENT,
+    targetSessionId: null,
+    sourceKind: 'platform-role',
+    sourceSystemRole: 'cybernetic-helmsman',
+    sourceAgentId: null,
+  };
+
+  it('retires only active rows of the same space, creator, name, kind, target and source', async () => {
+    const { tx, recorded } = recordingTx();
+
+    const retired = await tenantScheduleCreateStore(tx).retirePending(identity);
+
+    expect(retired).toEqual(['old']);
+    expect(recorded.set[0]).toMatchObject({ status: 'deleted', nextFireAt: null });
+    const query = render(recorded.where[0]!);
+    expect(query.sql).toContain('"space_id" = $');
+    expect(query.sql).toContain('"creator_user_id" = $');
+    expect(query.sql).toContain('"name" = $');
+    expect(query.sql).toContain('"kind" = $');
+    expect(query.sql).toContain('"status" = $');
+    expect(query.sql).toContain('"target_kind" = $');
+    expect(query.sql).toContain('"target_system_role" is null');
+    expect(query.sql).toContain('"target_agent_id" = $');
+    expect(query.sql).toContain('"target_session_id" is null');
+    expect(query.sql).toContain('"source_kind" = $');
+    expect(query.sql).toContain('"source_system_role" = $');
+    expect(query.sql).toContain('"source_agent_id" is null');
+    expect(query.params).toEqual([
+      SPACE,
+      CREATOR,
+      'next-wake',
+      'on_completion',
+      'active',
+      'custom-agent',
+      DESK_AGENT,
+      'platform-role',
+      'cybernetic-helmsman',
+    ]);
+  });
+
+  // scheduleCreateReplace.pg.test.ts runs two creates at once against Postgres.
+  it('takes a transaction lock named by the identity', async () => {
+    const { tx, recorded } = recordingTx();
+
+    await tenantScheduleCreateStore(tx).lockIdentity(identity);
+
+    const query = render(recorded.executed[0]!);
+    expect(query.sql).toContain('pg_advisory_xact_lock');
+    expect(String(query.params[0])).toContain('next-wake');
+    expect(String(query.params[0])).toContain(DESK_AGENT);
+    expect(String(query.params[0])).toContain(CREATOR);
+  });
+
+  it('names a different lock for another creator of the same target and name', async () => {
+    const mine = recordingTx();
+    const theirs = recordingTx();
+
+    await tenantScheduleCreateStore(mine.tx).lockIdentity(identity);
+    await tenantScheduleCreateStore(theirs.tx).lockIdentity({
+      ...identity,
+      creatorUserId: OTHER_CREATOR,
+    });
+
+    expect(render(theirs.recorded.executed[0]!).params[0]).not.toEqual(
+      render(mine.recorded.executed[0]!).params[0],
+    );
+  });
+
+  it('names a different lock for another kind or source of the same target and name', async () => {
+    const lockKey = async (of: ScheduleIdentity) => {
+      const { tx, recorded } = recordingTx();
+      await tenantScheduleCreateStore(tx).lockIdentity(of);
+      return render(recorded.executed[0]!).params[0];
+    };
+
+    const mine = await lockKey(identity);
+    const cron = await lockKey({
+      ...identity,
+      kind: 'cron',
+      sourceKind: null,
+      sourceSystemRole: null,
+    });
+    const otherSource = await lockKey({
+      ...identity,
+      sourceKind: 'custom-agent',
+      sourceSystemRole: null,
+      sourceAgentId: OTHER_AGENT,
+    });
+
+    expect(new Set([mine, cron, otherSource]).size).toBe(3);
+    expect(await lockKey({ ...identity })).toEqual(mine);
+  });
+});

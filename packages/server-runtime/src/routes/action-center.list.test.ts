@@ -5,7 +5,12 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACTION_CENTER_SUMMARY_MAX_CHARS, type ActionCenterItem } from '@aflow/schemas';
+import {
+  ACTION_CENTER_LIST_LIMIT,
+  ACTION_CENTER_SUMMARY_MAX_CHARS,
+  actionCenterIdKey,
+  type ActionCenterItem,
+} from '@aflow/schemas';
 import type { ActionCenterAggregator } from '../services/actionCenter/aggregator.js';
 import { ActionCenterResolveError } from '../services/actionCenter/types.js';
 
@@ -136,6 +141,40 @@ describe('GET /v1/spaces/:spaceId/action-center', () => {
       { id: 'broken', kind: 'human_approval', reason: expect.stringContaining('title') },
     ]);
   });
+
+  it('serves a whole limit of items when a withheld item comes before the cut', async () => {
+    const served = Array.from({ length: ACTION_CENTER_LIST_LIMIT + 1 }, (_, i) => item(`i-${i}`));
+    const response = await list([item('broken', { title: '' }), ...served]);
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items).toHaveLength(ACTION_CENTER_LIST_LIMIT);
+    expect(body.items.at(-1)!.id).toBe(`i-${ACTION_CENTER_LIST_LIMIT - 1}`);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('applies a requested limit to the served items only', async () => {
+    await mount({
+      list: vi.fn(async () => [item('a'), item('broken', { title: '' }), item('b'), item('c')]),
+    });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('names no withheld item past the cut', async () => {
+    await mount({ list: vi.fn(async () => [item('a'), item('b'), item('broken', { title: '' })]) });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld?: unknown }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld).toBeUndefined();
+  });
 });
 
 describe('the identity and compare-and-set fields of an item', () => {
@@ -175,13 +214,61 @@ describe('the identity and compare-and-set fields of an item', () => {
     expect(body.withheld[0]!.reason).toContain('origin.pauseToken');
   });
 
-  it('names a withheld item without an id when its own id is over its ceiling', async () => {
-    const response = await list([item('i'.repeat(300))]);
+  it('names a withheld item by its id key when its own id is over its ceiling', async () => {
+    const response = await list([item('i'.repeat(300)), item('j'.repeat(300))]);
 
-    const body = response.json<{ items: ActionCenterItem[]; withheld: { id?: string }[] }>();
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; idKey?: string }[];
+    }>();
     expect(body.items).toEqual([]);
-    expect(body.withheld).toHaveLength(1);
-    expect(body.withheld[0]!.id).toBeUndefined();
+    expect(body.withheld.map((w) => w.id)).toEqual([undefined, undefined]);
+    expect(body.withheld.map((w) => w.idKey)).toEqual([
+      actionCenterIdKey('i'.repeat(300)),
+      actionCenterIdKey('j'.repeat(300)),
+    ]);
+    expect(actionCenterIdKey('i'.repeat(300))).not.toBe(actionCenterIdKey('j'.repeat(300)));
+  });
+
+  it('withholds an item whose id or kind is missing or not a string, with what identity it has', async () => {
+    const noId = { ...item('x'), id: undefined } as unknown as ActionCenterItem;
+    const numericKind = { ...item('numeric-kind'), kind: 7 } as unknown as ActionCenterItem;
+    const bare = { title: 'Neither' } as unknown as ActionCenterItem;
+    const response = await list([item('kept'), noId, numericKind, bare]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; idKey?: string; kind?: string; reason: string }[];
+    }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toEqual([
+      { kind: 'human_approval', reason: expect.stringContaining('id') },
+      { id: 'numeric-kind', reason: expect.stringContaining('kind') },
+      { reason: expect.any(String) },
+    ]);
+  });
+
+  it('withholds an item the guard cannot read instead of failing the listing', async () => {
+    const unreadable = item('unreadable');
+    Object.defineProperty(unreadable, 'summary', {
+      enumerable: true,
+      get() {
+        throw new Error('summary read failed');
+      },
+    });
+    const response = await list([item('kept'), unreadable]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ items: ActionCenterItem[]; withheld: unknown[] }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toEqual([
+      {
+        id: 'unreadable',
+        kind: 'human_approval',
+        reason: expect.stringContaining('summary read failed'),
+      },
+    ]);
   });
 });
 

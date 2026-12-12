@@ -25,8 +25,8 @@ vi.mock('../actionCenter/ItemText.js', () => ({
 }));
 vi.mock('../../hooks/use-space-people.js', () => ({ useSpacePeople: () => () => undefined }));
 vi.mock('./WorkbenchSection.js', () => ({
-  WorkbenchSection: ({ children }: { children: ReactNode }) =>
-    createElement('section', null, children),
+  WorkbenchSection: ({ children, meta }: { children: ReactNode; meta?: ReactNode }) =>
+    createElement('section', null, createElement('header', null, meta), children),
 }));
 
 const { WorkbenchNeedsAttention } = await import('./WorkbenchNeedsAttention.js');
@@ -44,6 +44,7 @@ function render(stale: ActionCenterItem[]): string {
   const state = {
     lanes: { connections: [], approvals: [], inputs: [], stale },
     withheld: [],
+    counts: { withheld: 0 },
   } as unknown as UseActionCenterResult;
   return renderToStaticMarkup(createElement(WorkbenchNeedsAttention, { state, spaceId: 'space' }));
 }
@@ -59,4 +60,16 @@ it('keeps the whole card for a reader who can dismiss a stale item', () => {
   const html = render([staleItem('step:admin', ['dismiss', 'reassign'])]);
   expect(html).toContain('data-card="step:admin"');
   expect(html).toContain('No longer needed: The run was cancelled.');
+});
+
+it('counts a withheld approval in the Pending badge, though no card shows it', () => {
+  const state = {
+    lanes: { connections: [], approvals: [], inputs: [], stale: [] },
+    withheld: [{ id: 'step:big', kind: 'human_approval', reason: 'Over its limit.' }],
+    counts: { withheld: 1 },
+  } as unknown as UseActionCenterResult;
+  const html = renderToStaticMarkup(
+    createElement(WorkbenchNeedsAttention, { state, spaceId: 'space' }),
+  );
+  expect(html).toContain('<header><div>1</div></header>');
 });

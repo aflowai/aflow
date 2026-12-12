@@ -100,6 +100,19 @@ describe('computeAllowedActions', () => {
     ).toEqual(['dismiss']);
   });
 
+  it.each([undefined, 7, 'toString'])(
+    'offers nothing for a kind that is not known (%s)',
+    (kind) => {
+      expect(
+        computeAllowedActions({
+          itemKind: kind as unknown as ActionCenterItem['kind'],
+          authority: { kind: 'space' },
+          reader: reader('admin', { actorUserId: 'u' }),
+        }),
+      ).toEqual([]);
+    },
+  );
+
   it('candidateResolvers allowlist excludes non-listed users from answering', () => {
     const policy: ResolverPolicy = {
       minResolvers: 1,
