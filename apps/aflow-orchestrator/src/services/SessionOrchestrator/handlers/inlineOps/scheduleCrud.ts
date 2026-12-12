@@ -515,13 +515,9 @@ async function handleCreate(
       cronExpression: cronExpression ?? null,
       timezone,
       scheduledAt,
-      ...(sourceCols
-        ? {
-            sourceKind: sourceCols.targetKind,
-            sourceSystemRole: sourceCols.targetSystemRole,
-            sourceAgentId: sourceCols.targetAgentId,
-          }
-        : {}),
+      sourceKind: sourceCols?.targetKind ?? null,
+      sourceSystemRole: sourceCols?.targetSystemRole ?? null,
+      sourceAgentId: sourceCols?.targetAgentId ?? null,
       sourceStatus: sourceStatus ?? null,
       inputTemplate: scheduleInput,
       status: 'active',

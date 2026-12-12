@@ -3,19 +3,27 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { type Database, agentSchedules, type NewAgentScheduleRow } from '@aflow/database';
 
 /**
- * What names one schedule: its space, its creator, its target and its name.
- * The target is the agent it starts or the run it resumes, so both column sets
- * take part. A schedule runs as its creator with that person's access, so the
- * creator takes part too and one user's create never removes another's.
+ * What names one schedule: its space, its creator, its target, its name, its
+ * kind and its source. The target is the agent it starts or the run it resumes,
+ * so both column sets take part. A schedule runs as its creator with that
+ * person's access, so the creator takes part too and one user's create never
+ * removes another's. The kind and the source keep a cron schedule beside an
+ * on_completion one of the same name, and two on_completion schedules that
+ * follow different agents beside each other. The source columns are null on
+ * every schedule that is not on_completion.
  */
 export interface ScheduleIdentity {
   spaceId: string;
   creatorUserId: string;
   name: string;
+  kind: string;
   targetKind: 'platform-role' | 'custom-agent' | null;
   targetSystemRole: string | null;
   targetAgentId: string | null;
   targetSessionId: string | null;
+  sourceKind: 'platform-role' | 'custom-agent' | null;
+  sourceSystemRole: string | null;
+  sourceAgentId: string | null;
 }
 
 export interface CreatedScheduleRow {
@@ -51,6 +59,10 @@ function identityLockKey(identity: ScheduleIdentity): string {
     identity.targetSystemRole ?? '',
     identity.targetAgentId ?? '',
     identity.targetSessionId ?? '',
+    identity.kind,
+    identity.sourceKind ?? '',
+    identity.sourceSystemRole ?? '',
+    identity.sourceAgentId ?? '',
     identity.name,
   ].join(':');
 }
@@ -71,11 +83,15 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
             eq(agentSchedules.spaceId, identity.spaceId),
             eq(agentSchedules.creatorUserId, identity.creatorUserId),
             eq(agentSchedules.name, identity.name),
+            eq(agentSchedules.kind, identity.kind),
             eq(agentSchedules.status, 'active'),
             sameValue(agentSchedules.targetKind, identity.targetKind),
             sameValue(agentSchedules.targetSystemRole, identity.targetSystemRole),
             sameValue(agentSchedules.targetAgentId, identity.targetAgentId),
             sameValue(agentSchedules.targetSessionId, identity.targetSessionId),
+            sameValue(agentSchedules.sourceKind, identity.sourceKind),
+            sameValue(agentSchedules.sourceSystemRole, identity.sourceSystemRole),
+            sameValue(agentSchedules.sourceAgentId, identity.sourceAgentId),
           ),
         )
         .returning({ id: agentSchedules.id });
@@ -100,8 +116,8 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
 /**
  * Create a schedule in place of the active one of the same identity, so two
  * sessions of one creator that each arm the next wake under one name leave one
- * wake, not two firing together. A schedule of another creator, name or target
- * is left alone, and so is one that is no longer active.
+ * wake, not two firing together. A schedule of another creator, name, target,
+ * kind or source is left alone, and so is one that is no longer active.
  */
 export async function createScheduleReplacing(
   store: ScheduleCreateStore,
