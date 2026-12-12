@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { describeConversationFailure, endReasonSentence } from './conversationFailure.js';
 
 describe('describeConversationFailure', () => {
-  it('names the identical-call loop in plain words and never offers retry', () => {
+  it('names the identical-call loop in plain words and offers retry, which restarts its window', () => {
     expect(
       describeConversationFailure({
         errorCode: 'AGENT_LOOP_DETECTED',
         details: { rule: 'identical_call', count: 5 },
         message: 'The assistant attempted the same action 5 times in a row without progress.',
       }),
-    ).toEqual({ reason: 'it repeated the same action five times', retryable: false });
+    ).toEqual({ reason: 'it repeated the same action five times', retryable: true });
   });
 
   it('names the same-target read loop apart from the identical-call one', () => {

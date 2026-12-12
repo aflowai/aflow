@@ -51,6 +51,8 @@ import { wakeForRunWakeupsAtSettle } from './settleRunWakeups.js';
 import { pauseForGuardrailEscalation } from './guardrailEscalationPause.js';
 import type { ResolveCallOperation } from './callSignature.js';
 import { applyLoopTurn } from './loopTurnState.js';
+import { lastMatchingResult, readTargetOperation, type LoopFinding } from './loopFinding.js';
+import { pauseForLoopFinding } from './loopGuardPause.js';
 import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
@@ -1070,12 +1072,52 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     };
 
     if (loopTurn.failure !== undefined) {
+      const { rule, count, call } = loopTurn.failure;
       const loopFailureMessage = loopTurn.failure.message;
-      const loopFailureDetails = { rule: loopTurn.failure.rule, count: loopTurn.failure.count };
+      const loopFailureDetails = { rule, count };
+      const repeatedOperation = rule === 'same_target' ? readTargetOperation(call) : undefined;
+      const repeatedToolIds = new Set(sigCalls.map((c) => c.toolId));
+      let lastResult: string | undefined;
+      try {
+        lastResult = lastMatchingResult(
+          await payloadStore.retrieve(stepState.inputRef),
+          (envelope) =>
+            repeatedOperation !== undefined
+              ? (envelope.operationId ?? resolveCallOperation(envelope.toolName)) ===
+                repeatedOperation
+              : repeatedToolIds.has(envelope.toolName),
+        );
+      } catch {
+        // The finding names the call and its count without the result.
+      }
+      const finding: LoopFinding = {
+        rule,
+        count,
+        call,
+        ...(lastResult !== undefined ? { lastResult } : {}),
+      };
+      const interactive =
+        agentRoleConfig.agentRole === 'assistant' && agentRoleConfig.requestInputPolicy !== 'never';
       console.warn(
-        `[SessionOrchestrator] ${loopTurn.failure.rule === 'identical_call' ? 'Loop' : 'Same-target read loop'} ` +
-          `detected for run ${result.sessionId}: ${loopTurn.failure.logDetail}`,
+        `[SessionOrchestrator] ${rule === 'identical_call' ? 'Loop' : 'Same-target read loop'} ` +
+          `detected for run ${result.sessionId}: ${loopTurn.failure.logDetail} ` +
+          (interactive ? 'Pausing for input.' : 'Failing run.'),
       );
+
+      if (interactive) {
+        await pauseForLoopFinding({
+          redis,
+          payloadStore,
+          result,
+          finding,
+          agentDef,
+          stepDef: stepDef ?? fallbackStepDef(result),
+          runHotState,
+          currentRuntimeState,
+          now,
+        });
+        return true;
+      }
 
       const loopErrorRef = `inline:${Buffer.from(
         JSON.stringify({
@@ -1083,7 +1125,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           message: loopFailureMessage,
           classification: 'loop',
           retryable: false,
-          details: loopFailureDetails,
+          details: finding,
           timestamp: new Date().toISOString(),
         }),
       ).toString('base64')}`;

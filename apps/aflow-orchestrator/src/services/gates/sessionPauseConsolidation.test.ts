@@ -62,6 +62,7 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   // whatever state they left PAUSED.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/applyAgentDecision.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/guardrailEscalationPause.ts',
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/loopGuardPause.ts',
   // Pauses at session creation; startRun routes right after it returns.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/inputPause.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/startRun.ts',

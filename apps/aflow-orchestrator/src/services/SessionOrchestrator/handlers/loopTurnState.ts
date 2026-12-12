@@ -41,6 +41,8 @@ export function applyLoopTurn(
   );
   const varMeta = { ...meta, stepId };
   const variables = { ...runtimeState.variables };
+  // The finding a pause or a retry left was read on the turn that made these calls.
+  delete variables[keys.finding];
   writeInlineVar(variables, keys.recentSignatures, verdict.state.recentSignatures, {
     ...varMeta,
     version: verdict.state.recentSignatures.length,
@@ -68,4 +70,33 @@ export function applyLoopTurn(
     warningLogs.push({ label: logLabel, detail: logged.logDetail });
   }
   return { verdict, variables, warningLogs };
+}
+
+/**
+ * The step's variables with both loop windows and warnings cleared, and the
+ * guard's finding written for the next turn when one is given. A pause or a
+ * retry after a loop stop goes through this. Without it the next read counts against the same
+ * window, and the guard stops the agent before the model can act on the
+ * person's message.
+ */
+export function restartLoopWindows(
+  variables: Record<string, unknown>,
+  stepId: string,
+  findingForModel: string | undefined,
+  meta: { nowMs: number; stepExecutionId: string },
+): Record<string, unknown> {
+  const keys = loopVarKeys(stepId);
+  const restarted = { ...variables };
+  delete restarted[keys.recentSignatures];
+  delete restarted[keys.recentReadTargets];
+  delete restarted[keys.identicalCallWarning];
+  delete restarted[keys.sameTargetWarning];
+  delete restarted[keys.finding];
+  if (findingForModel === undefined) return restarted;
+  writeInlineVar(restarted, keys.finding, findingForModel, {
+    ...meta,
+    stepId,
+    version: getVariableVersion(variables[keys.finding]) + 1,
+  });
+  return restarted;
 }

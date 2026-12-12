@@ -1258,8 +1258,14 @@ export async function buildAgentTurnInput(
       },
     ];
   });
-  finalContextBlocks.splice(1, 0, ...loopWarningBlocks);
-  const afterLoopWarnings = 1 + loopWarningBlocks.length;
+  // What the guard found when it last stopped this agent, for the one turn
+  // after a pause or a retry restarted its windows.
+  const loopFinding = readInlineVar(runtimeState, loopKeys.finding, '');
+  const loopFindingBlocks = loopFinding
+    ? [{ key: 'LoopGuardFinding', cacheHint: 'volatile' as const, content: loopFinding }]
+    : [];
+  finalContextBlocks.splice(1, 0, ...loopWarningBlocks, ...loopFindingBlocks);
+  const afterLoopWarnings = 1 + loopWarningBlocks.length + loopFindingBlocks.length;
 
   const wasInterrupted = readInlineVar(
     runtimeState,

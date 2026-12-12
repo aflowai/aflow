@@ -6,7 +6,7 @@ import { buildFailureHandoff, conversationFailureOf } from './conversationFailur
 const SESSION = 'd91b04ca-0000-4000-8000-000000000001';
 
 describe('conversationFailureOf', () => {
-  it('reads the loop guard failure as a plain reason with no retry', () => {
+  it('reads the loop guard failure as a plain reason and offers retry', () => {
     const failure = conversationFailureOf(SESSION, {
       ...initialRunViewState,
       errorMessage: 'The assistant attempted the same action 5 times in a row without progress.',
@@ -20,7 +20,7 @@ describe('conversationFailureOf', () => {
       sessionId: SESSION,
       reason: 'it repeated the same action five times',
       stepName: null,
-      retryable: false,
+      retryable: true,
       successorSessionId: null,
     });
   });

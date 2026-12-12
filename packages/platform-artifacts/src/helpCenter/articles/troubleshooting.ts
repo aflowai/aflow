@@ -12,7 +12,7 @@ export const TROUBLESHOOTING_ARTICLES: readonly HelpArticleInput[] = [
 The chat ends with a card that says the conversation stopped, and why, in plain words. For example, **Stopped: it repeated the same action five times.** When it knows the step that failed, the card names it under **Step:**. The card never acts on its own.
 
 - **Start fresh with this context** opens a new conversation with a first message already written. It names the conversation that stopped, the reason and your last exchange in it. Read it, edit it and send it. Once you send it, the failed conversation links to the new one with **Open the newer conversation**.
-- **Retry** runs the failed conversation again. It appears only where a retry can succeed. A conversation stopped for repeating itself offers no Retry and takes no new message, because a retry would repeat the same action.
+- **Retry** runs the failed conversation again. It appears only where a retry can succeed. A conversation stopped because a tool kept failing offers no Retry and takes no new message, because a retry would repeat the same failure. A retry after the loop guard stopped a run starts its count afresh and tells the assistant what it repeated.
 - **Inspect** opens the Workbench. Its **Timeline** tab lists every step of the conversation with its result. Each agent turn folds its tool calls under one line: choose it to show them. A folded line shows **Failed** where one of its tool calls failed. Where a call waits on an executor that has not taken it, the line names the wait, such as **Waiting for the host executor**.
 
 If the error is about a model key, a banner above the composer names the provider: add the key, or choose a model from a provider you already have.
@@ -24,6 +24,7 @@ A paused run is usually waiting for a person. Look for:
 - An item in the **Workbench** under **Pending**: an approval for a write, a question, or a proposal.
 - On the skill run's page, a task marked **Paused — action expected**, with **Approve** or **Submit** in place.
 - A skill that starts with a connection missing pauses at the beginning; complete the setup it names.
+- A question from the assistant after the loop guard stopped it. It says which call it repeated, how many times, and what the last one returned. Answer with one message, and the assistant goes on with a fresh count.
 
 Once you answer, the run continues.
 
