@@ -545,6 +545,23 @@ export type ActionCenterItemExtension = z.infer<typeof ActionCenterItemExtension
  */
 export const ACTION_CENTER_SUMMARY_MAX_CHARS = 8_000;
 
+/**
+ * A short key for an item id the item schema cannot carry, empty or over its
+ * ceiling. A withheld entry names such an item by this key instead of its id,
+ * and a client computes the same key from the id a resolve names. Two 32-bit
+ * FNV-1a passes with different seeds, so it runs in the browser and on Node alike.
+ */
+export function actionCenterIdKey(id: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < id.length; i += 1) {
+    const code = id.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x811c9dc5 | 1) >>> 0;
+  }
+  return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}:${String(id.length)}`;
+}
+
 export const ActionCenterItemSchema = z.object({
   /** Deterministic id from the origin. e.g. `step:${stepExecutionId}` or `proposal:${proposalId}`. */
   id: z.string().min(1).max(256),

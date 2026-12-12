@@ -5,7 +5,11 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACTION_CENTER_SUMMARY_MAX_CHARS, type ActionCenterItem } from '@aflow/schemas';
+import {
+  ACTION_CENTER_SUMMARY_MAX_CHARS,
+  actionCenterIdKey,
+  type ActionCenterItem,
+} from '@aflow/schemas';
 import type { ActionCenterAggregator } from '../services/actionCenter/aggregator.js';
 import { ActionCenterResolveError } from '../services/actionCenter/types.js';
 
@@ -175,13 +179,19 @@ describe('the identity and compare-and-set fields of an item', () => {
     expect(body.withheld[0]!.reason).toContain('origin.pauseToken');
   });
 
-  it('names a withheld item without an id when its own id is over its ceiling', async () => {
-    const response = await list([item('i'.repeat(300))]);
+  it('names a withheld item by its id key when its own id is over its ceiling', async () => {
+    const response = await list([item('i'.repeat(300)), item('j'.repeat(300))]);
 
-    const body = response.json<{ items: ActionCenterItem[]; withheld: { id?: string }[] }>();
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; idKey?: string }[];
+    }>();
     expect(body.items).toEqual([]);
-    expect(body.withheld).toHaveLength(1);
-    expect(body.withheld[0]!.id).toBeUndefined();
+    expect(body.withheld.map((w) => w.id)).toEqual([undefined, undefined]);
+    expect(body.withheld.map((w) => w.idKey)).toEqual([
+      actionCenterIdKey('i'.repeat(300)),
+      actionCenterIdKey('j'.repeat(300)),
+    ]);
   });
 });
 

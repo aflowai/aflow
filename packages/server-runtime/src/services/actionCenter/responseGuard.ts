@@ -1,15 +1,18 @@
 import { z } from 'zod';
-import { ActionCenterItemSchema, type ActionCenterItem } from '@aflow/schemas';
+import { ActionCenterItemSchema, actionCenterIdKey, type ActionCenterItem } from '@aflow/schemas';
 
 /**
  * An item the response could not carry even cut to fit. Every surface that
  * lists items sends these beside them, and the Action Center names them to
  * the operator, so a missing card is visible rather than silent. `id` is
  * absent only when the item's own id is over its ceiling, because a cut id
- * would name an item no source holds.
+ * would name an item no source holds. `idKey` names that item in its place,
+ * as `actionCenterIdKey` computes it from the id, so a client keeps two such
+ * items apart and drops the right one on a resolve.
  */
 export const WithheldActionCenterItemSchema = z.object({
   id: z.string().max(256).optional(),
+  idKey: z.string().max(64).optional(),
   kind: z.string().max(64),
   reason: z.string().max(2_000),
 });
@@ -151,7 +154,7 @@ function withhold(
   return {
     fit: 'withheld',
     withheld: {
-      ...(idFits ? { id: item.id } : {}),
+      ...(idFits ? { id: item.id } : { idKey: actionCenterIdKey(item.id) }),
       kind: cutString(item.kind, 64),
       reason: cutString(reason || 'The item does not match the response schema.', 2_000),
     },

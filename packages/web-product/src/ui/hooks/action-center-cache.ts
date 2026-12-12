@@ -1,6 +1,10 @@
 // React-free, so tests drive the cache rules through a bare QueryClient.
 import { replaceEqualDeep } from '@tanstack/react-query';
-import { ACTION_CENTER_LIST_LIMIT, ActionCenterItemSchema } from '@aflow/schemas';
+import {
+  ACTION_CENTER_LIST_LIMIT,
+  ActionCenterItemSchema,
+  actionCenterIdKey,
+} from '@aflow/schemas';
 import type { ActionCenterItem, WithheldActionCenterItem } from './use-action-center-types.js';
 
 /*
@@ -51,26 +55,27 @@ export function withItems(
 }
 
 /**
- * Whether a withheld entry can name this id. The server omits the id of an
- * item whose own id is over the item schema's ceiling, so a resolve of such an
- * id matches an id-less entry.
+ * The key a withheld entry for this id carries. The server omits the id of an
+ * item whose own id the item schema cannot carry and sends its `idKey` instead.
  */
-function entryCanName(id: string): boolean {
+function keyOfId(id: string): string {
   const { minLength, maxLength } = ActionCenterItemSchema.shape.id;
-  return id.length >= (minLength ?? 0) && id.length <= (maxLength ?? Infinity);
+  const fits = id.length >= (minLength ?? 0) && id.length <= (maxLength ?? Infinity);
+  return fits ? `id:${id}` : `idKey:${actionCenterIdKey(id)}`;
 }
 
-function idlessKey(entry: WithheldActionCenterItem): string {
-  return JSON.stringify([entry.kind, entry.reason]);
+/** An entry with neither field matches nothing, so no change drops it. */
+function keyOfEntry(entry: WithheldActionCenterItem): string | undefined {
+  if (entry.id !== undefined) return `id:${entry.id}`;
+  if (entry.idKey !== undefined) return `idKey:${entry.idKey}`;
+  return undefined;
 }
 
 /**
- * The withheld list after a stream delta or a resolve. An id the delta serves
- * as a card, withholds again, or closes leaves the old list, and the delta's
- * own withheld entries join it. An id-less entry is keyed by its kind and
- * reason, so a delta that withholds it again replaces it. A resolve of an id
- * no entry can name drops one id-less entry, the oldest, because the resolve
- * does not say which one it closed.
+ * The withheld list after a stream delta or a resolve. An item the delta
+ * serves as a card, withholds again, or closes leaves the old list, and the
+ * delta's own withheld entries join it. An entry names its item by `id`, or by
+ * `idKey` where the id is over its ceiling, so each item keeps one entry.
  */
 export function mergeWithheld(
   prev: readonly WithheldActionCenterItem[] | undefined,
@@ -81,33 +86,24 @@ export function mergeWithheld(
   },
 ): WithheldActionCenterItem[] {
   const gone = new Set<string>();
-  const goneIdless = new Set<string>();
-  let idlessClosed = 0;
-  for (const item of change.served ?? []) gone.add(item.id);
-  for (const id of change.closedIds ?? []) {
-    if (entryCanName(id)) gone.add(id);
-    else idlessClosed += 1;
-  }
-  const incoming: WithheldActionCenterItem[] = [];
+  for (const item of change.served ?? []) gone.add(keyOfId(item.id));
+  for (const id of change.closedIds ?? []) gone.add(keyOfId(id));
+  const incoming = new Map<string, WithheldActionCenterItem>();
+  const unkeyed: WithheldActionCenterItem[] = [];
   for (const entry of change.withheld ?? []) {
-    if (entry.id !== undefined) {
-      gone.add(entry.id);
-      incoming.push(entry);
-    } else if (!goneIdless.has(idlessKey(entry))) {
-      goneIdless.add(idlessKey(entry));
-      incoming.push(entry);
+    const key = keyOfEntry(entry);
+    if (key === undefined) {
+      unkeyed.push(entry);
+    } else {
+      gone.add(key);
+      incoming.set(key, entry);
     }
   }
   const kept = (prev ?? []).filter((entry) => {
-    if (entry.id !== undefined) return !gone.has(entry.id);
-    if (goneIdless.has(idlessKey(entry))) return false;
-    if (idlessClosed > 0) {
-      idlessClosed -= 1;
-      return false;
-    }
-    return true;
+    const key = keyOfEntry(entry);
+    return key === undefined || !gone.has(key);
   });
-  return [...kept, ...incoming];
+  return [...kept, ...incoming.values(), ...unkeyed];
 }
 
 /**
