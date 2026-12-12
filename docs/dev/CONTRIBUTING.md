@@ -244,8 +244,13 @@ yarn test:profile                                    # Full run with slow-import
 
 Use Node 22 (`nvm use` reads `.nvmrc`). The root runner is the supported path: it gives all
 projects one bounded worker pool, applies one project configuration, and prevents full runs in
-sibling Git worktrees from competing for the same machine. Override its conservative
-worker budget only for a measured run with `PHOENIX_TEST_WORKERS=<n>`.
+sibling Git worktrees from competing for the same machine. Every mode of the runner,
+`yarn typecheck`, `yarn build` and `yarn verify` also takes one of the machine's heavy-job slots
+(`scripts/heavy-job-gate.mjs`). `HEAVY_JOB_SLOTS` sets how many, 2 by default, and the slots are
+shared by every checkout and repository on the machine that keeps the same protocol. A job that
+finds every slot taken prints one `gate:` line naming their owners and waits. Each run gets the
+machine's cores divided by the slot count as its workers. Override that budget only for a
+measured run with `PHOENIX_TEST_WORKERS=<n>`.
 
 `test:changed`, `test:workspace`, and `test:file` are feedback lanes. Before a pull request,
 `yarn verify` runs the branch's committed changes through a scoped build, type-check, the tests

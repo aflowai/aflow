@@ -216,7 +216,7 @@ scripts/verify-commit.mjs`), and Local Publish runs it after the commit and befo
    first failure: the two CI guards; a build of every package the touched workspaces
    or the workspaces reading a touched package reference or import, since a checkout builds
    nothing, every time — no build outlives the check that made it; `tsc -p` per touched
-   workspace (and `web-product`'s `src/ui`); the touched tests through the test runner on half the machine's cores, each test given 30 s unless it
+   workspace (and `web-product`'s `src/ui`); the touched tests through the test runner on the machine's cores over its heavy-job slots (`scripts/heavy-job-gate.mjs`), each test given 30 s unless it
    declares its own time (`scripts/check-tests.mjs`), reporting only failures and the
    summary, with every test of the touched workspaces and of each workspace that reads a
    touched package whose imports reach a touched file, so a contract change meets its
@@ -235,7 +235,14 @@ scripts/verify-commit.mjs`), and Local Publish runs it after the commit and befo
    and named in the same line as the tests imports reach. The script names the step
    that failed in its report, and the check's summary carries it. A machine runs one check
    at a time (`maxConcurrentChecks` in its host policy, 1 unless the operator set another),
-   beside its coding agents and outside their count. A run lost only to running out of
+   beside its coding agents and outside their count. The script, every test-runner mode,
+   `yarn typecheck` and `yarn build` also take one of the machine's heavy-job slots
+   (`scripts/heavy-job-gate.mjs`, `HEAVY_JOB_SLOTS`, 2 by default), shared with every
+   checkout and repository that keeps the same protocol in the same temp directory. A third
+   job prints one `gate:` line naming the slots' owners and waits. The wait comes before
+   any test starts, so no test's time limit counts it. The folder's `checksTimeoutMs`
+   counts it, because it times the whole script. A run whose TMPDIR is a sandbox scratch
+   directory of its own takes its slots there and is gated only against itself. A run lost only to running out of
    time — tests, hooks or the test run's own workers, a named test or not — is run again
    by the publication itself as `recheck-commit`, with no retry from the conversation. That
    second run first waits until the one-minute load average is below the core count, ten

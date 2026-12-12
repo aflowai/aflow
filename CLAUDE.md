@@ -201,8 +201,11 @@ yarn models:verify-reasoning   # Probe every model's reasoning ladder (or the id
 
 **Test policy for every coding agent/worktree:** iterate with `yarn test:file`,
 `yarn test:workspace`, or `yarn test:changed`. Run the complete `yarn test` only for proof or
-preflight; it intentionally waits behind any full run from a sibling worktree. Never bypass that
-wait with a second broad Vitest process or workspace-level parallel test command. Never run
+preflight; it intentionally waits behind any full run from a sibling worktree. Every test-runner
+mode, `yarn typecheck`, `yarn build` and `yarn verify` also wait for one of the machine's
+heavy-job slots (`scripts/heavy-job-gate.mjs`, `HEAVY_JOB_SLOTS`, 2 by default) and say so in one
+`gate:` line. Never bypass either wait with a second broad Vitest process or workspace-level
+parallel test command. Never run
 `yarn test` or `yarn preflight` against a database a running stack uses — some suites drop and
 recreate schemas.
 

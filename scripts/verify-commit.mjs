@@ -13,7 +13,7 @@
  * such a package built first, such an application's build named as skipped —
  * the repository-shape guards for a touched file outside every workspace and
  * the guards over every production source for a touched one, where the
- * repository has them, on half the machine's cores, each test given the time
+ * repository has them, on the cores one heavy-job slot gets, each test given the time
  * `check-tests.mjs` sizes for a loaded machine unless it declares its own, on
  * macOS less the tests tagged `listener`, each named as skipped and their count
  * written where `AFLOW_CHECK_REPORT` says (`listener-tests.mjs`), ESLint
@@ -34,7 +34,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 import { failStep, runStep, STEP_OUTPUT_LIMIT_BYTES } from './check-steps.mjs';
+import { holdHeavyJobSlot, workersPerHeavyJob } from './heavy-job-gate.mjs';
 import {
   CHECK_TEST_RESULTS_ENV,
   checkTestOptions,
@@ -388,6 +389,13 @@ if (treeGuards.guards.length > 0) {
 }
 const treeGuardWorkspace = workspaces.byDir.get(TREE_GUARD_DIR.split('/').slice(0, 2).join('/'));
 
+// Every step from here on is heavy, so the run holds one machine-wide slot
+// for all of them, and each test run, build and type-check it starts runs in
+// that slot (`heavy-job-gate.mjs`). A wait for the slot is printed in one line
+// and comes before any step starts, so no step's time counts it. A
+// publication's `checksTimeoutMs` does, because it times this whole script.
+await holdHeavyJobSlot({ label: 'verify' });
+
 // tsx as a loader rather than its CLI: the CLI opens a socket to talk to its
 // child, and the sandbox a check runs in refuses to listen on one.
 for (const guard of ['large-files', 'context-budget']) {
@@ -527,11 +535,12 @@ if (tests.length === 0) {
 } else {
   // What `yarn test:file` runs, reporting only the failures and the summary: a
   // sweep passes hundreds of files, and a line for each pushes the failure out
-  // of what is read. Half the cores, because a check runs on the operator's
-  // machine beside the stack it serves, and a test that waits on a timer fails
-  // when every core is taken. Where no test can listen, the ones that must are
-  // left out, and a JSON report beside the summary says which they were.
-  const workers = Math.max(1, Math.floor(availableParallelism() / 2));
+  // of what is read. The cores are shared between the machine's heavy-job
+  // slots, because a check runs beside other gated runs and the stack it
+  // serves, and a test that waits on a timer fails when every core is taken.
+  // Where no test can listen, the ones that must are left out, and a JSON
+  // report beside the summary says which they were.
+  const workers = workersPerHeavyJob();
   const reports = mkdtempSync(path.join(tmpdir(), 'verify-commit-'));
   const testResults = path.join(reports, 'results.json');
   const jsonReport = listenersRefused() ? path.join(reports, 'tests.json') : undefined;
