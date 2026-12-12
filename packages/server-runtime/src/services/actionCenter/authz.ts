@@ -181,22 +181,42 @@ export function projectActionCenterItem(
   // Destructured out rather than spread over: the authority is how the server
   // decides, not something a client is told.
   const { resolverAuthority, ...rest } = item;
-  return {
-    ...rest,
-    allowedActions: computeAllowedActions({
-      itemKind: item.kind,
-      originType: item.origin.type,
-      ...(item.resolverPolicy ? { resolverPolicy: item.resolverPolicy } : {}),
-      authority: resolverAuthority,
-      reader,
-    }),
-    audience: computeAudience({
-      ...(item.resolverPolicy ? { resolverPolicy: item.resolverPolicy } : {}),
-      ...(item.assignee ? { assignee: item.assignee } : {}),
-      actorUserId: reader.actorUserId,
-      actorSpaceRole: reader.actorSpaceRole,
-    }),
-  };
+  try {
+    const originType = originTypeOf(item);
+    return {
+      ...rest,
+      allowedActions: computeAllowedActions({
+        itemKind: item.kind,
+        ...(originType !== undefined ? { originType } : {}),
+        ...(item.resolverPolicy ? { resolverPolicy: item.resolverPolicy } : {}),
+        authority: resolverAuthority,
+        reader,
+      }),
+      audience: computeAudience({
+        ...(item.resolverPolicy ? { resolverPolicy: item.resolverPolicy } : {}),
+        ...(item.assignee ? { assignee: item.assignee } : {}),
+        actorUserId: reader.actorUserId,
+        actorSpaceRole: reader.actorSpaceRole,
+      }),
+    };
+  } catch (err) {
+    // Projection runs before the response guard, so a throw here would fail
+    // the whole listing or snapshot. The item grants nothing and claims no
+    // one's attention, and the guard withholds it if its content is broken.
+    console.warn('[action-center] projection could not read an item; it grants no actions', {
+      id: rest.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { ...rest, allowedActions: [], audience: 'someone_else' };
+  }
+}
+
+/** The origin's type, or undefined where the item carries no readable origin. */
+function originTypeOf(item: ProjectableItem): ActionCenterItemOrigin['type'] | undefined {
+  const origin: unknown = item.origin;
+  if (origin === null || typeof origin !== 'object') return undefined;
+  const type = (origin as { type?: unknown }).type;
+  return typeof type === 'string' ? (type as ActionCenterItemOrigin['type']) : undefined;
 }
 
 /**

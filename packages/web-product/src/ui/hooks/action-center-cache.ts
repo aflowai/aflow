@@ -63,11 +63,20 @@ function keyOfId(id: string): string {
   return actionCenterItemIdFits(id) ? `id:${id}` : `idKey:${actionCenterIdKey(id)}`;
 }
 
-/** An entry with neither field matches nothing, so no change drops it. */
-function keyOfEntry(entry: WithheldActionCenterItem): string | undefined {
+/**
+ * An entry with neither field is keyed by its kind and reason, and an entry
+ * without a kind shares one slot. A delta's entries replace the earlier ones
+ * under the same key, so a repeated delta cannot grow the list.
+ */
+function keyOfEntry(entry: WithheldActionCenterItem): string {
   if (entry.id !== undefined) return `id:${entry.id}`;
   if (entry.idKey !== undefined) return `idKey:${entry.idKey}`;
-  return undefined;
+  if (entry.kind !== undefined) return `shape:${JSON.stringify([entry.kind, entry.reason])}`;
+  return 'unidentified';
+}
+
+function namesItem(key: string): boolean {
+  return key.startsWith('id:') || key.startsWith('idKey:');
 }
 
 /**
@@ -75,34 +84,43 @@ function keyOfEntry(entry: WithheldActionCenterItem): string | undefined {
  * serves as a card, withholds again, or closes leaves the old list, and the
  * delta's own withheld entries join it. An entry names its item by `id`, or by
  * `idKey` where the id is over its ceiling, so each item keeps one entry.
+ *
+ * The server withholds an item without either field only where its id is not
+ * a string. The stream closes that item under the same id, and an absent id
+ * arrives as null. Such a close drops every entry without either field, since
+ * none of them says which item it was.
  */
 export function mergeWithheld(
   prev: readonly WithheldActionCenterItem[] | undefined,
   change: {
     served?: readonly ActionCenterItem[];
     withheld?: readonly WithheldActionCenterItem[];
-    closedIds?: readonly string[];
+    closedIds?: readonly unknown[];
   },
 ): WithheldActionCenterItem[] {
   const gone = new Set<string>();
-  for (const item of change.served ?? []) gone.add(keyOfId(item.id));
-  for (const id of change.closedIds ?? []) gone.add(keyOfId(id));
-  const incoming = new Map<string, WithheldActionCenterItem>();
-  const unkeyed: WithheldActionCenterItem[] = [];
+  let namelessGone = false;
+  for (const item of change.served ?? []) {
+    if (typeof item.id === 'string') gone.add(keyOfId(item.id));
+  }
+  for (const id of change.closedIds ?? []) {
+    if (typeof id === 'string') gone.add(keyOfId(id));
+    else namelessGone = true;
+  }
+  const incoming = new Map<string, WithheldActionCenterItem[]>();
   for (const entry of change.withheld ?? []) {
     const key = keyOfEntry(entry);
-    if (key === undefined) {
-      unkeyed.push(entry);
-    } else {
-      gone.add(key);
-      incoming.set(key, entry);
-    }
+    gone.add(key);
+    const group = incoming.get(key);
+    // Two entries without an id in one delta are two items, so both count.
+    if (group && !namesItem(key)) group.push(entry);
+    else incoming.set(key, [entry]);
   }
   const kept = (prev ?? []).filter((entry) => {
     const key = keyOfEntry(entry);
-    return key === undefined || !gone.has(key);
+    return !gone.has(key) && !(namelessGone && !namesItem(key));
   });
-  return [...kept, ...incoming.values(), ...unkeyed];
+  return [...kept, ...[...incoming.values()].flat()];
 }
 
 /**

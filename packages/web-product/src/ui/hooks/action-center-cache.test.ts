@@ -256,14 +256,42 @@ describe('the withheld list in the Action Center cache', () => {
     expect(mergeWithheld(prev, { closedIds: ['other', `step:${'c'.repeat(300)}`] })).toEqual(prev);
   });
 
-  it('keeps an entry with neither an id nor an id key through every change', () => {
-    const nameless = { reason: 'id: Required' };
-    const prev = [nameless, entry('w1')];
+  const nameless = (reason = 'id: Required') => ({ kind: 'human_approval', reason });
+
+  it('keeps an entry with neither an id nor an id key through a change of other items', () => {
+    const prev = [nameless(), entry('w1')];
     const next = mergeWithheld(prev, {
       served: [item('w1')],
       withheld: [idless(longA)],
       closedIds: ['', longB, 'other'],
     });
-    expect(next).toEqual([nameless, idless(longA)]);
+    expect(next).toEqual([nameless(), idless(longA)]);
+  });
+
+  it('counts an entry with neither field once however many deltas withhold it', () => {
+    let list = mergeWithheld(undefined, { withheld: [nameless()] });
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    expect(list).toEqual([nameless()]);
+  });
+
+  it('counts two entries with neither field in one delta twice, and a later delta replaces them', () => {
+    let list = mergeWithheld(undefined, { withheld: [nameless(), nameless()] });
+    expect(list).toEqual([nameless(), nameless()]);
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    expect(list).toEqual([nameless()]);
+  });
+
+  it('replaces, never appends, an entry that carries no identifying field', () => {
+    let list = mergeWithheld(undefined, { withheld: [{ reason: 'first' }] });
+    list = mergeWithheld(list, { withheld: [{ reason: 'second' }] });
+    list = mergeWithheld(list, { withheld: [{ reason: 'third' }] });
+    expect(list).toEqual([{ reason: 'third' }]);
+  });
+
+  it('drops every entry with neither field when the stream closes an item without a string id', () => {
+    const prev = [nameless(), { reason: 'bare' }, entry('w1'), idless(longA)];
+    expect(mergeWithheld(prev, { closedIds: [null] })).toEqual([entry('w1'), idless(longA)]);
+    expect(mergeWithheld(prev, { closedIds: [42] })).toEqual([entry('w1'), idless(longA)]);
   });
 });

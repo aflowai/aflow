@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ActionCenterItem, ResolverPolicy } from '@aflow/schemas';
 import {
   ActionCenterAuthzError,
@@ -8,6 +8,7 @@ import {
   type ActionCenterReader,
   type ActionCenterResolverAuthority,
 } from '../authz.js';
+import { fitActionCenterItems } from '../responseGuard.js';
 import type { ActionCenterPooledItem } from '../types.js';
 
 function reader(
@@ -293,6 +294,38 @@ describe('resolverAuthority', () => {
     expect(() => assertResolutionAllowed(viewOnly, 'approve', reader('admin'))).toThrow(
       /answered on its own surface/,
     );
+  });
+
+  it.each([undefined, null, 'step'])(
+    'projects an item whose origin is %s without throwing, and the guard withholds it',
+    (origin) => {
+      const projected = projectActionCenterItem(
+        reader('editor'),
+        item({ origin: origin as unknown as ActionCenterPooledItem['origin'] }),
+      );
+      expect(projected.allowedActions).toEqual(['approve', 'reject', 'reassign']);
+      const fitted = fitActionCenterItems([
+        projected,
+        projectActionCenterItem(reader('editor'), item({ id: 'step:ok' })),
+      ]);
+      expect(fitted.items.map((it) => it.id)).toEqual(['step:ok']);
+      expect(fitted.withheld).toEqual([
+        expect.objectContaining({ id: 'step:abc', kind: 'human_approval' }),
+      ]);
+    },
+  );
+
+  it('grants nothing for an item projection cannot read, and does not throw', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const broken = item({
+      resolverPolicy: { candidateResolvers: 5 } as unknown as ResolverPolicy,
+    });
+    const projected = projectActionCenterItem(reader('editor'), broken);
+    expect(projected.allowedActions).toEqual([]);
+    expect(projected.audience).toBe('someone_else');
+    expect('resolverAuthority' in projected).toBe(false);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it('never sends the authority to the client', () => {
