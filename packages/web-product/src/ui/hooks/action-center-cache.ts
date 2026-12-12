@@ -5,7 +5,8 @@ import {
   ActionCenterItemSchema,
   actionCenterIdKey,
 } from '@aflow/schemas';
-import type { ActionCenterItem, WithheldActionCenterItem } from './use-action-center-types.js';
+import type { WithheldActionCenterItem } from '@aflow/schemas';
+import type { ActionCenterItem } from './use-action-center-types.js';
 
 /*
  * The stream's snapshot holds what each Action Center source lists. Each

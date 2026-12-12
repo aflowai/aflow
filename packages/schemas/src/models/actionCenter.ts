@@ -562,6 +562,23 @@ export function actionCenterIdKey(id: string): string {
   return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}:${String(id.length)}`;
 }
 
+/**
+ * An item a response could not carry even cut to fit. The listing, the
+ * detail, the resolve and the stream send these beside the items, and the
+ * Action Center names them to the operator, so a missing card is visible
+ * rather than silent. `id` is absent only when the item's own id is over its
+ * ceiling, because a cut id would name an item no source holds. `idKey` names
+ * that item in its place, as `actionCenterIdKey` computes it from the id, so a
+ * client keeps two such items apart and drops the right one on a resolve.
+ */
+export const WithheldActionCenterItemSchema = z.object({
+  id: z.string().max(256).optional(),
+  idKey: z.string().max(64).optional(),
+  kind: z.string().max(64),
+  reason: z.string().max(2_000),
+});
+export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;
+
 export const ActionCenterItemSchema = z.object({
   /** Deterministic id from the origin. e.g. `step:${stepExecutionId}` or `proposal:${proposalId}`. */
   id: z.string().min(1).max(256),

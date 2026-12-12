@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { PostInstallTask } from '@aflow/schemas';
+import type { PostInstallTask, WithheldActionCenterItem } from '@aflow/schemas';
 
 import { useApi } from '../components/providers.js';
 import { useApiQuery } from './useApiQuery.js';
@@ -14,11 +14,7 @@ import {
   partitionLanes,
   type ActionCenterLanes,
 } from './use-action-center-lanes.js';
-import type {
-  ActionCenterItem,
-  CoachProposalExtension,
-  WithheldActionCenterItem,
-} from './use-action-center-types.js';
+import type { ActionCenterItem, CoachProposalExtension } from './use-action-center-types.js';
 import {
   isWhole,
   itemsStructuralSharing,
@@ -38,7 +34,6 @@ export type {
   ActionCenterItemOrigin,
   ActionCenterAllowedAction,
   ActionCenterFocusEvent,
-  WithheldActionCenterItem,
 } from './use-action-center-types.js';
 
 // ============================================================================

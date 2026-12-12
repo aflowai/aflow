@@ -1,6 +1,6 @@
 'use client';
 import { Card, CardBody, Column, Text } from '@aflow/design-system';
-import type { WithheldActionCenterItem } from '../../hooks/use-action-center-types.js';
+import type { WithheldActionCenterItem } from '@aflow/schemas';
 
 /**
  * Names the items the server could not send as cards, so a request that does

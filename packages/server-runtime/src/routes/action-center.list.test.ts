@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACTION_CENTER_LIST_LIMIT,
   ACTION_CENTER_SUMMARY_MAX_CHARS,
   actionCenterIdKey,
   type ActionCenterItem,
@@ -139,6 +140,40 @@ describe('GET /v1/spaces/:spaceId/action-center', () => {
     expect(body.withheld).toEqual([
       { id: 'broken', kind: 'human_approval', reason: expect.stringContaining('title') },
     ]);
+  });
+
+  it('serves a whole limit of items when a withheld item comes before the cut', async () => {
+    const served = Array.from({ length: ACTION_CENTER_LIST_LIMIT + 1 }, (_, i) => item(`i-${i}`));
+    const response = await list([item('broken', { title: '' }), ...served]);
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items).toHaveLength(ACTION_CENTER_LIST_LIMIT);
+    expect(body.items.at(-1)!.id).toBe(`i-${ACTION_CENTER_LIST_LIMIT - 1}`);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('applies a requested limit to the served items only', async () => {
+    await mount({
+      list: vi.fn(async () => [item('a'), item('broken', { title: '' }), item('b'), item('c')]),
+    });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('names no withheld item past the cut', async () => {
+    await mount({ list: vi.fn(async () => [item('a'), item('b'), item('broken', { title: '' })]) });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld?: unknown }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld).toBeUndefined();
   });
 });
 
