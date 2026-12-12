@@ -256,17 +256,6 @@ export interface ActionCenterItem {
   clampedFields?: readonly string[];
 }
 
-/**
- * An item the server could not send as a card, sent beside the items by the
- * listing and the stream. `id` is absent when the item's own id is over its
- * ceiling.
- */
-export interface WithheldActionCenterItem {
-  id?: string;
-  kind: string;
-  reason: string;
-}
-
 export interface ActionCenterFocusEvent {
   itemId: string;
   spaceId: string;

@@ -1,4 +1,4 @@
-import { getOperation, type StepId } from '@aflow/schemas';
+import { AgentToolErrorSchema, getOperation, type StepId } from '@aflow/schemas';
 import {
   getSessionStateSafe,
   getStepState,
@@ -24,6 +24,8 @@ import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestrator, SessionStatus, ToolResultSummary } from '../types.js';
 import type { SessionOrchestratorBindings } from './context.js';
 import { ControlConflictError } from '../../../lib/controlConflict.js';
+
+const AGENT_TOOL_ERROR_MESSAGE_MAX = AgentToolErrorSchema.shape.message.maxLength ?? 1500;
 
 export function createRetryRun(bindings: SessionOrchestratorBindings) {
   const { deps, scheduleStep } = bindings;
@@ -291,19 +293,26 @@ export function createRetryRun(bindings: SessionOrchestratorBindings) {
     if (targetStepDef?.operation === 'ai.agent.turn' && failedStepState?.errorRef) {
       const errorSummary =
         failedStepError?.message ?? failedStepError?.code ?? 'Previous attempt failed';
+      // The envelope drops `summary` from a result that carries `error`, so a
+      // loop finding has to travel in the error message the model reads.
       retryToolResults = [
         {
           toolCallId: `retry-error-${failedStepId}`,
           toolId: failedStepId,
           name: failedStepState.operationId,
           status: 'FAILED',
-          summary:
-            loopFindingText ??
-            `Previous execution failed: ${errorSummary}. This is a retry — try a different approach.`,
+          ...(loopFindingText === undefined
+            ? {
+                summary: `Previous execution failed: ${errorSummary}. This is a retry — try a different approach.`,
+              }
+            : {}),
           operationId: failedStepState.operationId,
           error: {
             error: 'validation',
-            message: errorSummary.slice(0, 150),
+            message:
+              loopFindingText !== undefined
+                ? loopFindingText.slice(0, AGENT_TOOL_ERROR_MESSAGE_MAX)
+                : errorSummary.slice(0, 150),
             retry: false,
           },
         },

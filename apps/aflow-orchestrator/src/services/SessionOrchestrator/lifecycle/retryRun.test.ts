@@ -44,6 +44,8 @@ vi.mock('../../../lib/orchestratorLogger.js', () => ({
 
 import { createRetryRun } from './retryRun.js';
 import { loopVarKeys } from '../handlers/callSignature.js';
+import { buildToolResultEnvelopes } from '../helpers/toolResultEnvelope.js';
+import type { ToolResultSummary } from '../types.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001' as never;
 const SESSION = '99999999-2222-3333-4444-555555555555' as never;
@@ -111,6 +113,12 @@ function runtimeStateWrites(): Array<{ variables: Record<string, unknown>; versi
     .filter((state) => state !== undefined) as never;
 }
 
+/** The tool results the retried turn hands the model, as the envelope builder shapes them. */
+function modelToolResults() {
+  const scheduled = scheduleStep.mock.calls[0]![0] as { lastToolResults: ToolResultSummary[] };
+  return buildToolResultEnvelopes(scheduled.lastToolResults, 1);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -134,13 +142,14 @@ describe('retrying a conversation the loop guard failed', () => {
     expect(restarted?.version).toBe(8);
     expect(Object.keys(restarted?.variables ?? {})).toEqual(['unrelated']);
 
-    const scheduled = scheduleStep.mock.calls[0]![0] as {
-      lastToolResults: Array<{ summary: string }>;
-    };
-    const summary = scheduled.lastToolResults[0]!.summary;
-    expect(summary).toContain('The loop guard failed the previous attempt');
-    expect(summary).toContain('12 times in the last 16 turns');
-    expect(summary).toContain('The last one returned SUCCEEDED: {"stat":{"sizeBytes":22582}}.');
+    // What the model reads is the envelope, which keeps error and drops summary.
+    const [envelope] = modelToolResults();
+    expect(envelope?.summary).toBeUndefined();
+    const seen = envelope?.error?.message ?? '';
+    expect(seen).toContain('The loop guard failed the previous attempt');
+    expect(seen).toContain('12 times in the last 16 turns');
+    expect(seen).toContain('The last one returned SUCCEEDED: {"stat":{"sizeBytes":22582}}.');
+    expect(seen).toContain('its count has restarted');
   });
 
   it('leaves the windows of a run that failed for another reason', async () => {
@@ -149,11 +158,7 @@ describe('retrying a conversation the loop guard failed', () => {
     await retry();
 
     expect(runtimeStateWrites()).toEqual([]);
-    const scheduled = scheduleStep.mock.calls[0]![0] as {
-      lastToolResults: Array<{ summary: string }>;
-    };
-    expect(scheduled.lastToolResults[0]!.summary).toContain(
-      'Previous execution failed: The provider timed out.',
-    );
+    const [envelope] = modelToolResults();
+    expect(envelope?.error?.message).toBe('The provider timed out.');
   });
 });

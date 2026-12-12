@@ -177,8 +177,13 @@ export function describePredicate(predicate: PredicateSpec): string {
  */
 export const WorkflowWhenViewSchema = z.object({
   mode: z.enum(['single', 'any', 'all']),
-  /** One comparison per entry, with the leading `tasks.` namespace stripped. */
-  clauses: z.array(z.string().max(500)).min(1).max(10),
+  /**
+   * One comparison per entry, with the leading `tasks.` namespace stripped.
+   * Uncapped on purpose: this projects a stored guard that
+   * `PredicateExpressionListSchema` already bounded on write, so a cap here
+   * only fails the read of a run the platform itself wrote.
+   */
+  clauses: z.array(z.string().max(500)).min(1),
   onMissingRef: z.enum(['skip', 'error']),
 });
 export type WorkflowWhenView = z.infer<typeof WorkflowWhenViewSchema>;
