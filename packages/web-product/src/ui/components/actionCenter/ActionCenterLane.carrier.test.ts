@@ -43,6 +43,7 @@ it('keeps a carrier failure visible after the approved item disappears', () => {
     carrierFailures: [carrierFailure],
     lanes: { connections: [], approvals: [], inputs: [], stale: [] },
     withheld: [],
+    counts: { withheld: 0 },
     clearCarrierFailures: vi.fn(),
   } as unknown as UseActionCenterResult;
   const html = renderToStaticMarkup(
@@ -63,6 +64,7 @@ it('names each withheld item by id, kind and reason when no card is pending', ()
       { id: 'step:broken', kind: 'human_approval', reason: 'title: too short' },
       { kind: 'human_input', reason: 'an identity field is over its ceiling: id: too long' },
     ],
+    counts: { withheld: 2 },
   } as unknown as UseActionCenterResult;
   const html = renderToStaticMarkup(
     createElement(WorkbenchNeedsAttention, { state, spaceId: 'space' }),
