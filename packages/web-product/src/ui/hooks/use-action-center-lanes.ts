@@ -114,10 +114,16 @@ const WITHHELD_ATTENTION_LANES: ReadonlySet<LaneName> = new Set([
  * ones whose kind `partitionLanes` routes to a lane Pending holds. No card
  * shows them, but a withheld approval or input may still hold a run paused.
  * A withheld proposal is left out, because its entry does not say whether the
- * Coach made it. An entry with no known kind is left out too.
+ * Coach made it. An entry with no known kind is left out too. The audience and
+ * staleness rules of the served cards apply as well: an entry addressed to
+ * someone else, or whose work has ended, is left out. An entry that does not
+ * say its audience or its staleness is left out, because no card here can
+ * clear the count it would add.
  */
 export function withheldAttentionCount(withheld: readonly WithheldActionCenterItem[]): number {
   return withheld.filter((entry) => {
+    if (entry.audience === undefined || entry.audience === 'someone_else') return false;
+    if (entry.stale !== false) return false;
     const lane = laneOf(entry.kind);
     return lane !== null && WITHHELD_ATTENTION_LANES.has(lane);
   }).length;

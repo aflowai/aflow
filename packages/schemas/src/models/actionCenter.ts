@@ -586,12 +586,17 @@ export function actionCenterIdKey(id: string): string {
  * names the item, as `actionCenterIdKey` computes it from the whole id, so a
  * client keeps two such items apart and drops the right one on a resolve. An
  * id or kind that is not a string leaves its field out, so the entry carries
- * whatever identity the item has.
+ * whatever identity the item has. `audience` and `stale` are the two fields a
+ * served card's attention count reads: the item's audience for this reader,
+ * and whether its work has ended. Each is absent when the item's value cannot
+ * be read, and a client counts no entry that lacks either.
  */
 export const WithheldActionCenterItemSchema = z.object({
   id: z.string().min(1).max(ACTION_CENTER_ITEM_ID_MAX_CHARS).optional(),
   idKey: z.string().max(64).optional(),
   kind: z.string().max(64).optional(),
+  audience: ActionCenterAudienceSchema.optional(),
+  stale: z.boolean().optional(),
   reason: z.string().max(2_000),
 });
 export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;

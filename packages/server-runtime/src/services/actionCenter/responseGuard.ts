@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import {
+  ActionCenterAudienceSchema,
   ActionCenterItemSchema,
   actionCenterIdKey,
   actionCenterItemIdFits,
@@ -162,6 +163,8 @@ function withhold(
   const reason = [lead, detail].filter(Boolean).join(': ');
   const id = readField(item, 'id');
   const kind = readField(item, 'kind');
+  const audience = ActionCenterAudienceSchema.safeParse(readField(item, 'audience'));
+  const stale = readStale(item);
   return {
     fit: 'withheld',
     withheld: {
@@ -171,9 +174,27 @@ function withhold(
           ? { id }
           : { idKey: actionCenterIdKey(id) }),
       ...(typeof kind === 'string' ? { kind: cutString(kind, 64) } : {}),
+      ...(audience.success ? { audience: audience.data } : {}),
+      ...(stale === undefined ? {} : { stale }),
       reason: cutString(reason || 'The item does not match the response schema.', 2_000),
     },
   };
+}
+
+/**
+ * Whether the item's work has ended. An absent `stale` means it has not, as on
+ * a served card. An item that is not an object, a read that throws, or a value
+ * that is neither absent nor an object answers undefined, so no count claims it.
+ */
+function readStale(item: unknown): boolean | undefined {
+  if (item === null || typeof item !== 'object') return undefined;
+  try {
+    const stale = (item as Record<string, unknown>)['stale'];
+    if (stale === undefined) return false;
+    return stale !== null && typeof stale === 'object' ? true : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** One field of an item that may not be an object, or whose read may throw. */

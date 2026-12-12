@@ -225,6 +225,8 @@ describe('attentionCount — the bell and the Chat count', () => {
 });
 
 describe('withheldAttentionCount — withheld items that wait on someone', () => {
+  const waiting = { audience: 'anyone' as const, stale: false };
+
   it('counts withheld approvals, inputs and connections', () => {
     const withheld = [
       'human_approval',
@@ -233,14 +235,14 @@ describe('withheldAttentionCount — withheld items that wait on someone', () =>
       'session_invitation',
       'browser_handoff',
       'needs_oauth_consent',
-    ].map((kind, i) => ({ id: `step:${String(i)}`, kind, reason: 'Over its limit.' }));
+    ].map((kind, i) => ({ id: `step:${String(i)}`, kind, ...waiting, reason: 'Over its limit.' }));
     expect(withheldAttentionCount(withheld)).toBe(6);
   });
 
   it('counts an entry whose id is over its limit by its key', () => {
     expect(
       withheldAttentionCount([
-        { idKey: 'abc:300', kind: 'human_input', reason: 'Over its limit.' },
+        { idKey: 'abc:300', kind: 'human_input', ...waiting, reason: 'Over its limit.' },
       ]),
     ).toBe(1);
   });
@@ -253,9 +255,25 @@ describe('withheldAttentionCount — withheld items that wait on someone', () =>
       'coach_activity',
       'x',
       'toString',
-    ].map((kind, i) => ({ id: `item:${String(i)}`, kind, reason: 'Over its limit.' }));
+    ].map((kind, i) => ({ id: `item:${String(i)}`, kind, ...waiting, reason: 'Over its limit.' }));
     expect(withheldAttentionCount(withheld)).toBe(0);
-    expect(withheldAttentionCount([{ id: 'item:nameless', reason: 'kind: Required' }])).toBe(0);
+    expect(
+      withheldAttentionCount([{ id: 'item:nameless', ...waiting, reason: 'kind: Required' }]),
+    ).toBe(0);
+  });
+
+  it('leaves out an entry addressed to someone else or whose work has ended', () => {
+    const entry = { id: 'step:a', kind: 'human_approval', reason: 'Over its limit.' };
+    expect(withheldAttentionCount([{ ...entry, audience: 'you', stale: false }])).toBe(1);
+    expect(withheldAttentionCount([{ ...entry, audience: 'someone_else', stale: false }])).toBe(0);
+    expect(withheldAttentionCount([{ ...entry, audience: 'anyone', stale: true }])).toBe(0);
+  });
+
+  it('leaves out an entry that does not say its audience or its staleness', () => {
+    const entry = { id: 'step:a', kind: 'human_approval', reason: 'Over its limit.' };
+    expect(withheldAttentionCount([entry])).toBe(0);
+    expect(withheldAttentionCount([{ ...entry, audience: 'anyone' }])).toBe(0);
+    expect(withheldAttentionCount([{ ...entry, stale: false }])).toBe(0);
   });
 });
 

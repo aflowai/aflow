@@ -933,7 +933,13 @@ describe('space.action_center response guard', () => {
     expect(long.summary).toHaveLength(ACTION_CENTER_SUMMARY_MAX_CHARS);
     expect(long.clampedFields).toEqual(['summary']);
     expect(data.withheld).toEqual([
-      { id: 'step:broken', kind: 'human_approval', reason: expect.stringContaining('title') },
+      {
+        id: 'step:broken',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('title'),
+      },
     ]);
 
     await result.cleanup();
@@ -970,7 +976,9 @@ describe('space.action_center response guard', () => {
     const snap = emitted.find((m) => m.type === 'snapshot');
     const data = (snap as { data: { items: ActionCenterItem[]; withheld?: unknown } }).data;
     expect(data.items.map((i) => i.id)).toEqual(['step:step-1']);
-    expect(data.withheld).toEqual([{ reason: expect.stringContaining('id') }]);
+    expect(data.withheld).toEqual([
+      { audience: 'anyone', stale: false, reason: expect.stringContaining('id') },
+    ]);
 
     await result.cleanup();
   });

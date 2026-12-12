@@ -138,7 +138,13 @@ describe('GET /v1/spaces/:spaceId/action-center', () => {
     }>();
     expect(body.items.map((i) => i.id)).toEqual(['kept']);
     expect(body.withheld).toEqual([
-      { id: 'broken', kind: 'human_approval', reason: expect.stringContaining('title') },
+      {
+        id: 'broken',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('title'),
+      },
     ]);
   });
 
@@ -190,7 +196,13 @@ describe('the identity and compare-and-set fields of an item', () => {
     }>();
     expect(body.items.map((i) => i.id)).toEqual(['kept']);
     expect(body.withheld).toEqual([
-      { id: 'task', kind: 'human_approval', reason: expect.stringContaining('origin.taskId') },
+      {
+        id: 'task',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('origin.taskId'),
+      },
     ]);
   });
 
@@ -243,9 +255,42 @@ describe('the identity and compare-and-set fields of an item', () => {
     }>();
     expect(body.items.map((i) => i.id)).toEqual(['kept']);
     expect(body.withheld).toEqual([
-      { kind: 'human_approval', reason: expect.stringContaining('id') },
-      { id: 'numeric-kind', reason: expect.stringContaining('kind') },
-      { reason: expect.any(String) },
+      {
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('id'),
+      },
+      {
+        id: 'numeric-kind',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('kind'),
+      },
+      { stale: false, reason: expect.any(String) },
+    ]);
+  });
+
+  it('carries the audience and staleness of a withheld item, and leaves out what it cannot read', async () => {
+    const theirs = item('theirs', { title: '', audience: 'someone_else' });
+    const ended = item('ended', { title: '', stale: { reason: 'The run was cancelled.' } });
+    const oddAudience = { ...item('odd', { title: '' }), audience: 'everyone' };
+    const oddStale = { ...item('odd-stale', { title: '' }), stale: 'yes' };
+    const response = await list([
+      theirs,
+      ended,
+      oddAudience as unknown as ActionCenterItem,
+      oddStale as unknown as ActionCenterItem,
+    ]);
+
+    const body = response.json<{
+      withheld: { id: string; audience?: string; stale?: boolean }[];
+    }>();
+    expect(body.withheld.map(({ id, audience, stale }) => ({ id, audience, stale }))).toEqual([
+      { id: 'theirs', audience: 'someone_else', stale: false },
+      { id: 'ended', audience: 'anyone', stale: true },
+      { id: 'odd', audience: undefined, stale: false },
+      { id: 'odd-stale', audience: 'anyone', stale: undefined },
     ]);
   });
 
@@ -266,6 +311,8 @@ describe('the identity and compare-and-set fields of an item', () => {
       {
         id: 'unreadable',
         kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
         reason: expect.stringContaining('summary read failed'),
       },
     ]);

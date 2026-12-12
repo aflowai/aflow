@@ -74,9 +74,10 @@ export interface ActionCenterCounts {
    */
   actionable: number;
   /**
-   * Withheld approvals, inputs and connections, from `withheldAttentionCount`.
-   * No card shows them, but each may hold a run paused, so `actionable` and
-   * the Pending badge count them.
+   * Withheld approvals, inputs and connections that wait on this reader and
+   * whose work has not ended, from `withheldAttentionCount`. No card shows
+   * them, but each may hold a run paused, so `actionable` and the Pending
+   * badge count them.
    */
   withheld: number;
 }
@@ -443,8 +444,6 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
   const mineLanes = useMemo<ActionCenterLanes>(() => partitionLanes(mine), [mine]);
 
   const counts = useMemo<ActionCenterCounts>(() => {
-    // A withheld entry carries no audience, so it counts for everyone who
-    // sees the notice that names it.
     const withheldWaiting = withheldAttentionCount(withheld);
     const tally: ActionCenterCounts = {
       total: mine.length,
