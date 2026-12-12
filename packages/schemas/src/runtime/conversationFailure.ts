@@ -26,7 +26,7 @@ export interface ConversationFailureDescription {
   reason: string;
   /**
    * Whether the chat offers Retry and takes a message. Only a guard that stopped
-   * the agent for repeating itself loses both. A failure stored as not retryable
+   * the agent for repeating itself, where a retry would repeat it again, loses both. A failure stored as not retryable
    * keeps them, because a write that failed once, such as a Redis write, can
    * succeed on a retry.
    */
@@ -39,10 +39,10 @@ const CONVERSATION_FAILURE_MESSAGE_MAX = 300;
 /**
  * Failures a guard raised because the agent kept doing the same thing. A retry
  * resumes the same agent on the same transcript, so it repeats the same thing,
- * and the chat never offers one.
+ * and the chat never offers one. A loop stop is not one of them: its retry
+ * restarts the loop windows and hands the model the guard's finding.
  */
 const REPEATING_FAILURE_CODES: ReadonlySet<string> = new Set([
-  'AGENT_LOOP_DETECTED',
   'TOOL_FAILURE_LIMIT',
   'OUTPUT_CONTRACT_VIOLATION_PERSISTENT',
   'COMPLETION_RESULT_MALFORMED_PERSISTENT',

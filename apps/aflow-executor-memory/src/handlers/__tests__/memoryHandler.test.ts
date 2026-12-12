@@ -8,6 +8,8 @@ import type { AIClient } from '@aflow/ai-client';
 import type { MemoryEmbeddingResolver, SpaceEmbedding } from '@aflow/credential-resolver';
 import {
   toAgentToolError,
+  MemoryGetInputSchema,
+  MEMORY_STAT_ONLY_NOTE,
   type PayloadRef,
   type TenantId,
   type SessionId,
@@ -659,6 +661,51 @@ describe('MemoryHandler', () => {
       });
       // The raw output body must NOT be returned for a links view.
       expect(output['data']).toBeUndefined();
+    });
+
+    it('memory.store.get with view nested in target reads content, and a stat read says none was read', async () => {
+      const stateKey = `aflow:session:${TENANT_ID}:${RUN_ID}:state`;
+      const runtimeState = JSON.stringify({
+        variables: {
+          _tool_outputs: { ref: { kind: 'inline', value: { abc_0: { ref: 'payload:out' } } } },
+        },
+      });
+      const redis = {
+        hget: vi.fn(async (key: string, field: string) =>
+          key === stateKey && field === 'runtimeState' ? runtimeState : null,
+        ),
+      } as unknown as Redis;
+      const payloadStore = {
+        store: vi.fn(async () => 'payload:written' as PayloadRef),
+        retrieve: vi.fn(async (ref: string) =>
+          ref === 'payload:out' ? { data: '{"title":"Quarterly"}' } : {},
+        ),
+        exists: vi.fn(async () => false),
+        buildRef: vi.fn(() => 'payload:ref' as PayloadRef),
+      } as unknown as PayloadStore;
+      const virtualHandler = new MemoryHandler({} as never, redis, payloadStore);
+
+      const nested = createMockContext(
+        'memory.store.get',
+        MemoryGetInputSchema.parse({
+          target: { path: '/run/outputs/abc_0/data', view: 'content' },
+        }),
+        { spaceId: undefined },
+      );
+      expect((await virtualHandler.execute(nested)).status).toBe('SUCCEEDED');
+      const content = writtenOutput(nested);
+      expect(content['data']).toBeDefined();
+      expect(content['contentNotRead']).toBeUndefined();
+
+      const statOnly = createMockContext(
+        'memory.store.get',
+        MemoryGetInputSchema.parse({ target: { path: '/run/outputs/abc_0/data' } }),
+        { spaceId: undefined },
+      );
+      expect((await virtualHandler.execute(statOnly)).status).toBe('SUCCEEDED');
+      const stat = writtenOutput(statOnly);
+      expect(stat['data']).toBeUndefined();
+      expect(stat['contentNotRead']).toBe(MEMORY_STAT_ONLY_NOTE);
     });
   });
 

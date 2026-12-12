@@ -25,8 +25,8 @@ export const SIGNATURE_WINDOW = 8;
  * paging one section after another is still section-by-section reading.
  *
  * Mapping one document takes a model about 8 sections, so the rule warns
- * there. At 12 the reads have outrun any plausible map, and the rule fails
- * the run. The window of 16 turns spans the reads an agent clears from
+ * there. At 12 the reads have outrun any plausible map, and the rule stops
+ * the agent. The window of 16 turns spans the reads an agent clears from
  * context and then repeats.
  */
 export const SOFT_WARNING_SAME_TARGET_READS = 8;
@@ -399,8 +399,8 @@ export function sameTargetLoopWarning(count: SameTargetCount): LoopWarning | und
 function identicalCallLogDetail(count: RepeatCount, callSignature: string): string {
   const repeats = `agent invoked "${callSignature}" ${String(count.consecutiveCount)} times consecutively. `;
   return count.verdict === 'pause'
-    ? `${repeats}Failing run — harness blocked the agent.`
-    : `${repeats}Giving model a chance to recover before pause at ${String(HARD_PAUSE_IDENTICAL_CONSECUTIVE)} repeats.`;
+    ? `${repeats}The guard stops the agent.`
+    : `${repeats}Giving model a chance to recover before the guard stops it at ${String(HARD_PAUSE_IDENTICAL_CONSECUTIVE)} repeats.`;
 }
 
 /** The log line for a same-target warning or pause, after the run id. */
@@ -409,8 +409,8 @@ export function sameTargetLogDetail(count: SameTargetCount): string {
     `agent read "${count.target ?? ''}" ${String(count.readCount)} times in ` +
     `${String(SAME_TARGET_WINDOW)} turns. `;
   return count.verdict === 'pause'
-    ? `${reads}Failing run — harness blocked the agent.`
-    : `${reads}Giving model a chance to recover before pause at ${String(HARD_PAUSE_SAME_TARGET_READS)} reads.`;
+    ? `${reads}The guard stops the agent.`
+    : `${reads}Giving model a chance to recover before the guard stops it at ${String(HARD_PAUSE_SAME_TARGET_READS)} reads.`;
 }
 
 /** The run failure message when the same-target rule pauses. */
@@ -428,12 +428,14 @@ export function loopVarKeys(stepId: string): {
   recentReadTargets: string;
   identicalCallWarning: string;
   sameTargetWarning: string;
+  finding: string;
 } {
   return {
     recentSignatures: `ai.agent.recentCallSignatures.${stepId}`,
     recentReadTargets: `ai.agent.recentReadTargets.${stepId}`,
     identicalCallWarning: `ai.agent.loopWarning.${stepId}`,
     sameTargetWarning: `ai.agent.sameTargetWarning.${stepId}`,
+    finding: `ai.agent.loopFinding.${stepId}`,
   };
 }
 
@@ -455,14 +457,18 @@ export interface LoopTurnVerdict {
   state: LoopTurnState;
   identicalCall?: LoggedLoopWarning;
   sameTarget?: LoggedLoopWarning;
-  /** Set when a rule pauses. The run fails and no warning is surfaced. */
-  failure?: { rule: LoopRule; count: number; message: string; logDetail: string };
+  /**
+   * Set when a rule stops the agent. No warning is surfaced. `call` is the
+   * read target or the call signature the rule counted, and `message` is
+   * the failure an unattended run ends with.
+   */
+  failure?: { rule: LoopRule; count: number; call: string; message: string; logDetail: string };
 }
 
 /**
  * Runs both loop rules over one turn's tool calls. Each rule writes its own
- * warning, so a turn that trips both carries two. A pause from either rule
- * fails the run.
+ * warning, so a turn that trips both carries two. A stop from either rule
+ * pauses a conversation with a person and fails an unattended run.
  */
 export function evaluateLoopTurn(
   previous: LoopTurnState,
@@ -486,6 +492,7 @@ export function evaluateLoopTurn(
       failure: {
         rule: 'identical_call',
         count: identical.consecutiveCount,
+        call: callSignature,
         message:
           `The assistant attempted the same action ${String(identical.consecutiveCount)} times in a row without progress. ` +
           'The run has been failed — start a new run with different instructions or fix the underlying issue.',
@@ -499,6 +506,7 @@ export function evaluateLoopTurn(
       failure: {
         rule: 'same_target',
         count: sameTarget.readCount,
+        call: sameTarget.target ?? '',
         message: sameTargetPauseMessage(sameTarget.readCount),
         logDetail: sameTargetLogDetail(sameTarget),
       },

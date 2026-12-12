@@ -3,6 +3,7 @@ import { successWithData, failureWithError } from '@aflow/executor-runtime';
 import { internalError, notFoundError, validationError } from '@aflow/executor-runtime';
 import type { MemoryDoc, MemoryDocRepository, MemoryDocVersion } from '@aflow/database';
 import type { AflowError, MemoryGetInput } from '@aflow/schemas';
+import { MEMORY_STAT_ONLY_NOTE } from '@aflow/schemas';
 import {
   isVirtualPath,
   resolveMemoryPath,
@@ -636,7 +637,7 @@ export async function handleGet(
     input.lineRange || input.byteRange || wantsStructural(input) ? 'content' : input.view;
 
   if (view === 'stat') {
-    return await successWithData(ctx, { stat });
+    return await successWithData(ctx, { stat, contentNotRead: MEMORY_STAT_ONLY_NOTE });
   }
 
   if (view === 'links') {
@@ -799,7 +800,7 @@ async function handleVirtualGet(
       input.lineRange || input.byteRange || wantsStructural(input) ? 'content' : input.view;
 
     if (effectiveView === 'stat') {
-      return await successWithData(ctx, { stat });
+      return await successWithData(ctx, { stat, contentNotRead: MEMORY_STAT_ONLY_NOTE });
     }
 
     if (effectiveView === 'links') {

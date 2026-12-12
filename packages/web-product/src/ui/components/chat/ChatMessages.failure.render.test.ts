@@ -56,6 +56,14 @@ const loopFailed: RunViewState = {
   },
 };
 
+const toolLimitFailed: RunViewState = {
+  ...initialRunViewState,
+  status: 'FAILED',
+  messages,
+  errorMessage: 'Tool(s) "write" have exceeded the failure limit.',
+  errorDetail: { errorCode: 'TOOL_FAILURE_LIMIT', retryable: false },
+};
+
 const providerFailed: RunViewState = {
   ...initialRunViewState,
   status: 'FAILED',
@@ -126,15 +134,22 @@ function buttons(): string[] {
 
 describe('ChatMessages for a failed conversation', () => {
   it('says it stopped, with the reason and the next act, and not "Working…"', () => {
-    show('FAILED', loopFailed);
+    show('FAILED', toolLimitFailed);
 
     expect(container.textContent).not.toContain('Working…');
-    expect(card()?.textContent).toContain('Stopped: it repeated the same action five times.');
+    expect(card()?.textContent).toContain('Stopped: a tool it called kept failing.');
     expect(card()?.textContent).toContain("Start a fresh conversation with this one's context.");
   });
 
-  it('offers only the fresh conversation where the failure is not retryable', () => {
+  it('offers retry after a loop stop, because the retry restarts the loop window', () => {
     show('FAILED', loopFailed);
+
+    expect(card()?.textContent).toContain('Stopped: it repeated the same action five times.');
+    expect(buttons()).toEqual(['Start fresh with this context', 'Retry', 'Inspect']);
+  });
+
+  it('offers only the fresh conversation where the failure is not retryable', () => {
+    show('FAILED', toolLimitFailed);
 
     expect(buttons()).toEqual(['Start fresh with this context', 'Inspect']);
     const startFresh = Array.from(card()?.querySelectorAll('button') ?? []).find((b) =>
@@ -162,7 +177,7 @@ describe('ChatMessages for a failed conversation', () => {
   });
 
   it('links to the conversation that continues it once one exists', () => {
-    show('FAILED', { ...loopFailed, successorSessionId: SUCCESSOR });
+    show('FAILED', { ...toolLimitFailed, successorSessionId: SUCCESSOR });
 
     const link = card()?.querySelector('a');
     expect(link?.getAttribute('href')).toBe(`/chat?session=${SUCCESSOR}`);
