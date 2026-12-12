@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { PostInstallTask, WithheldActionCenterItem } from '@aflow/schemas';
+import type { PostInstallTask } from '@aflow/schemas';
 
 import { useApi } from '../components/providers.js';
 import { useApiQuery } from './useApiQuery.js';
@@ -12,10 +12,13 @@ import { readProposalReadFailure } from '../lib/proposal-read-failure.js';
 import {
   attentionCount,
   partitionLanes,
-  withheldAttentionCount,
   type ActionCenterLanes,
 } from './use-action-center-lanes.js';
-import type { ActionCenterItem, CoachProposalExtension } from './use-action-center-types.js';
+import type {
+  ActionCenterItem,
+  CoachProposalExtension,
+  WithheldActionCenterItem,
+} from './use-action-center-types.js';
 import {
   isWhole,
   itemsStructuralSharing,
@@ -35,6 +38,7 @@ export type {
   ActionCenterItemOrigin,
   ActionCenterAllowedAction,
   ActionCenterFocusEvent,
+  WithheldActionCenterItem,
 } from './use-action-center-types.js';
 
 // ============================================================================
@@ -66,19 +70,12 @@ export interface ActionCenterCounts {
   highPriority: number;
   /**
    * Items a human can act on right now (approvals + inputs + connections +
-   * proposals from any source but the Coach), from `attentionCount`, plus
-   * the withheld entries `withheld` counts.
+   * proposals from any source but the Coach), from `attentionCount`.
    * Attention badges use this, never `total` — informational
    * kinds (coach_activity, trigger_armed, platform_issue) would show counts with
    * nothing to do.
    */
   actionable: number;
-  /**
-   * Withheld approvals, inputs and connections, from `withheldAttentionCount`.
-   * No card shows them, but each may hold a run paused, so `actionable` and
-   * the Pending badge count them.
-   */
-  withheld: number;
 }
 
 export interface ActionCenterResolveResult {
@@ -443,13 +440,9 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
   const mineLanes = useMemo<ActionCenterLanes>(() => partitionLanes(mine), [mine]);
 
   const counts = useMemo<ActionCenterCounts>(() => {
-    // A withheld entry carries no audience, so it counts for everyone who
-    // sees the notice that names it.
-    const withheldWaiting = withheldAttentionCount(withheld);
     const tally: ActionCenterCounts = {
       total: mine.length,
-      actionable: attentionCount(mineLanes) + withheldWaiting,
-      withheld: withheldWaiting,
+      actionable: attentionCount(mineLanes),
       byKind: {
         human_input: 0,
         human_approval: 0,
@@ -469,7 +462,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
       if (it.priority === 'high') tally.highPriority += 1;
     }
     return tally;
-  }, [mine, mineLanes, withheld]);
+  }, [mine, mineLanes]);
 
   // ---- status + last-error projection -------------------------------------
 

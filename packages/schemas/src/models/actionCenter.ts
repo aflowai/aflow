@@ -545,40 +545,6 @@ export type ActionCenterItemExtension = z.infer<typeof ActionCenterItemExtension
  */
 export const ACTION_CENTER_SUMMARY_MAX_CHARS = 8_000;
 
-/**
- * A short key for an item id the item schema cannot carry, empty or over its
- * ceiling. A withheld entry names such an item by this key instead of its id,
- * and a client computes the same key from the id a resolve names. Two 32-bit
- * FNV-1a passes with different seeds, so it runs in the browser and on Node alike.
- */
-export function actionCenterIdKey(id: string): string {
-  let a = 0x811c9dc5;
-  let b = 0x01000193;
-  for (let i = 0; i < id.length; i += 1) {
-    const code = id.charCodeAt(i);
-    a = Math.imul(a ^ code, 0x01000193) >>> 0;
-    b = Math.imul(b ^ code, 0x811c9dc5 | 1) >>> 0;
-  }
-  return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}:${String(id.length)}`;
-}
-
-/**
- * An item a response could not carry even cut to fit. The listing, the
- * detail, the resolve and the stream send these beside the items, and the
- * Action Center names them to the operator, so a missing card is visible
- * rather than silent. `id` is absent only when the item's own id is over its
- * ceiling, because a cut id would name an item no source holds. `idKey` names
- * that item in its place, as `actionCenterIdKey` computes it from the id, so a
- * client keeps two such items apart and drops the right one on a resolve.
- */
-export const WithheldActionCenterItemSchema = z.object({
-  id: z.string().max(256).optional(),
-  idKey: z.string().max(64).optional(),
-  kind: z.string().max(64),
-  reason: z.string().max(2_000),
-});
-export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;
-
 export const ActionCenterItemSchema = z.object({
   /** Deterministic id from the origin. e.g. `step:${stepExecutionId}` or `proposal:${proposalId}`. */
   id: z.string().min(1).max(256),

@@ -9,11 +9,9 @@ import {
   ActionCenterItemSchema,
   ActionCenterResolveRequestSchema,
   PostInstallTaskSchema,
-  WithheldActionCenterItemSchema,
   type ActionCenterItem,
   type ActionCenterItemOrigin,
   type TenantId,
-  type WithheldActionCenterItem,
 } from '@aflow/schemas';
 import {
   ActionCenterAuthzError,
@@ -25,8 +23,10 @@ import type { ActionCenterContext } from '../services/actionCenter/types.js';
 import { isInteractiveUser, isPersonPrincipal } from '../utils/interactiveUser.js';
 import { projectActionCenterItem } from '../services/actionCenter/authz.js';
 import {
+  WithheldActionCenterItemSchema,
   fitActionCenterItem,
   fitActionCenterItems,
+  type WithheldActionCenterItem,
 } from '../services/actionCenter/responseGuard.js';
 
 const ErrorSchema = z.object({
@@ -119,7 +119,8 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
       const ctx = await resolveActorContext(request, tenant.tenantId, spaceId, db!);
       let items = await aggregator.list(ctx);
       if (kind) items = items.filter((i) => i.kind === kind);
-      const fitted = fitActionCenterItems(items, limit);
+      if (items.length > limit) items = items.slice(0, limit);
+      const fitted = fitActionCenterItems(items);
       warnUnfit(request, spaceId, fitted.clamped, fitted.withheld);
       return {
         items: fitted.items,

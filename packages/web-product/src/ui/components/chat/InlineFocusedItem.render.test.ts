@@ -146,7 +146,6 @@ describe('InlineFocusedItem', () => {
     expect(container.textContent).toContain('Paused stepNot shown as a card');
     expect(container.textContent).toContain('origin.token: too long');
     expect(container.textContent).not.toContain('Paused stepPending');
-    expect(container.textContent).not.toContain('Act on it under Pending in the Workbench.');
 
     act(() => {
       broker.update?.([{ id: 'step:exec-1' }], []);
@@ -185,11 +184,6 @@ describe('InlineFocusedItem', () => {
 
     expect(container.textContent).toContain('Paused stepNot shown as a card');
     expect(container.textContent).toContain('id: too long');
-    expect(container.textContent).toContain(
-      'The Workbench names it under Pending, among the requests not shown as cards.',
-    );
-    expect(container.textContent).toContain('Answer it from the run that asked for it.');
-    expect(container.textContent).not.toContain('Act on it under Pending in the Workbench.');
   });
 
   it.each([

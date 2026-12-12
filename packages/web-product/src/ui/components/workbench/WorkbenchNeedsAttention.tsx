@@ -60,15 +60,12 @@ export function WorkbenchNeedsAttention({
   // the picker, not a resolution form whose controls are all disabled.
   const actionable = mine.filter((i) => canAnswer(i));
   const viewOnly = mine.filter((i) => !canAnswer(i));
-  // A withheld approval or input has no card here, but it may hold a run
-  // paused, so the badge counts it beside the cards.
-  const waiting = mine.length + state.counts.withheld;
 
   return (
     <WorkbenchSection
       title={PLAN_STATE_LABELS.workbenchSection}
       icon="bell"
-      meta={waiting > 0 ? <Badge variant="warning">{String(waiting)}</Badge> : null}
+      meta={mine.length > 0 ? <Badge variant="warning">{String(mine.length)}</Badge> : null}
     >
       <Column gap="sm">
         <CarrierFailures state={state} />

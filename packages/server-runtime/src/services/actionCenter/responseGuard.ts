@@ -1,10 +1,19 @@
-import type { z } from 'zod';
-import {
-  ActionCenterItemSchema,
-  actionCenterIdKey,
-  type ActionCenterItem,
-  type WithheldActionCenterItem,
-} from '@aflow/schemas';
+import { z } from 'zod';
+import { ActionCenterItemSchema, type ActionCenterItem } from '@aflow/schemas';
+
+/**
+ * An item the response could not carry even cut to fit. Every surface that
+ * lists items sends these beside them, and the Action Center names them to
+ * the operator, so a missing card is visible rather than silent. `id` is
+ * absent only when the item's own id is over its ceiling, because a cut id
+ * would name an item no source holds.
+ */
+export const WithheldActionCenterItemSchema = z.object({
+  id: z.string().max(256).optional(),
+  kind: z.string().max(64),
+  reason: z.string().max(2_000),
+});
+export type WithheldActionCenterItem = z.infer<typeof WithheldActionCenterItemSchema>;
 
 export type FittedActionCenterItem =
   | { fit: 'as_is'; item: ActionCenterItem }
@@ -72,17 +81,8 @@ export function fitActionCenterItem(item: ActionCenterItem): FittedActionCenterI
   return withhold(item, first.error.issues);
 }
 
-/**
- * Fit every item of a list. Withheld items leave `items` and join `withheld`.
- * `limit` caps the items served, not the items read. A withheld item takes no
- * slot, so a list cut at the limit serves exactly `limit` items, which is how
- * the client's `keepWhole` rule tells a cut list from a whole one. Items past
- * the cut are neither served nor named as withheld.
- */
-export function fitActionCenterItems(
-  items: readonly ActionCenterItem[],
-  limit: number = Number.POSITIVE_INFINITY,
-): {
+/** Fit every item of a list. Withheld items leave `items` and join `withheld`. */
+export function fitActionCenterItems(items: readonly ActionCenterItem[]): {
   items: ActionCenterItem[];
   clamped: ActionCenterItem[];
   withheld: WithheldActionCenterItem[];
@@ -91,7 +91,6 @@ export function fitActionCenterItems(
   const clamped: ActionCenterItem[] = [];
   const withheld: WithheldActionCenterItem[] = [];
   for (const item of items) {
-    if (fitted.length >= limit) break;
     const result = fitActionCenterItem(item);
     if (result.fit === 'withheld') {
       withheld.push(result.withheld);
@@ -152,7 +151,7 @@ function withhold(
   return {
     fit: 'withheld',
     withheld: {
-      ...(idFits ? { id: item.id } : { idKey: actionCenterIdKey(item.id) }),
+      ...(idFits ? { id: item.id } : {}),
       kind: cutString(item.kind, 64),
       reason: cutString(reason || 'The item does not match the response schema.', 2_000),
     },

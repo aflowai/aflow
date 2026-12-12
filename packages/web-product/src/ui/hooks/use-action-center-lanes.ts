@@ -5,7 +5,6 @@
 // compatible with the consumer — Zod's inferred type has
 // `readonly relatesTo` which doesn't widen to the mirror's
 // mutable shape.
-import type { WithheldActionCenterItem } from '@aflow/schemas';
 import type { ActionCenterItem } from './use-action-center-types.js';
 
 export interface ActionCenterLanes {
@@ -113,25 +112,4 @@ export function attentionCount(lanes: ActionCenterLanes): number {
     lanes.coachProposals.length -
     coachProposalCount(lanes)
   );
-}
-
-/**
- * The kinds a withheld entry counts as: the ones `partitionLanes` routes to
- * the approvals, inputs and connections lanes, which Pending holds. A
- * withheld approval or input may still hold a run paused, so it waits on
- * someone although no card shows it. A withheld proposal is left out, because
- * its entry does not say whether the Coach made it.
- */
-const WITHHELD_ATTENTION_KINDS: ReadonlySet<string> = new Set([
-  'human_input',
-  'human_approval',
-  'write_approval',
-  'session_invitation',
-  'browser_handoff',
-  'needs_oauth_consent',
-]);
-
-/** The withheld entries the attention badges and the Pending badge count. */
-export function withheldAttentionCount(withheld: readonly WithheldActionCenterItem[]): number {
-  return withheld.filter((entry) => WITHHELD_ATTENTION_KINDS.has(entry.kind)).length;
 }

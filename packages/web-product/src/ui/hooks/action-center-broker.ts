@@ -1,7 +1,10 @@
 'use client';
 
-import type { WithheldActionCenterItem } from '@aflow/schemas';
-import type { ActionCenterItem, ActionCenterFocusEvent } from './use-action-center-types.js';
+import type {
+  ActionCenterItem,
+  ActionCenterFocusEvent,
+  WithheldActionCenterItem,
+} from './use-action-center-types.js';
 import { getRealtimeClient } from '../lib/realtimeClient.js';
 
 const MAX_RECONNECT_ATTEMPTS = 8;
