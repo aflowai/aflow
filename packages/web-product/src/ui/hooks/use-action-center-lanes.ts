@@ -5,7 +5,8 @@
 // compatible with the consumer — Zod's inferred type has
 // `readonly relatesTo` which doesn't widen to the mirror's
 // mutable shape.
-import type { ActionCenterItem } from './use-action-center-types.js';
+import type { WithheldActionCenterItem } from '@aflow/schemas';
+import type { ActionCenterItem, ActionCenterItemKind } from './use-action-center-types.js';
 
 export interface ActionCenterLanes {
   approvals: ActionCenterItem[];
@@ -22,65 +23,52 @@ export interface ActionCenterLanes {
   stale: ActionCenterItem[];
 }
 
+type LaneName = Exclude<keyof ActionCenterLanes, 'stale'>;
+
+/**
+ * The lane each kind goes to when it is not stale. Keyed by every kind, so a
+ * new kind does not compile until it is routed, never silently dropped (the
+ * write_approval card was unreachable for exactly this reason).
+ */
+const LANE_OF_KIND: Readonly<Record<ActionCenterItemKind, LaneName | null>> = {
+  human_input: 'inputs',
+  human_approval: 'approvals',
+  ratification: 'coachProposals',
+  platform_issue: 'platformIssues',
+  needs_oauth_consent: 'connections',
+  write_approval: 'approvals',
+  session_invitation: 'approvals',
+  // A person is needed at the window, not a decision.
+  browser_handoff: 'inputs',
+  // No Action Center lane — coach activity surfaces elsewhere (see ActionCenterPanel).
+  coach_activity: null,
+  // Told, not asked. There is nothing to approve, so it goes to a lane that
+  // renders apart from the attention count rather than into an approval lane,
+  // where an ordinary event would read as a decision.
+  trigger_armed: 'notices',
+};
+
+function laneOf(kind: string | undefined): LaneName | null {
+  return kind !== undefined && Object.hasOwn(LANE_OF_KIND, kind)
+    ? LANE_OF_KIND[kind as ActionCenterItemKind]
+    : null;
+}
+
 export function partitionLanes(items: readonly ActionCenterItem[]): ActionCenterLanes {
-  const approvals: ActionCenterItem[] = [];
-  const coachProposals: ActionCenterItem[] = [];
-  const inputs: ActionCenterItem[] = [];
-  const platformIssues: ActionCenterItem[] = [];
-  const connections: ActionCenterItem[] = [];
-  const notices: ActionCenterItem[] = [];
-  const stale: ActionCenterItem[] = [];
+  const lanes: ActionCenterLanes = {
+    approvals: [],
+    coachProposals: [],
+    inputs: [],
+    platformIssues: [],
+    connections: [],
+    notices: [],
+    stale: [],
+  };
   for (const it of items) {
-    if (it.stale) {
-      stale.push(it);
-      continue;
-    }
-    switch (it.kind) {
-      case 'human_input':
-        inputs.push(it);
-        break;
-      case 'human_approval':
-        approvals.push(it);
-        break;
-      case 'ratification':
-        coachProposals.push(it);
-        break;
-      case 'platform_issue':
-        platformIssues.push(it);
-        break;
-      case 'needs_oauth_consent':
-        connections.push(it);
-        break;
-      case 'write_approval':
-        approvals.push(it);
-        break;
-      case 'session_invitation':
-        approvals.push(it);
-        break;
-      case 'browser_handoff':
-        // A person is needed at the window, not a decision.
-        inputs.push(it);
-        break;
-      case 'coach_activity':
-        // No Action Center lane — coach activity surfaces elsewhere (see ActionCenterPanel).
-        break;
-      case 'trigger_armed':
-        // Told, not asked. There is nothing to approve, so it goes to a lane
-        // that renders apart from the attention count rather than into an
-        // approval lane, where an ordinary event would read as a decision.
-        notices.push(it);
-        break;
-      default: {
-        // Exhaustiveness: a new item kind must be routed to a lane explicitly,
-        // never silently dropped (the write_approval card was unreachable for
-        // exactly this reason).
-        const _exhaustive: never = it.kind;
-        void _exhaustive;
-        break;
-      }
-    }
+    const lane = it.stale ? 'stale' : laneOf(it.kind);
+    if (lane !== null) lanes[lane].push(it);
   }
-  return { approvals, coachProposals, inputs, platformIssues, connections, notices, stale };
+  return lanes;
 }
 
 /**
@@ -112,4 +100,31 @@ export function attentionCount(lanes: ActionCenterLanes): number {
     lanes.coachProposals.length -
     coachProposalCount(lanes)
   );
+}
+
+/** The lanes whose withheld entries the attention badges and the Pending badge count. */
+const WITHHELD_ATTENTION_LANES: ReadonlySet<LaneName> = new Set([
+  'approvals',
+  'inputs',
+  'connections',
+]);
+
+/**
+ * The withheld entries the attention badges and the Pending badge count: the
+ * ones whose kind `partitionLanes` routes to a lane Pending holds. No card
+ * shows them, but a withheld approval or input may still hold a run paused.
+ * A withheld proposal is left out, because its entry does not say whether the
+ * Coach made it. An entry with no known kind is left out too. The audience and
+ * staleness rules of the served cards apply as well: an entry addressed to
+ * someone else, or whose work has ended, is left out. An entry that does not
+ * say its audience or its staleness is left out, because no card here can
+ * clear the count it would add.
+ */
+export function withheldAttentionCount(withheld: readonly WithheldActionCenterItem[]): number {
+  return withheld.filter((entry) => {
+    if (entry.audience === undefined || entry.audience === 'someone_else') return false;
+    if (entry.stale !== false) return false;
+    const lane = laneOf(entry.kind);
+    return lane !== null && WITHHELD_ATTENTION_LANES.has(lane);
+  }).length;
 }

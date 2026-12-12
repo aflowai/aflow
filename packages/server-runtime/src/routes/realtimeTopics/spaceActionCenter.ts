@@ -8,7 +8,7 @@ import {
   createSubscriberConnection,
   getRedisConfig,
 } from '@aflow/redis';
-import type { ActionCenterItem, TenantId } from '@aflow/schemas';
+import type { ActionCenterItem, TenantId, WithheldActionCenterItem } from '@aflow/schemas';
 import { StreamKeys } from '@aflow/schemas';
 import type { TopicHandler, TopicSubscribeContext, TopicSubscribeResult } from '../realtime.js';
 import type { ActionCenterAggregator } from '../../services/actionCenter/aggregator.js';
@@ -18,10 +18,7 @@ import {
 } from '../../services/actionCenter/authz.js';
 import { actionCenterItemMarker } from '../../services/actionCenter/itemMarker.js';
 import { resolveActionCenterActorContext } from '../../services/actionCenter/resolveActorContext.js';
-import {
-  fitActionCenterItems,
-  type WithheldActionCenterItem,
-} from '../../services/actionCenter/responseGuard.js';
+import { fitActionCenterItems } from '../../services/actionCenter/responseGuard.js';
 import type {
   ActionCenterContext,
   ActionCenterPooledItem,

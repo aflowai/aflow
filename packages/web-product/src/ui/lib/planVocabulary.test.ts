@@ -104,6 +104,7 @@ it('changes the Workbench section', () => {
     lanes: { connections: [], approvals: [item], inputs: [], stale: [] },
     carrierFailures: [],
     withheld: [],
+    counts: { withheld: 0 },
   } as unknown as UseActionCenterResult;
   const container = document.createElement('div');
   const root = createRoot(container);
