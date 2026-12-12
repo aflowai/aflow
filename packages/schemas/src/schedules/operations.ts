@@ -32,6 +32,9 @@ export function eventScheduleCeilingRefusal(maxFirings: number): string {
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
 
+/** The most characters a schedule name holds. */
+export const SCHEDULE_NAME_MAX_LENGTH = 200;
+
 /** Minimum cron interval in seconds (60s = 1/min) */
 export const MIN_CRON_INTERVAL_SECONDS = 60;
 
@@ -220,7 +223,7 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
   name: z
     .string()
     .min(1)
-    .max(200)
+    .max(SCHEDULE_NAME_MAX_LENGTH)
     .optional()
     .describe(
       "The schedule's name, required unless renewing. A schedule is named by its target and its name. A create that names the target and name of an active schedule replaces that schedule. Give each schedule of one target its own name to keep them side by side.",
@@ -521,7 +524,7 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .describe(
       `null clears the firing ceiling of a cron schedule, which then runs until its expiresAt. An event-driven schedule requires a ceiling of at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)} and cannot clear it.`,
     ),
-  name: z.string().max(200).optional(),
+  name: z.string().max(SCHEDULE_NAME_MAX_LENGTH).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
 export type FlowScheduleUpdateInput = z.infer<typeof FlowScheduleUpdateInputSchema>;

@@ -468,6 +468,52 @@ describe('$json', () => {
   });
 });
 
+describe('$truncate', () => {
+  const declared = new Set(['name']);
+  const template = { name: { $truncate: [{ $concat: ['run: ', { $bind: 'name' }] }, 10] } };
+
+  it('keeps a string that fits, and cuts a longer one to the limit, ending it in …', () => {
+    expect(substituteTemplateBinds(template, { name: 'abcde' }, declared)).toEqual({
+      name: 'run: abcde',
+    });
+    expect(substituteTemplateBinds(template, { name: 'abcdef' }, declared)).toEqual({
+      name: 'run: abcd…',
+    });
+  });
+
+  it('counts characters as $length does, never splitting one', () => {
+    expect(substituteTemplateBinds(template, { name: '😀😀😀😀😀😀' }, declared)).toEqual({
+      name: 'run: 😀😀😀😀…',
+    });
+  });
+
+  it('is absent where the value is absent or null', () => {
+    const bare = { name: { $truncate: [{ $bind: 'name' }, 10] } };
+    expect(substituteTemplateBinds(bare, {}, declared)).toEqual({});
+    expect(substituteTemplateBinds(bare, { name: null }, declared)).toEqual({});
+  });
+
+  it('refuses a value that is not a string, naming the operand', () => {
+    const bare = { name: { $truncate: [{ $bind: 'name' }, 10] } };
+    expect(() => substituteTemplateBinds(bare, { name: 7 }, declared)).toThrow(
+      TemplateSubstitutionError,
+    );
+  });
+
+  it('takes a string and a literal integer limit of at least 1', () => {
+    for (const node of [
+      { $truncate: ['a'] },
+      { $truncate: ['a', 0] },
+      { $truncate: ['a', 1.5] },
+      { $truncate: ['a', { $bind: 'name' }] },
+    ]) {
+      expect(readTemplateOperatorNode(node)).toMatchObject({
+        malformed: expect.stringContaining('literal integer maxLength'),
+      });
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // WorkflowTaskSchema parse-time teachers
 // ---------------------------------------------------------------------------

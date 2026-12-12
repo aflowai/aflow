@@ -1,4 +1,5 @@
 import {
+  SCHEDULE_NAME_MAX_LENGTH,
   SHEPHERD_HAND_OVER_DOCS,
   SHEPHERD_HAND_OVER_TARGET,
   SHEPHERD_HANDOFF_PINS,
@@ -400,19 +401,26 @@ export const HAND_OVER_TASKS = [
     inputTemplate: {
       // A create replaces the pending schedule of its target and name. The case
       // and the run make each hand-over's name its own, so a second hand-over
-      // never deletes a first that has not fired.
+      // never deletes a first that has not fired. The repository comes last,
+      // so where a long owner and repository would pass the name's cap, the
+      // cut takes from them and keeps the case and the run.
       name: {
-        $concat: [
-          'Local PR Shepherd hands over ',
-          bind('owner'),
-          '/',
-          bind('repo'),
-          optionalPart(' #', text('number')),
-          ' (',
-          optionalPart(text('handOverCase'), ', '),
-          'run ',
-          bind('runId'),
-          ')',
+        $truncate: [
+          {
+            $concat: [
+              'Local PR Shepherd hands over',
+              optionalPart(' #', text('number')),
+              ' (',
+              optionalPart(text('handOverCase'), ', '),
+              'run ',
+              bind('runId'),
+              ') in ',
+              bind('owner'),
+              '/',
+              bind('repo'),
+            ],
+          },
+          SCHEDULE_NAME_MAX_LENGTH,
         ],
       },
       description:

@@ -22,6 +22,7 @@ import {
   FlowScheduleGetInputSchema,
   HOST_HARNESS_CONCURRENCY_DEFAULT,
   isScheduleRenewalDue,
+  SCHEDULE_NAME_MAX_LENGTH,
   SCHEDULE_RENEWAL_WINDOW,
   scheduleFiringsLeft,
   SHEPHERD_SCHEDULE_CRON_DEFAULT,
@@ -4086,10 +4087,10 @@ describe('Local PR Shepherd — what its rules cannot act on goes to the agent',
     // Each hand-over arms a schedule of its own name, so the second create
     // does not replace the first while that one has not fired.
     expect(scheduleOf(conflicting).name).toBe(
-      `Local PR Shepherd hands over aflowai/aflow #94 (does_not_merge, run ${RUN_ID})`,
+      `Local PR Shepherd hands over #94 (does_not_merge, run ${RUN_ID}) in aflowai/aflow`,
     );
     expect(scheduleOf(refused).name).toBe(
-      `Local PR Shepherd hands over aflowai/aflow #94 (merge_refused, run ${RUN_ID})`,
+      `Local PR Shepherd hands over #94 (merge_refused, run ${RUN_ID}) in aflowai/aflow`,
     );
 
     // The pass after it ends on the refused head: the same case, not handed over again.
@@ -4098,6 +4099,43 @@ describe('Local PR Shepherd — what its rules cannot act on goes to the agent',
     expect(after.statuses.get('claim-hand-over')).toBe('failed');
     expect(after.statuses.get('hand-over-to-agent')).toBe('skipped');
     expect(handOvers.size).toBe(2);
+  });
+
+  it('keeps the hand-over schedule name within its cap for the longest owner and repository, cutting only them', () => {
+    const handOver = tasks.find((t) => t.taskId === 'hand-over-to-agent')!;
+    const template = handOver.inputTemplate as { name: unknown };
+    // GitHub's longest owner is 39 characters and its longest repository 100.
+    const owner = 'o'.repeat(39);
+    const repo = 'r'.repeat(100);
+    const runId = '0b9d3c6e-2f4a-4c1b-9e7d-5a8f6b2c1d3e';
+    const nameOf = (handOverCase: string, run: string) =>
+      substituteTemplateBinds(
+        { name: template.name },
+        { owner, repo, number: 2_147_483_647, handOverCase, runId: run },
+        new Set(['owner', 'repo', 'number', 'handOverCase', 'runId']),
+      )['name'] as string;
+
+    const name = nameOf('checks_past_page', runId);
+    expect(Array.from(name)).toHaveLength(SCHEDULE_NAME_MAX_LENGTH);
+    // The create a pass makes takes it as its name.
+    const create = pass({ ...CONFLICTING, handOvers: new Map() }).inputs.get('hand-over-to-agent');
+    expect(FlowScheduleCreateInputSchema.parse({ ...create, name }).name).toBe(name);
+    const kept = `Local PR Shepherd hands over #2147483647 (checks_past_page, run ${runId}) in `;
+    expect(name.startsWith(`${kept}${owner}/`)).toBe(true);
+    expect(name.endsWith('…')).toBe(true);
+
+    // The cut keeps the case and the run, so each name stays its own.
+    expect(nameOf('does_not_merge', runId)).not.toBe(name);
+    expect(nameOf('checks_past_page', runId.replace('0b9d', '1b9d'))).not.toBe(name);
+
+    // A pair that fits is not cut.
+    expect(
+      substituteTemplateBinds(
+        { name: template.name },
+        { owner: 'aflowai', repo: 'aflow', handOverCase: 'unlisted', runId },
+        new Set(['owner', 'repo', 'number', 'handOverCase', 'runId']),
+      )['name'],
+    ).toBe(`Local PR Shepherd hands over (unlisted, run ${runId}) in aflowai/aflow`);
   });
 
   it('under the space autonomy full, hands over a green head its review commented on that GitHub says does not merge, as an approved one', () => {
@@ -4282,7 +4320,7 @@ describe('Local PR Shepherd — what its rules cannot act on goes to the agent',
       expect(brief).toContain('open pull requests: 401 — Bad credentials');
       expect(brief).not.toContain('The pull request: #');
       expect(scheduleOf(persisted).name).toBe(
-        `Local PR Shepherd hands over aflowai/aflow (unlisted, run ${RUN_ID})`,
+        `Local PR Shepherd hands over (unlisted, run ${RUN_ID}) in aflowai/aflow`,
       );
 
       for (let next = 0; next < 3; next += 1) {

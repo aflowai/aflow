@@ -66,7 +66,7 @@ function wake(): NewAgentScheduleRow & ScheduleIdentity {
     spaceId: SPACE,
     name: 'next-wake',
     action: 'start_run',
-    kind: 'once',
+    kind: 'one_shot',
     targetKind: 'platform-role',
     targetSystemRole: 'cybernetic-helmsman',
     targetAgentId: null,

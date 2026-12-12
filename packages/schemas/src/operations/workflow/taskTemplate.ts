@@ -51,6 +51,19 @@ export const TEMPLATE_JOIN_KEY = '$join';
  */
 export const TEMPLATE_JSON_KEY = '$json';
 
+/**
+ * `{ "$truncate": [value, maxLength] }` — one string cut to at most `maxLength`
+ * characters, counted as `$length` counts them. A longer string keeps its first
+ * `maxLength - 1` characters and ends in `…`, so a reader sees the cut. It is
+ * absent where the value is absent or null. `maxLength` is a literal integer of
+ * at least 1. What keeps a composed name within an input's limit whatever the
+ * parts it holds.
+ */
+export const TEMPLATE_TRUNCATE_KEY = '$truncate';
+
+/** The mark a `$truncate` ends a cut string with. */
+export const TEMPLATE_TRUNCATE_MARK = '…';
+
 const TEMPLATE_OPERATOR_KEYS = [
   TEMPLATE_CONCAT_KEY,
   TEMPLATE_FIRST_OF_KEY,
@@ -59,6 +72,7 @@ const TEMPLATE_OPERATOR_KEYS = [
   TEMPLATE_JSON_BYTES_KEY,
   TEMPLATE_JOIN_KEY,
   TEMPLATE_JSON_KEY,
+  TEMPLATE_TRUNCATE_KEY,
 ] as const;
 export type TemplateOperatorKey = (typeof TEMPLATE_OPERATOR_KEYS)[number];
 
@@ -102,6 +116,14 @@ function malformedOperator(
     return `an operator node must have exactly the single key "${key}" (found keys: ${keys.sort().join(', ')})`;
   }
   const operands = rec[key];
+  if (key === TEMPLATE_TRUNCATE_KEY) {
+    return Array.isArray(operands) &&
+      operands.length === 2 &&
+      Number.isInteger(operands[1]) &&
+      (operands[1] as number) >= 1
+      ? undefined
+      : `"${key}" takes an array of exactly two operands: the string and a literal integer maxLength of at least 1`;
+  }
   if (key === TEMPLATE_JOIN_KEY) {
     return Array.isArray(operands) && operands.length === 2
       ? undefined
@@ -122,7 +144,7 @@ export const WorkflowTaskInputTemplateSchema = z
   .record(z.unknown())
   .describe(
     'Operation tasks only: the exact op input as literal JSON, where any node may be { "$bind": "<inputBindings key>" }, ' +
-      '{ "$concat": [part, …] }, { "$firstOf": [alt, …] }, { "$text": [value] }, { "$join": [list, separator] } or { "$json": [value] }. Use it to fold several inputs into one nested field — ' +
+      '{ "$concat": [part, …] }, { "$firstOf": [alt, …] }, { "$text": [value] }, { "$join": [list, separator] }, { "$json": [value] } or { "$truncate": [value, maxLength] }. Use it to fold several inputs into one nested field — ' +
       'e.g. a skill calling an API directly with six run inputs in one body: inputBindings { a: { kind: "run_input", path: "a" }, …, f: { kind: "run_input", path: "f" } }, ' +
       'inputTemplate { apiId, bindingId, url, method: "POST", body: { a: { "$bind": "a" }, …, f: { "$bind": "f" } } } on operation "api.http.call".',
   );
@@ -274,7 +296,7 @@ interface SubstituteCtx {
  *   - A malformed bind node (extra keys / non-string value) throws.
  *   - The substituted root must remain a JSON object (op inputs are
  *     objects); a root bind node that resolves absent or non-object throws.
- *   - `$concat`, `$firstOf`, `$text`, `$length`, `$jsonBytes`, `$join` and `$json` nodes compute one value from their
+ *   - `$concat`, `$firstOf`, `$text`, `$length`, `$jsonBytes`, `$join`, `$json` and `$truncate` nodes compute one value from their
  *     operands, each operand substituted by these same rules.
  */
 export function substituteTemplateBinds(
@@ -408,6 +430,22 @@ function substituteOperator(
     const [operand] = operands;
     if (operand === OMIT || operand === undefined) return OMIT;
     return JSON.stringify(operand, null, 2);
+  }
+
+  if (operator === TEMPLATE_TRUNCATE_KEY) {
+    const [operand, maxLength] = operands as [unknown, number];
+    if (operand === OMIT || operand === null || operand === undefined) return OMIT;
+    if (typeof operand !== 'string') {
+      throw new TemplateSubstitutionError(
+        `${operandsPath}[0]`,
+        undefined,
+        `"${TEMPLATE_TRUNCATE_KEY}" at "${path || '(root)'}" cuts a string, and its operand resolved to ${Array.isArray(operand) ? 'an array' : typeof operand}`,
+      );
+    }
+    // Code points, as `$length` and JSON Schema's maxLength count them.
+    const chars = Array.from(operand);
+    if (chars.length <= maxLength) return operand;
+    return chars.slice(0, maxLength - 1).join('') + TEMPLATE_TRUNCATE_MARK;
   }
 
   if (operator === TEMPLATE_JOIN_KEY) {
