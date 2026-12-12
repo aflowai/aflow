@@ -1,6 +1,6 @@
 // React-free, so tests drive the cache rules through a bare QueryClient.
 import { replaceEqualDeep } from '@tanstack/react-query';
-import { ACTION_CENTER_LIST_LIMIT } from '@aflow/schemas';
+import { ACTION_CENTER_LIST_LIMIT, ActionCenterItemSchema } from '@aflow/schemas';
 import type { ActionCenterItem, WithheldActionCenterItem } from './use-action-center-types.js';
 
 /*
@@ -51,9 +51,26 @@ export function withItems(
 }
 
 /**
+ * Whether a withheld entry can name this id. The server omits the id of an
+ * item whose own id is over the item schema's ceiling, so a resolve of such an
+ * id matches an id-less entry.
+ */
+function entryCanName(id: string): boolean {
+  const { minLength, maxLength } = ActionCenterItemSchema.shape.id;
+  return id.length >= (minLength ?? 0) && id.length <= (maxLength ?? Infinity);
+}
+
+function idlessKey(entry: WithheldActionCenterItem): string {
+  return JSON.stringify([entry.kind, entry.reason]);
+}
+
+/**
  * The withheld list after a stream delta or a resolve. An id the delta serves
  * as a card, withholds again, or closes leaves the old list, and the delta's
- * own withheld entries join it.
+ * own withheld entries join it. An id-less entry is keyed by its kind and
+ * reason, so a delta that withholds it again replaces it. A resolve of an id
+ * no entry can name drops one id-less entry, the oldest, because the resolve
+ * does not say which one it closed.
  */
 export function mergeWithheld(
   prev: readonly WithheldActionCenterItem[] | undefined,
@@ -64,11 +81,33 @@ export function mergeWithheld(
   },
 ): WithheldActionCenterItem[] {
   const gone = new Set<string>();
+  const goneIdless = new Set<string>();
+  let idlessClosed = 0;
   for (const item of change.served ?? []) gone.add(item.id);
-  for (const entry of change.withheld ?? []) if (entry.id !== undefined) gone.add(entry.id);
-  for (const id of change.closedIds ?? []) gone.add(id);
-  const kept = (prev ?? []).filter((entry) => entry.id === undefined || !gone.has(entry.id));
-  return [...kept, ...(change.withheld ?? [])];
+  for (const id of change.closedIds ?? []) {
+    if (entryCanName(id)) gone.add(id);
+    else idlessClosed += 1;
+  }
+  const incoming: WithheldActionCenterItem[] = [];
+  for (const entry of change.withheld ?? []) {
+    if (entry.id !== undefined) {
+      gone.add(entry.id);
+      incoming.push(entry);
+    } else if (!goneIdless.has(idlessKey(entry))) {
+      goneIdless.add(idlessKey(entry));
+      incoming.push(entry);
+    }
+  }
+  const kept = (prev ?? []).filter((entry) => {
+    if (entry.id !== undefined) return !gone.has(entry.id);
+    if (goneIdless.has(idlessKey(entry))) return false;
+    if (idlessClosed > 0) {
+      idlessClosed -= 1;
+      return false;
+    }
+    return true;
+  });
+  return [...kept, ...incoming];
 }
 
 /**

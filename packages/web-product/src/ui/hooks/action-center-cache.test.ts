@@ -222,4 +222,31 @@ describe('the withheld list in the Action Center cache', () => {
     });
     expect(next).toEqual([entry('kept'), { ...entry('again'), reason: 'newer' }]);
   });
+
+  const idless = (reason = 'id: too long') => ({ kind: 'human_approval', reason });
+
+  it('counts an id-less entry once however many deltas withhold it', () => {
+    let list = mergeWithheld(undefined, { withheld: [idless()] });
+    list = mergeWithheld(list, { withheld: [idless()] });
+    list = mergeWithheld(list, { withheld: [idless(), idless()] });
+    expect(list).toEqual([idless()]);
+  });
+
+  it('keeps id-less entries of another kind or reason apart', () => {
+    const list = mergeWithheld([idless('a')], { withheld: [idless('b')] });
+    expect(list).toEqual([idless('a'), idless('b')]);
+  });
+
+  it('drops one id-less entry on a resolve of an id no entry can name', () => {
+    const longId = `step:${'x'.repeat(300)}`;
+    const prev = [idless('a'), entry('w1'), idless('b')];
+    expect(mergeWithheld(prev, { closedIds: [longId] })).toEqual([entry('w1'), idless('b')]);
+    expect(mergeWithheld(prev, { closedIds: [''] })).toEqual([entry('w1'), idless('b')]);
+  });
+
+  it('leaves id-less entries alone on a resolve of an id an entry can name', () => {
+    const prev = [idless(), entry('w1')];
+    expect(mergeWithheld(prev, { closedIds: ['w1'] })).toEqual([idless()]);
+    expect(mergeWithheld(prev, { closedIds: ['other'] })).toEqual(prev);
+  });
 });
