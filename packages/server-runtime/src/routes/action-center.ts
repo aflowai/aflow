@@ -9,9 +9,11 @@ import {
   ActionCenterItemSchema,
   ActionCenterResolveRequestSchema,
   PostInstallTaskSchema,
+  WithheldActionCenterItemSchema,
   type ActionCenterItem,
   type ActionCenterItemOrigin,
   type TenantId,
+  type WithheldActionCenterItem,
 } from '@aflow/schemas';
 import {
   ActionCenterAuthzError,
@@ -23,10 +25,10 @@ import type { ActionCenterContext } from '../services/actionCenter/types.js';
 import { isInteractiveUser, isPersonPrincipal } from '../utils/interactiveUser.js';
 import { projectActionCenterItem } from '../services/actionCenter/authz.js';
 import {
-  WithheldActionCenterItemSchema,
   fitActionCenterItem,
   fitActionCenterItems,
-  type WithheldActionCenterItem,
+  WITHHELD_LIST_MAX_ENTRIES,
+  WITHHELD_LIST_MAX_REASON_CHARS,
 } from '../services/actionCenter/responseGuard.js';
 
 const ErrorSchema = z.object({
@@ -105,6 +107,7 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
           200: z.object({
             items: z.array(ActionCenterItemSchema),
             withheld: z.array(WithheldActionCenterItemSchema).optional(),
+            withheldOmitted: z.number().int().min(1).optional(),
           }),
           401: ErrorSchema,
           503: ErrorSchema,
@@ -119,12 +122,15 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
       const ctx = await resolveActorContext(request, tenant.tenantId, spaceId, db!);
       let items = await aggregator.list(ctx);
       if (kind) items = items.filter((i) => i.kind === kind);
-      if (items.length > limit) items = items.slice(0, limit);
-      const fitted = fitActionCenterItems(items);
-      warnUnfit(request, spaceId, fitted.clamped, fitted.withheld);
+      const fitted = fitActionCenterItems(items, limit, {
+        entries: WITHHELD_LIST_MAX_ENTRIES,
+        reasonChars: WITHHELD_LIST_MAX_REASON_CHARS,
+      });
+      warnUnfit(request, spaceId, fitted.clamped, fitted.withheld, fitted.withheldOmitted);
       return {
         items: fitted.items,
         ...(fitted.withheld.length > 0 ? { withheld: fitted.withheld } : {}),
+        ...(fitted.withheldOmitted > 0 ? { withheldOmitted: fitted.withheldOmitted } : {}),
       };
     },
   );
@@ -339,13 +345,15 @@ function warnUnfit(
   spaceId: string,
   clamped: readonly ActionCenterItem[],
   withheld: readonly WithheldActionCenterItem[],
+  withheldOmitted = 0,
 ): void {
-  if (clamped.length === 0 && withheld.length === 0) return;
+  if (clamped.length === 0 && withheld.length === 0 && withheldOmitted === 0) return;
   request.log.warn(
     {
       spaceId,
       clamped: clamped.map((i) => ({ id: i.id, fields: i.clampedFields })),
       withheld,
+      ...(withheldOmitted > 0 ? { withheldOmitted } : {}),
     },
     'Action Center items exceeded the response schema',
   );

@@ -5,9 +5,18 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACTION_CENTER_SUMMARY_MAX_CHARS, type ActionCenterItem } from '@aflow/schemas';
+import {
+  ACTION_CENTER_LIST_LIMIT,
+  ACTION_CENTER_SUMMARY_MAX_CHARS,
+  actionCenterIdKey,
+  type ActionCenterItem,
+} from '@aflow/schemas';
 import type { ActionCenterAggregator } from '../services/actionCenter/aggregator.js';
 import { ActionCenterResolveError } from '../services/actionCenter/types.js';
+import {
+  WITHHELD_LIST_MAX_ENTRIES,
+  fitActionCenterItems,
+} from '../services/actionCenter/responseGuard.js';
 
 const SPACE_ID = '00000000-0000-0000-0000-000000000002';
 const RUN_ID = '9d6e31bb-0000-4000-8000-000000000010';
@@ -133,8 +142,48 @@ describe('GET /v1/spaces/:spaceId/action-center', () => {
     }>();
     expect(body.items.map((i) => i.id)).toEqual(['kept']);
     expect(body.withheld).toEqual([
-      { id: 'broken', kind: 'human_approval', reason: expect.stringContaining('title') },
+      {
+        id: 'broken',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('title'),
+      },
     ]);
+  });
+
+  it('serves a whole limit of items when a withheld item comes before the cut', async () => {
+    const served = Array.from({ length: ACTION_CENTER_LIST_LIMIT + 1 }, (_, i) => item(`i-${i}`));
+    const response = await list([item('broken', { title: '' }), ...served]);
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items).toHaveLength(ACTION_CENTER_LIST_LIMIT);
+    expect(body.items.at(-1)!.id).toBe(`i-${ACTION_CENTER_LIST_LIMIT - 1}`);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('applies a requested limit to the served items only', async () => {
+    await mount({
+      list: vi.fn(async () => [item('a'), item('broken', { title: '' }), item('b'), item('c')]),
+    });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld: { id: string }[] }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld.map((w) => w.id)).toEqual(['broken']);
+  });
+
+  it('names no withheld item past the cut', async () => {
+    await mount({ list: vi.fn(async () => [item('a'), item('b'), item('broken', { title: '' })]) });
+    const response = await app!.inject({
+      url: `/v1/spaces/${SPACE_ID}/action-center?limit=2`,
+    });
+
+    const body = response.json<{ items: ActionCenterItem[]; withheld?: unknown }>();
+    expect(body.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(body.withheld).toBeUndefined();
   });
 });
 
@@ -151,7 +200,13 @@ describe('the identity and compare-and-set fields of an item', () => {
     }>();
     expect(body.items.map((i) => i.id)).toEqual(['kept']);
     expect(body.withheld).toEqual([
-      { id: 'task', kind: 'human_approval', reason: expect.stringContaining('origin.taskId') },
+      {
+        id: 'task',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('origin.taskId'),
+      },
     ]);
   });
 
@@ -175,13 +230,150 @@ describe('the identity and compare-and-set fields of an item', () => {
     expect(body.withheld[0]!.reason).toContain('origin.pauseToken');
   });
 
-  it('names a withheld item without an id when its own id is over its ceiling', async () => {
-    const response = await list([item('i'.repeat(300))]);
+  it('names a withheld item by its id key when its own id is over its ceiling', async () => {
+    const response = await list([item('i'.repeat(300)), item('j'.repeat(300))]);
 
-    const body = response.json<{ items: ActionCenterItem[]; withheld: { id?: string }[] }>();
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; idKey?: string }[];
+    }>();
     expect(body.items).toEqual([]);
+    expect(body.withheld.map((w) => w.id)).toEqual([undefined, undefined]);
+    expect(body.withheld.map((w) => w.idKey)).toEqual([
+      actionCenterIdKey('i'.repeat(300)),
+      actionCenterIdKey('j'.repeat(300)),
+    ]);
+    expect(actionCenterIdKey('i'.repeat(300))).not.toBe(actionCenterIdKey('j'.repeat(300)));
+  });
+
+  it('withholds an item whose id or kind is missing or not a string, with what identity it has', async () => {
+    const noId = { ...item('x'), id: undefined } as unknown as ActionCenterItem;
+    const numericKind = { ...item('numeric-kind'), kind: 7 } as unknown as ActionCenterItem;
+    const bare = { title: 'Neither' } as unknown as ActionCenterItem;
+    const response = await list([item('kept'), noId, numericKind, bare]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id?: string; idKey?: string; kind?: string; reason: string }[];
+    }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toEqual([
+      {
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('id'),
+      },
+      {
+        id: 'numeric-kind',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('kind'),
+      },
+      { stale: false, reason: expect.any(String) },
+    ]);
+  });
+
+  it('carries the audience and staleness of a withheld item, and leaves out what it cannot read', async () => {
+    const theirs = item('theirs', { title: '', audience: 'someone_else' });
+    const ended = item('ended', { title: '', stale: { reason: 'The run was cancelled.' } });
+    const oddAudience = { ...item('odd', { title: '' }), audience: 'everyone' };
+    const oddStale = { ...item('odd-stale', { title: '' }), stale: 'yes' };
+    const response = await list([
+      theirs,
+      ended,
+      oddAudience as unknown as ActionCenterItem,
+      oddStale as unknown as ActionCenterItem,
+    ]);
+
+    const body = response.json<{
+      withheld: { id: string; audience?: string; stale?: boolean }[];
+    }>();
+    expect(body.withheld.map(({ id, audience, stale }) => ({ id, audience, stale }))).toEqual([
+      { id: 'theirs', audience: 'someone_else', stale: false },
+      { id: 'ended', audience: 'anyone', stale: true },
+      { id: 'odd', audience: undefined, stale: false },
+      { id: 'odd-stale', audience: 'anyone', stale: undefined },
+    ]);
+  });
+
+  it('withholds an item the guard cannot read instead of failing the listing', async () => {
+    const unreadable = item('unreadable');
+    Object.defineProperty(unreadable, 'summary', {
+      enumerable: true,
+      get() {
+        throw new Error('summary read failed');
+      },
+    });
+    const response = await list([item('kept'), unreadable]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ items: ActionCenterItem[]; withheld: unknown[] }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toEqual([
+      {
+        id: 'unreadable',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('summary read failed'),
+      },
+    ]);
+  });
+
+  it('names at most a bounded number of withheld items and counts the rest', async () => {
+    const broken = Array.from({ length: WITHHELD_LIST_MAX_ENTRIES + 30 }, (_, i) =>
+      item(`broken-${i}`, { title: '' }),
+    );
+    const response = await list([...broken, item('kept')]);
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{
+      items: ActionCenterItem[];
+      withheld: { id: string }[];
+      withheldOmitted: number;
+    }>();
+    expect(body.items.map((i) => i.id)).toEqual(['kept']);
+    expect(body.withheld).toHaveLength(WITHHELD_LIST_MAX_ENTRIES);
+    expect(body.withheld.at(-1)!.id).toBe(`broken-${WITHHELD_LIST_MAX_ENTRIES - 1}`);
+    expect(body.withheldOmitted).toBe(30);
+  });
+
+  it('sends no omitted count when every withheld item is named', async () => {
+    const response = await list([item('kept'), item('broken', { title: '' })]);
+
+    const body = response.json<{ withheld: unknown[]; withheldOmitted?: number }>();
     expect(body.withheld).toHaveLength(1);
-    expect(body.withheld[0]!.id).toBeUndefined();
+    expect(body.withheldOmitted).toBeUndefined();
+  });
+});
+
+describe('fitActionCenterItems withheld bound', () => {
+  it('stops naming withheld items once their reasons pass the character budget', () => {
+    const broken = [item('a', { title: '' }), item('b', { title: '' }), item('c', { title: '' })];
+    const one = fitActionCenterItems([broken[0]!]).withheld[0]!.reason.length;
+
+    const fitted = fitActionCenterItems([...broken, item('kept')], Number.POSITIVE_INFINITY, {
+      entries: 10,
+      reasonChars: one * 2 + 1,
+    });
+
+    expect(fitted.items.map((i) => i.id)).toEqual(['kept']);
+    expect(fitted.withheld.map((w) => w.id)).toEqual(['a', 'b']);
+    expect(fitted.withheldOmitted).toBe(1);
+  });
+
+  it('counts no withheld item past the served cut', () => {
+    const fitted = fitActionCenterItems(
+      [item('a', { title: '' }), item('b'), item('c', { title: '' })],
+      1,
+      { entries: 0, reasonChars: 0 },
+    );
+
+    expect(fitted.items.map((i) => i.id)).toEqual(['b']);
+    expect(fitted.withheld).toEqual([]);
+    expect(fitted.withheldOmitted).toBe(1);
   });
 });
 

@@ -933,7 +933,13 @@ describe('space.action_center response guard', () => {
     expect(long.summary).toHaveLength(ACTION_CENTER_SUMMARY_MAX_CHARS);
     expect(long.clampedFields).toEqual(['summary']);
     expect(data.withheld).toEqual([
-      { id: 'step:broken', kind: 'human_approval', reason: expect.stringContaining('title') },
+      {
+        id: 'step:broken',
+        kind: 'human_approval',
+        audience: 'anyone',
+        stale: false,
+        reason: expect.stringContaining('title'),
+      },
     ]);
 
     await result.cleanup();
@@ -954,6 +960,25 @@ describe('space.action_center response guard', () => {
       { items: ActionCenterItem[]; withheld?: { id?: string }[] } | undefined;
     expect(insert?.items).toEqual([]);
     expect(insert?.withheld?.map((w) => w.id)).toEqual(['step:broken']);
+
+    await result.cleanup();
+  });
+
+  it('snapshots an item with no id or kind as withheld and serves the rest', async () => {
+    const { id: _id, kind: _kind, ...rest } = approvalItem({ id: 'step:nameless' });
+    const nameless = rest as unknown as PooledItem;
+    const agg = makeAggregator([approvalItem(), nameless]);
+    const handler = makeHandler(agg);
+    const { result, emitted } = await subscribeOne({ handler });
+    await result.start?.();
+    await converge();
+
+    const snap = emitted.find((m) => m.type === 'snapshot');
+    const data = (snap as { data: { items: ActionCenterItem[]; withheld?: unknown } }).data;
+    expect(data.items.map((i) => i.id)).toEqual(['step:step-1']);
+    expect(data.withheld).toEqual([
+      { audience: 'anyone', stale: false, reason: expect.stringContaining('id') },
+    ]);
 
     await result.cleanup();
   });

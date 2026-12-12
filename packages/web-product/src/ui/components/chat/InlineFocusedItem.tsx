@@ -201,6 +201,13 @@ export function InlineFocusedItem({ itemId, reason, listed }: InlineFocusedItemP
                 Open it on the plan
               </Link>
             </Text>
+          ) : withheldReason !== null ? (
+            // No card holds a withheld item, so nothing in Pending answers it.
+            // The Workbench notice names it, and its run is where it is acted on.
+            <Text size="xs" color="muted">
+              The Workbench names it under {PLAN_STATE_LABELS.workbenchSection}, among the requests
+              not shown as cards. Answer it from the run that asked for it.
+            </Text>
           ) : (
             <Text size="xs" color="muted">
               Act on it under {PLAN_STATE_LABELS.workbenchSection} in the Workbench.

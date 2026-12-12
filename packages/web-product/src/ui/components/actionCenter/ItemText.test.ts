@@ -97,7 +97,7 @@ function state(): UseActionCenterResult {
   return {
     items,
     lanes: partitionLanes(items),
-    counts: {} as never,
+    counts: { withheld: 0 } as never,
     resolveStateById: {},
     resolveErrorById: {},
     resolve: vi.fn(),
