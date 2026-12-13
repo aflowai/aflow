@@ -53,11 +53,20 @@ vi.mock('@aflow/cybernetic-runtime', async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   resolveSessionDryRun: () => Promise.resolve({ kind: 'live' }),
 }));
-vi.mock('@aflow/authz', () => ({
-  resolveSpaceRole: () => Promise.resolve('admin'),
-  compileRunAccessGrant: (ctx: { spaceId: string; userId: string }) =>
-    Promise.resolve({ grantId: 'grant-fc', spaceId: ctx.spaceId, userId: ctx.userId }),
+const authz = vi.hoisted(() => ({
+  resolveSpaceRole: vi.fn((_db: unknown, _redis: unknown, _params: Record<string, string>) =>
+    Promise.resolve('editor' as string | null),
+  ),
+  compileRunAccessGrant: vi.fn((ctx: { spaceId: string; userId: string; spaceRole: string }) =>
+    Promise.resolve({
+      grantId: 'grant-fc',
+      spaceId: ctx.spaceId,
+      userId: ctx.userId,
+      spaceRole: ctx.spaceRole,
+    }),
+  ),
 }));
+vi.mock('@aflow/authz', () => authz);
 vi.mock('../../helpers/delegationState.js', () => childWait);
 vi.mock('../../../../lib/orchestratorLogger.js', () => ({
   getOrchestratorLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -167,6 +176,8 @@ function lastError(): {
 
 beforeEach(() => {
   for (const fn of Object.values(redisCalls)) fn.mockClear();
+  authz.resolveSpaceRole.mockClear();
+  authz.compileRunAccessGrant.mockClear();
   childWait.enterChildWait.mockClear();
   redisCalls.getSessionState.mockImplementation(() => Promise.resolve(null));
   linkCalls.count = 0;
@@ -192,9 +203,11 @@ describe('agent.link.ask — a live link starts a linked session as the target',
       parentSessionId: CALLER_RUN,
     });
     expect(queued['actorContextJson']).toBeUndefined();
+    // The grant compiles from the role the owner holds there, never an assumed one.
     expect(JSON.parse(String(queued['grantJson']))).toMatchObject({
       spaceId: FULL_CIRCLE,
       userId: FC_OWNER,
+      spaceRole: 'editor',
     });
     expect(JSON.parse(String(queued['linkCallerJson']))).toEqual({
       callingSpaceId: TRADING_JOE,
@@ -381,5 +394,38 @@ describe('agent.link.ask — the bounds (D9)', () => {
     await handleAgentLinkAskInline(call('Q'));
 
     expect(lastError().code).toBe('AGENT_LINK_EVAL');
+  });
+});
+
+describe('agent.link.ask — the target grant fails closed', () => {
+  it('fails the call naming the target space when its run-as user holds no membership there', async () => {
+    authz.resolveSpaceRole.mockResolvedValueOnce(null);
+    await handleAgentLinkAskInline(call('Q'));
+
+    expect(authz.resolveSpaceRole.mock.calls[0]?.[2]).toMatchObject({
+      userId: FC_OWNER,
+      spaceId: FULL_CIRCLE,
+    });
+    expect(lastResult()['status']).toBe('FAILED');
+    expect(lastError()).toMatchObject({
+      code: 'AGENT_LINK_TARGET_NO_MEMBERSHIP',
+      classification: 'permission',
+      retryable: false,
+    });
+    expect(lastError().message).toContain('The space Full Circle cannot answer');
+    // No grant of any role is compiled, and no linked session starts.
+    expect(authz.compileRunAccessGrant).not.toHaveBeenCalled();
+    expect(redisCalls.setSessionState).not.toHaveBeenCalled();
+    expect(redisCalls.addControlMessage).not.toHaveBeenCalled();
+  });
+
+  it('fails the call naming the target space when the grant cannot be compiled', async () => {
+    authz.compileRunAccessGrant.mockRejectedValueOnce(new Error('No capability profile found'));
+    await handleAgentLinkAskInline(call('Q'));
+
+    expect(lastError()).toMatchObject({ code: 'AGENT_LINK_TARGET_GRANT_FAILED', retryable: false });
+    expect(lastError().message).toContain('The space Full Circle cannot answer');
+    expect(lastError().message).toContain('No capability profile found');
+    expect(redisCalls.setSessionState).not.toHaveBeenCalled();
   });
 });

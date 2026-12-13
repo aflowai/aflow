@@ -392,6 +392,8 @@ tenant one question, as a tool call. Its source kind is `agent`.
 - **The call.** `agent.link.ask` reads both halves on every call. It starts a
   linked session as the target space: the target's `spaceId`, its owner as
   `createdBy`, a grant from its own capability profile and no actor context.
+  The grant fails closed. When that owner holds no membership in the target
+  space, or the grant cannot be compiled, the call fails naming the space.
   `linkCallerJson` stamps the caller from the calling session's state. The
   first input is the engine's header, then the question as
   `agent_link_question` untrusted data. The answer returns inside an

@@ -158,30 +158,51 @@ async function resolveTargetAgent(
 
 /**
  * The linked session's access grant, from the target space's own capability
- * profile for its owner, as the owner's own runs there get it (D5). Nothing of
- * the caller's grant or actor reaches it.
+ * profile for the user the session runs as, as that user's own runs there get
+ * it (D5). Nothing of the caller's grant or actor reaches it.
+ *
+ * Fails closed. A user with no membership in the target space, or a grant that
+ * cannot be compiled, refuses the call. A role is never assumed for it.
  */
-async function compileTargetGrant(
+export async function compileTargetGrant(
   db: Database,
   redis: Redis,
   tenantId: string,
   peer: AgentLinkSpace,
-  ownerId: string,
+  runAsUserId: string,
 ): Promise<RunAccessGrant> {
   const { compileRunAccessGrant, resolveSpaceRole } = await import('@aflow/authz');
-  const spaceRole =
-    (await resolveSpaceRole(db, redis, { userId: ownerId, tenantId, spaceId: peer.id })) ?? 'admin';
-  return compileRunAccessGrant(
-    {
-      tenantId: tenantId as Parameters<typeof compileRunAccessGrant>[0]['tenantId'],
-      spaceId: peer.id,
-      spaceRole,
-      userId: ownerId,
-      tenantRole: 'member',
-      grantReason: 'start',
-    },
-    db,
-  );
+  const spaceRole = await resolveSpaceRole(db, redis, {
+    userId: runAsUserId,
+    tenantId,
+    spaceId: peer.id,
+  });
+  if (spaceRole === null) {
+    throw new AgentLinkRefusal(
+      'AGENT_LINK_TARGET_NO_MEMBERSHIP',
+      `The space ${peer.name} cannot answer: the user its agent runs as holds no membership ` +
+        `there, so no access grant exists for it. An admin of ${peer.name} restores that membership.`,
+    );
+  }
+  try {
+    return await compileRunAccessGrant(
+      {
+        tenantId: tenantId as Parameters<typeof compileRunAccessGrant>[0]['tenantId'],
+        spaceId: peer.id,
+        spaceRole,
+        userId: runAsUserId,
+        tenantRole: 'member',
+        grantReason: 'start',
+      },
+      db,
+    );
+  } catch (err) {
+    throw new AgentLinkRefusal(
+      'AGENT_LINK_TARGET_GRANT_FAILED',
+      `The space ${peer.name} cannot answer: its agent's access grant could not be compiled ` +
+        `(${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
 }
 
 /**
