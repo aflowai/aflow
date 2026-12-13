@@ -4,6 +4,8 @@
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
+**Extended by:** Plan 351 (`docs/plans/351-an-agent-reaches-an-agent-in-another-space.md`), a design note not accepted yet. It lets an agent reach an agent in another space through this app, held for the owner's tap. It changes no decision here.
+
 **Reads with:** the help article `packages/platform-artifacts/src/helpCenter/articles/channels.ts`, which tells the owner what a message and a reply do today.
 
 **Leaves alone:** the channel lane and its composition (Plan 327 D1), `channel.message.send` and its derived recipient (D2), the card table and its ceiling (D3), the owner's link and key (D5), the app's own store (D6) and absence (D7). The orchestrator, session hot state and every tenant table stay as they are.
