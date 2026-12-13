@@ -224,9 +224,8 @@ P2 lands the review rounds, and they are built. They serve arm (b) from P2 on, a
 - Every stop after a completed commission leaves a `headSha`, and `stoppedAt.reason` names which head it is. Where round 1's review decided nothing, it is the commission's own commit, which no review read. Where no commit landed, it is `baseSha`, and it grades as an empty patch.
 - The driver grades that head with `grade --run <the rounds run> --folder <the task folder>`. `grade` reads `headSha` from the run, so the attempt's verdict lands on the run that shows its rounds.
 
-The publication's rule differs in two cases and stays as it is. A reader of arm (b)'s results reads the loop's process through both:
+The publication's rule differs in one case and stays as it is. A reader of arm (b)'s results reads the loop's process through it:
 
-- After its fix round, the publication publishes an approving review's major, because its push gate then asks the operator. No operator stands behind a benchmark patch, so here the major takes its fix.
 - A review that does not approve and names nothing is the publication's own decision, read from its checks. Here a first one takes a fix round, and a later one is taken as it stands.
 
 _Rejected:_
