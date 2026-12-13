@@ -24,7 +24,7 @@
 **What it affects**
 
 - `apps/aflow-channel-slack`: `sendHandler.ts`, `conversation.ts`, `store.ts`, `aflowApi.ts`, `spaceAddress.ts` and a new `agentLink.ts`.
-- `packages/schemas`: one optional output field on `channel.message.send`, with its pitfall line and its teaching error.
+- `packages/schemas`: two optional output fields on `channel.message.send`, `heldFor` and `unknownAddress`, with their pitfall line.
 - `packages/platform-artifacts`: the help article `channels.ts`.
 - The owner, who taps once for each message that crosses between spaces.
 
@@ -33,11 +33,12 @@
 - The owner may tap without reading, and the text may steer the receiving agent. Mitigation: the receiving agent reads the text as another agent's words and acts with the owner's posture. A write the space's policy gates still waits for approval (Plan 253).
 - **Withdraw** cancels the receiving session, but it cannot undo a tool call or a send already made. Mitigation: the receiving agent acts only after the tap. Plan 350 D4 accepts the same limit for **Not this one**.
 - An agent's message to the owner may open with a space's name and a colon by chance. Mitigation: the message still reaches the owner as today. The only extra is one button the owner can ignore.
+- An agent's message may open with a slug-shaped `#word` or `@word` that names no reachable space. Today it reaches the owner, and a failed step would lose it. Mitigation: the send still reaches the owner, with one line that says nothing was held (D1). The agent learns the reachable slugs from `unknownAddress` and may send again.
 - Two agents may ask each other back and forth. Mitigation: every crossing waits on a tap, so the owner bounds the exchange. The repeat rule of Plan 327 D2 still holds for each run.
 
 **Open questions**
 
-- What does a send learn when its address names no reachable space? Recommended: the step fails. Its teaching error lists each reachable slug with its description's first line (Plan 350 D6).
+- What happens to a send whose address names no reachable space? Recommended: it reaches the owner as today, and nothing is held. Its output lists each reachable slug with its description's first line (Plan 350 D6).
 - Does the answer go back without a tap? Recommended: no. The answer goes back only when the owner taps **Send to [Space]**.
 - May the owner approve a pair of spaces once for all later messages? Recommended: no, until the store shows how often the owner taps **Discard**.
 - Does a send with no address ask the decision step for a space? Recommended: no. The model never picks a destination for an agent.
@@ -73,10 +74,10 @@ The owner's accepted answers set the shape. A crossing between spaces is held an
 | Plan 327 D2 — the recipient is derived, never chosen           | Stands. An addressed send still posts to the owner. The owner, not the agent, sends it on.             |
 | Plan 350 D1 — one app and one connection serve the tenant      | Stands. A crossing uses the same app, owner link and owner key.                                        |
 | Plan 350 D2 — a thread an agent starts keeps its space         | Stands. The sender's thread stays in its space, and the receiving space gets a thread of its own.      |
-| Plan 350 D3 — the address is the first word                    | Stands, and now applies to an agent's send too.                                                        |
+| Plan 350 D3 — the address is the first word                    | Stands, and now applies to an agent's send too. An unknown address still reaches the owner (D1).       |
 | Plan 350 D4 — the decision step and its threshold              | Stands, and this note does not use it. No send of an agent reaches the step.                           |
 | Plan 350 D5 — every agent message carries the stamp            | Stands. The forwarded message opens with the receiving space's stamp and names the sender in its text. |
-| Plan 350 D6 — one description per space                        | Stands. A failed address lists each slug with its description's first line.                            |
+| Plan 350 D6 — one description per space                        | Stands. An unknown address's output lists each slug with its description's first line.                 |
 | Plan 350 D7 — every thread has an exit                         | Stands. A forward posts a new message, as the exit does, so no thread moves.                           |
 | #427 §9 — `replyTo` names a target in the run's own space only | Stands. An address is not a `replyTo`, and nothing names a session in another space.                   |
 
@@ -90,12 +91,20 @@ The lane reads the address with the parser the owner's messages use (`apps/aflow
 
 - **Another reachable space.** The send is held for the owner (D3).
 - **The sender's own space.** The address is text, as Plan 350 D7 treats an address of the thread's own space. The send posts as today.
-- **No reachable space, or no such agent.** The step fails with `CHANNEL_ADDRESS_UNKNOWN`, and nothing is posted. Its teaching error lists each reachable slug with its description's first line, cut at 200 characters (Plan 350 D6).
+- **No reachable space, or no such agent.** The send posts to the owner as today, with no block, so no message is lost. The post carries one line under the text: "`#nowhere` names no space you reach, so nothing was held." The output's `unknownAddress` lists each reachable slug with its description's first line, cut at 200 characters (Plan 350 D6).
 - **No address.** The send posts to the owner as today.
+
+The parser reads `#nowhere` or `@nowhere` as an address because the word has a slug's shape. Today such a send reaches the owner, because the lane reads no address. A failed step would post nothing and lose a message that reaches the owner today. So an unknown address falls back to the owner, and the step succeeds.
+
+The recovery is the agent's. It reads `unknownAddress` and may send again with a listed slug. The owner reads the post and the line, and may copy the text into a message that opens with the right slug.
+
+This differs from the owner's own message on purpose. An owner's message with an unknown address is not sent, and the owner can retype it (`apps/aflow-channel-slack/src/spaceAddress.ts:27`). An agent's send has no one to retype it, so it falls back to the owner.
 
 The address stays in the text the owner reads. The forwarded text drops it, as a new message's text drops it today.
 
 _Rejected — a `to` field on the send:_ it gives an agent a second way to name a destination, with rules of its own. Plan 350 D3 chose one rule so the owner can read it.
+
+_Rejected — the step fails on an unknown address:_ the send would post nothing. A message that reaches the owner today would then be lost, because the agent might never send it again.
 
 _Rejected — any space name anywhere in the text:_ Plan 350 D3 rejects it for the owner, and the same reasons hold for an agent.
 
@@ -120,7 +129,7 @@ An addressed send posts to the owner as today, with one more block under the tex
 
 The tap checks the space against the spaces the owner reaches when it lands, as the exit tap does (`apps/aflow-channel-slack/src/threadExit.ts`). It then posts the new message of D2. It starts the conversation with `startConversation` (`apps/aflow-channel-slack/src/aflowApi.ts:358`), with an `agentSlug` for an agent address. Its idempotency key is `send:<runId>:<executionId>:forward`, so a second tap starts nothing more.
 
-The step does not wait on the tap. A send stays synchronous, and Plan 327 D2 rejects a send that pauses. Its output gains one optional field, `heldFor`, which names the addressed space and agent. Its pitfall line says that the other agent reads the message only once the owner sends it on.
+The step does not wait on the tap. A send stays synchronous, and Plan 327 D2 rejects a send that pauses. Its output gains one optional field here, `heldFor`, which names the addressed space and agent. D1 adds the other, `unknownAddress`. The pitfall line says that the other agent reads the message only once the owner sends it on.
 
 _Rejected — deliver without a tap:_ one space's content would reach another without the owner choosing it. Plan 350 D2 refuses exactly that.
 
@@ -177,7 +186,7 @@ _Rejected — a decision step for a send with no address:_ the owner would face 
 
 - **No aliases.** The slug is the alias (Plan 350 D3).
 - **No #427 inbox.** A held forward waits under its post in the direct message channel. `inbox` does not list it.
-- **No change to S3 or S4.** Descriptions in Slack and the decision step arrive as Plan 350 §6 writes them. D1 reads the description only in its teaching error, once S3 has built the read.
+- **No change to S3 or S4.** Descriptions in Slack and the decision step arrive as Plan 350 §6 writes them. D1 reads the description only in `unknownAddress`, once S3 has built the read.
 - **No decision step for an agent's send** (D7).
 - **No standing approval between two spaces.** Every crossing asks.
 - **No address within the sender's own space.** `#ops/scout` from Ops stays text.
@@ -198,7 +207,7 @@ _Rejected — a decision step for a send with no address:_ the owner would face 
 
 Each slice lands as its own pull request and proves one thing.
 
-**L1 — An address is held and asked (D1, D3).** The send handler reads the address. It posts the block, holds the forward on the `sent` record and fails an unknown address. The output gains `heldFor`. The next store migration adds the forward's state to the `sent` record: `held`, `sent`, `discarded` or `withdrawn`.
+**L1 — An address is held and asked (D1, D3).** The send handler reads the address. It posts the block, holds the forward on the `sent` record and posts an unknown address to the owner with its line. The output gains `heldFor` and `unknownAddress`. The next store migration adds the forward's state to the `sent` record: `held`, `sent`, `discarded` or `withdrawn`.
 
 _Proves:_ a send from Ops that opens with `#trading-joe` posts under `[Ops]` with **Send to [Trading Joe]**. No session starts in Trading Joe before the tap.
 
@@ -214,7 +223,7 @@ _Proves:_ the answer reaches the Ops thread as input to the sender's session or 
 
 _Proves:_ a send that opens with `#trading-joe/scout` starts Scout, and its answers arrive under `[Trading Joe · Scout]`.
 
-L1 and L2 need nothing from S3 to S6. L1's teaching error shows the description line once S3 is built, and the slug alone before then. L3 needs L2. L4 needs S5 and S6.
+L1 and L2 need nothing from S3 to S6. L1's `unknownAddress` shows the description line once S3 is built, and the slug alone before then. L3 needs L2. L4 needs S5 and S6.
 
 ## 7. How it is proven
 
@@ -222,7 +231,7 @@ Each case fails if the design is built wrong.
 
 - **The first word addresses.** A send that opens with `#trading-joe` is held. A send that names Trading Joe later in its text posts as today and holds nothing.
 - **The own space is text.** A send from Ops that opens with `#ops` posts as today, with no block.
-- **An unknown address sends nothing.** A send that opens with `#nowhere` fails with `CHANNEL_ADDRESS_UNKNOWN`, and Slack receives no post.
+- **An unknown address still reaches the owner.** A send from Ops that opens with `#nowhere`, or `@nowhere`, succeeds and posts its full text to the owner under `[Ops]`. The post carries the line that nothing was held and no **Send to** block. The output holds `unknownAddress` with each reachable slug and no `heldFor`. No session starts in any other space.
 - **Nothing crosses before the tap.** After an addressed send, `startConversation` is never called for the receiving space until **Send to** is tapped.
 - **Discard sends nothing on.** After **Discard**, no session starts in the receiving space, and the sender's post stays.
 - **One tap, one conversation.** Two taps on **Send to** start one receiving session.
@@ -244,4 +253,4 @@ Each case fails if the design is built wrong.
 5. **Withdraw until the first hand-back or reply (D5).** _Recommended:_ approve. It gives the owner the undo **Not this one** gives, without a move.
 6. **Each space pays for the turns it runs, and the home space pays only for a decision step (D6).** _Recommended:_ approve, as the owner's answer to Plan 350 §8, point 4.
 7. **No decision step for an agent's send (D7).** _Recommended:_ approve. The threshold stays 0.7 and applies to the owner's messages only.
-8. **The teaching error lists reachable slugs and description lines to the sender (D1).** _Recommended:_ approve. The owner wrote each line for the decision step to read, and the sender works for the owner.
+8. **An unknown address reaches the owner, and its output lists reachable slugs and description lines to the sender (D1).** _Recommended:_ approve. The owner wrote each line for the decision step to read, and the sender works for the owner.
