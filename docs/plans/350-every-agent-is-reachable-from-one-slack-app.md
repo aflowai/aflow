@@ -32,7 +32,7 @@
 
 **Risks**
 
-- The decision step may pick the wrong space, and that space's agent may act before the owner taps. Mitigation: the step asks below a confidence threshold, and **Not this one** cancels the session it started.
+- The decision step may pick the wrong space, and that space's agent may act before the owner taps. **Not this one** cancels the session, which stops later work. It cannot undo a tool call or a send the agent has already made. Mitigation: the step asks below a confidence threshold, so a sure pick is rarer than a question. Before the tap the agent acts with the owner's own posture, as the same message typed in that space at Aflow would. A write the space's policy gates waits for the owner's approval (Plan 253), so a cancelled session leaves it unsent. A write the policy does not gate, such as a low-tier write, may run before the tap. The note accepts that, because a sure pick that proves wrong should be rare and the `inbound` record counts each one.
 - A space with no description gives the step only its name. Mitigation: `spaces` marks each space without one.
 - The step costs a model call on each new message that names no space. Mitigation: a named space or a single reachable space makes no call, and a decision model bills input only (Plan 319 §2).
 - The owner may expect the old current space. Mitigation: the help article and the first question after the change say that a message reaches no space it does not name or the step does not pick.
