@@ -220,6 +220,8 @@ Each slice lands as its own pull request and proves one thing.
 
 **S1 — Remove the sticky space.** Drop `currentSpaces` and both writes to it. The home space is no destination. A new message that names no space gets the #427 question, because the decision step does not exist yet. A store migration drops the record set, and the help article says the new rule.
 
+_Built:_ the question holds the message as `held_unplaced`, and a tap records `placed`. It offers the first three reachable spaces as buttons, a select of all of them past three, and **Discard**. The #427 inbox and a typed `#slug` answer in the thread are not built. Migration `0007-no-current-space` drops the record set. `spaceRouting.test.ts` replays apt115 with Night Desk in its place.
+
 _Proves:_ the apt115 replay. After an answer from apt115, "status?" starts nothing and asks. A tap on Trading Joe starts the conversation there. No answer and no address changes where the next message goes.
 
 **S2 — An exit from every thread (D7).**

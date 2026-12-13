@@ -6,7 +6,7 @@
 
 **Builds on:** Plan 327 D4 as built in P2, P2b and P2c (`docs/plans/327-the-operator-is-reachable-away-from-the-machine.md`). Each decision of D4 stands. This note proposes additions, and it narrows the current-space rule to the messages that rule was written for. The proposal awaits the operator's design read. Plan 327 stands as written until the operator approves it.
 
-**Revised by:** Plan 350 (`docs/plans/350-every-agent-is-reachable-from-one-slack-app.md`) proposes changes to invariants 2 and 3, to §4.1 step 3, to §5 and to `#/agent` in §7. This note stands as approved until the owner decides Plan 350.
+**Revised by:** Plan 350 (`docs/plans/350-every-agent-is-reachable-from-one-slack-app.md`) proposes changes to invariants 2 and 3, to §4.1 step 3, to §5 and to `#/agent` in §7. The owner accepted Plan 350 on 2026-12-13. Its S1 has removed the current space, so §5.3 has nothing left to narrow, and a reply the lane cannot place asks today.
 
 **Reads with:** the help article `packages/platform-artifacts/src/helpCenter/articles/channels.ts`, which tells the operator what a reply in a thread does.
 

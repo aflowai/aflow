@@ -59,7 +59,7 @@ export interface MeasureDeps {
 
 /**
  * A space id no space carries. The running app reads no stamp yet, so a reply
- * under the measurement's post goes to the channel's current space today.
+ * under the measurement's post is asked which space it is for.
  */
 export const MEASURE_SPACE_ID = 'p0-measurement';
 

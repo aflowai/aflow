@@ -9,8 +9,8 @@
  *   `yarn mcp:setup` mints its own, expiring after a year and listed under
  *   Settings → API Keys. The app reads a card's Action Center item and resolves
  *   it with this key, through the routes the web app calls. It also holds the
- *   operator's Helmsman conversations with it: it reads the tenant and its
- *   spaces to find the home space, and starts, resumes and reads a session
+ *   operator's Helmsman conversations with it: it reads the tenant's spaces
+ *   that a message may name, and starts, resumes and reads a session
  *   through the session routes. It calls nothing else with it. The D3 table in
  *   the app is its ceiling on items;
  * - the channel lane's Redis credential, which it also writes into the

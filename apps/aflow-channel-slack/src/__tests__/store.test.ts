@@ -109,7 +109,8 @@ describe('the channel store', () => {
     });
   });
 
-  it('opens a store written before current spaces with none, and keeps the one set', () => {
+  it('drops the current spaces a store held, and renames the outcome a space alone had', () => {
+    const at = new Date().toISOString();
     writeFileSync(
       path,
       JSON.stringify({
@@ -119,22 +120,33 @@ describe('the channel store', () => {
           '0003-conversations',
           '0004-thread-notes',
           '0005-posted-threads',
+          '0006-current-spaces',
         ],
         link: null,
         usedLinkCodes: [],
         sent: [],
         cards: [],
-        inbound: [],
+        inbound: [
+          {
+            eventId: 'Ev-1',
+            channel: 'D-1',
+            ts: '1.0001',
+            threadTs: '1.0001',
+            sentAt: at,
+            arrivedAt: at,
+            ageMs: 0,
+            outcome: 'space_set',
+          },
+        ],
         threads: [],
+        currentSpaces: [{ channel: 'D-1', spaceId: 'space-1', updatedAt: at }],
       }),
     );
-    const store = ChannelStore.open(path);
-    expect(store.currentSpace('D-1')).toBeUndefined();
 
-    store.setCurrentSpace('D-1', 'space-1', new Date());
-    store.setCurrentSpace('D-1', 'space-2', new Date());
+    ChannelStore.open(path);
 
-    expect(ChannelStore.open(path).currentSpace('D-1')).toBe('space-2');
-    expect(ChannelStore.open(path).currentSpace('D-2')).toBeUndefined();
+    const data = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    expect(data).not.toHaveProperty('currentSpaces');
+    expect(data['inbound']).toMatchObject([{ eventId: 'Ev-1', outcome: 'space_only' }]);
   });
 });

@@ -171,6 +171,7 @@ describe('the store', () => {
       '0004-thread-notes',
       '0005-posted-threads',
       '0006-current-spaces',
+      '0007-no-current-space',
     ]);
   });
 
