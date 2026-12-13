@@ -178,6 +178,8 @@ The tool id is `agent:<halfId>/ask`. `parseIntegrationToolId` and `buildIntegrat
 
 Catalog search already has a source filter value `agent`. It returns the space's own roles and custom agents for delegation. A linked space's agent is the same concept seen from another space: an agent the caller may ask. The filter returns both, and each result names its kind.
 
+_Rejected — a links surface of its own, beside integrations:_ it would need its own editor, its own catalog path and its own token accounting. The connections editor, catalog promotion and the schema budget already do each of these for a bound source.
+
 ### D7 — One tool, lowered to `agent.link.ask`
 
 The tool takes one argument, `question`, a string of up to 8,000 characters. It holds no caller field and no target field. The half's id in the tool id names the target, and the platform names the caller (D4).
@@ -199,6 +201,8 @@ One space's content entering another follows one rule. **The answer is untrusted
 - The question reaches the target the same way. It is rendered as `agent_link_question` in a user-role message, under the engine's caller header.
 - The link is the target's approval that the caller may read what the target's agent chooses to answer. The target decides what to answer, under its own rules. Nothing else of the target space crosses the link.
 - The question stays in the target space's session record, and the answer stays in the caller's. Neither space's memory receives the other's content unless its own agent writes it there.
+
+_Rejected — the caller trusts the answer, because the link is approved:_ the link approves a question, not a loan of authority (D5). The answer may also quote text the target read from its own untrusted sources.
 
 ### D9 — The platform bounds every chain
 
