@@ -19,6 +19,7 @@ import {
   handleGetDefinitionSchemaInline,
   handleRunStepInline,
   handleDelegateInline,
+  handleAgentLinkAskInline,
   handleEndFlowInline,
   handleListApiDefinitionsInline,
   handleApiAdminOpInline,
@@ -319,6 +320,19 @@ export async function dispatchInlineOp(
       scheduledAtMs: now,
       ...(parentStepExecutionId ? { parentStepExecutionId } : {}),
       ...workflowExecutionFields,
+    });
+  } else if (stepDef.operation === 'agent.link.ask') {
+    await handleAgentLinkAskInline({
+      redis,
+      payloadStore,
+      context,
+      stepDef,
+      stepExecutionId,
+      idempotencyKey,
+      resolvedInputRef,
+      attempt,
+      scheduledAtMs: now,
+      ...(parentStepExecutionId ? { parentStepExecutionId } : {}),
     });
   } else if (stepDef.operation === 'agent.control.resume') {
     await handleResumeInline({

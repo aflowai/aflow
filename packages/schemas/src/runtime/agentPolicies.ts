@@ -35,12 +35,28 @@ export function startsWithNobodyWaiting(trigger: string | undefined): boolean {
  */
 export function resolveAgentPoliciesFromConfig(
   config: Record<string, unknown> | undefined,
-  options?: { agentRoleOverride?: AgentRole | undefined; trigger?: string | undefined },
+  options?: {
+    agentRoleOverride?: AgentRole | undefined;
+    trigger?: string | undefined;
+    /**
+     * The session answers a question asked over an agent link (Plan 351 D5).
+     * It asks no person, whatever its configuration says, and it finishes or
+     * says what stopped it.
+     */
+    linked?: boolean | undefined;
+  },
 ): {
   agentRole: AgentRole;
   requestInputPolicy: RequestInputPolicy;
   completionPolicy: CompletionPolicy;
 } {
+  if (options?.linked === true) {
+    return {
+      agentRole: 'subagent',
+      requestInputPolicy: 'never',
+      completionPolicy: 'must_complete_or_block',
+    };
+  }
   const rawRole = options?.agentRoleOverride ?? config?.['agentRole'];
   const rawInput = config?.['requestInputPolicy'];
   const rawCompletion = config?.['completionPolicy'];

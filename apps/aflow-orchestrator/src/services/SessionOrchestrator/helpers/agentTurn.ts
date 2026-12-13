@@ -1,4 +1,5 @@
 import { wouldGrantAllowOperation } from '@aflow/schemas';
+import { isAgentLinkToolId, type IntegrationSourceKind } from '@aflow/schemas';
 import { bundleForOperation } from '@aflow/schemas';
 import { estimateToolSchemaTokens, MAX_CAPABILITY_SCHEMA_TOKENS } from '@aflow/schemas';
 import type {
@@ -132,6 +133,11 @@ export interface AgentFlowContextDetails {
   env?: 'production' | 'development';
   runId?: string;
   trigger?: RunTrigger;
+  /**
+   * The session answers a question asked over an agent link (Plan 351 D5): it
+   * asks no person. Engine plumbing, read from the session's `linkCallerJson`.
+   */
+  linkedSession?: boolean;
   /** Whether the user is currently interacting via voice (mutable per-turn) */
   voiceMode?: boolean;
   /**
@@ -239,6 +245,7 @@ export function buildAvailableTools(
   connectionToolSpecs?: AgentToolSpec[],
   coreMcpToolIds?: ReadonlySet<string>,
   onDemandOperationIds?: ReadonlySet<string>,
+  discoveredAgentLinkToolSpecs?: AgentToolSpec[],
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -450,6 +457,18 @@ export function buildAvailableTools(
       if (admittedDiscovered >= MAX_VIRTUAL_TOOLS) {
         droppedAtCap ??= [];
         droppedAtCap.push(vtId);
+        continue;
+      }
+
+      if (isAgentLinkToolId(vtId)) {
+        // A link's tool, carded at promotion (Plan 351 D3). Checked before the
+        // delegation branch: both ids start `agent:`.
+        if (tools.some((t) => t.toolId === vtId)) continue;
+        const fromLinks = discoveredAgentLinkToolSpecs?.find((s) => s.toolId === vtId);
+        if (fromLinks) {
+          tools.push(stampToolProvenance(fromLinks, entry));
+          admittedDiscovered++;
+        }
         continue;
       }
 
@@ -1044,6 +1063,7 @@ export async function buildAgentTurnInput(
     discoveredApiToolSpecs,
     mergedMcpToolSpecs,
     discoveredMcpToolSpecs,
+    discoveredAgentLinkToolSpecs,
     appletToolSpecs,
     connectionToolSpecs,
     coreMcpToolIds,
@@ -1073,6 +1093,7 @@ export async function buildAgentTurnInput(
     connectionToolSpecs,
     coreMcpToolIds,
     onDemandOperationIds,
+    discoveredAgentLinkToolSpecs,
   );
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
@@ -1129,6 +1150,7 @@ export async function buildAgentTurnInput(
   const policies = resolveAgentPoliciesFromConfig(rc, {
     agentRoleOverride: configAgentRole,
     trigger: flowContextDetails?.trigger,
+    ...(flowContextDetails?.linkedSession === true ? { linked: true } : {}),
   });
 
   const allowComplete = policies.completionPolicy !== 'open_ended';
@@ -1826,9 +1848,9 @@ export interface DiscoveryScope {
   mcpOnlyOperationIds?: string[];
   integrations?: {
     mode: 'none' | 'bound' | 'allowlist';
-    sourceKinds?: Array<'api' | 'mcp'>;
+    sourceKinds?: IntegrationSourceKind[];
     allowed?: Array<{
-      sourceKind: 'api' | 'mcp';
+      sourceKind: IntegrationSourceKind;
       integrationId: string;
       bindingId?: string;
       toolNames?: string[];

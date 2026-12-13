@@ -36,7 +36,8 @@ import {
   shardFor,
   validateShardOwnership,
 } from '@aflow/redis';
-import { backgroundTaskControlPlane } from '@aflow/schemas';
+import { AGENT_LINK_ASK_OPERATION_ID, backgroundTaskControlPlane } from '@aflow/schemas';
+import { agentLinkDeadlineError } from '../handlers/inlineOps/agentLinkAsk.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
 import type { TimerItem } from '@aflow/schemas';
@@ -599,7 +600,8 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           const timerStepState = await getStepState(redis, timer.tenantId, timer.stepExecutionId);
           if (
             timerStepState?.status !== 'PAUSED' ||
-            timerStepState.operationId !== 'agent.control.delegate'
+            (timerStepState.operationId !== 'agent.control.delegate' &&
+              timerStepState.operationId !== AGENT_LINK_ASK_OPERATION_ID)
           ) {
             getOrchestratorLogger().debug(
               `[SessionOrchestrator] Skipping stale delegation timeout: step ${timer.stepExecutionId} ` +
@@ -672,13 +674,16 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           }
 
           // Fail the delegate step on the parent
-          const timeoutError = {
-            code: 'DELEGATION_TIMEOUT',
-            message: `Delegation timed out. The sub-agent did not complete within the specified timeout.`,
-            classification: 'timeout' as const,
-            retryable: false,
-            timestamp: new Date().toISOString(),
-          };
+          const timeoutError =
+            timerStepState.operationId === AGENT_LINK_ASK_OPERATION_ID
+              ? agentLinkDeadlineError()
+              : {
+                  code: 'DELEGATION_TIMEOUT',
+                  message: `Delegation timed out. The sub-agent did not complete within the specified timeout.`,
+                  classification: 'timeout' as const,
+                  retryable: false,
+                  timestamp: new Date().toISOString(),
+                };
           const errorRef = `inline:${Buffer.from(JSON.stringify(timeoutError)).toString('base64')}`;
 
           await addStepResult(redis, {

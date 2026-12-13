@@ -33,6 +33,7 @@ export function isInlineOperation(operationId: string): boolean {
     operationId.startsWith('api.webhook.') ||
     operationId === 'agent.control.run_step' ||
     operationId === 'agent.control.delegate' ||
+    operationId === 'agent.link.ask' ||
     operationId === 'agent.control.resume' ||
     operationId === 'agent.control.end' ||
     operationId === 'agent.control.submit_output' ||

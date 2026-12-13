@@ -802,12 +802,13 @@ function buildCyberneticHelmsman(): CapabilityFlowDefinition {
             // `directives.capabilityDiscovery.helmsmanOperations`, which the
             // orchestrator layers over this default at turn assembly. The
             // awareness block stays a compact rollup + search regardless of
-            // list size. Bound integrations stay operator-configured.
+            // list size. Bound integrations stay operator-configured, and
+            // so do agent links (Plan 351): a live link is reached on demand.
             discovery: {
               allowedOperationIds: [...HELMSMAN_DISCOVERY_PRESET],
               integrations: {
                 mode: 'bound',
-                sourceKinds: ['api', 'mcp'],
+                sourceKinds: ['api', 'mcp', 'agent'],
               },
               allowedAgents: false,
             },

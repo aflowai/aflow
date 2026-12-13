@@ -5,7 +5,7 @@ import {
 import type { InlineHandlerArgs } from './types.js';
 import { emitStepSuccess, emitStepError, readInlineOpInput } from './helpers.js';
 import { requireSpaceId } from './spaceScope.js';
-import { readIntegrations } from '../../helpers/integrationReader.js';
+import { apiAndMcpDescriptors, readIntegrations } from '../../helpers/integrationReader.js';
 import { buildIntegrationScopeFilter } from '../../helpers/integrationScope.js';
 import { loadDiscoveryScope } from './discoveryScopeReader.js';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
@@ -42,7 +42,9 @@ export async function handleIntegrationRegistryListInline(args: InlineHandlerArg
     );
     if (includeDefinitionOnly === true) filter.includeDefinitionOnly = true;
 
-    const { descriptors, definitionOnlyCount } = await readIntegrations(tenantId, spaceId, filter);
+    const read = await readIntegrations(tenantId, spaceId, filter);
+    const descriptors = apiAndMcpDescriptors(read.descriptors);
+    const { definitionOnlyCount } = read;
 
     const output: IntegrationRegistryListOutput = {
       items: descriptors.map((d) => ({

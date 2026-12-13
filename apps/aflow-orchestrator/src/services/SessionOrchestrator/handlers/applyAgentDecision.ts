@@ -37,6 +37,8 @@ import type {
   StepUsageBreakdown,
 } from '@aflow/schemas';
 import {
+  AGENT_LINK_ASK_OPERATION_ID,
+  agentLinkHalfIdOf,
   AgentTurnOutputSchema,
   DECISION_MESSAGE_MAX,
   DECISION_REASONING_MAX,
@@ -309,6 +311,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     agentOutput,
     runHotState.agentRoleOverride,
     runHotState.trigger,
+    runHotState.linkCallerJson !== undefined,
   );
   const normalizedDecision = normalizeDecisionForRole({
     decision,
@@ -1620,6 +1623,54 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               inputRef: mcpCallInputRef,
               parentStepExecutionId: result.stepExecutionId as StepExecutionId,
             });
+          } else if (agentLinkHalfIdOf(call.toolId) !== null && onSurface) {
+            // A question over an agent link (Plan 351 D7). The half comes from
+            // the tool id the surface recorded, never from the arguments, which
+            // carry the question alone.
+            const halfId = agentLinkHalfIdOf(call.toolId)!;
+            const linkInputData = { question: argsData['question'], halfId };
+            const linkInputRef = `inline:${Buffer.from(JSON.stringify(linkInputData)).toString('base64')}`;
+            const linkStepId =
+              `virtual_link_${halfId.replaceAll('-', '').slice(0, 12)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
+            const syntheticLinkStep: StepDefinition = {
+              stepId: linkStepId,
+              stepType: 'agent',
+              operation: AGENT_LINK_ASK_OPERATION_ID as OperationId,
+              name: `↪ ${call.toolId}`,
+              config: {},
+              tags: [
+                'dynamic',
+                'virtual_agent_link',
+                `parent:${agentStepDef.stepId}`,
+                `_toolId:${call.toolId}`,
+                `_toolCallId:${compactCallId}`,
+              ],
+              optional: false,
+              outputOptions: { displayToUser: true },
+              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
+              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
+            };
+
+            agentDef.steps.push(syntheticLinkStep);
+
+            await persistDynamicStep(
+              redis,
+              result.tenantId as TenantId,
+              result.sessionId as SessionId,
+              syntheticLinkStep,
+            );
+
+            await scheduleStep({
+              context: {
+                tenantId: result.tenantId as TenantId,
+                runId: result.sessionId as SessionId,
+                agentDefinition: agentDef,
+                traceId: result.traceId as TraceId,
+              },
+              stepId: linkStepId,
+              inputRef: linkInputRef,
+              parentStepExecutionId: result.stepExecutionId as StepExecutionId,
+            });
           } else if (appletSpec?.appletMeta) {
             // Applet action lowered over ui.applet.act (Plan 264 §4.14).
             // Same shape as the API lowering: recover the meta from this
@@ -1889,6 +1940,7 @@ function resolveAgentPoliciesFromStep(
   _agentOutput: AgentTurnOutput,
   agentRoleOverride?: 'assistant' | 'subagent',
   trigger?: string,
+  linked?: boolean,
 ): AgentRoleConfig {
   // The orchestrator assembles agentRole into the AgentTurnInput payload.
   // At decision time, we re-derive from the step config.
@@ -1902,6 +1954,7 @@ function resolveAgentPoliciesFromStep(
   const policies = resolveAgentPoliciesFromConfig(config, {
     agentRoleOverride,
     trigger,
+    ...(linked === true ? { linked: true } : {}),
   });
 
   return {

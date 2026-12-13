@@ -68,6 +68,9 @@ const DIRECT_SPACE_ID_TABLES = [
   'store_installs',
   'store_install_artifacts',
   'store_install_claims',
+  // The halves this space holds. The halves naming it as a peer are cleared
+  // beside the oauth rows below, by `peer_space_id`.
+  'agent_link_halves',
 ] as const;
 
 /**
@@ -452,6 +455,12 @@ export async function cascadeDeleteSpace(
     sqlTx`DELETE FROM ${sqlTx(schemaName)}.oauth_state WHERE space_id = ${spaceId}`,
   );
 
+  // A peer's half naming this space can be asked nothing once it is gone.
+  await del(
+    'agent_link_halves.peer',
+    sqlTx`DELETE FROM ${sqlTx(schemaName)}.agent_link_halves WHERE peer_space_id = ${spaceId}`,
+  );
+
   // --------------------------------------------------------------------------
   // 3. Cross-schema (public).
   // --------------------------------------------------------------------------
@@ -743,6 +752,10 @@ export async function previewCascadeForSpace(
   await count(
     'oauth_state',
     sqlClient`SELECT COUNT(*)::int AS c FROM ${sqlClient(schemaName)}.oauth_state WHERE space_id = ${spaceId}`,
+  );
+  await count(
+    'agent_link_halves.peer',
+    sqlClient`SELECT COUNT(*)::int AS c FROM ${sqlClient(schemaName)}.agent_link_halves WHERE peer_space_id = ${spaceId}`,
   );
   await count(
     'public.space_memberships',

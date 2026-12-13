@@ -34,6 +34,8 @@ import {
 } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { extractVirtualPathToolCallIds, type ToolOutputIndex } from '@aflow/memory-paths';
+import { AGENT_LINK_ASK_OPERATION_ID } from '@aflow/schemas';
+import { buildAgentLinkAnswer, readAnsweredBy } from './agentLinkAnswer.js';
 
 /**
  * Structured error info passed from the caller. Preferred over inline-ref
@@ -220,7 +222,21 @@ export async function resumeParentOnChildComplete(
     }
   }
 
-  if (childStatus === 'SUCCEEDED') {
+  // A question over an agent link answers with the target's words as untrusted
+  // data, who answered, and what it cost (Plan 351 D7, D8). Nothing else of
+  // the target space crosses the link, so no tool output is forwarded.
+  const isLinkedCall = stepState.operationId === AGENT_LINK_ASK_OPERATION_ID;
+  const linkAnswer =
+    isLinkedCall && childStatus === 'SUCCEEDED'
+      ? buildAgentLinkAnswer({
+          linkedSessionId: childRunId,
+          childState,
+          childOutput: outputData['childOutput'],
+          answeredBy: readAnsweredBy(stepState.outputRef),
+        })
+      : undefined;
+
+  if (childStatus === 'SUCCEEDED' && !isLinkedCall) {
     await forwardCompletedChildOutputs(
       redis,
       tenantId,
@@ -232,7 +248,7 @@ export async function resumeParentOnChildComplete(
     );
   }
 
-  const outputRef = `inline:${Buffer.from(JSON.stringify(outputData)).toString('base64')}`;
+  const outputRef = `inline:${Buffer.from(JSON.stringify(linkAnswer ?? outputData)).toString('base64')}`;
 
   const baseResult = {
     messageVersion: 1 as const,

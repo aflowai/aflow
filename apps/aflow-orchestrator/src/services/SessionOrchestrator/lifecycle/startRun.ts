@@ -313,8 +313,13 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
           runId,
           target: runTarget,
           ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-          ...(params.createdBy ? { createdBy: params.createdBy } : {}),
+          // A linked session runs as its space's owner, and addresses the
+          // calling agent its first input's header names (Plan 351 D4).
+          ...(params.createdBy && existingRun?.linkCallerJson === undefined
+            ? { createdBy: params.createdBy }
+            : {}),
           ...(trigger ? { trigger } : {}),
+          ...(existingRun?.linkCallerJson !== undefined ? { linkedSession: true } : {}),
           ...(params.voiceMode ? { voiceMode: true } : {}),
           disclosedCallers,
           ...(params.actorContext
@@ -493,6 +498,11 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(existingRun?.dryRunOf !== undefined ? { dryRunOf: existingRun.dryRunOf } : {}),
       ...(existingRun?.dryRunTaskId !== undefined
         ? { dryRunTaskId: existingRun.dryRunTaskId }
+        : {}),
+      // Who asked over a link, from the QUEUED literal. Dropping it would let
+      // the linked session ask a person and park a gated write.
+      ...(existingRun?.linkCallerJson !== undefined
+        ? { linkCallerJson: existingRun.linkCallerJson }
         : {}),
       ...(existingRun?.waitingForChildSessionIds
         ? { waitingForChildSessionIds: existingRun.waitingForChildSessionIds }

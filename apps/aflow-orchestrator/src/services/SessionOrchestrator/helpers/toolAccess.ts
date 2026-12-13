@@ -1,5 +1,10 @@
 import type { AgentToolSpec, RunAccessGrant } from '@aflow/schemas';
-import { buildOperationId, wouldGrantAllowOperation } from '@aflow/schemas';
+import {
+  AGENT_LINK_ASK_OPERATION_ID,
+  buildOperationId,
+  isAgentLinkToolId,
+  wouldGrantAllowOperation,
+} from '@aflow/schemas';
 
 const API_CALL_OPERATION_ID = buildOperationId('api', 'http', 'call');
 const MCP_CALL_OPERATION_ID = buildOperationId('mcp', 'tool', 'call');
@@ -20,6 +25,7 @@ export interface ToolAccessContext {
  * `null` from the id form means the tool is its own operation.
  */
 export function loweredOperationForToolId(toolId: string): string | null {
+  if (isAgentLinkToolId(toolId)) return AGENT_LINK_ASK_OPERATION_ID;
   if (toolId.startsWith('agent:')) return DELEGATE_OPERATION_ID;
   if (toolId.startsWith('api:')) return API_CALL_OPERATION_ID;
   if (toolId.startsWith('mcp:')) return MCP_CALL_OPERATION_ID;
@@ -39,6 +45,7 @@ export function effectiveOperationIdForSpec(spec: AgentToolSpec): string {
       : MCP_CALL_OPERATION_ID;
   }
   if (spec.lowering === 'delegate') return DELEGATE_OPERATION_ID;
+  if (spec.lowering === 'agent_link') return AGENT_LINK_ASK_OPERATION_ID;
   return spec.operationId;
 }
 

@@ -17,7 +17,7 @@ import {
 import {
   CatalogEntryEnvelopeSchema,
   CatalogEntryKindSchema,
-  IntegrationSourceKindSchema,
+  ConnectorSourceKindSchema,
   ListingRequirementsSchema,
   PostInstallTaskSchema,
   SpaceReadinessEntrySchema,
@@ -80,13 +80,13 @@ import { getRedis } from './integrations/shared.js';
 // ============================================================================
 
 const ListingSummarySchema = CatalogEntryEnvelopeSchema.extend({
-  sourceKind: IntegrationSourceKindSchema.optional(),
+  sourceKind: ConnectorSourceKindSchema.optional(),
   installedState: ListingInstalledStateSchema,
   requirements: ListingRequirementsSchema,
 });
 
 const ListingDetailEntrySchema = CatalogEntryEnvelopeSchema.extend({
-  sourceKind: IntegrationSourceKindSchema.optional(),
+  sourceKind: ConnectorSourceKindSchema.optional(),
   payload: z.unknown(),
 });
 

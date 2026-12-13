@@ -3,6 +3,7 @@ export { handleCatalogSearchInline } from './catalogSearch.js';
 export { handleGetDefinitionSchemaInline } from './getDefinitionSchema.js';
 export { handleRunStepInline } from './runStep.js';
 export { handleDelegateInline } from './delegate.js';
+export { handleAgentLinkAskInline } from './agentLinkAsk.js';
 export { handleEndFlowInline } from './endFlow.js';
 export { handleListApiDefinitionsInline } from './apiDiscovery.js';
 export { handleApiAdminOpInline } from './apiAdmin.js';

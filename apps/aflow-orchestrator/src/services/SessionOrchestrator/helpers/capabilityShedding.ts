@@ -3,6 +3,7 @@ import type {
   CatalogConfig,
   DirectiveConnectionRef,
   IntegrationDiscoveryAllowEntry,
+  IntegrationSourceKind,
 } from '@aflow/schemas';
 import {
   DirectiveConnectionRefSchema,
@@ -108,6 +109,9 @@ function resolvePinnedConnections(
   const unbound: string[] = [];
   for (const entry of connections) {
     if (entry.placement !== 'always_on') continue;
+    // Plan 351 P1: a link is reached on demand only, and its schema refuses
+    // `always_on`. The guard keeps the type narrow for the pinned tier.
+    if (entry.sourceKind === 'agent') continue;
     if (entry.bindingId === undefined) {
       unbound.push(`${entry.sourceKind}:${entry.integrationId}`);
       continue;
@@ -288,24 +292,27 @@ export function applyCapabilitySettings(
   };
 }
 
-/** `api:<bindingId>/<tool>` / `mcp:<bindingId>/<tool>` — the promoted-tool id shape. */
-const INTEGRATION_TOOL_ID = /^(api|mcp):([^/]+)\//;
+/**
+ * `api:<bindingId>/<tool>` / `mcp:<bindingId>/<tool>` / `agent:<halfId>/ask`
+ * — the promoted-tool id shape. A delegation's `agent:<handle>` has no slash.
+ */
+const INTEGRATION_TOOL_ID = /^(api|mcp|agent):([^/]+)\//;
 
 interface ConnectionReach {
   /** Binding ids named outright, per source kind. */
-  exact: Record<'api' | 'mcp', Set<string>>;
+  exact: Record<IntegrationSourceKind, Set<string>>;
   /**
    * Source kinds carrying an entry with no `bindingId`. Such an entry means
    * "every binding of this integration", and a promoted tool id carries only
    * the concrete binding — so membership cannot be decided without binding
    * metadata this layer does not have.
    */
-  unresolvable: Set<'api' | 'mcp'>;
+  unresolvable: Set<IntegrationSourceKind>;
 }
 
 function connectionReach(allowlist: IntegrationDiscoveryAllowEntry[]): ConnectionReach {
   const reach: ConnectionReach = {
-    exact: { api: new Set(), mcp: new Set() },
+    exact: { api: new Set(), mcp: new Set(), agent: new Set() },
     unresolvable: new Set(),
   };
   for (const entry of allowlist) {
@@ -353,7 +360,7 @@ export function withPromotedToolsRevoked(
     const match = INTEGRATION_TOOL_ID.exec(toolId);
     if (match) {
       if (reach) {
-        const sourceKind = match[1] as 'api' | 'mcp';
+        const sourceKind = match[1] as IntegrationSourceKind;
         const bindingId = match[2] ?? '';
         if (!reach.unresolvable.has(sourceKind) && !reach.exact[sourceKind].has(bindingId))
           continue;

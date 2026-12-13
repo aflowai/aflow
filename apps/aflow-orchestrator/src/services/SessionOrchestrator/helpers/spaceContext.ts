@@ -40,7 +40,7 @@ import {
 import { buildInstalledSkillAwareness } from '@aflow/cybernetic-runtime';
 import { buildSpaceContextStoreSection } from './spaceContextStore.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
-import { readIntegrations } from './integrationReader.js';
+import { apiAndMcpDescriptors, readIntegrations } from './integrationReader.js';
 import { buildSpaceContextAppletsSection } from './spaceContextApplets.js';
 import { resolveWebBaseUrlOrNull } from '@aflow/lib';
 import { readPreferredHarness } from '../../hostHarnessPreference.js';
@@ -437,7 +437,7 @@ export async function buildSpaceContext(
       // operator-suppressed and have no callable tools; the bound/needs_setup
       // signal is what the Helmsman acts on. We still surface them via the
       // operator UI / integration.registry.list when explicitly requested.
-      const visible = descriptors.filter(
+      const visible = apiAndMcpDescriptors(descriptors).filter(
         (d) => d.status === 'bound' || d.status === 'needs_credentials' || d.status === 'disabled',
       );
       if (visible.length > 0 || definitionOnlyCount > 0) {

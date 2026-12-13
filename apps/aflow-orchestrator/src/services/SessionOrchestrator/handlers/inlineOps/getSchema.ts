@@ -23,7 +23,7 @@ import type { PayloadStore } from '@aflow/payload-store';
 import { encodeInlineOpOutputRef } from './helpers.js';
 import type { FlowExecutionContext } from '../../types.js';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
-import { readIntegrations } from '../../helpers/integrationReader.js';
+import { apiAndMcpDescriptors, readIntegrations } from '../../helpers/integrationReader.js';
 import { buildIntegrationScopeFilter } from '../../helpers/integrationScope.js';
 import { DISCOVERY_SCOPE_VAR, type DiscoveryScope } from '../../helpers/agentTurn.js';
 import { requireSpaceId } from './spaceScope.js';
@@ -526,7 +526,7 @@ async function buildIntegrationsDirectorySummary(
       mcp: { bound: 0, needsCredentials: 0, disabled: 0, toolCount: 0 },
       definitionOnlyCount,
     };
-    for (const d of descriptors) {
+    for (const d of apiAndMcpDescriptors(descriptors)) {
       const bucket = summary[d.sourceKind];
       if (d.status === 'bound') {
         bucket.bound += 1;
