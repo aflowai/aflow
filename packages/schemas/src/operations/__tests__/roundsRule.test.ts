@@ -8,10 +8,9 @@ import { describe, expect, it } from 'vitest';
 import { NEEDS_SETUP_FINDING_KIND } from '../hostCommitDescribe.js';
 import {
   ROUNDS_RULE,
-  ROUNDS_RULE_FIRST_MINOR_REASON,
-  ROUNDS_RULE_LATER_REASON,
   ROUNDS_RULE_MAJOR_REASON,
-  ROUNDS_RULE_NITS_ONLY_REASON,
+  ROUNDS_RULE_MINORS_REASON,
+  ROUNDS_RULE_NOTHING_REASON,
   ROUNDS_RULE_ROUNDS,
   ROUNDS_RULE_SEVERESTS,
   ROUNDS_RULE_VERDICTS,
@@ -36,15 +35,8 @@ function expected(
   verdict: RoundsRuleVerdict,
 ): Expected {
   if (severest === 'blocker' || severest === 'major') return [FIX, ROUNDS_RULE_MAJOR_REASON];
-  if (round === 'first' && severest === 'minor' && verdict !== 'request_changes') {
-    return [FIX, ROUNDS_RULE_FIRST_MINOR_REASON];
-  }
-  if (round === 'later' && (severest === 'minor' || severest === 'nit')) {
-    return [PUBLISH, ROUNDS_RULE_LATER_REASON];
-  }
-  if (verdict === 'approve' && (severest === 'none' || (round === 'first' && severest === 'nit'))) {
-    return [PUBLISH, ROUNDS_RULE_NITS_ONLY_REASON];
-  }
+  if (severest === 'minor' || severest === 'nit') return [PUBLISH, ROUNDS_RULE_MINORS_REASON];
+  if (verdict === 'approve') return [PUBLISH, ROUNDS_RULE_NOTHING_REASON];
   return null;
 }
 
@@ -70,10 +62,32 @@ describe('the rounds rule table', () => {
     expect(row?.decision).toBe(PUBLISH);
   });
 
-  it('decides a round 1 minor fix_before_merge, and a major fix_before_merge at every round', () => {
-    expect(roundsRuleRow({ round: 'first', severest: 'minor', verdict: 'approve' })?.decision).toBe(
-      FIX,
-    );
+  it('decides round 1, severest minor, verdict approve publish_as_is', () => {
+    expect(
+      roundsRuleRow({
+        round: roundsRuleRound(1),
+        severest: roundsRuleSeverest([{ severity: 'minor' }, { severity: 'nit' }]),
+        verdict: 'approve',
+      }),
+    ).toMatchObject({ decision: PUBLISH, reason: ROUNDS_RULE_MINORS_REASON });
+  });
+
+  it('decides minors and nits publish_as_is at every round and under every verdict', () => {
+    for (const round of [1, 2, 7]) {
+      for (const severest of ['minor', 'nit'] as const) {
+        for (const verdict of ROUNDS_RULE_VERDICTS) {
+          expect(
+            roundsRuleRow({ round: roundsRuleRound(round), severest, verdict })?.decision,
+          ).toBe(PUBLISH);
+        }
+      }
+    }
+  });
+
+  it('decides a blocker or a major fix_before_merge at every round, and nothing else', () => {
+    for (const row of ROUNDS_RULE.filter((r) => r.decision === FIX)) {
+      expect(row.severest).toEqual(['blocker', 'major']);
+    }
     for (const round of [1, 2, 7]) {
       for (const verdict of ROUNDS_RULE_VERDICTS) {
         expect(
@@ -86,17 +100,16 @@ describe('the rounds rule table', () => {
   it('keeps the approve path over no findings on round 1', () => {
     expect(roundsRuleRow({ round: 'first', severest: 'none', verdict: 'approve' })).toMatchObject({
       decision: PUBLISH,
-      reason: ROUNDS_RULE_NITS_ONLY_REASON,
+      reason: ROUNDS_RULE_NOTHING_REASON,
     });
   });
 
-  it('leaves to the model a review short of approve that names nothing above a nit on round 1', () => {
-    for (const verdict of ['comment', 'request_changes'] as const) {
-      for (const severest of ['nit', 'none'] as const) {
-        expect(roundsRuleRow({ round: 'first', severest, verdict })).toBeNull();
+  it('leaves to the model only a review short of approve that names nothing', () => {
+    for (const round of ROUNDS_RULE_ROUNDS) {
+      for (const verdict of ['comment', 'request_changes', null] as const) {
+        expect(roundsRuleRow({ round, severest: 'none', verdict })).toBeNull();
       }
     }
-    expect(roundsRuleRow({ round: 'first', severest: 'none', verdict: null })).toBeNull();
   });
 
   it('refuses a table whose rows overlap', () => {

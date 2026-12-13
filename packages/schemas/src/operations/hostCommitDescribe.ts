@@ -168,10 +168,10 @@ export const AfterReviewSchema = z
     "What the publication decided about its review's findings, by the rounds rule's table " +
       '(`ROUNDS_RULE`), and what its push gate follows. `fix_before_merge` is a fix round on ' +
       'the branch before it merges: nothing is pushed and the branch stays local. It is ' +
-      "decided for a blocker or a major at any round, and for a minor on the slice's first " +
-      'publication. `publish_as_is` merges them as they stand. It is decided for minors and ' +
-      'nits once a fix round of the slice has run, and for an approving review of nothing, ' +
-      'or of nits on the first publication. A case no row covers is the decision model’s. ' +
+      'decided for a blocker or a major at any round, and for nothing else. `publish_as_is` ' +
+      'merges them as they stand. It is decided for minors and nits at any round, the first ' +
+      'included, and for an approving review of nothing. A case no row covers is the ' +
+      'decision model’s. ' +
       'The push goes without asking over findings no more severe than minor, and waits for ' +
       'the operator over a blocker or a major. The fix round is the conversation’s, or the ' +
       'shepherd’s.',

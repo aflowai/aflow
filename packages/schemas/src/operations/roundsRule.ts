@@ -22,11 +22,10 @@ export type RoundsRuleVerdict = (typeof ROUNDS_RULE_VERDICTS)[number];
 
 export const ROUNDS_RULE_MAJOR_REASON =
   'The review found a blocker or a major. Under the rounds rule a major is fixed before the branch merges, whatever the round.';
-export const ROUNDS_RULE_FIRST_MINOR_REASON =
-  "The review found a minor on the slice's first publication. Under the rounds rule the first publication gets one fix round.";
-export const ROUNDS_RULE_LATER_REASON =
-  'A fix round of this slice has run, and the review found only minors or nits. Under the rounds rule the branch merges as it stands, and the pull request lists the findings open.';
-export const ROUNDS_RULE_NITS_ONLY_REASON = 'nits-only review: the rounds rule ends the rounds';
+export const ROUNDS_RULE_MINORS_REASON =
+  'The review found only minors or nits. Under the rounds rule the branch merges as it stands at any round, and the pull request lists the findings open.';
+export const ROUNDS_RULE_NOTHING_REASON =
+  'The review approved and found nothing. Under the rounds rule the rounds end, and the branch merges as it stands.';
 
 export const RoundsRuleRowSchema = z
   .object({
@@ -70,46 +69,32 @@ export const RoundsRuleTableSchema = z
 export type RoundsRuleTable = z.infer<typeof RoundsRuleTableSchema>;
 
 /**
- * The operator's rounds rule. A major or a blocker is fixed at any round. The
- * first publication fixes a minor under `approve` or `comment`. A later round
- * publishes minors and nits as they stand. An approving review of nits alone,
- * or of none, publishes as it did before the table.
+ * The operator's rounds rule. A major or a blocker is fixed at any round.
+ * Minors and nits publish as they stand at any round, the first included,
+ * under every verdict. An approving review of nothing publishes too. Only a
+ * blocker or a major holds the push.
  */
 export const ROUNDS_RULE: RoundsRuleTable = RoundsRuleTableSchema.parse([
   {
-    rounds: ['first', 'later'],
+    rounds: [...ROUNDS_RULE_ROUNDS],
     severest: ['blocker', 'major'],
     verdicts: [...ROUNDS_RULE_VERDICTS],
     decision: 'fix_before_merge',
     reason: ROUNDS_RULE_MAJOR_REASON,
   },
   {
-    rounds: ['first'],
-    severest: ['minor'],
-    verdicts: ['approve', 'comment'],
-    decision: 'fix_before_merge',
-    reason: ROUNDS_RULE_FIRST_MINOR_REASON,
-  },
-  {
-    rounds: ['later'],
+    rounds: [...ROUNDS_RULE_ROUNDS],
     severest: ['minor', 'nit'],
     verdicts: [...ROUNDS_RULE_VERDICTS],
     decision: 'publish_as_is',
-    reason: ROUNDS_RULE_LATER_REASON,
+    reason: ROUNDS_RULE_MINORS_REASON,
   },
   {
-    rounds: ['first'],
-    severest: ['nit', 'none'],
-    verdicts: ['approve'],
-    decision: 'publish_as_is',
-    reason: ROUNDS_RULE_NITS_ONLY_REASON,
-  },
-  {
-    rounds: ['later'],
+    rounds: [...ROUNDS_RULE_ROUNDS],
     severest: ['none'],
     verdicts: ['approve'],
     decision: 'publish_as_is',
-    reason: ROUNDS_RULE_NITS_ONLY_REASON,
+    reason: ROUNDS_RULE_NOTHING_REASON,
   },
 ]);
 

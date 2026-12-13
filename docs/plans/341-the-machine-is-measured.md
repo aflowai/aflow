@@ -214,7 +214,7 @@ P2 lands the review rounds, and they are built. They serve arm (b) from P2 on, a
 - A commission goes in by its run id, with the brief it ran on and a new branch name. The skill reads the commission's `patchRef`, `baseSha` and `summary` from its run.
 - Each round commits on a local branch with `host.file.patch` and no `pushBase`. Nothing is fetched or pushed, and the folder needs no remote.
 - Each review is Review Local Changes, started as a run of its own, as the publication starts it. It reads `baseSha..<head>`.
-- Each decision is `workflow.run.decide` over the publication's own rule builders, with its decision names. Round 1 with a minor or worse takes a fix round. Later rounds with minors or nits take the patch as it stands. A major or a blocker always takes its fix. No model is asked.
+- Each decision is `workflow.run.decide` over the publication's own rule builders, with its decision names. A major or a blocker always takes its fix. Minors and nits take the patch as it stands at every round, round 1 included. A first review short of approve that names nothing takes a fix round. No model is asked.
 - A fix round is Commission Change on the local branch, briefed with the brief and the review's summary.
 - The skill takes any brief Commission Change takes. It does not narrow the brief to fit a fix round. A fix round adds a bounded opening, a separator and the review's summary, which Review Local Changes bounds.
 - Before each fix round, a `workflow.run.decide` counts the fix brief's characters with the `$length` template operator. It counts the fix round's inputs in bytes with `$jsonBytes`. A fix brief past Commission Change's limit, or inputs past the 32 KB cap, stop the rounds at `fix_brief_too_long`. A `fix_failed` stop therefore never means a brief too long.
@@ -224,10 +224,9 @@ P2 lands the review rounds, and they are built. They serve arm (b) from P2 on, a
 - Every stop after a completed commission leaves a `headSha`, and `stoppedAt.reason` names which head it is. Where round 1's review decided nothing, it is the commission's own commit, which no review read. Where no commit landed, it is `baseSha`, and it grades as an empty patch.
 - The driver grades that head with `grade --run <the rounds run> --folder <the task folder>`. `grade` reads `headSha` from the run, so the attempt's verdict lands on the run that shows its rounds.
 
-The publication's rule differs in two cases and stays as it is. A reader of arm (b)'s results reads the loop's process through both:
+The publication's rule differs in one case and stays as it is. A reader of arm (b)'s results reads the loop's process through it:
 
-- After its fix round, the publication publishes an approving review's major, because its push gate then asks the operator. No operator stands behind a benchmark patch, so here the major takes its fix.
-- After its fix round, the publication fixes a review that does not approve and has no blocker or major. Here that review is taken as it stands, its minors and nits recorded open.
+- A review that does not approve and names nothing is the publication's own decision, read from its checks. Here a first one takes a fix round, and a later one is taken as it stands.
 
 _Rejected:_
 

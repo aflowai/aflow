@@ -115,9 +115,16 @@ export function aboveMinorRules(reason: string): readonly WorkflowRunDecideRule[
   return severityRules(ABOVE_MINOR, 'fix_before_merge', reason);
 }
 
-/** A minor of the change's own at any index, deciding `fix_before_merge` for `reason`. */
-export function minorRules(reason: string): readonly WorkflowRunDecideRule[] {
-  return defectMinorRules('fix_before_merge', reason);
+/**
+ * A minor of the change's own, or a nit, at any index, deciding
+ * `publish_as_is` for `reason`. Read after `aboveMinorRules`, these hold only
+ * where nothing above a minor was found.
+ */
+export function minorOrNitRules(reason: string): readonly WorkflowRunDecideRule[] {
+  return [
+    ...defectMinorRules('publish_as_is', reason),
+    ...severityRules(['nit'], 'publish_as_is', reason),
+  ];
 }
 
 const severestReason = (severity: string) => `The severest finding is a ${severity}.`;
