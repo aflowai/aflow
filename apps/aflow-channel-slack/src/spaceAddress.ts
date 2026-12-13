@@ -12,7 +12,7 @@
  * A message that names no space goes nowhere until the operator chooses one
  * (Plan 350 D4). No current space and no home space stand in for a name, and
  * naming a space sets nothing for the next message. `spaces` alone lists the
- * spaces.
+ * spaces, each with the first line of its description (Plan 350 D6).
  */
 import type { ListedSpace } from './aflowApi.js';
 import { escapeMrkdwn } from './cards.js';
@@ -23,6 +23,8 @@ export type SpaceAddress =
 export const SPACES_COMMAND = 'spaces';
 
 export const SPACES_HEADING = 'The spaces you can reach:';
+
+export const NO_DESCRIPTION = '(no description)';
 
 export const UNKNOWN_SPACE =
   'This names no space you can reach, so it was not sent. The spaces you can reach:';
@@ -88,9 +90,20 @@ export function spaceLines(spaces: readonly ListedSpace[]): string {
     .join('\n');
 }
 
-/** The reply to `spaces`. */
+/**
+ * The reply to `spaces`: each space the operator reaches with its slug and its
+ * description's first line, or a mark where the space has none.
+ */
 export function spacesListText(spaces: readonly ListedSpace[]): string {
-  return `${SPACES_HEADING}\n${spaceLines(spaces)}\n${ADDRESS_HINT}`;
+  const lines = spaces
+    .filter((space) => space.reachable)
+    .map(
+      (space) =>
+        `• ${escapeMrkdwn(space.name)} \`#${space.slug}\` — ` +
+        (space.description === undefined ? NO_DESCRIPTION : escapeMrkdwn(space.description)),
+    )
+    .join('\n');
+  return `${SPACES_HEADING}\n${lines}\n${ADDRESS_HINT}`;
 }
 
 /** The one fixed reply to a message that names a space the operator does not reach. */

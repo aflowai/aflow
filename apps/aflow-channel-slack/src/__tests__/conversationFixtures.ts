@@ -60,6 +60,8 @@ export interface FakeAflow {
   /** Every request refused, with the route's reason. */
   refusals: string[];
   sessions: Map<string, FakeSession>;
+  /** Each space's description, as Space Settings saved it. A space not here has none. */
+  descriptions: Map<string, string>;
   /** While true, the Helmsman takes the message and has not answered yet. */
   holdAnswers: boolean;
   /** Answers every message held so far. */
@@ -141,6 +143,7 @@ export function fakeAflow(): FakeAflow {
     resumes: [],
     refusals: [],
     sessions: new Map(),
+    descriptions: new Map(),
     holdAnswers: false,
     answerHeld() {
       for (const { session, text } of held.splice(0)) pause(session, text);
@@ -265,7 +268,10 @@ export function fakeAflow(): FakeAflow {
             { id: BACK_OFFICE, name: BACK_OFFICE_NAME, slug: 'back-office', myRole: null },
             { id: SPACE, name: SPACE_NAME, slug: SPACE_SLUG, myRole: 'admin' },
             { id: NIGHT_DESK, name: NIGHT_DESK_NAME, slug: NIGHT_DESK_SLUG, myRole: 'admin' },
-          ],
+          ].map((listed) => ({
+            ...listed,
+            description: aflow.descriptions.get(listed.id) ?? null,
+          })),
         });
       }
       const space = /^\/v1\/spaces\/([^/]+)$/.exec(path);

@@ -1,6 +1,6 @@
 # Plan 350 — Every agent is reachable from one Slack app
 
-**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 and S2 are built. S3 to S6 are not built yet.
+**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1, S2 and S3 are built. S4 to S6 are not built yet.
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
@@ -231,6 +231,8 @@ _Built:_ `threadExit.ts` holds the question and its one button. A reply in a pla
 _Proves:_ `#trading-joe status?` replied in an apt115 thread is not sent to apt115. **Start it in Trading Joe** posts a new message and starts the conversation in Trading Joe.
 
 **S3 — Descriptions reach Slack (D6).** `listedSpacesOf` reads `description`, and `spaces` shows each first line.
+
+_Built:_ `ListedSpace` carries `description`, the first line that holds text, cut at 200 characters by code point. A null or blank description leaves it absent. `spaces` shows the line after each slug, escaped for Slack, and marks a space without one "(no description)". The reply to an unknown address lists the slugs alone. The app reads the line from `GET /v1/spaces` on each list and writes it nowhere. `spaceRouting.test.ts` changes a description between two `spaces` reads and finds no description in the store file.
 
 _Proves:_ a description written in Space Settings shows in `spaces` on the next read. A space without one is marked. The app's store holds no description.
 
