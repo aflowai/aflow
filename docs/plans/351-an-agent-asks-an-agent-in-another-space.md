@@ -1,6 +1,6 @@
 # Plan 351 — An agent asks an agent in another space
 
-**Status:** accepted. The owner accepted D1 to D10 as written on 2026-12-13, with each recommended answer. The owner added two slices, P5 and P6, and neither changes P1. Nothing is built.
+**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. Nothing is built.
 
 **Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
 
@@ -62,7 +62,7 @@
 
 **Done when**
 
-- The owner accepts or amends D1 to D10. Met on 2026-12-13: accepted as written, with P5 and P6 added.
+- The owner accepts or amends D1 to D10. Met on 2026-12-13 in the owner's words "ACCEPTED, D1 to D10, with your recommended answers" (§8). The owner added P5 and P6.
 - Each slice in §6 meets its exit, and the Trading Joe to Full Circle rehearsal in §7 passes.
 
 ## 1. Problem
@@ -213,7 +213,7 @@ Two agents asking each other back and forth are bounded by the platform, never b
 - **A chain.** Each linked session carries its chain, the ordered space ids from the root run to itself. A call to a space already in the chain is refused as a cycle. Full Circle asking Trading Joe inside a call from Trading Joe is refused.
 - **Depth.** A chain holds at most two links. In P1 a linked session holds no link tools at all, so its depth is one.
 - **A budget.** One root run may make 8 linked calls across its whole chain. The 9th fails with the budget named. The 8 is a loop bound, not a cost limit. It is one named setting, `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`, which an operator can change, and P1's record sets it again. Each linked session also carries a `budget_limit` of 12 turns. The guardrail gate already executes that rail type (`execBudgetLimit` in `apps/aflow-orchestrator/src/services/GuardrailGate/railExecutors.ts`).
-- **A deadline.** A linked session that runs past 10 minutes is cancelled, and the call fails with the deadline named.
+- **A deadline.** Each question has 10 minutes, counted from its call. A question still unanswered at 10 minutes is cancelled, and the call fails with the deadline named. The deadline bounds a question, not the linked session. The root run's lifetime and the 12-turn `budget_limit` bound the session (P5).
 - **The existing guards.** Five identical questions trip the repeated-decision detector (`HARD_PAUSE_IDENTICAL_CONSECUTIVE` in `handlers/callSignature.ts`). `question` is the call's identity, so it is no replay key. A refusal, a timeout or a failed linked session is a failure. `MAX_CONSECUTIVE_TOOL_FAILURES` and `MAX_TOTAL_TOOL_FAILURES` count it.
 - **Parallel calls.** Linked calls count against the session's limit on waiting children (`maxParallelDelegates`, 5 by default).
 
@@ -279,7 +279,7 @@ _Proves:_ in a `ratify` space, the Helmsman's proposal binds nothing until the o
 
 _Proves:_ Trading Joe asks Full Circle, and Full Circle asks a third space inside that call. A call back to Trading Joe inside the same chain is refused as a cycle. A third link in one chain is refused for depth.
 
-**P5 — A conversation: a follow-up continues the linked session.** The owner's words are that linked agents "can talk". In P1 each call starts a new linked session and pays a cold first turn of about 91,000 tokens (Plan 349). In P5 the platform keeps one linked session for each link half within one root run. The first call over the half starts it. Each later call over the same half in the same root run continues it. This slice replaces the earlier "no conversation across calls" in §4.
+**P5 — A conversation: a follow-up continues the linked session.** The owner's words are that linked agents "can talk". In P1 each call starts a new linked session and pays a cold first turn of about 91,000 tokens (Plan 349). In P5 the platform keeps one linked session for each link half within one root run. The first call over the half starts it. Each later call over the same half in the same root run continues it. An earlier draft of this note listed "no conversation across calls" among the things left out on purpose. P5 lifts that rule, so neither §4 nor the decision card lists it now.
 
 - **The platform picks the session.** The tool keeps its one argument, `question`. The orchestrator keys the conversation by the root run's id and the half's id, read from hot state. A question cannot name a session, so it cannot reach another run's conversation.
 - **A follow-up is the next input.** It enters the linked session as its next user-role message, under the same engine header (D4) and as `agent_link_question` data (D8). The target answers with the earlier questions and answers in its context.
@@ -334,7 +334,7 @@ Each case fails if the design is built wrong.
 - **On demand by default.** A link with no `always_on` placement is not on the pinned surface until promoted. A pinned one is on every turn.
 - **A cycle is refused.** Inside a call from Trading Joe, Full Circle's call to Trading Joe fails naming the cycle.
 - **The budget holds.** The 9th linked call in one root run fails naming the budget, and the failure accounting counts it.
-- **The deadline holds.** A linked session past 10 minutes is cancelled, and the call fails naming the deadline.
+- **The deadline holds.** A question unanswered 10 minutes after its call is cancelled, and the call fails naming the deadline. The 10 minutes count per question, not per linked session.
 - **The repeat guard sees the call.** Five identical questions trip the repeated-decision detector.
 - **A dry run carries over.** A linked call from a dry run holds the target's writes.
 - **A follow-up continues the conversation (P5).** A second call over the same half in the same root run carries the first call's `linkedSessionId`. A call from another root run does not.
@@ -343,7 +343,20 @@ Each case fails if the design is built wrong.
 
 ## 8. Decision points for the owner
 
-The owner accepted all ten as written on 2026-12-13, with each recommended answer. The owner then added P5, a conversation, and P6, a link from a harness run (§6). Neither changes P1.
+The owner's acceptance, in the owner's words of 2026-12-13:
+
+> ACCEPTED, D1 to D10, with your recommended answers
+
+The acceptance covers D1 to D10 as written, each with its recommended answer. The owner named some of those answers in parentheses:
+
+- The target space pays, and the result reports the cost.
+- The space's default agent answers.
+- Each half carries both directions by default.
+- The 8-call budget is a loop bound in one operator setting.
+
+Those four are examples, not the whole set. D6, source kind `agent`, and D7, one tool lowered to `agent.link.ask`, are not points in the list below. They fall inside "D1 to D10" and are accepted as written.
+
+The owner then added P5, a conversation, and P6, a link from a harness run (§6). Neither changes P1.
 
 1. **A link is two halves, and each space binds its own (D1).** _Recommended:_ approve, with both directions on by default.
 2. **On demand by default, always for a pinned pair (D2).** _Recommended:_ approve.
@@ -351,7 +364,7 @@ The owner accepted all ten as written on 2026-12-13, with each recommended answe
 4. **The caller is stamped by the single writer, not signed (D4).** _Recommended:_ approve. A signature returns with links across tenants.
 5. **A gated write is refused in a linked session, not parked (D5).** _Recommended:_ approve. It is the one rule that keeps a person out of the call.
 6. **The answer is untrusted input (D8).** _Recommended:_ approve.
-7. **The bounds: no cycles, a depth of two, 8 calls a root run, 12 turns and 10 minutes a linked session (D9).** _Recommended:_ approve, and set the numbers again from P1's record.
+7. **The bounds: no cycles, a depth of two, 8 calls a root run, 12 turns a linked session and 10 minutes a question (D9).** _Recommended:_ approve, and set the numbers again from P1's record. The root run's lifetime and the 12 turns bound a linked session. The 10 minutes bound each question in it.
 8. **The target space pays for its own turns.** _Recommended:_ approve.
 9. **No default main agent for now (D10).** _Recommended:_ approve.
 10. **P1 rehearses Trading Joe asking Full Circle from a Helmsman conversation.** _Recommended:_ approve. The call runs no trading skill, so it leaves the live campaign alone.
