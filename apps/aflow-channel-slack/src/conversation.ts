@@ -91,6 +91,7 @@ import {
   PICK_CLOSED,
   PICK_MOVE_ACTION,
   MOVE_QUESTION,
+  closedPick,
   moveQuestionBlocks,
   movedNote,
   pickLine,
@@ -361,11 +362,6 @@ function refusalOutcome(answer: RouteRefusal): InboundOutcome {
 /** True when Slack answered a refusal, so the post provably put nothing in the thread. */
 function postedNothing(error: unknown): error is SlackApiError {
   return error instanceof SlackApiError && !error.outcomeUnknown;
-}
-
-/** A pick that no longer moves, which keeps no text. */
-function closedPick({ eventId, shown, described }: ThreadPick): ThreadPick {
-  return { eventId, open: false, shown, described };
 }
 
 /** What a reply finds at Aflow: a pause it may resume, an ended session, or neither. */
@@ -900,10 +896,6 @@ export class Conversations {
     if (route.kind === 'exit') return { outcome: await this.askExit(record, route) };
     const text = sent(typed);
     const thread = store.threadAt(record.channel, record.threadTs);
-    // The operator's first reply accepts the decision step's pick (Plan 350 D4).
-    if (thread?.pick?.open === true && !opensThread(record)) {
-      store.updateThread(thread, { pick: closedPick(thread.pick) }, this.now());
-    }
     if (thread?.status === 'ended') {
       await say(CONVERSATION_ENDED);
       return { outcome: 'ended' };
@@ -934,10 +926,16 @@ export class Conversations {
     const key = `slack-event:${record.eventId}`;
     try {
       if (thread === undefined) return await this.start(record, typed, sent, key, mention);
-      if (thread.status === 'posted' || !hasSession(thread)) {
-        return await this.continuePosted(thread, text, key, say);
+      const result =
+        thread.status === 'posted' || !hasSession(thread)
+          ? await this.continuePosted(thread, text, key, say)
+          : await this.resume(thread, text, key, say);
+      // Only a reply Aflow accepted takes the decision step's pick (Plan 350 D4).
+      const accepted = result.outcome === 'continued' || result.outcome === 'started';
+      if (accepted && thread.pick?.open === true) {
+        store.updateThread(thread, { pick: closedPick(thread.pick) }, this.now());
       }
-      return await this.resume(thread, text, key, say);
+      return result;
     } finally {
       store.releaseThread(record.channel, record.threadTs);
     }

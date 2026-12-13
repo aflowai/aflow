@@ -23,6 +23,7 @@ import { DecisionAnswerSchema } from '@aflow/schemas';
 import type { AflowApi, ListedSpace } from './aflowApi.js';
 import { escapeMrkdwn } from './cards.js';
 import type { SlackBlock } from './slack.js';
+import type { ThreadPick } from './store.js';
 import { slackMrkdwnPieces } from './slackMrkdwn.js';
 
 /** Plan 350 §8 point 3: start at 0.7, and set it again from the `inbound` record. */
@@ -240,4 +241,9 @@ export function movedNote(from: string, to: ListedSpace, slackUserId: string): s
     `Moved to ${escapeMrkdwn(to.name)} at the request of <@${slackUserId}>. ` +
     `The conversation in ${escapeMrkdwn(from)} was cancelled.`
   );
+}
+
+/** A pick that no longer moves, which keeps no text. */
+export function closedPick({ eventId, shown, described }: ThreadPick): ThreadPick {
+  return { eventId, open: false, shown, described };
 }

@@ -364,13 +364,40 @@ describe('Not this one', () => {
   it('moves nothing once the operator has replied in the thread', async () => {
     const message = await sendRent();
     const answerTs = postTs(slack.posts.length);
-    await send(dm('and November?', { threadTs: message.ts }));
+    expect((await send(dm('and November?', { threadTs: message.ts }))).outcome).toBe('continued');
 
     expect(await tap(answerTs, NOT_THIS_ONE_ACTION, message.ts)).toBe('already_decided');
 
     expect(slack.posts.at(-1)?.text).toBe(`${NIGHT_DESK_PREFIX}${PICK_CLOSED}`);
     expect(aflow.cancels).toEqual([]);
     expect(store.threadAt(CHANNEL, message.ts)?.pick).not.toHaveProperty('text');
+  });
+
+  it('keeps working after a reply refused because the thread is busy', async () => {
+    const message = await sendRent();
+    const answerTs = postTs(slack.posts.length);
+    store.claimThread(CHANNEL, message.ts);
+    expect((await send(dm('and November?', { threadTs: message.ts }))).outcome).toBe('busy');
+    store.releaseThread(CHANNEL, message.ts);
+
+    expect(store.threadAt(CHANNEL, message.ts)?.pick?.open).toBe(true);
+    expect(await tap(answerTs, NOT_THIS_ONE_ACTION, message.ts)).toBe('move_offered');
+  });
+
+  it('keeps working after a reply that only watches the thread again', async () => {
+    const message = await sendRent();
+    const answerTs = postTs(slack.posts.length);
+    const thread = store.threadAt(CHANNEL, message.ts);
+    if (thread?.sessionId == null) throw new Error('the pick started no session');
+    store.updateThread(thread, { status: 'idle' }, NOW);
+    aflow.movePause(thread.sessionId);
+
+    const reply = await answerInbound(dm('and November?', { threadTs: message.ts }), deps());
+    expect(reply.outcome).toBe('busy');
+    if ('watching' in reply) expect(await reply.watching).toBe('answered');
+
+    expect(store.threadAt(CHANNEL, message.ts)?.pick?.open).toBe(true);
+    expect(await tap(answerTs, NOT_THIS_ONE_ACTION, message.ts)).toBe('move_offered');
   });
 
   it('moves a thread once', async () => {
