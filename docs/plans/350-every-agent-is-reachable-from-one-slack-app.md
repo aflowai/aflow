@@ -1,6 +1,6 @@
 # Plan 350 — Every agent is reachable from one Slack app
 
-**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 is built. S2 to S6 are not built yet.
+**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 and S2 are built. S3 to S6 are not built yet.
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
@@ -225,6 +225,8 @@ _Built:_ the question holds the message as `held_unplaced`, and a tap records `p
 _Proves:_ the apt115 replay. After an answer from apt115, "status?" starts nothing and asks. A tap on Trading Joe starts the conversation there. No answer and no address changes where the next message goes.
 
 **S2 — An exit from every thread (D7).**
+
+_Built:_ `threadExit.ts` holds the question and its one button. A reply in a placed thread whose first word addresses another reachable space is held as `held_exit`, and the thread's record stays as it was. The question opens with the thread's stamp and names both spaces. A late reply gets this one question, which says it arrived late. The tap posts the reply as a new message under the other space's stamp, starts the conversation there and records `exited`. An address of the thread's own space or of an unreachable space stays text. A reply that may address a space while `GET /v1/spaces` fails is not sent. Only a reply that opens with `#` or `@`, or holds a colon, reads the spaces. `spaceRouting.test.ts` replays the proof with Night Desk in apt115's place.
 
 _Proves:_ `#trading-joe status?` replied in an apt115 thread is not sent to apt115. **Start it in Trading Joe** posts a new message and starts the conversation in Trading Joe.
 

@@ -124,6 +124,8 @@ export const InboundRecordSchema = z.object({
     'ran_late',
     'held_unplaced',
     'placed',
+    'held_exit',
+    'exited',
     'discarded',
     'not_sent',
     'outcome_unknown',
@@ -132,7 +134,10 @@ export const InboundRecordSchema = z.object({
     'space_only',
     'space_unknown',
   ]),
-  /** The question a held message got: "Run it now?" when late, or which space it is for. */
+  /**
+   * The question a held message got: "Run it now?" when late, which space it
+   * is for, or whether a reply that addresses another space starts there.
+   */
   promptTs: z.string().min(1).optional(),
   /** A held message's text, kept only until the operator runs, places or discards it. */
   heldText: z.string().optional(),

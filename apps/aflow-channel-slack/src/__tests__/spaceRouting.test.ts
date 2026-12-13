@@ -3,7 +3,8 @@
  * that names a space goes there and sets nothing for the next message. One
  * that names none starts nothing, and the operator is asked which space it is
  * for: no current space and no home space stand in. `spaces` lists the
- * spaces, and a reply in a thread names none. The app's real API client talks
+ * spaces. A reply in a thread that addresses another space is sent nowhere
+ * until the operator taps the exit (D7, S2). The app's real API client talks
  * to a fake Aflow.
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -27,6 +28,12 @@ import {
 } from '../spaceQuestion.js';
 import type { SlackBlock } from '../slack.js';
 import { ChannelStore } from '../store.js';
+import {
+  EXIT_ALREADY_DECIDED,
+  EXIT_START_ACTION,
+  EXIT_UNREACHABLE,
+  EXIT_UNREAD,
+} from '../threadExit.js';
 import {
   OPERATOR,
   OWNER,
@@ -508,39 +515,193 @@ describe('`spaces`', () => {
   });
 });
 
-describe('a reply in a thread', () => {
-  it('ignores a space it names, and continues the thread’s conversation', async () => {
+/** The exit question's post: its index, its timestamp and its one button. */
+function lastExit() {
+  const index = slack.posts.findLastIndex((post) =>
+    ((post.blocks?.[1]?.['elements'] ?? []) as SlackBlock[]).some(
+      (element) => element['action_id'] === EXIT_START_ACTION,
+    ),
+  );
+  if (index < 0) throw new Error('no exit question was posted');
+  const elements = (slack.posts[index]?.blocks?.[1]?.['elements'] ?? []) as SlackBlock[];
+  return { index, ts: postTs(index + 1), button: elements[0] };
+}
+
+/** Taps **Start it in** on the last exit question, and waits for the watch it started. */
+async function tapExit(value?: string): Promise<string> {
+  const { ts, button } = lastExit();
+  const tapped = await answerTap(
+    {
+      slackUserId: OPERATOR,
+      channel: CHANNEL,
+      messageTs: ts,
+      actionId: EXIT_START_ACTION,
+      value: value ?? String(button?.['value']),
+    },
+    deps(),
+  );
+  if (typeof tapped === 'string') throw new Error(`a card answered the tap: ${tapped}`);
+  await tapped.watching;
+  return tapped.outcome;
+}
+
+function inboundOutcomes(): string[] {
+  const data = JSON.parse(readFileSync(storePath, 'utf8')) as {
+    inbound: Array<{ outcome: string }>;
+  };
+  return data.inbound.map((entry) => entry.outcome);
+}
+
+describe('a reply in a thread that addresses another space (Plan 350 D7)', () => {
+  // Plan 350 §6, S2, with Night Desk as apt115.
+  it('under a run’s message is not sent, and Start it in Trading Joe starts it there in a new message', async () => {
+    const { result } = await sendStep(
+      handler,
+      { text: 'The night batch failed.' },
+      { spaceId: NIGHT_DESK },
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    const postedTs = postTs(slack.posts.length);
+    const before = store.threadAt(CHANNEL, postedTs);
+
+    const reply = dm('#trading-joe status?', { threadTs: postedTs });
+    expect((await send(reply)).outcome).toBe('held_exit');
+
+    expect(aflow.starts).toEqual([]);
+    expect(aflow.resumes).toEqual([]);
+    expect(slack.posts.at(-1)).toMatchObject({
+      channel: CHANNEL,
+      text: `${NIGHT_DESK_PREFIX}This thread stays with Night Desk, so this reply was not sent. Start it in Trading Joe as a new message?`,
+      threadTs: postedTs,
+    });
+    expect(lastExit().button).toMatchObject({
+      text: { type: 'plain_text', text: 'Start it in Trading Joe' },
+      value: SPACE,
+    });
+
+    expect(await tapExit()).toBe('exited');
+
+    const opened = slack.posts.findIndex(
+      (post) => post.threadTs === undefined && post.text.includes(' wrote: '),
+    );
+    expect(slack.posts[opened]).toEqual({
+      channel: CHANNEL,
+      text: `${PREFIX}<@${OPERATOR}> wrote: status?`,
+    });
+    const openedTs = postTs(opened + 1);
+    expect(lastStart()).toEqual({ spaceId: SPACE, input: 'status?' });
+    expect(store.threadAt(CHANNEL, openedTs)?.spaceId).toBe(SPACE);
+    expect(slack.posts.at(-1)).toEqual({
+      channel: CHANNEL,
+      text: `${PREFIX}The Helmsman answers: status?`,
+      threadTs: openedTs,
+    });
+    expect(store.threadAt(CHANNEL, postedTs)).toEqual(before);
+    expect(slack.updates.at(-1)?.text).toBe(
+      `${NIGHT_DESK_PREFIX}Started in Trading Joe as a new message at the request of <@${OPERATOR}>. This thread stays as it was.`,
+    );
+    expect(inboundOutcomes()).toEqual(['exited']);
+  });
+
+  it('in a conversation’s thread leaves the conversation as it is, and its next reply continues it', async () => {
     const status = dm('#trading-joe status?');
     await send(status);
     const [session] = [...aflow.sessions.values()];
 
     expect((await send(dm('#night-desk restart it', { threadTs: status.ts }))).outcome).toBe(
+      'held_exit',
+    );
+    expect(aflow.resumes).toEqual([]);
+    expect(await tapExit()).toBe('exited');
+
+    expect(lastStart()).toEqual({ spaceId: NIGHT_DESK, input: 'restart it' });
+    expect(store.threadAt(CHANNEL, status.ts)).toMatchObject({
+      spaceId: SPACE,
+      sessionId: session?.id,
+    });
+
+    expect((await send(dm('and the queue?', { threadTs: status.ts }))).outcome).toBe('continued');
+    expect(aflow.resumes.at(-1)).toMatchObject({
+      sessionId: session?.id,
+      body: { input: { input: 'and the queue?' } },
+    });
+  });
+
+  it('changes nothing on a second tap', async () => {
+    const status = dm('#trading-joe status?');
+    await send(status);
+    await send(dm('Night Desk: restart it', { threadTs: status.ts }));
+    expect(await tapExit()).toBe('exited');
+
+    expect(await tapExit()).toBe('already_decided');
+
+    expect(aflow.starts).toHaveLength(2);
+    expect(slack.posts.at(-1)?.text).toBe(`${PREFIX}${EXIT_ALREADY_DECIDED}`);
+  });
+
+  it('starts nothing in a space the operator does not reach, and keeps the reply held', async () => {
+    const status = dm('#trading-joe status?');
+    await send(status);
+    await send(dm('#night-desk restart it', { threadTs: status.ts }));
+
+    expect(await tapExit(BACK_OFFICE)).toBe('ignored');
+
+    expect(aflow.starts).toHaveLength(1);
+    expect(slack.posts.at(-1)?.text).toBe(`${PREFIX}${EXIT_UNREACHABLE}`);
+    expect(await tapExit()).toBe('exited');
+  });
+
+  it('gets one question when it arrives late, and runs with its late line', async () => {
+    const status = dm('#trading-joe status?');
+    await send(status);
+
+    const late = dm('#night-desk restart it', { threadTs: status.ts, ageMs: 11 * MINUTE });
+    expect((await send(late)).outcome).toBe('held_exit');
+    expect(slack.posts.at(-1)?.text).toBe(
+      `${PREFIX}This arrived late, 11 minutes after it was sent. This thread stays with Trading Joe, so this reply was not sent. Start it in Night Desk as a new message?`,
+    );
+
+    expect(await tapExit()).toBe('exited');
+    expect(lastStart().spaceId).toBe(NIGHT_DESK);
+    expect(lastStart().input?.startsWith('restart it\n\n(Sent from Slack at')).toBe(true);
+  });
+
+  it('is not sent to the thread’s space when the spaces cannot be read', async () => {
+    const status = dm('#trading-joe status?');
+    await send(status);
+    api = createAflowApi({
+      apiUrl: config.AFLOW_API_URL,
+      apiKey: config.AFLOW_API_KEY,
+      fetchImpl: (input, init) =>
+        new URL(String(input)).pathname === '/v1/spaces'
+          ? Promise.resolve(new Response(JSON.stringify({ message: 'busy' }), { status: 503 }))
+          : aflow.fetch(input, init),
+    });
+    conversations = new Conversations({ store, slack, api, aflowUserId: OWNER, now: () => NOW });
+
+    expect((await send(dm('#night-desk restart it', { threadTs: status.ts }))).outcome).toBe(
+      'not_sent',
+    );
+
+    expect(aflow.resumes).toEqual([]);
+    expect(slack.posts.at(-1)?.text).toBe(`${PREFIX}${EXIT_UNREAD}`);
+  });
+
+  it('continues the thread’s conversation when it names the thread’s own space', async () => {
+    const status = dm('#trading-joe status?');
+    await send(status);
+
+    expect((await send(dm('#trading-joe and now?', { threadTs: status.ts }))).outcome).toBe(
       'continued',
     );
 
-    expect(aflow.starts).toHaveLength(1);
-    expect(aflow.resumes.at(-1)).toMatchObject({
-      sessionId: session?.id,
-      body: { input: { input: '#night-desk restart it' } },
+    expect(aflow.resumes.at(-1)?.body).toMatchObject({
+      input: { input: '#trading-joe and now?' },
     });
-    expect(slack.posts.at(-1)?.text).toBe(`${PREFIX}The Helmsman answers: #night-desk restart it`);
   });
+});
 
-  it('under a run’s message stays in that run’s space, whatever space it names', async () => {
-    const { result } = await sendStep(
-      handler,
-      { text: 'The batch failed.' },
-      { spaceId: NIGHT_DESK },
-    );
-    expect(result.status).toBe('SUCCEEDED');
-    const postedTs = `1700000000.00${String(slack.posts.length)}`;
-
-    await send(dm('#trading-joe why?', { threadTs: postedTs }));
-
-    expect(lastStart().spaceId).toBe(NIGHT_DESK);
-    expect(lastStart().input?.startsWith('#trading-joe why?')).toBe(true);
-  });
-
+describe('a reply in a thread', () => {
   it('sends `spaces` to the Helmsman as text', async () => {
     const status = dm('#trading-joe status?');
     await send(status);

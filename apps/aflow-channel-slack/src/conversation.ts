@@ -12,8 +12,12 @@
  *   One that names none is held, and the operator is asked which space it is
  *   for (`spaceQuestion.ts`). So is a reply under a thread the app holds no
  *   record of. No current space and no home space stand in (Plan 350 D4).
- *   `spaces` alone lists the spaces the operator reaches. A reply in a thread
- *   names no space, because the thread already speaks for one.
+ *   `spaces` alone lists the spaces the operator reaches.
+ * - **A thread stays, and every thread has an exit.** A reply in a placed
+ *   thread goes to the thread's space. One whose first word addresses another
+ *   space the operator reaches goes nowhere until the operator taps **Start it
+ *   in [Y]**, which posts it as a new message and starts it there
+ *   (`threadExit.ts`, Plan 350 D7). The thread itself never moves.
  * - **A run's message owns its thread.** A reply under a message that
  *   `channel.message.send` posted stays in that run's space. It resumes the
  *   Helmsman conversation that sent the message when that session is paused
@@ -82,6 +86,32 @@ import {
   spaceQuestionText,
 } from './spaceQuestion.js';
 import type { ChannelStore, InboundOutcome, InboundRecord, ThreadRecord } from './store.js';
+import {
+  EXIT_ALREADY_DECIDED,
+  EXIT_BUSY,
+  EXIT_NOT_POSTED,
+  EXIT_UNREACHABLE,
+  EXIT_UNREAD,
+  exitMessageText,
+  exitQuestionBlocks,
+  exitQuestionText,
+  exitedNote,
+  isExitAction,
+} from './threadExit.js';
+
+/** Where a reply in a placed thread goes: its thread, or out of it once the operator taps. */
+type ReplyRoute =
+  | { kind: 'stay' }
+  | { kind: 'exit'; stays: string; target: ListedSpace; rest: string }
+  | { kind: 'unread' };
+
+/**
+ * True when a reply may open with an address. Only those read the spaces, so
+ * an ordinary reply costs no extra call.
+ */
+function mayAddress(text: string): boolean {
+  return /^\s*[#@]\S/.test(text) || text.includes(':');
+}
 
 /** A thread that continues a Helmsman session, which a watch, a resume and a read need. */
 type ConversationThread = ThreadRecord & { sessionId: string };
@@ -452,6 +482,11 @@ export class Conversations {
       // A late message that names no space gets one question, which says it is late.
       const unplaced = await this.unplacedSpaces(record, text, mention);
       if (unplaced !== undefined) return { outcome: await this.askSpace(record, text, unplaced) };
+      // A late reply that addresses another space gets one question too.
+      const route = await this.replyRoute(record, text, mention);
+      if (route.kind === 'exit' && route.rest !== '') {
+        return { outcome: await this.askExit(record, route) };
+      }
       const question = await this.say(
         record.channel,
         record.threadTs,
@@ -468,7 +503,7 @@ export class Conversations {
     }
     const result = await this.converse(record, text, { opensWithMention: mention });
     // A held message keeps the text its question settled with.
-    if (result.outcome !== 'held_unplaced') {
+    if (result.outcome !== 'held_unplaced' && result.outcome !== 'held_exit') {
       this.deps.store.settleInbound(record, { outcome: result.outcome });
     }
     return result;
@@ -479,9 +514,134 @@ export class Conversations {
     return this.deps.store.inboundAtPrompt(tap.channel, tap.messageTs) !== undefined;
   }
 
-  /** A tap on a held message's question: the late question or the space question. */
+  /** A tap on a held message's question: the late, the space or the exit question. */
   answerQuestionTap(tap: CardTap): Promise<ConversationResult> {
-    return isPlaceAction(tap.actionId) ? this.answerPlaceTap(tap) : this.answerLateTap(tap);
+    if (isPlaceAction(tap.actionId)) return this.answerPlaceTap(tap);
+    if (isExitAction(tap.actionId)) return this.answerExitTap(tap);
+    return this.answerLateTap(tap);
+  }
+
+  /**
+   * Where a reply in a placed thread goes. It leaves only when its first word
+   * addresses a reachable space other than the thread's. An address the
+   * operator does not reach, or the thread's own space, stays text. A reply
+   * that may address a space while the spaces cannot be read is `unread`, so
+   * it is not sent to the thread's space unseen.
+   */
+  private async replyRoute(
+    record: InboundRecord,
+    text: string,
+    mention: boolean,
+  ): Promise<ReplyRoute> {
+    if (opensThread(record) || mention || !mayAddress(text)) return { kind: 'stay' };
+    const thread = this.deps.store.threadAt(record.channel, record.threadTs);
+    if (thread === undefined) return { kind: 'stay' };
+    const listed = await this.deps.api.spaces();
+    if (!listed.ok) return { kind: 'unread' };
+    const address = parseSpaceAddress(text, listed.spaces);
+    if (address.kind !== 'space' || address.space.id === thread.spaceId) return { kind: 'stay' };
+    const stays = listed.spaces.find((space) => space.id === thread.spaceId)?.name;
+    return {
+      kind: 'exit',
+      stays: stays ?? thread.spaceId,
+      target: address.space,
+      rest: address.rest,
+    };
+  }
+
+  /**
+   * Holds a reply that addresses another space, and asks in its thread
+   * whether to start it there. The thread's own record is left as it is.
+   */
+  private async askExit(
+    record: InboundRecord,
+    route: Extract<ReplyRoute, { kind: 'exit' }>,
+  ): Promise<'held_exit'> {
+    const late = record.ageMs > LATE_THRESHOLD_MS ? minutesOf(record.ageMs) : undefined;
+    const question = await this.say(
+      record.channel,
+      record.threadTs,
+      exitQuestionText(route.stays, route.target, late),
+      exitQuestionBlocks(route.stays, route.target, late),
+    );
+    this.deps.store.settleInbound(record, {
+      outcome: 'held_exit',
+      promptTs: question.ts,
+      heldText: route.rest,
+    });
+    return 'held_exit';
+  }
+
+  /**
+   * **Start it in [Y]** on the exit question. The space is checked against
+   * the spaces the operator reaches now. The tap posts the held reply as a new
+   * message in the channel, and starts the conversation in that space under
+   * it. The reply's own thread keeps its space and its session. A post or a
+   * start that fails keeps the reply held for a second tap.
+   */
+  private async answerExitTap(tap: CardTap): Promise<ConversationResult> {
+    const { store, api, slack } = this.deps;
+    const record = store.inboundAtPrompt(tap.channel, tap.messageTs);
+    if (record === undefined || store.link()?.slackUserId !== tap.slackUserId) {
+      return { outcome: 'ignored' };
+    }
+    const say = (line: string) => this.say(record.channel, record.threadTs, line);
+    if (record.outcome !== 'held_exit') {
+      await say(EXIT_ALREADY_DECIDED);
+      return { outcome: 'already_decided' };
+    }
+    if (!store.claimHeld(record)) {
+      await say(EXIT_BUSY);
+      return { outcome: 'busy_tap' };
+    }
+    try {
+      if (store.link()?.aflowUserId !== this.deps.aflowUserId) {
+        await say(NOT_THE_KEY_OWNER);
+        return { outcome: 'refused' };
+      }
+      const listed = await api.spaces();
+      if (!listed.ok) {
+        await say(refusalText(listed));
+        return { outcome: refusalOutcome(listed) };
+      }
+      const space = listed.spaces.find((entry) => entry.reachable && entry.id === tap.value);
+      if (space === undefined) {
+        await say(EXIT_UNREACHABLE);
+        return { outcome: 'ignored' };
+      }
+      const at = this.now();
+      const held = record.heldText ?? '';
+      const prefix = await this.spaceNames.prefix(space.id);
+      let posted: { ts: string };
+      try {
+        posted = await slack.postMessage(
+          record.channel,
+          exitMessageText(prefix, tap.slackUserId, held),
+        );
+      } catch (error) {
+        if (!postedNothing(error)) throw error;
+        await say(EXIT_NOT_POSTED);
+        return { outcome: 'not_sent' };
+      }
+      const opened = { channel: record.channel, threadTs: posted.ts };
+      store.claimThread(opened.channel, opened.threadTs);
+      try {
+        const text = record.ageMs > LATE_THRESHOLD_MS ? lateText(held, record, at) : held;
+        const key = `slack-event:${record.eventId}:exit:${space.id}`;
+        const result = await this.startIn(opened, space.id, text, key);
+        if (result.outcome !== 'started') return result;
+        store.settleInbound(record, { outcome: 'exited', decidedAt: at.toISOString() });
+        const note = `${await this.prefixAt(record.channel, record.threadTs)}${exitedNote(space, tap.slackUserId)}`;
+        await slack.updateMessage(tap.channel, tap.messageTs, note, [
+          { type: 'context', elements: [{ type: 'mrkdwn', text: note }] },
+        ]);
+        return { ...result, outcome: 'exited' };
+      } finally {
+        store.releaseThread(opened.channel, opened.threadTs);
+      }
+    } finally {
+      store.releaseHeld(record);
+    }
   }
 
   /**
@@ -675,6 +835,16 @@ export class Conversations {
     const sent = (line: string) =>
       ranLateAt === undefined ? line : lateText(line, record, ranLateAt);
     if (opensThread(record) && isSpacesCommand(typed)) return this.listSpaces(record);
+    const route = await this.replyRoute(record, typed, mention);
+    if (route.kind === 'unread') {
+      await say(EXIT_UNREAD);
+      return { outcome: 'not_sent' };
+    }
+    if (route.kind === 'exit' && route.rest === '') {
+      await say(spaceOnlyText(route.target));
+      return { outcome: 'space_only' };
+    }
+    if (route.kind === 'exit') return { outcome: await this.askExit(record, route) };
     const text = sent(typed);
     const thread = store.threadAt(record.channel, record.threadTs);
     if (thread?.status === 'ended') {
@@ -901,9 +1071,9 @@ export class Conversations {
     return this.startIn(record, address.space.id, sent(address.rest), key);
   }
 
-  /** Starts a conversation in `spaceId` for the record's thread, which the thread then continues. */
+  /** Starts a conversation in `spaceId` for the thread at `record`, which the thread then continues. */
   private async startIn(
-    record: InboundRecord,
+    record: Pick<InboundRecord, 'channel' | 'threadTs'>,
     spaceId: string,
     text: string,
     key: string,
