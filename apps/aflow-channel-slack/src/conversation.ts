@@ -538,7 +538,9 @@ export class Conversations {
   /**
    * A space or **Discard** on the space question. The space is checked against
    * the spaces the operator reaches now. A start that fails keeps the message
-   * held, so a second tap sends it under the same idempotency key.
+   * held for a second tap. The idempotency key names the space, because the
+   * session route's claim does not: a tap on another space after a start that
+   * may have landed must start there, not return the first space's session.
    */
   private async answerPlaceTap(tap: CardTap): Promise<ConversationResult> {
     const { store, api } = this.deps;
@@ -591,7 +593,8 @@ export class Conversations {
       try {
         const held = record.heldText ?? '';
         const text = record.ageMs > LATE_THRESHOLD_MS ? lateText(held, record, at) : held;
-        const result = await this.startIn(record, space.id, text, `slack-event:${record.eventId}`);
+        const key = `slack-event:${record.eventId}:space:${space.id}`;
+        const result = await this.startIn(record, space.id, text, key);
         if (result.outcome !== 'started') return result;
         store.settleInbound(record, { outcome: 'placed', decidedAt: at.toISOString() });
         await this.settleQuestion(tap, question, placedNote(space, tap.slackUserId));

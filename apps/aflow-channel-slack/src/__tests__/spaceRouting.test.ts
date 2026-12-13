@@ -438,6 +438,44 @@ describe('a new direct message that names no space', () => {
     expect(await tapSpace(SPACE)).toBe('placed');
     expect(lastStart()).toEqual({ spaceId: SPACE, input: 'status?' });
   });
+
+  // The fake's idempotency claim is keyed on the key alone, as the session route's is.
+  it('starts in the second space chosen after a start whose outcome is unknown', async () => {
+    const status = dm('status?');
+    await send(status);
+    let unknownOutcome = true;
+    api = createAflowApi({
+      apiUrl: config.AFLOW_API_URL,
+      apiKey: config.AFLOW_API_KEY,
+      fetchImpl: async (input, init) => {
+        const answer = await aflow.fetch(input, init);
+        if (!unknownOutcome || init?.method !== 'POST') return answer;
+        unknownOutcome = false;
+        return new Response(JSON.stringify({ message: 'gateway timeout' }), { status: 504 });
+      },
+    });
+    conversations = new Conversations({
+      store,
+      slack,
+      api,
+      aflowUserId: OWNER,
+      now: () => NOW,
+      sleep: () => new Promise<void>((done) => setImmediate(done)),
+      pollMs: 0,
+    });
+
+    expect(await tapSpace(SPACE)).toBe('outcome_unknown');
+    const [landed] = [...aflow.sessions.keys()];
+
+    expect(await tapSpace(NIGHT_DESK)).toBe('placed');
+
+    expect(aflow.starts.map((start) => start.spaceId)).toEqual([SPACE, NIGHT_DESK]);
+    expect(aflow.starts[0]?.idempotencyKey).not.toBe(aflow.starts[1]?.idempotencyKey);
+    const thread = store.threadAt(CHANNEL, status.ts);
+    expect(thread?.spaceId).toBe(NIGHT_DESK);
+    expect(thread?.sessionId).not.toBe(landed);
+    expect(aflow.sessions.size).toBe(2);
+  });
 });
 
 describe('`spaces`', () => {

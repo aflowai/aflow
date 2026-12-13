@@ -1,6 +1,6 @@
 # Plan 350 — Every agent is reachable from one Slack app
 
-**Status:** a design note, with no code change. The owner reads it before any build and decides from §8.
+**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 is built. S2 to S6 are not built yet.
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
