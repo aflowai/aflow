@@ -18,7 +18,13 @@ import type { ChannelSlackConfig } from '../config.js';
 import { Conversations, LATE_RUN_ACTION } from '../conversation.js';
 import { answerInbound, answerTap, type InboundResult } from '../inbound.js';
 import { ChannelMessageSendHandler } from '../sendHandler.js';
-import { ADDRESS_HINT, SPACES_HEADING, UNKNOWN_SPACE, spaceOnlyText } from '../spaceAddress.js';
+import {
+  ADDRESS_HINT,
+  NO_DESCRIPTION,
+  SPACES_HEADING,
+  UNKNOWN_SPACE,
+  spaceOnlyText,
+} from '../spaceAddress.js';
 import {
   PLACE_ALREADY_DECIDED,
   PLACE_DISCARD_ACTION,
@@ -495,7 +501,7 @@ describe('`spaces`', () => {
     expect(slack.posts).toEqual([
       {
         channel: CHANNEL,
-        text: `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\`\n• Night Desk \`#night-desk\`\n${ADDRESS_HINT}`,
+        text: `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\` — ${NO_DESCRIPTION}\n• Night Desk \`#night-desk\` — ${NO_DESCRIPTION}\n${ADDRESS_HINT}`,
         threadTs: message.ts,
       },
     ]);
@@ -506,8 +512,29 @@ describe('`spaces`', () => {
     await send(dm('Spaces'));
 
     expect(slack.posts.at(-1)?.text).toBe(
-      `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\`\n• Night Desk \`#night-desk\`\n${ADDRESS_HINT}`,
+      `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\` — ${NO_DESCRIPTION}\n• Night Desk \`#night-desk\` — ${NO_DESCRIPTION}\n${ADDRESS_HINT}`,
     );
+  });
+
+  it('shows the first line of a description saved in Space Settings on the next read, and stores none', async () => {
+    aflow.descriptions.set(NIGHT_DESK, 'Overnight runs: deploys and alerts.\nThe pager rota.');
+    await send(dm('spaces'));
+
+    expect(slack.posts.at(-1)?.text).toBe(
+      `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\` — ${NO_DESCRIPTION}\n• Night Desk \`#night-desk\` — Overnight runs: deploys and alerts.\n${ADDRESS_HINT}`,
+    );
+
+    aflow.descriptions.set(NIGHT_DESK, 'Deploys only.');
+    aflow.descriptions.set(SPACE, 'Trading & research.');
+    await send(dm('spaces'));
+
+    expect(slack.posts.at(-1)?.text).toBe(
+      `${SPACES_HEADING}\n• Trading Joe \`#trading-joe\` — Trading &amp; research.\n• Night Desk \`#night-desk\` — Deploys only.\n${ADDRESS_HINT}`,
+    );
+    const stored = readFileSync(storePath, 'utf8');
+    expect(stored).not.toContain('description');
+    expect(stored).not.toContain('Overnight runs');
+    expect(stored).not.toContain('Deploys only');
   });
 
   it('is answered at once however late it arrives, since it runs nothing', async () => {

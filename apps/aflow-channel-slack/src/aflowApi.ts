@@ -60,7 +60,15 @@ export interface ListedSpace {
   slug: string;
   /** True when the account is a member, so a conversation may run there. */
   reachable: boolean;
+  /**
+   * The first line of the description the owner wrote in Space Settings, cut
+   * at `DESCRIPTION_LINE_MAX` characters. Absent when the space has none. It
+   * is read on every list and never stored (Plan 350 D6).
+   */
+  description?: string;
 }
+
+export const DESCRIPTION_LINE_MAX = 200;
 
 /** The spaces the account sees, at least one of which it reaches. */
 export interface TenantSpaces {
@@ -412,11 +420,17 @@ export function createAflowApi(options: {
   };
 }
 
-/** Every space in the list that carries an id, a name and a slug. */
+/** Every space in the list that carries an id, a name and a slug, with its description's first line. */
 export function listedSpacesOf(listed: unknown): ListedSpace[] {
   const spaces = (listed as { spaces?: unknown } | undefined)?.spaces;
   return (Array.isArray(spaces) ? spaces : []).flatMap((raw: unknown) => {
-    const space = (raw ?? {}) as { id?: unknown; name?: unknown; slug?: unknown; myRole?: unknown };
+    const space = (raw ?? {}) as {
+      id?: unknown;
+      name?: unknown;
+      slug?: unknown;
+      myRole?: unknown;
+      description?: unknown;
+    };
     if (
       typeof space.id !== 'string' ||
       typeof space.name !== 'string' ||
@@ -424,8 +438,29 @@ export function listedSpacesOf(listed: unknown): ListedSpace[] {
     ) {
       return [];
     }
-    return [{ id: space.id, name: space.name, slug: space.slug, reachable: space.myRole != null }];
+    const description = descriptionLineOf(space.description);
+    return [
+      {
+        id: space.id,
+        name: space.name,
+        slug: space.slug,
+        reachable: space.myRole != null,
+        ...(description === undefined ? {} : { description }),
+      },
+    ];
   });
+}
+
+/** A description's first line that holds text, cut at `DESCRIPTION_LINE_MAX` characters. */
+export function descriptionLineOf(description: unknown): string | undefined {
+  if (typeof description !== 'string') return undefined;
+  const line = description
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) => entry !== '');
+  if (line === undefined) return undefined;
+  // Cut by code point, so a character outside the basic plane is never split in half.
+  return Array.from(line).slice(0, DESCRIPTION_LINE_MAX).join('').trimEnd();
 }
 
 /** True for a session that targets the Helmsman and names no parent session. */

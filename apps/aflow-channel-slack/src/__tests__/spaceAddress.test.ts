@@ -6,8 +6,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ListedSpace } from '../aflowApi.js';
-import { listedSpacesOf } from '../aflowApi.js';
-import { isSpacesCommand, parseSpaceAddress, spacesListText } from '../spaceAddress.js';
+import { DESCRIPTION_LINE_MAX, descriptionLineOf, listedSpacesOf } from '../aflowApi.js';
+import {
+  NO_DESCRIPTION,
+  isSpacesCommand,
+  parseSpaceAddress,
+  spacesListText,
+} from '../spaceAddress.js';
 
 const TRADING: ListedSpace = {
   id: 's-1',
@@ -111,9 +116,23 @@ describe('the `spaces` list', () => {
 
   it('shows each space the operator reaches with its slug, and marks none as current', () => {
     const text = spacesListText(SPACES);
-    expect(text).toContain('• Trading Joe `#trading-joe`\n• Night Desk `#night-desk`\n');
+    expect(text).toContain(
+      `• Trading Joe \`#trading-joe\` — ${NO_DESCRIPTION}\n• Night Desk \`#night-desk\` — ${NO_DESCRIPTION}\n`,
+    );
     expect(text).not.toContain('(current)');
     expect(text).not.toContain('Back Office');
+  });
+
+  it('shows each description line beside its slug, escaped for Slack', () => {
+    const text = spacesListText([
+      { ...TRADING, description: 'Trades <live> & paper.' },
+      NIGHT,
+      { ...BACK, description: 'Payroll.' },
+    ]);
+    expect(text).toContain(
+      `• Trading Joe \`#trading-joe\` — Trades &lt;live&gt; &amp; paper.\n• Night Desk \`#night-desk\` — ${NO_DESCRIPTION}\n`,
+    );
+    expect(text).not.toContain('Payroll.');
   });
 });
 
@@ -131,5 +150,34 @@ describe('the spaces Aflow lists', () => {
       { id: 's-1', name: 'Trading Joe', slug: 'trading-joe', reachable: true },
       { id: 's-3', name: 'Back Office', slug: 'back-office', reachable: false },
     ]);
+  });
+
+  it('carry the first line of a description, and none for a null or blank one', () => {
+    const [first, blank, none] = listedSpacesOf({
+      spaces: [
+        { ...TRADING, myRole: 'admin', description: '\n  Trades and research.  \nSecond line.' },
+        { ...NIGHT, myRole: 'admin', description: ' \n\t\n' },
+        { ...BACK, myRole: null, description: null },
+      ],
+    });
+    expect(first?.description).toBe('Trades and research.');
+    expect(blank).not.toHaveProperty('description');
+    expect(none).not.toHaveProperty('description');
+  });
+});
+
+describe('a description line', () => {
+  it('is cut at its limit by character, never inside one', () => {
+    expect(descriptionLineOf('a'.repeat(DESCRIPTION_LINE_MAX + 5))).toBe(
+      'a'.repeat(DESCRIPTION_LINE_MAX),
+    );
+    const emoji = descriptionLineOf(`${'a'.repeat(DESCRIPTION_LINE_MAX - 1)}🏠🏠`);
+    expect(emoji).toBe(`${'a'.repeat(DESCRIPTION_LINE_MAX - 1)}🏠`);
+  });
+
+  it('is absent for anything but text', () => {
+    expect(descriptionLineOf(undefined)).toBeUndefined();
+    expect(descriptionLineOf(42)).toBeUndefined();
+    expect(descriptionLineOf('')).toBeUndefined();
   });
 });
