@@ -1,6 +1,6 @@
 # Plan 351 — An agent asks an agent in another space
 
-**Status:** a design note for the owner to decide from. Nothing is built.
+**Status:** accepted. The owner accepted D1 to D10 as written on 2026-12-13, with each recommended answer. The owner added two slices, P5 and P6, and neither changes P1. Nothing is built.
 
 **Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
 
@@ -31,21 +31,23 @@
 - `packages/server-runtime`: routes to bind, list and remove a link half, and the connection listing.
 - `packages/web-product`: the integrations page and the connections editor.
 - `packages/platform-artifacts`: the `integrations` help article.
+- `apps/aflow-executor-host` and the harness bridge (`docs/dev/harness-integration-bridge.md`): a link on a harness run's surface (P6).
 - The owner, who binds each half or ratifies the Helmsman's proposal.
 
 **Risks**
 
 - A linked call runs the target space's agent. A Helmsman turn costs about 91,000 tokens (Plan 349), so one question may cost several turns of that size. Mitigation: a call budget per root run and a turn ceiling on each linked session (D9). P1 records the cost of the rehearsed call.
 - An answer may carry text that reads as an instruction. Mitigation: the answer reaches the caller as untrusted data, and the caller's own guardrails run on it (D8).
+- A conversation keeps the target's context across questions, so a later answer may draw on an earlier question. Mitigation: it stays inside one link half and one root run, and the turn ceiling counts across it (P5).
 - Two agents may ask each other in a loop. Mitigation: the platform refuses a cycle, caps the depth and counts every call against a budget (D9).
 - A target agent may write in its own space while it answers. Mitigation: it writes only under its own space's write policy. A write that policy gates is refused rather than parked (D5).
 
 **Open questions**
 
-- Which space pays for a linked call? Recommended: the target space, because its own agent runs on its own keys and model choice. The caller's result reports the cost.
-- Which agent answers in the target space? Recommended: the space's default agent, the Helmsman unless the space names another. P1's recorded cost decides whether a lighter agent is needed.
-- How many linked calls may one root run make? Recommended: 8 to start, set again from what P1 and P4 record.
-- Does each half need a switch per direction, or is every link two-way? Recommended: each half carries both directions by default, and the owner may switch either off (D1).
+- Which space pays for a linked call? Decided: the target space, because its own agent runs on its own keys and model choice. The caller's result reports the cost.
+- Which agent answers in the target space? Decided: the space's default agent, the Helmsman unless the space names another. P1's recorded cost decides whether a lighter agent is needed.
+- How many linked calls may one root run make? Decided: 8 to start, as a loop bound. It is one named setting an operator can change, and P1's record sets it again (D9).
+- Does each half need a switch per direction, or is every link two-way? Decided: each half carries both directions by default, and the owner may switch either off (D1).
 
 **Not done on purpose**
 
@@ -55,12 +57,12 @@
 - No default main agent linked to every space (D10).
 - No act over a link. The target answers with its own authority and never borrows the caller's.
 - No links across tenants and no links to agents outside Aflow.
-- No conversation across calls. Each call is one question in a new linked session.
-- No link grants in Runner or workflow tasks, and no linked call from an eval batch.
+- No link grants in Runner or workflow tasks. A harness run on the session path is the one exception (P6).
+- No linked call from an eval batch.
 
 **Done when**
 
-- The owner accepts or amends D1 to D10.
+- The owner accepts or amends D1 to D10. Met on 2026-12-13: accepted as written, with P5 and P6 added.
 - Each slice in §6 meets its exit, and the Trading Joe to Full Circle rehearsal in §7 passes.
 
 ## 1. Problem
@@ -84,7 +86,7 @@ The base design's decisions, checked against the code as it stands today.
 | D5 — ask-only against act, each side keeps authority | Stands. The target applies its posture (Plan 345) and its write policy (Plan 253). A write its policy gates is refused, because a park would wait (D5).      |
 | D6 — source kind `agent` on the integrations surface | Stands. `IntegrationSourceKindSchema` is still `api` and `mcp`, and the recipe for a new kind still holds. Catalog search already uses `agent` (D6).         |
 
-The base phases stand as P0 and P1. This note adds P2 to P4 (§6).
+The base phases stand as P0 and P1. This note adds P2 to P6 (§6).
 
 ## 3. Decisions
 
@@ -210,7 +212,7 @@ Two agents asking each other back and forth are bounded by the platform, never b
 
 - **A chain.** Each linked session carries its chain, the ordered space ids from the root run to itself. A call to a space already in the chain is refused as a cycle. Full Circle asking Trading Joe inside a call from Trading Joe is refused.
 - **Depth.** A chain holds at most two links. In P1 a linked session holds no link tools at all, so its depth is one.
-- **A budget.** One root run may make 8 linked calls across its whole chain. The 9th fails with the budget named. Each linked session also carries a `budget_limit` of 12 turns. The guardrail gate already executes that rail type (`execBudgetLimit` in `apps/aflow-orchestrator/src/services/GuardrailGate/railExecutors.ts`).
+- **A budget.** One root run may make 8 linked calls across its whole chain. The 9th fails with the budget named. The 8 is a loop bound, not a cost limit. It is one named setting, `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`, which an operator can change, and P1's record sets it again. Each linked session also carries a `budget_limit` of 12 turns. The guardrail gate already executes that rail type (`execBudgetLimit` in `apps/aflow-orchestrator/src/services/GuardrailGate/railExecutors.ts`).
 - **A deadline.** A linked session that runs past 10 minutes is cancelled, and the call fails with the deadline named.
 - **The existing guards.** Five identical questions trip the repeated-decision detector (`HARD_PAUSE_IDENTICAL_CONSECUTIVE` in `handlers/callSignature.ts`). `question` is the call's identity, so it is no replay key. A refusal, a timeout or a failed linked session is a failure. `MAX_CONSECUTIVE_TOOL_FAILURES` and `MAX_TOTAL_TOOL_FAILURES` count it.
 - **Parallel calls.** Linked calls count against the session's limit on waiting children (`maxParallelDelegates`, 5 by default).
@@ -239,8 +241,7 @@ _Rejected — the decision step answers questions:_ it is a classifier with a re
 - **No default main agent** (D10).
 - **No act.** The caller lends no authority, and the target's gated writes are refused (D5).
 - **No links across tenants.** A signature and a trust model across installs would come with them.
-- **No conversation across calls.** A follow-up is a new question that carries its own context.
-- **No Runner or workflow grants of a link.** `context.capabilities.integrations[]` keeps `api` and `mcp` until a later plan.
+- **No Runner or workflow-task grants of a link.** `context.capabilities.integrations[]` keeps `api` and `mcp` there. A harness run on the session path is the one exception (P6). A workflow task's harness stays refused on the machine, as the bridge refuses it today.
 - **No linked call from an eval batch.** A frozen replay must not reach another space's live agent.
 
 ## 5. Words used here
@@ -249,7 +250,8 @@ _Rejected — the decision step answers questions:_ it is a classifier with a re
 - **Live link:** a direction both halves allow.
 - **Caller:** the space and agent that make the call.
 - **Target:** the space whose agent answers.
-- **Linked session:** the session the platform starts in the target to answer one call.
+- **Linked session:** the session the platform starts in the target to answer a call. From P5 it also answers the follow-ups over the same half in the same root run.
+- **Conversation:** the questions one root run asks over one link half, answered in one linked session (P5).
 - **The card:** the linked tool's description, derived from the target space (D3).
 - **Chain:** the spaces from a root run through each linked session it caused (D9).
 
@@ -277,7 +279,44 @@ _Proves:_ in a `ratify` space, the Helmsman's proposal binds nothing until the o
 
 _Proves:_ Trading Joe asks Full Circle, and Full Circle asks a third space inside that call. A call back to Trading Joe inside the same chain is refused as a cycle. A third link in one chain is refused for depth.
 
-P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's recorded cost.
+**P5 — A conversation: a follow-up continues the linked session.** The owner's words are that linked agents "can talk". In P1 each call starts a new linked session and pays a cold first turn of about 91,000 tokens (Plan 349). In P5 the platform keeps one linked session for each link half within one root run. The first call over the half starts it. Each later call over the same half in the same root run continues it. This slice replaces the earlier "no conversation across calls" in §4.
+
+- **The platform picks the session.** The tool keeps its one argument, `question`. The orchestrator keys the conversation by the root run's id and the half's id, read from hot state. A question cannot name a session, so it cannot reach another run's conversation.
+- **A follow-up is the next input.** It enters the linked session as its next user-role message, under the same engine header (D4) and as `agent_link_question` data (D8). The target answers with the earlier questions and answers in its context.
+- **Between questions the session waits.** After an answer the linked session ends its turn and stays open, as a chat session stays open between messages. It asks no person, and its input policy stays `never`.
+- **One question at a time.** A call while the conversation still answers an earlier question fails, naming the open call. The caller may ask again once that answer returns.
+- **Each call is judged again.** The handler reads both halves on every call (D7). A half switched off refuses the follow-up and closes the conversation.
+- **The result says which.** It gains `continued`, true for a follow-up. Its `turns` and `tokens` report this question's cost alone.
+
+Four bounds hold a conversation:
+
+- **The root run's lifetime.** When the root run reaches a terminal state, the platform closes each conversation it opened. No conversation outlives its root run, and no two root runs share one.
+- **Turns.** D9's `budget_limit` of 12 turns counts across the whole conversation, not per question. Once it is spent, the conversation closes. The next call over the half opens a new linked session, and its result has `continued: false`.
+- **The call budget.** Each follow-up is one call against the root run's budget (D9). At the default of 8, a conversation holds at most 8 questions.
+- **The deadline.** D9's 10 minutes bounds each question, counted from its call. A question past it fails the call and closes the conversation.
+
+_Proves:_ Trading Joe's Helmsman asks Full Circle a question and then a follow-up in the same root run. Both answers carry the same `linkedSessionId`, and the second has `continued: true`. P5 records the follow-up's tokens beside P1's cold turn, and the slice holds only if the follow-up costs less. A call from a new root run starts a new linked session. A conversation that has spent 12 turns closes, and the next call opens a new one.
+
+_Rejected — the caller passes a session id:_ text would choose which conversation it reaches. The platform keys the conversation from state, as it names the caller from state (D4).
+
+_Rejected — a conversation kept across root runs:_ it would carry one run's context into another, and only a clock would end it.
+
+**P6 — A link from a harness run.** The owner's worked example is Trading Joe's DESK asking Full Circle. The DESK runs as a coding-harness session (`host.harness.run`). Today the harness bridge carries API endpoints only (`docs/dev/harness-integration-bridge.md`, slices 1 and 2). P6 lets a granted link be called through the same bridge, on the session path. It takes six changes:
+
+1. **The grant.** `IntegrationCapabilityGrant.sourceKind` accepts `agent`, with the half's id as the binding and `ask` as the one tool name. A harness run's `capabilities.integrations[]` may then name a link. A skill's harness task and a direct call carry it alike.
+2. **The gate.** `decideHarnessBridgeGating` judges a link grant before any checkout. The link must be live in the calling direction, and the run's space must hold the half. The caller's reach must cover the link. That reach is the calling agent's connections when an agent called the run, and the flow's `harnessIntegrations` when none did. The run's `RunAccessGrant` must cover the `agent.link` group. A failed rule refuses the run, as any bridge rule does.
+3. **The manifest.** The entry's `name` is the call name, `ask_<peer slug>`, and its `target` is `agent:<halfId>/ask`. Its description is the card (D3), and its input schema holds `question` alone. The guard test that holds the manifest equal to its derivation covers the new entry.
+4. **The lowering.** `handleHarnessBridgeCall` verifies the call as it verifies an endpoint call. It then lowers the call to `agent.link.ask`, with the harness step as parent. The handler starts the linked session as in P1. The linked session's end takes the bridge branch, as an `api.http.call` child's end does. It writes the call record and publishes the wake, and it resumes no agent turn.
+5. **The wait.** A linked session runs for minutes, past the bridge's hold window (`BRIDGE_CALL_HOLD_MS`, 30 seconds by default). So the first answer is the pending `running` answer with its `callId`. The harness waits with `aflow_call_wait`, which slice 1 has built. No person is in this wait, so P6 needs none of the bridge's operator wait (its §5).
+6. **The bounds.** The call counts against the root run's link budget and the bridge's own budget. D9's chain and deadline apply. The harness step's end cancels each linked session it opened, as it deletes its call records. With P5, a follow-up from the same harness run continues the conversation, because the harness step runs in the same root run.
+
+**What the header names.** The platform names the caller from state, never from the harness's text (D4). The caller is the agent `harnessRunCaller` resolves. It is the agent whose turn called the run, or the agent whose flow runs the step. The header adds that the question came from a harness run: "Asked by the agent DESK of the space Trading Joe, from a harness run, over a link." `linkCallerJson` adds the harness step's execution id. The coding harness and its model are never named as the caller, because they hold no identity on the platform.
+
+The answer reaches the harness as the MCP tool result, inside the `agent_link_answer` block (D8). The calling agent's `on_tool_output` rails run on the child's result before the call record is written. A workflow task's harness and a `codex-toml` profile stay refused on the machine, as the bridge refuses them today.
+
+_Proves:_ Trading Joe's DESK, granted the Full Circle link, lists `mcp__aflow__ask_full_circle` and asks which plan covers the Store rehearsal gate. The linked session's header names DESK, Trading Joe and a harness run. The harness reads the answer through `aflow_call_wait`. No token and no credential reaches the checkout, the patch or the output. A run whose grant names a link that is not live is refused before checkout.
+
+P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's recorded cost. P5 needs P1. P6 needs P1, and builds on the bridge's slices 1 and 2, which are built. Neither P5 nor P6 changes P1.
 
 ## 7. How it is proven
 
@@ -298,8 +337,13 @@ Each case fails if the design is built wrong.
 - **The deadline holds.** A linked session past 10 minutes is cancelled, and the call fails naming the deadline.
 - **The repeat guard sees the call.** Five identical questions trip the repeated-decision detector.
 - **A dry run carries over.** A linked call from a dry run holds the target's writes.
+- **A follow-up continues the conversation (P5).** A second call over the same half in the same root run carries the first call's `linkedSessionId`. A call from another root run does not.
+- **A conversation ends with its root run (P5).** After the root run ends, its linked sessions are closed. A call while one question is open fails, naming the open call.
+- **A harness run asks over the bridge (P6).** A harness run granted the link calls it through the `aflow` server. The header names the calling agent and a harness run, and no token or credential reaches the checkout.
 
 ## 8. Decision points for the owner
+
+The owner accepted all ten as written on 2026-12-13, with each recommended answer. The owner then added P5, a conversation, and P6, a link from a harness run (§6). Neither changes P1.
 
 1. **A link is two halves, and each space binds its own (D1).** _Recommended:_ approve, with both directions on by default.
 2. **On demand by default, always for a pinned pair (D2).** _Recommended:_ approve.

@@ -142,7 +142,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [348](348-a-host-app-mounts-the-agent-beside-its-own-ui.md)                 | A host app mounts the agent beside its own UI                              |
 | [349](349-where-helmsman-turn-tokens-go.md)                                 | Where Helmsman turn tokens go (a measurement, nothing built)               |
 | [350](350-every-agent-is-reachable-from-one-slack-app.md)                   | Every agent is reachable from one Slack app (a design note, nothing built) |
-| [351](351-an-agent-asks-an-agent-in-another-space.md)                       | An agent asks an agent in another space (a design note, nothing built)     |
+| [351](351-an-agent-asks-an-agent-in-another-space.md)                       | An agent asks an agent in another space (accepted, nothing built)          |
 
 ## What a plan is not
 
