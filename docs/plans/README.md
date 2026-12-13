@@ -1,6 +1,6 @@
 # Plans
 
-**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 350 is the newest entry in the index.
+**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 351 is the newest entry in the index.
 
 **Leaves alone:** the plans it indexes, which each keep their own status, the node card `plan.node.create` stores, the writing rules of Plan 333 D2 and the unpublished archive.
 
@@ -142,6 +142,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [348](348-a-host-app-mounts-the-agent-beside-its-own-ui.md)                 | A host app mounts the agent beside its own UI                              |
 | [349](349-where-helmsman-turn-tokens-go.md)                                 | Where Helmsman turn tokens go (a measurement, nothing built)               |
 | [350](350-every-agent-is-reachable-from-one-slack-app.md)                   | Every agent is reachable from one Slack app (a design note, nothing built) |
+| [351](351-an-agent-asks-an-agent-in-another-space.md)                       | An agent asks an agent in another space (a design note, nothing built)     |
 
 ## What a plan is not
 

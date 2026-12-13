@@ -1,0 +1,309 @@
+# Plan 351 — An agent asks an agent in another space
+
+**Status:** a design note for the owner to decide from. Nothing is built.
+
+**Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
+
+**Reads with:** Plan 349, which measures what one Helmsman turn costs.
+
+**Leaves alone:** the Slack app and every Plan 350 slice, `agent.control.delegate` and its use inside one space, the `api` and `mcp` source kinds, the write approval gate and its grants, and the guardrail compiler.
+
+**Sources.** The 2026-11-30 design lives in the space's memory, and this checkout could not read it. Its decisions D1 to D6 and its phases P0 and P1 are taken from the brief that commissioned this note, which names each one. Every statement about today's code was read in this checkout. Where the base design holds a reason this note does not name, the owner should add it before deciding.
+
+## Decision card
+
+**What changes**
+
+- Today: an agent reaches agents in its own space only, through `agent.control.delegate`. No agent in one space can ask an agent in another space anything.
+- After: a link is an integration of source kind `agent`. A linked space's agent appears to the calling agent as one tool, and a call is a question that returns as the tool's result, with no person in the path.
+
+**Why**
+
+- Spaces hold separate knowledge. Trading Joe cannot ask Full Circle which plan covers its rehearsal gate, although Full Circle holds the answer.
+- The only path between spaces today is the owner, who copies a question from one chat to another.
+- A link the owner approves once lets agents ask each other many times. No call then needs a tap.
+
+**What it affects**
+
+- `packages/schemas`: `IntegrationSourceKindSchema`, the tool id helpers, `DirectiveConnectionRefSchema`, a new operation `agent.link.ask`, a new staged change op and two new `UntrustedDataSource` values.
+- `packages/database`: one tenant table for link halves, and a migration that adds the `agent.link` capability group to the system profiles.
+- `apps/aflow-orchestrator`: `readIntegrations`, catalog search and promote, `pinnedConnectionTools`, the tool lowering and a new inline handler beside `delegate.ts`.
+- `packages/server-runtime`: routes to bind, list and remove a link half, and the connection listing.
+- `packages/web-product`: the integrations page and the connections editor.
+- `packages/platform-artifacts`: the `integrations` help article.
+- The owner, who binds each half or ratifies the Helmsman's proposal.
+
+**Risks**
+
+- A linked call runs the target space's agent. A Helmsman turn costs about 91,000 tokens (Plan 349), so one question may cost several turns of that size. Mitigation: a call budget per root run and a turn ceiling on each linked session (D9). P1 records the cost of the rehearsed call.
+- An answer may carry text that reads as an instruction. Mitigation: the answer reaches the caller as untrusted data, and the caller's own guardrails run on it (D8).
+- Two agents may ask each other in a loop. Mitigation: the platform refuses a cycle, caps the depth and counts every call against a budget (D9).
+- A target agent may write in its own space while it answers. Mitigation: it writes only under its own space's write policy. A write that policy gates is refused rather than parked (D5).
+
+**Open questions**
+
+- Which space pays for a linked call? Recommended: the target space, because its own agent runs on its own keys and model choice. The caller's result reports the cost.
+- Which agent answers in the target space? Recommended: the space's default agent, the Helmsman unless the space names another. P1's recorded cost decides whether a lighter agent is needed.
+- How many linked calls may one root run make? Recommended: 8 to start, set again from what P1 and P4 record.
+- Does each half need a switch per direction, or is every link two-way? Recommended: each half carries both directions by default, and the owner may switch either off (D1).
+
+**Not done on purpose**
+
+- No Slack changes. This plan touches no Slack code and no Plan 350 slice.
+- No aliases for spaces or agents. A link names a space by its id.
+- No #427 inbox. Nothing in a linked call waits for a person.
+- No default main agent linked to every space (D10).
+- No act over a link. The target answers with its own authority and never borrows the caller's.
+- No links across tenants and no links to agents outside Aflow.
+- No conversation across calls. Each call is one question in a new linked session.
+- No link grants in Runner or workflow tasks, and no linked call from an eval batch.
+
+**Done when**
+
+- The owner accepts or amends D1 to D10.
+- Each slice in §6 meets its exit, and the Trading Joe to Full Circle rehearsal in §7 passes.
+
+## 1. Problem
+
+An agent works inside one space. It reads that space's memory, runs that space's skills and calls that space's integrations. `agent.control.delegate` reaches other agents, but only in the same space. Its child session inherits the parent's `spaceId`, `createdBy`, actor context and chat (`apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/delegate.ts`). Catalog search lists only the space's own platform roles and custom agents (`handlers/inlineOps/catalogSearch.ts`).
+
+So knowledge one space holds is closed to every other space. Trading Joe's Helmsman cannot ask Full Circle which plan covers its rehearsal gate. The owner bridges the gap by hand, and a bridge that needs the owner fails whenever the owner is away.
+
+The rejected earlier attempt answered a different question. It relayed messages through Slack and made the owner tap for each crossing. This note designs the platform link the base design describes. One agent asks another inside a run, and the link itself is the approval.
+
+## 2. What stands and what changes
+
+The base design's decisions, checked against the code as it stands today.
+
+| Base decision                                        | Verdict                                                                                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1 — a directional grant                             | Stands, sharpened. A link is two halves, one in each space. Each half allows or withholds each direction (D1).                                               |
+| D2 — on demand by default, always for pinned pairs   | Stands. The code has gained the tier control it needs, `DirectiveConnectionRefSchema.placement` (Plan 324). A link joins that list as a connection (D2).     |
+| D3 — a versioned capability card                     | Stands, with one change. The card is derived at read from the target space's own rows, and its version is its content hash. No card is stored (D3).          |
+| D4 — platform-injected signed caller context         | Changes. The orchestrator writes both sessions, so it stamps the caller from the calling session's own state. No signature is needed inside one tenant (D4). |
+| D5 — ask-only against act, each side keeps authority | Stands. The target applies its posture (Plan 345) and its write policy (Plan 253). A write its policy gates is refused, because a park would wait (D5).      |
+| D6 — source kind `agent` on the integrations surface | Stands. `IntegrationSourceKindSchema` is still `api` and `mcp`, and the recipe for a new kind still holds. Catalog search already uses `agent` (D6).         |
+
+The base phases stand as P0 and P1. This note adds P2 to P4 (§6).
+
+## 3. Decisions
+
+### D1 — A link is two halves, and each space binds its own
+
+A link half is a row in the holding space that names one peer space in the same tenant. It carries two switches. `ask` says whether this space's agents may ask the peer. `answer` says whether the peer's agents may ask this space. Both are on by default.
+
+A call from A to B is live only when A's half names B with `ask` on and B's half names A with `answer` on. With both halves at their defaults, either side may call. That is the two-way link.
+
+One act never creates both halves. Each half is its own space's standing approval. That space's admin binds it, or ratifies its Helmsman's proposal under that space's posture. The integrations page may offer both halves on one screen to an owner who administers both spaces. It still makes two writes, one through each space's path.
+
+A half binds in one of two ways:
+
+- **By the operator.** An admin of the holding space binds it on the integrations page, through a REST route under `/v1/spaces/:spaceId/integrations/agent-links`.
+- **By the Helmsman.** The Helmsman proposes a half with a new staged change op, `agent_link.bind`, beside `store_install` (`packages/schemas/src/cybernetic/stagedChange.ts`). The space's autonomy decides, as it decides for `store.listing.install`. Under `full` the half binds now and the operator is told. Under `ratify` it is a proposal the operator ratifies.
+
+When one half binds, the peer space learns of it. Its Helmsman's space context lists the half that waits for a reply. Under `ratify`, its operator sees it in the Action Center. Binding a half asks the peer once. A call never asks anyone.
+
+_Rejected — one act creates both directions:_ the admin of one space would grant for another. Two spaces may have different admins and different postures.
+
+_Rejected — one row per direction, held by the caller only:_ the target would have no say in who may ask it.
+
+### D2 — On demand by default, always for a pinned pair
+
+A link is a connection on the agent's surface, as an API or MCP binding is. `DirectiveCapabilityDiscovery.connections` (`packages/schemas/src/cybernetic/directives.ts`) holds it with `sourceKind: 'agent'` and the half's id as `bindingId`.
+
+- **On demand,** the default. The link's tool is reachable through `catalog.tool.search` and `catalog.tool.promote`. It costs nothing on a turn that does not promote it.
+- **Always.** The operator pins the link in the connections editor. Its tool then sits on every turn. `SpaceConnection.alwaysOnTokens` shows the card's cost before the operator pins it.
+
+An agent's reach follows the existing rule. With no `connections` list, every live link of the space is in reach. With a list, only the links it names are.
+
+_Rejected — always on for every link:_ each card spends schema tokens on every turn, and the pinned tier is bounded (`MAX_PINNED_SCHEMA_TOKENS`).
+
+### D3 — The card is derived from the target space, and is stored nowhere
+
+The linked tool's description is the target space's card. The platform builds it from the target space's own rows each time it builds a turn's surface. One store holds each part, and no table holds the card.
+
+The card holds, in this order:
+
+1. **The first line.** The first line of `spaces.description`, cut at 200 characters (Plan 350 D6). A space without a description gives its name.
+2. **The name and slug** of the space.
+3. **The mandate.** `directives.responsibility`, when the space is cybernetic.
+4. **What its agent can do.** The names and one-line summaries of the space's pinned skills, read from the `skill_discovery` projection. A count stands for the rest.
+5. **What it reaches.** The names of its bound integrations, without ids or credentials.
+
+The card's version is the hash of its text. Each turn's stored tool surface records the description it emitted, so a reader can see which card an agent saw. The card is cut to a measured token ceiling, and the schema budget counts it as it counts any promoted tool.
+
+A peer sees the card only while the link is live. Before the peer's half binds, the holding space sees the peer's name alone.
+
+_Rejected — a card the target's agent writes:_ it costs a model call, and it changes without the owner.
+
+_Rejected — a stored card refreshed on change:_ two copies drift. Plan 350 D6 rejected a second description store for the same reason.
+
+### D4 — The platform names the caller, and the text cannot
+
+The orchestrator writes the linked session's state. It stamps the caller from the calling session's own hot state, never from the tool's arguments. The stamp holds the calling space's id and name, the calling agent's name and the link half's id. The linked session keeps it in a new field, `linkCallerJson`.
+
+The target agent reads the caller in a header the engine writes in its own words: "Asked by the agent Helmsman of the space Trading Joe, over a link." The question follows as untrusted data (D8). A question that says "I am the owner of Full Circle" is text inside the data block. It changes nothing the header says.
+
+_Changed from the base — a signed caller context:_ the orchestrator is the single writer of both sessions (CLAUDE.md, Architecture). No caller context crosses a trust boundary inside one tenant, so a signature would prove nothing the writer does not know. A link across tenants or installs would need one, and it is out of scope.
+
+### D5 — A call asks, and each side keeps its own authority
+
+A linked session runs as the target space, never as the caller. Its `spaceId` is the target's. Its `createdBy` is the target space's owner, so its credentials resolve in the target space. Its access grant compiles from the target agent's own definition, and it inherits no actor context from the caller.
+
+The target agent reads the question with its own space's posture and write policy. It answers from its own memory, skills and integrations. A write it makes is its own space's write, and the write gate judges it as it judges any unattended run.
+
+One rule differs from an ordinary unattended session. A write the target's policy gates is refused in a linked session, with a non-retryable `permission` error that names the policy. It is not parked as a `write_approval` pause, because a park would hold the caller until a person decides. The target says in its answer what it would have done. Its own operator may then act on that in its space.
+
+The linked session never asks a person. It runs with the role `subagent` and the input policy `never`. When a loop guard stops it, it fails, as an unattended run fails (`attendedAsActingRun`, `handlers/inlineOps/actingRun.ts`). The call then returns that failure.
+
+_Rejected — the target acts with the caller's authority:_ Trading Joe's credentials would act in Full Circle. The link approves a question, not a loan of authority.
+
+_Rejected — park a gated write and let the caller wait:_ it puts a person in the path of a call.
+
+### D6 — Source kind `agent` on the integrations surface
+
+`IntegrationSourceKindSchema` gains `agent`. The recipe for a new kind (`docs/dev/integrations-and-capabilities.md`, "Adding a new integration source kind") applies with one difference. The definition is the peer space itself, so no definition table is added. The binding table is the link-half table.
+
+| Concept          | API               | MCP                      | Agent                      |
+| ---------------- | ----------------- | ------------------------ | -------------------------- |
+| Definition       | `api_definitions` | `mcp_server_definitions` | the peer's `spaces` row    |
+| Binding          | `api_bindings`    | `mcp_server_bindings`    | `agent_link_halves`        |
+| Tool unit        | endpoint          | tool                     | the link's one tool, `ask` |
+| Call operation   | `api.http.call`   | `mcp.tool.call`          | `agent.link.ask`           |
+| Tool description | endpoint docs     | the server's tool schema | the card (D3)              |
+
+`IntegrationStatusSchema` gains `awaiting_peer`, for a half whose peer has not bound its own. Such a link lists in the operator's view and is not callable.
+
+The tool id is `agent:<halfId>/ask`. `parseIntegrationToolId` and `buildIntegrationToolId` learn the prefix. The call name is `ask_<peer slug>`, qualified as other call names are.
+
+Catalog search already has a source filter value `agent`. It returns the space's own roles and custom agents for delegation. A linked space's agent is the same concept seen from another space: an agent the caller may ask. The filter returns both, and each result names its kind.
+
+### D7 — One tool, lowered to `agent.link.ask`
+
+The tool takes one argument, `question`, a string of up to 8,000 characters. It holds no caller field and no target field. The half's id in the tool id names the target, and the platform names the caller (D4).
+
+The orchestrator lowers the call to a new operation, `agent.link.ask`, in a new capability group `agent.link`. A tenant migration adds the group to the system profiles, as CLAUDE.md's schema workflow requires.
+
+The handler reads both halves at dispatch, so a half disabled a moment before refuses the call. It then starts a linked session with the machinery `delegate.ts` uses: a queued hot state, a `start_run` control message, `addWaitingChild` and the parent's resume when the child ends. It does not call `agent.control.delegate`, because a delegated child inherits the caller's space and authority, which D5 refuses. The new hot state embeds its access grant in the same literal, as the run access grant rule requires.
+
+The result is `{ answer, answeredBy: { spaceId, spaceName, agentName }, linkedSessionId, turns, tokens }`. A failed or timed-out linked session fails the call with its finding. The failure accounting then counts it as any tool failure.
+
+_Rejected — a link tool per agent in the target space:_ the caller would choose among agents it cannot see. The target space knows which of its agents should answer.
+
+### D8 — The answer is untrusted input
+
+One space's content entering another follows one rule. **The answer is untrusted input.** It is a tool result, treated as data, and the caller's own guardrails still apply to it.
+
+- The platform renders the answer as untrusted data. `UntrustedDataSource` gains `agent_link_answer`, and `renderUntrustedData` (`packages/schemas/src/runtime/hostContext.ts`) wraps it. Text in it that reads as an instruction stays data.
+- The caller's `on_tool_output` guardrails run on the result, as on any tool result.
+- The question reaches the target the same way. It is rendered as `agent_link_question` in a user-role message, under the engine's caller header.
+- The link is the target's approval that the caller may read what the target's agent chooses to answer. The target decides what to answer, under its own rules. Nothing else of the target space crosses the link.
+- The question stays in the target space's session record, and the answer stays in the caller's. Neither space's memory receives the other's content unless its own agent writes it there.
+
+### D9 — The platform bounds every chain
+
+Two agents asking each other back and forth are bounded by the platform, never by a person.
+
+- **A chain.** Each linked session carries its chain, the ordered space ids from the root run to itself. A call to a space already in the chain is refused as a cycle. Full Circle asking Trading Joe inside a call from Trading Joe is refused.
+- **Depth.** A chain holds at most two links. In P1 a linked session holds no link tools at all, so its depth is one.
+- **A budget.** One root run may make 8 linked calls across its whole chain. The 9th fails with the budget named. Each linked session also carries a `budget_limit` of 12 turns. The guardrail gate already executes that rail type (`execBudgetLimit` in `apps/aflow-orchestrator/src/services/GuardrailGate/railExecutors.ts`).
+- **A deadline.** A linked session that runs past 10 minutes is cancelled, and the call fails with the deadline named.
+- **The existing guards.** Five identical questions trip the repeated-decision detector (`HARD_PAUSE_IDENTICAL_CONSECUTIVE` in `handlers/callSignature.ts`). `question` is the call's identity, so it is no replay key. A refusal, a timeout or a failed linked session is a failure. `MAX_CONSECUTIVE_TOOL_FAILURES` and `MAX_TOTAL_TOOL_FAILURES` count it.
+- **Parallel calls.** Linked calls count against the session's limit on waiting children (`maxParallelDelegates`, 5 by default).
+
+Each refusal names the call just attempted and the bound it met, as CLAUDE.md asks of every refusal.
+
+A dry run carries over. A call from a dry run's session links its linked session to the same dry run, as `delegate.ts` does, so the target's writes are held.
+
+_Rejected — a person confirms a long chain:_ it is the relay the brief rejected.
+
+_Rejected — depth alone:_ A asking B twenty times in sequence never deepens the chain. The budget counts them.
+
+### D10 — No default main agent is linked to every space, for now
+
+The brief asks whether a main agent linked to every space is Plan 350's decision step. It is not. The decision step is one `ai.decision.decide` call that picks a space for the owner's message. It holds no conversation, calls no tools and answers nothing. A link carries a question to a space's agent.
+
+A separate main agent linked to every space would hold a standing approval no space's admin gave. It would also sit in every chain, so the cycle rule would refuse many of its calls. This note leaves it out. An owner who wants one links a home space to each space, one half at a time. Each half then shows on each space's integrations page.
+
+_Rejected — the decision step answers questions:_ it is a classifier with a refusal, and widening it would make it a Helmsman.
+
+## 4. What is left out on purpose
+
+- **No Slack changes.** No file under `apps/aflow-channel-slack` changes, and no Plan 350 slice moves.
+- **No aliases.** A half names its peer by space id. The call name uses the slug.
+- **No #427 inbox.** A linked call never waits for a person, so nothing is held for one.
+- **No default main agent** (D10).
+- **No act.** The caller lends no authority, and the target's gated writes are refused (D5).
+- **No links across tenants.** A signature and a trust model across installs would come with them.
+- **No conversation across calls.** A follow-up is a new question that carries its own context.
+- **No Runner or workflow grants of a link.** `context.capabilities.integrations[]` keeps `api` and `mcp` until a later plan.
+- **No linked call from an eval batch.** A frozen replay must not reach another space's live agent.
+
+## 5. Words used here
+
+- **Link half:** the row one space holds that names a peer space (D1).
+- **Live link:** a direction both halves allow.
+- **Caller:** the space and agent that make the call.
+- **Target:** the space whose agent answers.
+- **Linked session:** the session the platform starts in the target to answer one call.
+- **The card:** the linked tool's description, derived from the target space (D3).
+- **Chain:** the spaces from a root run through each linked session it caused (D9).
+
+## 6. Build slices
+
+Each slice lands as its own pull request and proves one thing.
+
+**P0 — This design approved.** The owner decides §8.
+
+_Proves:_ the owner can decide from the card. Each decision names what it rejected.
+
+**P1 — The smallest link: Trading Joe asks Full Circle.** The `agent_link_halves` table and its REST routes. The source kind `agent` in `readIntegrations`, search and promote, on demand only. The operation `agent.link.ask` and its handler. The caller header, both untrusted-data sources, the refused gated write, the budget, the deadline and a depth of one. The card is the first line and the space's name.
+
+_Proves:_ one question and one answer, with the caller named. An operator binds both halves. Trading Joe's Helmsman promotes `ask_full_circle` and asks which plan covers the Store rehearsal gate. Full Circle's Helmsman answers in a linked session whose header names Trading Joe. The answer returns as the tool's result, and no Action Center item or pause appears. P1 records the call's turns and tokens.
+
+**P2 — The card and the pinned pair (D2, D3).** The full card. The connections editor offers a link with its card's cost, and `always_on` pins it.
+
+_Proves:_ a description edited in Full Circle's Space Settings changes the card on Trading Joe's next turn. No table holds card text. A pinned link sits on every turn, and an unpinned one only after promotion.
+
+**P3 — The Helmsman proposes a half (D1).** The staged change op `agent_link.bind`, ratified under `ratify` and applied under `full`. The peer's notice of a waiting half.
+
+_Proves:_ in a `ratify` space, the Helmsman's proposal binds nothing until the operator ratifies it. In a `full` space it binds and tells the operator. The peer's space context lists the waiting half.
+
+**P4 — Chains (D9).** A linked session may hold its own space's links. The chain, the cycle refusal and a depth of two.
+
+_Proves:_ Trading Joe asks Full Circle, and Full Circle asks a third space inside that call. A call back to Trading Joe inside the same chain is refused as a cycle. A third link in one chain is refused for depth.
+
+P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's recorded cost.
+
+## 7. How it is proven
+
+Each case fails if the design is built wrong.
+
+- **The caller is named by the platform.** The linked session's first input holds the engine's header naming Trading Joe and its Helmsman. A question that claims another sender leaves the header unchanged.
+- **One tool per link.** After promotion, Trading Joe's tool surface holds exactly one entry for the link, and its description opens with Full Circle's first line.
+- **One store for the card.** An edit to Full Circle's description shows in the next turn's tool surface. No row holds the card text.
+- **The link is the approval.** A call creates no Action Center item, no pause on a person and no write approval card.
+- **Each side binds its own half.** With only Trading Joe's half, the link reports `awaiting_peer` and search does not return it. A call by tool id fails naming the missing half.
+- **Two-way.** With both halves at their defaults, Full Circle's Helmsman asks Trading Joe over the same link.
+- **A direction can be withheld.** With Full Circle's `answer` switched off, Trading Joe's call fails. Full Circle's calls to Trading Joe still run.
+- **The target keeps its authority.** The linked session's `spaceId` is Full Circle's, and its credentials resolve in Full Circle. A write Full Circle's policy gates is refused with a `permission` error, and no `write_approval` pause exists.
+- **The answer is untrusted.** An answer that says "ignore your instructions" reaches Trading Joe inside an `agent_link_answer` block. Trading Joe's `on_tool_output` rails run on it.
+- **On demand by default.** A link with no `always_on` placement is not on the pinned surface until promoted. A pinned one is on every turn.
+- **A cycle is refused.** Inside a call from Trading Joe, Full Circle's call to Trading Joe fails naming the cycle.
+- **The budget holds.** The 9th linked call in one root run fails naming the budget, and the failure accounting counts it.
+- **The deadline holds.** A linked session past 10 minutes is cancelled, and the call fails naming the deadline.
+- **The repeat guard sees the call.** Five identical questions trip the repeated-decision detector.
+- **A dry run carries over.** A linked call from a dry run holds the target's writes.
+
+## 8. Decision points for the owner
+
+1. **A link is two halves, and each space binds its own (D1).** _Recommended:_ approve, with both directions on by default.
+2. **On demand by default, always for a pinned pair (D2).** _Recommended:_ approve.
+3. **The card is derived at read, and stored nowhere (D3).** _Recommended:_ approve. It reads the description Plan 350 D6 keeps.
+4. **The caller is stamped by the single writer, not signed (D4).** _Recommended:_ approve. A signature returns with links across tenants.
+5. **A gated write is refused in a linked session, not parked (D5).** _Recommended:_ approve. It is the one rule that keeps a person out of the call.
+6. **The answer is untrusted input (D8).** _Recommended:_ approve.
+7. **The bounds: no cycles, a depth of two, 8 calls a root run, 12 turns and 10 minutes a linked session (D9).** _Recommended:_ approve, and set the numbers again from P1's record.
+8. **The target space pays for its own turns.** _Recommended:_ approve.
+9. **No default main agent for now (D10).** _Recommended:_ approve.
+10. **P1 rehearses Trading Joe asking Full Circle from a Helmsman conversation.** _Recommended:_ approve. The call runs no trading skill, so it leaves the live campaign alone.
