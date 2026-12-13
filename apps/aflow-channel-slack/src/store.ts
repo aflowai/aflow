@@ -17,8 +17,10 @@
  * when it arrived and what came of it. `thread` holds each Slack thread, the
  * space it speaks for and the Helmsman session it continues. A message a run
  * sent opens a thread too, so a reply under it stays in that run's space.
- * No record says where a message that names no space goes. None goes anywhere
- * until the operator chooses (Plan 350 D4). A code that linked once is kept so
+ * No record says where a message that names no space goes. The decision step
+ * picks one, or the operator chooses (Plan 350 D4). A thread the step placed
+ * keeps the message's text until the operator's first reply, so **Not this
+ * one** can start it in another space. A code that linked once is kept so
  * it cannot link a second time.
  *
  * Every write replaces the whole file through a rename, and every write is
@@ -144,6 +146,20 @@ export const InboundRecordSchema = z.object({
   /** True when a late message opens with a Slack mention, which names no space when it runs. */
   opensWithMention: z.literal(true).optional(),
   decidedAt: z.string().min(1).optional(),
+  /**
+   * What the decision step made of a message that named no space (Plan 350
+   * D4): sure, unsure, refused or failed, the space it chose and its
+   * confidence. `notThisOne` is the space the operator moved it to. The
+   * threshold is set again from these.
+   */
+  pick: z
+    .object({
+      result: z.enum(['sure', 'unsure', 'refused', 'failed']),
+      spaceId: z.string().min(1).optional(),
+      confidence: z.number().min(0).max(1).optional(),
+      notThisOne: z.string().min(1).optional(),
+    })
+    .optional(),
 });
 export type InboundRecord = z.infer<typeof InboundRecordSchema>;
 export type InboundOutcome = InboundRecord['outcome'];
@@ -198,10 +214,27 @@ export const ThreadRecordSchema = z.object({
    * only when it is later, so a restarted watch never posts one note twice.
    */
   notesAfter: z.string().min(1).nullable(),
+  /**
+   * Set on a thread the decision step placed (Plan 350 D4). `eventId` names
+   * the message, and `text` is what it sent, kept while **Not this one** may
+   * start it in another space. `open` holds until the operator's first reply
+   * in the thread or a move. `shown` is true once the first answer carried
+   * the pick line, and `described` says whether the step read a description.
+   */
+  pick: z
+    .object({
+      eventId: z.string().min(1),
+      text: z.string().optional(),
+      open: z.boolean(),
+      shown: z.boolean(),
+      described: z.boolean(),
+    })
+    .optional(),
   startedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
 export type ThreadRecord = z.infer<typeof ThreadRecordSchema>;
+export type ThreadPick = NonNullable<ThreadRecord['pick']>;
 
 const StoreDataSchema = z.object({
   /** The ledger: every migration id applied, in order. */
@@ -474,6 +507,11 @@ export class ChannelStore {
     this.persist();
   }
 
+  /** The recorded event with this id. */
+  inboundOf(eventId: string): InboundRecord | undefined {
+    return this.data.inbound.find((entry) => entry.eventId === eventId);
+  }
+
   /** The held message whose question is this Slack message. */
   inboundAtPrompt(channel: string, promptTs: string): InboundRecord | undefined {
     return this.data.inbound.find(
@@ -526,6 +564,8 @@ export class ChannelStore {
       Pick<
         ThreadRecord,
         | 'sessionId'
+        | 'spaceId'
+        | 'pick'
         | 'status'
         | 'pausedStepExecutionId'
         | 'relayedStepExecutionId'

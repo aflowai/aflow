@@ -5,7 +5,9 @@
  * for: no current space and no home space stand in. `spaces` lists the
  * spaces. A reply in a thread that addresses another space is sent nowhere
  * until the operator taps the exit (D7, S2). The app's real API client talks
- * to a fake Aflow.
+ * to a fake Aflow, whose decision step fails as a space with no decision model
+ * does, so a message that names no space is asked about. `decisionStep.test.ts`
+ * holds the step's picks (D4, S4).
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

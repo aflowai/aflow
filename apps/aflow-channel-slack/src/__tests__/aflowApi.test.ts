@@ -121,3 +121,79 @@ describe('the reads a send makes', () => {
     expect(await nameless.spaceName('space-1')).toMatchObject({ ok: false, retryable: false });
   });
 });
+
+describe('an operation run through the runner role (Plan 350 D4)', () => {
+  /** Answers the start, then each session read in turn with the next status. */
+  function runner(views: Array<Record<string, unknown>>) {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const fetchImpl: typeof fetch = (input, init) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ url: String(input), method, body: init?.body });
+      if (method === 'POST') {
+        return Promise.resolve(Response.json({ sessionId: 'run-1' }, { status: 201 }));
+      }
+      return Promise.resolve(Response.json(views.shift() ?? { status: 'RUNNING' }));
+    };
+    const sleeps: number[] = [];
+    const api = createAflowApi({
+      apiUrl: 'http://127.0.0.1:3000',
+      apiKey: 'key',
+      fetchImpl,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    return { api, calls, sleeps };
+  }
+
+  const inline = (value: unknown) =>
+    `inline:${Buffer.from(JSON.stringify(value)).toString('base64')}`;
+
+  it('starts the runner with the operation, and reads the session until it succeeds', async () => {
+    const { api, calls, sleeps } = runner([
+      { status: 'RUNNING' },
+      { status: 'SUCCEEDED', outputRef: inline({ result: { answers: {} } }) },
+    ]);
+
+    const ran = await api.runOperation('space-1', 'ai.decision.decide', { state: 'x' }, 'key-1');
+
+    expect(ran).toEqual({ ok: true, output: { result: { answers: {} } } });
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({
+      target: { kind: 'platform-role', systemRole: 'mcp-runner' },
+      mode: 'api',
+      input: { input: {}, config: { operationId: 'ai.decision.decide', inputs: { state: 'x' } } },
+    });
+    expect(sleeps).toEqual([1_000]);
+  });
+
+  it('refuses a run that failed, with the session’s reason', async () => {
+    const { api } = runner([{ status: 'FAILED', error: { message: 'no decision model' } }]);
+
+    expect(await api.runOperation('space-1', 'ai.decision.decide', {}, 'key-1')).toMatchObject({
+      ok: false,
+      error: 'OPERATION_FAILED',
+      message: 'ai.decision.decide ended FAILED: no decision model',
+    });
+  });
+
+  it('stops waiting after its reads run out', async () => {
+    const { api, calls } = runner([]);
+
+    expect(await api.runOperation('space-1', 'ai.decision.decide', {}, 'key-1')).toMatchObject({
+      ok: false,
+      error: 'OPERATION_TIMEOUT',
+    });
+    expect(calls).toHaveLength(31);
+  });
+
+  it('counts a cancel of a session that has already ended as done', async () => {
+    const api = createAflowApi({
+      apiUrl: 'http://127.0.0.1:3000',
+      apiKey: 'key',
+      fetchImpl: answering(409, { error: 'Conflict', message: 'ended' }),
+    });
+
+    expect(await api.cancelSession('space-1', 'session-1')).toEqual({ ok: true });
+  });
+});

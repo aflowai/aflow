@@ -12,6 +12,11 @@
  * carries, and a session's own read says whether a send came from a Helmsman
  * conversation.
  *
+ * The decision step (Plan 350 D4) runs `ai.decision.decide` through the
+ * `mcp-runner` role, as the MCP server's `run_operation` does, in the home
+ * space the tenant's settings name. **Not this one** cancels the session it
+ * started through the session's cancel route.
+ *
  * The transport is given, never defaulted. The API is the operator's own stack
  * on loopback, which the checked Slack transport refuses on purpose.
  */
@@ -96,6 +101,18 @@ export interface Accepted {
   ok: true;
 }
 
+export interface DefaultSpace {
+  ok: true;
+  /** The tenant's default space, absent when its settings name none. */
+  spaceId?: string;
+}
+
+export interface OperationOutput {
+  ok: true;
+  /** The runner session's output, which holds the operation's under `result`. */
+  output: unknown;
+}
+
 /**
  * What the app reads of a session event: its type, its step, the agent's reply,
  * a note the agent wrote during the turn, and what a pause waits on.
@@ -168,7 +185,29 @@ export interface AflowApi {
     sessionId: string,
     before?: string,
   ): Promise<SessionEvents | RouteRefusal>;
+  /** `GET /v1/tenant`: the default space, which pays for the decision step. */
+  defaultSpaceId(): Promise<DefaultSpace | RouteRefusal>;
+  /**
+   * `POST /v1/sessions` with the `mcp-runner` role running one operation, read
+   * until the session ends. A session that fails, or runs past
+   * `OPERATION_POLL_LIMIT` reads, is a refusal.
+   */
+  runOperation(
+    spaceId: string,
+    operationId: string,
+    inputs: Record<string, unknown>,
+    idempotencyKey: string,
+  ): Promise<OperationOutput | RouteRefusal>;
+  /** `POST /v1/sessions/:id/cancel`. A session that has already ended counts as cancelled. */
+  cancelSession(spaceId: string, sessionId: string): Promise<Accepted | RouteRefusal>;
 }
+
+/** The platform role that runs one named operation, as `run_operation` starts it. */
+export const OPERATION_RUNNER_TARGET = { kind: 'platform-role', systemRole: 'mcp-runner' } as const;
+
+/** Reads of a runner session before the app stops waiting, one a second. */
+export const OPERATION_POLL_LIMIT = 30;
+const OPERATION_POLL_MS = 1_000;
 
 /** The Helmsman, as the web app's conversation targets it (Plan 327 D4). */
 export const HELMSMAN_TARGET = {
@@ -243,8 +282,11 @@ export function createAflowApi(options: {
   apiUrl: string;
   apiKey: string;
   fetchImpl: Fetch;
+  sleep?: (ms: number) => Promise<void>;
 }): AflowApi {
   const base = options.apiUrl.replace(/\/$/, '');
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
 
   async function request(
     path: string,
@@ -417,7 +459,102 @@ export function createAflowApi(options: {
         ...(typeof older === 'string' && older !== '' ? { olderCursor: older } : {}),
       };
     },
+
+    async defaultSpaceId() {
+      const answer = await request('/v1/tenant', undefined, undefined);
+      if ('ok' in answer) return answer;
+      if (answer.status !== 200) return refusalOf(answer.status, answer.json);
+      const named = (answer.json as { defaultSpaceId?: unknown } | undefined)?.defaultSpaceId;
+      return typeof named === 'string' && named !== ''
+        ? { ok: true, spaceId: named }
+        : { ok: true };
+    },
+
+    async runOperation(spaceId, operationId, inputs, idempotencyKey) {
+      const space = `spaceId=${encodeURIComponent(spaceId)}`;
+      const started = await request(
+        `/v1/sessions?${space}`,
+        {
+          target: OPERATION_RUNNER_TARGET,
+          mode: CONVERSATION_START_MODE,
+          input: { input: {}, config: { operationId, inputs } },
+        },
+        undefined,
+        idempotencyKey,
+      );
+      if ('ok' in started) return started;
+      const record = (started.json ?? {}) as Record<string, unknown>;
+      const sessionId =
+        started.status === 201
+          ? record['sessionId']
+          : started.status === 409
+            ? record['existingSessionId']
+            : undefined;
+      if (typeof sessionId !== 'string') return refusalOf(started.status, started.json);
+      for (let reads = 0; reads < OPERATION_POLL_LIMIT; reads += 1) {
+        if (reads > 0) await sleep(OPERATION_POLL_MS);
+        const read = await request(
+          `/v1/sessions/${encodeURIComponent(sessionId)}?${space}`,
+          undefined,
+          undefined,
+        );
+        // A read that failed is read again, as the watch reads a session.
+        if ('ok' in read) continue;
+        if (read.status !== 200) return refusalOf(read.status, read.json);
+        const view = (read.json ?? {}) as {
+          status?: unknown;
+          outputRef?: unknown;
+          error?: { message?: unknown };
+        };
+        const status = typeof view.status === 'string' ? view.status.toUpperCase() : '';
+        if (status === 'SUCCEEDED' && typeof view.outputRef === 'string') {
+          return readPayload(view.outputRef, space);
+        }
+        if (status === 'SUCCEEDED' || status === 'FAILED' || status === 'CANCELLED') {
+          const why = typeof view.error?.message === 'string' ? `: ${view.error.message}` : '.';
+          return unanswered('OPERATION_FAILED', `${operationId} ended ${status}${why}`, false);
+        }
+      }
+      return unanswered('OPERATION_TIMEOUT', `${operationId} did not finish in time.`, true);
+    },
+
+    async cancelSession(spaceId, sessionId) {
+      const answer = await request(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/cancel?spaceId=${encodeURIComponent(spaceId)}`,
+        {},
+        undefined,
+      );
+      if ('ok' in answer) return answer;
+      // A 409 names a session that has already ended, which is what a cancel asks for.
+      if (answer.status === 200 || answer.status === 409) return { ok: true };
+      return refusalOf(answer.status, answer.json);
+    },
   };
+
+  /** A payload inline in its ref, or read through the payload route. */
+  async function readPayload(ref: string, space: string): Promise<OperationOutput | RouteRefusal> {
+    if (ref.startsWith('inline:')) {
+      try {
+        const json = Buffer.from(ref.slice('inline:'.length), 'base64').toString('utf8');
+        return { ok: true, output: JSON.parse(json) as unknown };
+      } catch {
+        return unanswered('UNREADABLE_OUTPUT', 'Aflow sent an output this app cannot read.', false);
+      }
+    }
+    const read = await request(
+      `/v1/payloads?ref=${encodeURIComponent(ref)}&${space}`,
+      undefined,
+      undefined,
+    );
+    if ('ok' in read) return read;
+    if (read.status !== 200) return refusalOf(read.status, read.json);
+    return { ok: true, output: read.json };
+  }
+}
+
+/** A refusal Aflow did not answer as one: a run that ended without an output, or ran too long. */
+function unanswered(error: string, message: string, outcomeUnknown: boolean): RouteRefusal {
+  return { ok: false, status: 200, error, message, retryable: false, outcomeUnknown };
 }
 
 /** Every space in the list that carries an id, a name and a slug, with its description's first line. */

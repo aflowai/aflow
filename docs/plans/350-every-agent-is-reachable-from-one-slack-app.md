@@ -1,6 +1,6 @@
 # Plan 350 — Every agent is reachable from one Slack app
 
-**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1, S2 and S3 are built. S4 to S6 are not built yet.
+**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 to S4 are built. S5 and S6 are not built yet.
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
@@ -237,6 +237,8 @@ _Built:_ `ListedSpace` carries `description`, the first line that holds text, cu
 _Proves:_ a description written in Space Settings shows in `spaces` on the next read. A space without one is marked. The app's store holds no description.
 
 **S4 — The decision step (D4).**
+
+_Built:_ `spacePick.ts` runs `ai.decision.decide` through the `mcp-runner` role with the owner's key, in the tenant's default space where the owner reaches it, else the first space they reach. The step reads the message, a reply's parent text, and one `choice` whose values are the space ids, each its name and description line. The app reads the runner session until it ends, for at most 30 reads a second apart. A choice at or above 0.7 starts the conversation there. The thread records the pick, and its first answer opens with the stamp, "Picked [Space] from its description." and **Not this one**. A choice below 0.7, a refusal, a failed run or a run past its reads holds the message as `held_unplaced` and asks the S1 question, likeliest space first. One reachable space and a named space make no call. **Not this one** posts a select of the other reachable spaces. A choice cancels the first session, records the thread in that space and starts the same message there with the key `slack-event:<id>:space:<space>`. The thread keeps the text until the owner's first reply or a move, and then **Not this one** moves nothing. The `inbound` record keeps `pick`: the result, the space, the confidence and `notThisOne`. The #427 inbox and a reason in `spaces` for a home space with no decision model are not built. `decisionStep.test.ts` replays the proof with Night Desk as apt115.
 
 _Proves:_ a message about rent goes to apt115 when its description names the apartment, and the first answer carries the pick line and **Not this one**. A pick below the threshold starts nothing and asks. A failed call asks. One reachable space makes no call. **Not this one** cancels the first session, and the second space's answer arrives in the same thread under its stamp.
 
