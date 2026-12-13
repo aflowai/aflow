@@ -6,6 +6,8 @@
 
 **Builds on:** Plan 327 D4 as built in P2, P2b and P2c (`docs/plans/327-the-operator-is-reachable-away-from-the-machine.md`). Each decision of D4 stands. This note proposes additions, and it narrows the current-space rule to the messages that rule was written for. The proposal awaits the operator's design read. Plan 327 stands as written until the operator approves it.
 
+**Revised by:** Plan 350 (`docs/plans/350-every-agent-is-reachable-from-one-slack-app.md`) proposes changes to invariants 2 and 3, to §4.1 step 3, to §5 and to `#/agent` in §7. This note stands as approved until the owner decides Plan 350.
+
 **Reads with:** the help article `packages/platform-artifacts/src/helpCenter/articles/channels.ts`, which tells the operator what a reply in a thread does.
 
 **Leaves alone:** the decided rule that a channel speaks for a space (Plan 327 D4, P2b). Every message the lane posts still names its space, and a thread the lane has placed still stays in that space. The orchestrator, session hot state, every tenant table and the Action Center's items stay as they are (Plan 327 §2).
