@@ -44,6 +44,20 @@ interface FakeSession {
   parentSessionId?: string;
 }
 
+/** A run of the decision step, as the `mcp-runner` role took it. */
+export interface Decision {
+  spaceId: string | null;
+  operationId: unknown;
+  inputs: Record<string, unknown>;
+  idempotencyKey: string | null;
+}
+
+/**
+ * How the decision step answers: a space and a confidence, a refusal, or a
+ * run that fails, as one in a space with no decision model does.
+ */
+export type DecisionAnswer = { spaceId: string; confidence: number } | 'refusal' | 'fail';
+
 export interface OpenedSession {
   /** Who the session talks to. The Helmsman unless said otherwise. */
   target?: FakeSession['target'];
@@ -62,6 +76,14 @@ export interface FakeAflow {
   sessions: Map<string, FakeSession>;
   /** Each space's description, as Space Settings saved it. A space not here has none. */
   descriptions: Map<string, string>;
+  /** Spaces the operator has left, which the list shows with no role. */
+  notMember: Set<string>;
+  /** Each run of the decision step. */
+  decisions: Decision[];
+  /** How the decision step answers. Unset, it fails, as with no decision model. */
+  decide?: (inputs: Record<string, unknown>) => DecisionAnswer;
+  /** Each session cancelled. */
+  cancels: string[];
   /** While true, the Helmsman takes the message and has not answered yet. */
   holdAnswers: boolean;
   /** Answers every message held so far. */
@@ -94,6 +116,8 @@ export function fakeAflow(): FakeAflow {
   const tick = () => new Date((clock += 1000)).toISOString();
   const byKey = new Map<string, string>();
   const held: Array<{ session: FakeSession; text: string }> = [];
+  /** Each decision run's session as the session read returns it. */
+  const operations = new Map<string, Record<string, unknown>>();
 
   const pause = (session: FakeSession, text: string): void => {
     const step = randomUUID();
@@ -144,6 +168,9 @@ export function fakeAflow(): FakeAflow {
     refusals: [],
     sessions: new Map(),
     descriptions: new Map(),
+    notMember: new Set(),
+    decisions: [],
+    cancels: [],
     holdAnswers: false,
     answerHeld() {
       for (const { session, text } of held.splice(0)) pause(session, text);
@@ -270,9 +297,38 @@ export function fakeAflow(): FakeAflow {
             { id: NIGHT_DESK, name: NIGHT_DESK_NAME, slug: NIGHT_DESK_SLUG, myRole: 'admin' },
           ].map((listed) => ({
             ...listed,
+            ...(aflow.notMember.has(listed.id) ? { myRole: null } : {}),
             description: aflow.descriptions.get(listed.id) ?? null,
           })),
         });
+      }
+      if (method === 'GET' && path === '/v1/tenant') {
+        return json(200, { tenantId: 'tenant-1', defaultSpaceId: SPACE });
+      }
+      const ran = /^\/v1\/sessions\/([^/]+)$/.exec(path);
+      const operation = ran?.[1] === undefined ? undefined : operations.get(ran[1]);
+      if (method === 'GET' && operation !== undefined) return json(200, operation);
+      const cancel = /^\/v1\/sessions\/([^/]+)\/cancel$/.exec(path);
+      if (method === 'POST' && cancel?.[1] !== undefined) {
+        const session = aflow.sessions.get(cancel[1]);
+        if (session === undefined) return refuse(404, 'no session');
+        aflow.cancels.push(session.id);
+        aflow.endSession(session.id, 'SessionCancelled');
+        return json(200, { sessionId: session.id, status: 'CANCELLED' });
+      }
+      const runner = body['target'] as { systemRole?: string } | undefined;
+      if (method === 'POST' && path === '/v1/sessions' && runner?.systemRole === 'mcp-runner') {
+        const config = (body['input'] as { config?: Record<string, unknown> } | undefined)?.config;
+        const inputs = (config?.['inputs'] ?? {}) as Record<string, unknown>;
+        aflow.decisions.push({
+          spaceId: url.searchParams.get('spaceId'),
+          operationId: config?.['operationId'],
+          inputs,
+          idempotencyKey: headers.get('idempotency-key'),
+        });
+        const id = randomUUID();
+        operations.set(id, decisionRun(id, aflow.decide?.(inputs) ?? 'fail'));
+        return json(201, { sessionId: id, status: 'RUNNING' });
       }
       const space = /^\/v1\/spaces\/([^/]+)$/.exec(path);
       if (method === 'GET' && space?.[1] !== undefined) {
@@ -367,6 +423,46 @@ export function fakeAflow(): FakeAflow {
     },
   };
   return aflow;
+}
+
+/**
+ * A finished decision run as `GET /v1/sessions/:id` returns it. Its output is
+ * inline, under `result` as the runner's flow maps it, and then under a step
+ * envelope's `result`.
+ */
+function decisionRun(sessionId: string, answer: DecisionAnswer): Record<string, unknown> {
+  if (answer === 'fail') {
+    return {
+      sessionId,
+      status: 'FAILED',
+      error: { code: 'NO_DECISION_MODEL', message: 'The space holds no key for a decision model.' },
+    };
+  }
+  const space =
+    answer === 'refusal'
+      ? { type: 'refusal', decidedValue: null, decided: false }
+      : {
+          type: 'choice',
+          value: answer.spaceId,
+          decidedValue: answer.confidence >= 0.7 ? answer.spaceId : null,
+          confidence: answer.confidence,
+          probabilities: { [answer.spaceId]: answer.confidence },
+          decided: answer.confidence >= 0.7,
+        };
+  const output = {
+    result: {
+      stepExecutionId: randomUUID(),
+      result: {
+        answers: { space },
+        model: 'gpt-6-luna',
+        calibration: 'self_reported',
+        usage: { inputTokens: 120, outputTokens: 0, totalTokens: 120 },
+        latencyMs: 40,
+      },
+    },
+  };
+  const ref = `inline:${Buffer.from(JSON.stringify(output)).toString('base64')}`;
+  return { sessionId, status: 'SUCCEEDED', outputRef: ref };
 }
 
 let messages = 0;

@@ -9,10 +9,12 @@
  * - **A new message names its space, or is asked.** A message outside a
  *   thread that opens with `#slug`, `@slug` or a space's name and a colon goes
  *   to that space (`spaceAddress.ts`), and sets nothing for the next message.
- *   One that names none is held, and the operator is asked which space it is
- *   for (`spaceQuestion.ts`). So is a reply under a thread the app holds no
- *   record of. No current space and no home space stand in (Plan 350 D4).
- *   `spaces` alone lists the spaces the operator reaches.
+ *   One that names none goes to the decision step (`spacePick.ts`), and so
+ *   does a reply under a thread the app holds no record of. A sure pick
+ *   starts there and says so with **Not this one**. Any other pick holds the
+ *   message and asks which space it is for (`spaceQuestion.ts`). No current
+ *   space and no home space stand in (Plan 350 D4). `spaces` alone lists the
+ *   spaces the operator reaches.
  * - **A thread stays, and every thread has an exit.** A reply in a placed
  *   thread goes to the thread's space. One whose first word addresses another
  *   space the operator reaches goes nowhere until the operator taps **Start it
@@ -66,6 +68,17 @@ import type { DirectMessage } from './socketMode.js';
 import { slackMrkdwnWithin } from './slackMrkdwn.js';
 import { opensWithMention, typedTextOf } from './slackText.js';
 import {
+  ENDED_NOTES,
+  asksTheOperator,
+  lastTurnEvent,
+  newestTime,
+  reachesRead,
+  resumedPause,
+  resumedSince,
+  timeOf,
+  waitsOnChildRun,
+} from './turnEvents.js';
+import {
   isSpacesCommand,
   parseSpaceAddress,
   spaceOnlyText,
@@ -73,6 +86,20 @@ import {
   unknownSpaceText,
 } from './spaceAddress.js';
 import { SpaceNames, prefixedBlocks } from './spaceNames.js';
+import {
+  NO_OTHER_SPACE,
+  PICK_CLOSED,
+  PICK_MOVE_ACTION,
+  MOVE_QUESTION,
+  closedPick,
+  moveQuestionBlocks,
+  movedNote,
+  pickLine,
+  pickRecordOf,
+  pickSpace,
+  pickTapOf,
+  pickedAnswerBlocks,
+} from './spacePick.js';
 import {
   PLACE_ALREADY_DECIDED,
   PLACE_BUSY,
@@ -85,7 +112,13 @@ import {
   spaceQuestionBlocks,
   spaceQuestionText,
 } from './spaceQuestion.js';
-import type { ChannelStore, InboundOutcome, InboundRecord, ThreadRecord } from './store.js';
+import type {
+  ChannelStore,
+  InboundOutcome,
+  InboundRecord,
+  ThreadPick,
+  ThreadRecord,
+} from './store.js';
 import {
   EXIT_ALREADY_DECIDED,
   EXIT_BUSY,
@@ -186,15 +219,6 @@ export const NO_TEXT = 'This message holds no text, so nothing was sent to the H
 
 export const WAITS_FOR_REPLY = 'The Helmsman waits for your reply.';
 
-export const ENDED_NOTES: Readonly<Record<string, string>> = {
-  SessionCompleted:
-    'The conversation has ended. Open it at Aflow to read it, or send a new direct message to start another.',
-  SessionFailed:
-    'The conversation failed. Open it at Aflow to see why, or send a new direct message to start another.',
-  SessionCancelled:
-    'The conversation was cancelled at Aflow. Send a new direct message to start another.',
-};
-
 const CUT_NOTE = '… The full answer is in the conversation at Aflow.';
 const WATCH_POLL_MS = 2_000;
 /** The longest wait between two reads that failed. */
@@ -217,7 +241,14 @@ export const WATCH_PAGE_LIMIT = 20;
 export type WatchOutcome = 'answered' | 'ended' | 'stopped' | 'idle' | 'already_watching';
 
 export interface ConversationResult {
-  outcome: InboundOutcome | 'duplicate' | 'ignored' | 'busy_tap' | 'already_decided';
+  outcome:
+    | InboundOutcome
+    | 'duplicate'
+    | 'ignored'
+    | 'busy_tap'
+    | 'already_decided'
+    | 'move_offered'
+    | 'moved';
   /** The watch for the Helmsman's answer, when one started. */
   watching?: Promise<WatchOutcome>;
 }
@@ -326,79 +357,6 @@ function refusalText(answer: RouteRefusal): string {
 function refusalOutcome(answer: RouteRefusal): InboundOutcome {
   if (!answer.retryable) return 'refused';
   return answer.outcomeUnknown ? 'outcome_unknown' : 'not_sent';
-}
-
-const PAUSE_OR_END = new Set(['SessionPaused', ...Object.keys(ENDED_NOTES)]);
-
-/** The newest pause or end in a page of events. */
-function lastTurnEvent(events: readonly ConversationEvent[]): ConversationEvent | undefined {
-  let last: ConversationEvent | undefined;
-  for (const event of events) {
-    if (!PAUSE_OR_END.has(event.eventType)) continue;
-    if (last === undefined || Date.parse(event.timestamp) >= Date.parse(last.timestamp)) {
-      last = event;
-    }
-  }
-  return last;
-}
-
-function asksTheOperator(event: ConversationEvent): boolean {
-  return event.agentResponse !== undefined || event.asksForReply;
-}
-
-/**
- * A pause on a child run the Helmsman started: a workflow run it waits on, or
- * a delegated session still running. The turn goes on, and nothing waits on
- * the operator.
- */
-function waitsOnChildRun(event: ConversationEvent): boolean {
-  if (asksTheOperator(event)) return false;
-  if (event.pauseType === 'external_dependency') return event.blockedOn === 'workflow_run';
-  return event.pauseType === 'subflow_waiting' && event.subflowWaiting;
-}
-
-/** True when the session resumed after `pause`, so the turn runs again. */
-function resumedSince(events: readonly ConversationEvent[], pause: ConversationEvent): boolean {
-  const pausedAt = timeOf(pause.timestamp);
-  return events.some(
-    (event) => event.eventType === 'SessionResumed' && timeOf(event.timestamp) > pausedAt,
-  );
-}
-
-/** The pause the thread resumed, when the events hold it. */
-function resumedPause(
-  thread: ThreadRecord,
-  events: readonly ConversationEvent[],
-): ConversationEvent | undefined {
-  if (thread.resumedStepExecutionId === null) return undefined;
-  return events.find(
-    (event) =>
-      event.eventType === 'SessionPaused' &&
-      event.stepExecutionId === thread.resumedStepExecutionId,
-  );
-}
-
-/** True when the events reach back to what the thread has read, so no note between is missed. */
-function reachesRead(thread: ThreadRecord, events: readonly ConversationEvent[]): boolean {
-  const read = timeOf(thread.notesAfter);
-  return (
-    resumedPause(thread, events) !== undefined ||
-    events.some((event) => timeOf(event.timestamp) <= read)
-  );
-}
-
-/** The time of the newest of `events`, or minus infinity when none has one. */
-function newestTime(events: readonly ConversationEvent[]): number {
-  return events.reduce(
-    (newest, event) => Math.max(newest, timeOf(event.timestamp)),
-    Number.NEGATIVE_INFINITY,
-  );
-}
-
-/** Milliseconds since the epoch, or minus infinity when there is no time to read. */
-function timeOf(timestamp: string | null | undefined): number {
-  const ms = timestamp == null ? Number.NaN : Date.parse(timestamp);
-  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
 }
 
 /** True when Slack answered a refusal, so the post provably put nothing in the thread. */
@@ -645,6 +603,95 @@ export class Conversations {
   }
 
   /**
+   * **Not this one** on a picked thread's first answer, and the select it
+   * opens (Plan 350 D4). The button offers the other spaces the operator
+   * reaches. A choice cancels the thread's session, records the thread in
+   * that space and starts the same message there. A pick the operator has
+   * replied to, or moved once, stays.
+   */
+  async answerPickTap(tap: CardTap): Promise<ConversationResult> {
+    const { store, api } = this.deps;
+    const chosen = pickTapOf(tap.value);
+    const thread = store.threadAt(tap.channel, chosen.threadTs);
+    if (thread === undefined || store.link()?.slackUserId !== tap.slackUserId) {
+      return { outcome: 'ignored' };
+    }
+    const say = (line: string) => this.say(thread.channel, thread.threadTs, line);
+    const pick = thread.pick;
+    if (pick?.open !== true || pick.text === undefined || !hasSession(thread)) {
+      await say(PICK_CLOSED);
+      return { outcome: 'already_decided' };
+    }
+    if (store.link()?.aflowUserId !== this.deps.aflowUserId) {
+      await say(NOT_THE_KEY_OWNER);
+      return { outcome: 'refused' };
+    }
+    const listed = await api.spaces();
+    if (!listed.ok) {
+      await say(refusalText(listed));
+      return { outcome: refusalOutcome(listed) };
+    }
+    const others = listed.spaces.filter((s) => s.reachable && s.id !== thread.spaceId);
+    if (tap.actionId !== PICK_MOVE_ACTION || chosen.spaceId === undefined) {
+      if (others.length === 0) await say(NO_OTHER_SPACE);
+      else {
+        const blocks = moveQuestionBlocks(others, thread.threadTs);
+        await this.say(thread.channel, thread.threadTs, MOVE_QUESTION, blocks);
+      }
+      return { outcome: 'move_offered' };
+    }
+    const target = others.find((space) => space.id === chosen.spaceId);
+    if (target === undefined) {
+      await say(PLACE_UNREACHABLE);
+      return { outcome: 'ignored' };
+    }
+    if (thread.status === 'answering' || !store.claimThread(thread.channel, thread.threadTs)) {
+      await say(STILL_ANSWERING);
+      return { outcome: 'busy' };
+    }
+    try {
+      const from = listed.spaces.find((space) => space.id === thread.spaceId)?.name;
+      const cancelled = await api.cancelSession(thread.spaceId, thread.sessionId);
+      const key = `slack-event:${pick.eventId}:space:${target.id}`;
+      const started = cancelled.ok
+        ? await api.startConversation(target.id, pick.text, key)
+        : cancelled;
+      if (!started.ok) {
+        await say(refusalText(started));
+        return { outcome: refusalOutcome(started) };
+      }
+      store.updateThread(
+        thread,
+        {
+          spaceId: target.id,
+          sessionId: started.sessionId,
+          status: 'answering',
+          pausedStepExecutionId: null,
+          relayedStepExecutionId: null,
+          resumedStepExecutionId: null,
+          notesAfter: null,
+          pick: closedPick({ ...pick, shown: true }),
+        },
+        this.now(),
+      );
+      const record = store.inboundOf(pick.eventId);
+      if (record?.pick !== undefined) {
+        store.settleInbound(record, {
+          outcome: record.outcome,
+          pick: { ...record.pick, notThisOne: target.id },
+        });
+      }
+      const note = movedNote(from ?? thread.spaceId, target, tap.slackUserId);
+      await this.deps.slack.updateMessage(tap.channel, tap.messageTs, note, [
+        { type: 'context', elements: [{ type: 'mrkdwn', text: note }] },
+      ]);
+      return { outcome: 'moved', watching: this.watch(thread) };
+    } finally {
+      store.releaseThread(thread.channel, thread.threadTs);
+    }
+  }
+
+  /**
    * The spaces the operator reaches, when the message would start a thread and
    * names no space. Undefined when it names one, when its thread is placed, or
    * when the spaces cannot be read, so the late question asks as before.
@@ -672,6 +719,7 @@ export class Conversations {
     record: InboundRecord,
     text: string,
     spaces: readonly ListedSpace[],
+    pick?: InboundRecord['pick'],
   ): Promise<'held_unplaced'> {
     const late = record.ageMs > LATE_THRESHOLD_MS ? minutesOf(record.ageMs) : undefined;
     const question = await this.say(
@@ -684,6 +732,7 @@ export class Conversations {
       outcome: 'held_unplaced',
       promptTs: question.ts,
       heldText: text,
+      ...(pick === undefined ? {} : { pick }),
     });
     return 'held_unplaced';
   }
@@ -877,10 +926,16 @@ export class Conversations {
     const key = `slack-event:${record.eventId}`;
     try {
       if (thread === undefined) return await this.start(record, typed, sent, key, mention);
-      if (thread.status === 'posted' || !hasSession(thread)) {
-        return await this.continuePosted(thread, text, key, say);
+      const result =
+        thread.status === 'posted' || !hasSession(thread)
+          ? await this.continuePosted(thread, text, key, say)
+          : await this.resume(thread, text, key, say);
+      // Only a reply Aflow accepted takes the decision step's pick (Plan 350 D4).
+      const accepted = result.outcome === 'continued' || result.outcome === 'started';
+      if (accepted && thread.pick?.open === true) {
+        store.updateThread(thread, { pick: closedPick(thread.pick) }, this.now());
       }
-      return await this.resume(thread, text, key, say);
+      return result;
     } finally {
       store.releaseThread(record.channel, record.threadTs);
     }
@@ -1061,14 +1116,42 @@ export class Conversations {
       await say(unknownSpaceText(listed.spaces));
       return { outcome: 'space_unknown' };
     }
-    if (address.kind === 'none') {
-      return { outcome: await this.askSpace(record, typed, listed.spaces) };
-    }
+    if (address.kind === 'none') return this.pickOrAsk(record, typed, listed.spaces, sent, key);
     if (address.rest === '') {
       await say(spaceOnlyText(address.space));
       return { outcome: 'space_only' };
     }
     return this.startIn(record, address.space.id, sent(address.rest), key);
+  }
+
+  /**
+   * A message that names no space (Plan 350 D4). One reachable space takes it
+   * with no call. Otherwise the decision step picks, reading a reply's parent
+   * too. A sure pick starts there. Any other pick asks, likeliest space first.
+   */
+  private async pickOrAsk(
+    record: InboundRecord,
+    typed: string,
+    spaces: readonly ListedSpace[],
+    sent: (text: string) => string,
+    key: string,
+  ): Promise<ConverseResult> {
+    const reachable = spaces.filter((space) => space.reachable);
+    const only = reachable.length === 1 ? reachable[0] : undefined;
+    if (only !== undefined) return this.startIn(record, only.id, sent(typed), key);
+    const parent = opensThread(record)
+      ? undefined
+      : await this.deps.slack.parentOf(record.channel, record.threadTs).catch(() => undefined);
+    const evidence = parent?.text.trim() === '' ? undefined : parent?.text;
+    const pick = await pickSpace(this.deps.api, typed, reachable, `${key}:pick`, evidence);
+    if (pick.kind !== 'sure') {
+      return { outcome: await this.askSpace(record, typed, pick.ranked, pickRecordOf(pick)) };
+    }
+    this.deps.store.settleInbound(record, { outcome: record.outcome, pick: pickRecordOf(pick) });
+    const text = sent(typed);
+    const described = pick.space.description !== undefined;
+    const placed = { eventId: record.eventId, text, open: true, shown: false, described };
+    return this.startIn(record, pick.space.id, text, key, placed);
   }
 
   /** Starts a conversation in `spaceId` for the thread at `record`, which the thread then continues. */
@@ -1077,6 +1160,7 @@ export class Conversations {
     spaceId: string,
     text: string,
     key: string,
+    pick?: ThreadPick,
   ): Promise<ConverseResult> {
     const { store, api } = this.deps;
     const say = (line: string) => this.say(record.channel, record.threadTs, line);
@@ -1098,6 +1182,7 @@ export class Conversations {
       relayedStepExecutionId: null,
       resumedStepExecutionId: null,
       notesAfter: null,
+      ...(pick === undefined ? {} : { pick }),
       startedAt: at,
       updatedAt: at,
     };
@@ -1236,6 +1321,7 @@ export class Conversations {
       }
       if (answer?.stepExecutionId !== undefined) {
         const step = answer.stepExecutionId;
+        const pick = thread.pick?.shown === false ? thread.pick : undefined;
         // Recorded before it is posted, so a restart never posts one answer twice.
         store.updateThread(
           thread,
@@ -1244,16 +1330,19 @@ export class Conversations {
             pausedStepExecutionId: step,
             relayedStepExecutionId: step,
             notesAfter: answer.timestamp,
+            ...(pick === undefined ? {} : { pick: { ...pick, shown: true } }),
           },
           this.now(),
         );
-        const reply = answer.agentResponse;
+        const reply = answer.agentResponse ?? WAITS_FOR_REPLY;
         const prefix = await this.spaceNames.prefix(thread.spaceId);
-        await this.relay(
-          thread,
-          reply === undefined ? `${prefix}${WAITS_FOR_REPLY}` : relayed(reply, prefix),
-          sleep,
-        );
+        // The decision step's first answer says what it picked, and offers the undo.
+        const line = pick === undefined ? '' : `${pickLine(prefix, pick.described)}\n`;
+        const blocks =
+          pick === undefined
+            ? undefined
+            : pickedAnswerBlocks(prefix, line.trim(), reply, thread.threadTs);
+        await this.relay(thread, relayed(reply, `${prefix}${line}`), sleep, blocks);
         return 'answered';
       }
       // Each notice is only a notice: the watch goes on to relay the answer when its post fails.
@@ -1384,10 +1473,11 @@ export class Conversations {
     thread: ConversationThread,
     text: string,
     sleep: (ms: number) => Promise<void>,
+    blocks?: SlackBlock[],
   ): Promise<void> {
     const say = (line: string) => this.say(thread.channel, thread.threadTs, line);
     try {
-      await this.post(thread.channel, thread.threadTs, text);
+      await this.post(thread.channel, thread.threadTs, text, blocks);
       return;
     } catch (error) {
       if (!postedNothing(error)) throw error;
@@ -1398,7 +1488,7 @@ export class Conversations {
     }
     await sleep(this.deps.pollMs ?? WATCH_POLL_MS);
     try {
-      await this.post(thread.channel, thread.threadTs, text);
+      await this.post(thread.channel, thread.threadTs, text, blocks);
     } catch (error) {
       if (!postedNothing(error)) throw error;
       await say(ANSWER_NOT_POSTED);

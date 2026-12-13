@@ -10,8 +10,11 @@
  *   Settings → API Keys. The app reads a card's Action Center item and resolves
  *   it with this key, through the routes the web app calls. It also holds the
  *   operator's Helmsman conversations with it: it reads the tenant's spaces
- *   that a message may name, and starts, resumes and reads a session
- *   through the session routes. It calls nothing else with it. The D3 table in
+ *   that a message may name, and starts, resumes, reads and cancels a session
+ *   through the session routes. It reads the tenant's default space, runs
+ *   `ai.decision.decide` there through the `mcp-runner` role to pick a space
+ *   for a message that names none, and reads that run's output. It calls
+ *   nothing else with it. The D3 table in
  *   the app is its ceiling on items;
  * - the channel lane's Redis credential, which it also writes into the
  *   platform's `instance.env`, because that credential is what composes the

@@ -101,6 +101,9 @@ const noApi: AflowApi = {
   startConversation: refuse('started a conversation'),
   resumeConversation: refuse('resumed a conversation'),
   latestEvents: refuse('read a session’s events'),
+  defaultSpaceId: refuse('read the default space'),
+  runOperation: refuse('ran an operation'),
+  cancelSession: refuse('cancelled a session'),
 };
 
 let dir: string;

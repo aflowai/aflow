@@ -208,6 +208,9 @@ export function fakeApi(...items: ActionCenterItem[]): FakeApi {
     startConversation: () => Promise.reject(new Error('no conversation in a card test')),
     resumeConversation: () => Promise.reject(new Error('no conversation in a card test')),
     latestEvents: () => Promise.reject(new Error('no conversation in a card test')),
+    defaultSpaceId: () => Promise.reject(new Error('no conversation in a card test')),
+    runOperation: () => Promise.reject(new Error('no conversation in a card test')),
+    cancelSession: () => Promise.reject(new Error('no conversation in a card test')),
   };
   return api;
 }
