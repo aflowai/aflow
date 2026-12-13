@@ -6,11 +6,12 @@
  * conversation. The app watches only the sessions it started, and posts the
  * Helmsman's answer into the thread once the session pauses with it.
  *
- * - **A new message picks its space.** A message outside a thread that opens
- *   with `#slug`, `@slug` or a space's name and a colon goes to that space
- *   (`spaceAddress.ts`). One that names none goes to the channel's current
- *   space: the space a message last named there, or the last space whose
- *   answer came there. The home space serves only a channel with neither.
+ * - **A new message names its space, or is asked.** A message outside a
+ *   thread that opens with `#slug`, `@slug` or a space's name and a colon goes
+ *   to that space (`spaceAddress.ts`), and sets nothing for the next message.
+ *   One that names none is held, and the operator is asked which space it is
+ *   for (`spaceQuestion.ts`). So is a reply under a thread the app holds no
+ *   record of. No current space and no home space stand in (Plan 350 D4).
  *   `spaces` alone lists the spaces the operator reaches. A reply in a thread
  *   names no space, because the thread already speaks for one.
  * - **A run's message owns its thread.** A reply under a message that
@@ -53,7 +54,7 @@
  *   starts or resumes the conversation. Of two that arrive together, one is
  *   sent and the other is told the Helmsman is still answering.
  */
-import type { AflowApi, ConversationEvent, RouteRefusal } from './aflowApi.js';
+import type { AflowApi, ConversationEvent, ListedSpace, RouteRefusal } from './aflowApi.js';
 import type { CardTap } from './cardActions.js';
 import { escapeMrkdwn } from './cards.js';
 import { SLACK_TEXT_LIMIT, SlackApiError, type SlackBlock, type SlackClient } from './slack.js';
@@ -61,14 +62,25 @@ import type { DirectMessage } from './socketMode.js';
 import { slackMrkdwnWithin } from './slackMrkdwn.js';
 import { opensWithMention, typedTextOf } from './slackText.js';
 import {
-  currentSpaceOf,
   isSpacesCommand,
   parseSpaceAddress,
-  spaceSetText,
+  spaceOnlyText,
   spacesListText,
   unknownSpaceText,
 } from './spaceAddress.js';
-import { SpaceNames, prefixedBlocks, spacePrefix } from './spaceNames.js';
+import { SpaceNames, prefixedBlocks } from './spaceNames.js';
+import {
+  PLACE_ALREADY_DECIDED,
+  PLACE_BUSY,
+  PLACE_DISCARD_ACTION,
+  PLACE_UNREACHABLE,
+  THREAD_PLACED,
+  discardedNote,
+  isPlaceAction,
+  placedNote,
+  spaceQuestionBlocks,
+  spaceQuestionText,
+} from './spaceQuestion.js';
 import type { ChannelStore, InboundOutcome, InboundRecord, ThreadRecord } from './store.js';
 
 /** A thread that continues a Helmsman session, which a watch, a resume and a read need. */
@@ -437,6 +449,9 @@ export class Conversations {
     const listing = opensThread(record) && isSpacesCommand(text);
     const mention = opensWithMention(wireText);
     if (record.ageMs > LATE_THRESHOLD_MS && !listing) {
+      // A late message that names no space gets one question, which says it is late.
+      const unplaced = await this.unplacedSpaces(record, text, mention);
+      if (unplaced !== undefined) return { outcome: await this.askSpace(record, text, unplaced) };
       const question = await this.say(
         record.channel,
         record.threadTs,
@@ -452,17 +467,148 @@ export class Conversations {
       return { outcome: 'held_late' };
     }
     const result = await this.converse(record, text, { opensWithMention: mention });
-    this.deps.store.settleInbound(record, { outcome: result.outcome });
+    // A held message keeps the text its question settled with.
+    if (result.outcome !== 'held_unplaced') {
+      this.deps.store.settleInbound(record, { outcome: result.outcome });
+    }
     return result;
   }
 
-  /** True when the tap is on a late message's question, which `answerLateTap` answers. */
-  isLateQuestion(tap: CardTap): boolean {
+  /** True when the tap is on a held message's question, which `answerQuestionTap` answers. */
+  isHeldQuestion(tap: CardTap): boolean {
     return this.deps.store.inboundAtPrompt(tap.channel, tap.messageTs) !== undefined;
   }
 
+  /** A tap on a held message's question: the late question or the space question. */
+  answerQuestionTap(tap: CardTap): Promise<ConversationResult> {
+    return isPlaceAction(tap.actionId) ? this.answerPlaceTap(tap) : this.answerLateTap(tap);
+  }
+
+  /**
+   * The spaces the operator reaches, when the message would start a thread and
+   * names no space. Undefined when it names one, when its thread is placed, or
+   * when the spaces cannot be read, so the late question asks as before.
+   */
+  private async unplacedSpaces(
+    record: InboundRecord,
+    text: string,
+    mention: boolean,
+  ): Promise<ListedSpace[] | undefined> {
+    if (this.deps.store.threadAt(record.channel, record.threadTs) !== undefined) return undefined;
+    const listed = await this.deps.api.spaces();
+    if (!listed.ok) return undefined;
+    const address = opensThread(record)
+      ? parseSpaceAddress(text, listed.spaces, { opensWithMention: mention })
+      : { kind: 'none' as const };
+    return address.kind === 'none' ? listed.spaces : undefined;
+  }
+
+  /**
+   * Holds a message that names no space, and asks which space it is for. The
+   * question says how late a late message arrived, and the message carries
+   * its late line when it runs.
+   */
+  private async askSpace(
+    record: InboundRecord,
+    text: string,
+    spaces: readonly ListedSpace[],
+  ): Promise<'held_unplaced'> {
+    const late = record.ageMs > LATE_THRESHOLD_MS ? minutesOf(record.ageMs) : undefined;
+    const question = await this.say(
+      record.channel,
+      record.threadTs,
+      spaceQuestionText(late),
+      spaceQuestionBlocks(spaces, late),
+    );
+    this.deps.store.settleInbound(record, {
+      outcome: 'held_unplaced',
+      promptTs: question.ts,
+      heldText: text,
+    });
+    return 'held_unplaced';
+  }
+
+  /** Edits a held message's question to say what the operator decided. */
+  private async settleQuestion(tap: CardTap, question: string, note: string): Promise<void> {
+    await this.deps.slack.updateMessage(tap.channel, tap.messageTs, note, [
+      { type: 'context', elements: [{ type: 'mrkdwn', text: `${question} ${note}` }] },
+    ]);
+  }
+
+  /**
+   * A space or **Discard** on the space question. The space is checked against
+   * the spaces the operator reaches now. A start that fails keeps the message
+   * held for a second tap. The idempotency key names the space, because the
+   * session route's claim does not: a tap on another space after a start that
+   * may have landed must start there, not return the first space's session.
+   */
+  private async answerPlaceTap(tap: CardTap): Promise<ConversationResult> {
+    const { store, api } = this.deps;
+    const record = store.inboundAtPrompt(tap.channel, tap.messageTs);
+    if (record === undefined || store.link()?.slackUserId !== tap.slackUserId) {
+      return { outcome: 'ignored' };
+    }
+    const say = (line: string) => this.say(record.channel, record.threadTs, line);
+    if (record.outcome !== 'held_unplaced') {
+      await say(PLACE_ALREADY_DECIDED);
+      return { outcome: 'already_decided' };
+    }
+    if (!store.claimHeld(record)) {
+      await say(PLACE_BUSY);
+      return { outcome: 'busy_tap' };
+    }
+    try {
+      const at = this.now();
+      const question = spaceQuestionText(
+        record.ageMs > LATE_THRESHOLD_MS ? minutesOf(record.ageMs) : undefined,
+      );
+      if (tap.actionId === PLACE_DISCARD_ACTION) {
+        store.settleInbound(record, { outcome: 'discarded', decidedAt: at.toISOString() });
+        await this.settleQuestion(tap, question, discardedNote(tap.slackUserId));
+        return { outcome: 'discarded' };
+      }
+      if (store.link()?.aflowUserId !== this.deps.aflowUserId) {
+        await say(NOT_THE_KEY_OWNER);
+        return { outcome: 'refused' };
+      }
+      const listed = await api.spaces();
+      if (!listed.ok) {
+        await say(refusalText(listed));
+        return { outcome: refusalOutcome(listed) };
+      }
+      const space = listed.spaces.find((entry) => entry.reachable && entry.id === tap.value);
+      if (space === undefined) {
+        await say(PLACE_UNREACHABLE);
+        return { outcome: 'ignored' };
+      }
+      if (store.threadAt(record.channel, record.threadTs) !== undefined) {
+        store.settleInbound(record, { outcome: 'refused', decidedAt: at.toISOString() });
+        await this.settleQuestion(tap, question, THREAD_PLACED);
+        return { outcome: 'refused' };
+      }
+      if (!store.claimThread(record.channel, record.threadTs)) {
+        await say(STILL_ANSWERING);
+        return { outcome: 'busy' };
+      }
+      try {
+        const held = record.heldText ?? '';
+        const text = record.ageMs > LATE_THRESHOLD_MS ? lateText(held, record, at) : held;
+        const key = `slack-event:${record.eventId}:space:${space.id}`;
+        const result = await this.startIn(record, space.id, text, key);
+        if (result.outcome !== 'started') return result;
+        store.settleInbound(record, { outcome: 'placed', decidedAt: at.toISOString() });
+        await this.settleQuestion(tap, question, placedNote(space, tap.slackUserId));
+        return { ...result, outcome: 'placed' };
+      } finally {
+        store.releaseThread(record.channel, record.threadTs);
+      }
+    } finally {
+      store.releaseHeld(record);
+    }
+  }
+
   /** **Run it now** or **Discard** on a late message's question. */
-  async answerLateTap(tap: CardTap): Promise<ConversationResult> {
+  private async answerLateTap(tap: CardTap): Promise<ConversationResult> {
     const { store, slack } = this.deps;
     const record = store.inboundAtPrompt(tap.channel, tap.messageTs);
     if (record === undefined || store.link()?.slackUserId !== tap.slackUserId) {
@@ -475,7 +621,7 @@ export class Conversations {
     if (tap.actionId !== LATE_RUN_ACTION && tap.actionId !== LATE_DISCARD_ACTION) {
       return { outcome: 'ignored' };
     }
-    if (!store.claimLate(record)) {
+    if (!store.claimHeld(record)) {
       await this.say(record.channel, record.threadTs, LATE_BUSY);
       return { outcome: 'busy_tap' };
     }
@@ -505,7 +651,7 @@ export class Conversations {
       });
       return { ...result, outcome: 'ran_late' };
     } finally {
-      store.releaseLate(record);
+      store.releaseHeld(record);
     }
   }
 
@@ -706,7 +852,7 @@ export class Conversations {
     );
   }
 
-  /** The reply to `spaces`: each space the operator reaches, the current one marked. */
+  /** The reply to `spaces`: each space the operator reaches. */
   private async listSpaces(record: InboundRecord): Promise<ConverseResult> {
     const say = (line: string) => this.say(record.channel, record.threadTs, line);
     const listed = await this.deps.api.spaces();
@@ -714,21 +860,16 @@ export class Conversations {
       await say(refusalText(listed));
       return { outcome: refusalOutcome(listed) };
     }
-    const current = currentSpaceOf(
-      this.deps.store.currentSpace(record.channel),
-      listed.spaces,
-      listed.homeSpaceId,
-    );
-    await say(spacesListText(listed.spaces, current));
+    await say(spacesListText(listed.spaces));
     return { outcome: 'spaces_listed' };
   }
 
   /**
    * Starts the conversation for a thread this message holds the claim on, in
-   * the space the message names or else the channel's current space. Only a
-   * message outside a thread may name one. `sent` gives the text the Helmsman
-   * reads from what follows the space's name. A message that opens with a
-   * mention (`mention`) names none.
+   * the space the message names. Only a message outside a thread may name
+   * one, and one that names none is held and asked about. `sent` gives the
+   * text the Helmsman reads from what follows the space's name. A message
+   * that opens with a mention (`mention`) names none.
    */
   private async start(
     record: InboundRecord,
@@ -737,38 +878,39 @@ export class Conversations {
     key: string,
     mention: boolean,
   ): Promise<ConverseResult> {
-    const { store, api } = this.deps;
     const say = (line: string) => this.say(record.channel, record.threadTs, line);
-    const listed = await api.spaces();
+    const listed = await this.deps.api.spaces();
     if (!listed.ok) {
       await say(refusalText(listed));
       return { outcome: refusalOutcome(listed) };
     }
-    const current = currentSpaceOf(
-      store.currentSpace(record.channel),
-      listed.spaces,
-      listed.homeSpaceId,
-    );
     const address = opensThread(record)
       ? parseSpaceAddress(typed, listed.spaces, { opensWithMention: mention })
       : { kind: 'none' as const };
     if (address.kind === 'unknown') {
-      await say(unknownSpaceText(listed.spaces, current));
+      await say(unknownSpaceText(listed.spaces));
       return { outcome: 'space_unknown' };
     }
-    let spaceId = current;
-    let text = typed;
-    if (address.kind === 'space') {
-      spaceId = address.space.id;
-      text = address.rest;
-      store.setCurrentSpace(record.channel, spaceId, this.now());
-      if (text === '') {
-        const line = `${spacePrefix(address.space.name)}${spaceSetText(address.space)}`;
-        await this.post(record.channel, record.threadTs, line);
-        return { outcome: 'space_set' };
-      }
+    if (address.kind === 'none') {
+      return { outcome: await this.askSpace(record, typed, listed.spaces) };
     }
-    const started = await api.startConversation(spaceId, sent(text), key);
+    if (address.rest === '') {
+      await say(spaceOnlyText(address.space));
+      return { outcome: 'space_only' };
+    }
+    return this.startIn(record, address.space.id, sent(address.rest), key);
+  }
+
+  /** Starts a conversation in `spaceId` for the record's thread, which the thread then continues. */
+  private async startIn(
+    record: InboundRecord,
+    spaceId: string,
+    text: string,
+    key: string,
+  ): Promise<ConverseResult> {
+    const { store, api } = this.deps;
+    const say = (line: string) => this.say(record.channel, record.threadTs, line);
+    const started = await api.startConversation(spaceId, text, key);
     if (!started.ok) {
       await say(refusalText(started));
       return { outcome: refusalOutcome(started) };
@@ -935,7 +1077,6 @@ export class Conversations {
           },
           this.now(),
         );
-        store.setCurrentSpace(thread.channel, thread.spaceId, this.now());
         const reply = answer.agentResponse;
         const prefix = await this.spaceNames.prefix(thread.spaceId);
         await this.relay(

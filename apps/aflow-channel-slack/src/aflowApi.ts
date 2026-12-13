@@ -5,9 +5,9 @@
  * items, so every decision from the phone passes the Action Center's own
  * resolve boundary, its compare-and-set on the origin and its audit.
  *
- * The rest carry a conversation (D4): the tenant and its spaces, to find the
- * home space and the spaces a direct message may name, and the session start,
- * resume and event routes an API client uses. A start uses mode `api` and a resume names the paused step, as those
+ * The rest carry a conversation (D4): the tenant's spaces, which a direct
+ * message may name, and the session start, resume and event routes an API
+ * client uses. A start uses mode `api` and a resume names the paused step, as those
  * routes require of a key. A space's own read gives the name every message
  * carries, and a session's own read says whether a send came from a Helmsman
  * conversation.
@@ -62,14 +62,10 @@ export interface ListedSpace {
   reachable: boolean;
 }
 
-/**
- * The spaces the account sees, and the home space: the one the web app opens
- * first, where a conversation from Slack runs when nothing names another.
- */
+/** The spaces the account sees, at least one of which it reaches. */
 export interface TenantSpaces {
   ok: true;
   spaces: ListedSpace[];
-  homeSpaceId: string;
 }
 
 export interface SpaceName {
@@ -130,7 +126,7 @@ export interface AflowApi {
     resolution: ActionCenterResolution,
     signal?: AbortSignal,
   ): Promise<ResolvedItem | RouteRefusal>;
-  /** `GET /v1/tenant` and `GET /v1/spaces`: the spaces the account sees, and its home space. */
+  /** `GET /v1/spaces`: the spaces the account sees. */
   spaces(): Promise<TenantSpaces | RouteRefusal>;
   /** `GET /v1/spaces/:id`: the name the space's messages carry. */
   spaceName(spaceId: string, signal?: AbortSignal): Promise<SpaceName | RouteRefusal>;
@@ -313,14 +309,11 @@ export function createAflowApi(options: {
     },
 
     async spaces() {
-      const tenant = await request('/v1/tenant', undefined, undefined);
-      if ('ok' in tenant) return tenant;
-      if (tenant.status !== 200) return refusalOf(tenant.status, tenant.json);
       const listed = await request('/v1/spaces', undefined, undefined);
       if ('ok' in listed) return listed;
       if (listed.status !== 200) return refusalOf(listed.status, listed.json);
-      const homeSpaceId = homeSpaceOf(tenant.json, listed.json);
-      if (homeSpaceId === undefined) {
+      const spaces = listedSpacesOf(listed.json);
+      if (!spaces.some((space) => space.reachable)) {
         return {
           ok: false,
           status: 200,
@@ -330,7 +323,7 @@ export function createAflowApi(options: {
           outcomeUnknown: false,
         };
       }
-      return { ok: true, spaces: listedSpacesOf(listed.json), homeSpaceId };
+      return { ok: true, spaces };
     },
 
     async spaceName(spaceId, signal) {
@@ -417,18 +410,6 @@ export function createAflowApi(options: {
       };
     },
   };
-}
-
-/** The tenant's default space where the account reaches it, else the first space it reaches. */
-export function homeSpaceOf(tenant: unknown, listed: unknown): string | undefined {
-  const spaces = (listed as { spaces?: unknown } | undefined)?.spaces;
-  const reachable = (Array.isArray(spaces) ? spaces : []).filter(
-    (space): space is { id: string } =>
-      typeof (space as { id?: unknown }).id === 'string' &&
-      (space as { myRole?: unknown }).myRole != null,
-  );
-  const named = (tenant as { defaultSpaceId?: unknown } | undefined)?.defaultSpaceId;
-  return (reachable.find((space) => space.id === named) ?? reachable[0])?.id;
 }
 
 /** Every space in the list that carries an id, a name and a slug. */

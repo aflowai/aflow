@@ -78,9 +78,11 @@ export function cardTapOf(envelope: unknown): CardTap | undefined {
   const channel = (payload['channel'] as { id?: unknown } | undefined)?.id;
   const messageTs = (payload['container'] as { message_ts?: unknown } | undefined)?.message_ts;
   const actions = payload['actions'];
-  const actionId = Array.isArray(actions)
-    ? (actions[0] as { action_id?: unknown } | undefined)?.action_id
+  const action = Array.isArray(actions)
+    ? (actions[0] as
+        { action_id?: unknown; value?: unknown; selected_option?: { value?: unknown } } | undefined)
     : undefined;
+  const actionId = action?.action_id;
   if (
     typeof user !== 'string' ||
     typeof channel !== 'string' ||
@@ -89,7 +91,14 @@ export function cardTapOf(envelope: unknown): CardTap | undefined {
   ) {
     return undefined;
   }
-  return { slackUserId: user, channel, messageTs, actionId };
+  const value = action?.selected_option?.value ?? action?.value;
+  return {
+    slackUserId: user,
+    channel,
+    messageTs,
+    actionId,
+    ...(typeof value === 'string' && value !== '' ? { value } : {}),
+  };
 }
 
 const RECONNECT_FIRST_MS = 1_000;

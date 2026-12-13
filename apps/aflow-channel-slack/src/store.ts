@@ -17,9 +17,8 @@
  * when it arrived and what came of it. `thread` holds each Slack thread, the
  * space it speaks for and the Helmsman session it continues. A message a run
  * sent opens a thread too, so a reply under it stays in that run's space.
- * `currentSpace` holds each direct message channel's current space: the space
- * a message last named there, or the last one whose answer came there. A new
- * message that names no space goes to it. A code that linked once is kept so
+ * No record says where a message that names no space goes. None goes anywhere
+ * until the operator chooses (Plan 350 D4). A code that linked once is kept so
  * it cannot link a second time.
  *
  * Every write replaces the whole file through a rename, and every write is
@@ -123,17 +122,19 @@ export const InboundRecordSchema = z.object({
     'ended',
     'held_late',
     'ran_late',
+    'held_unplaced',
+    'placed',
     'discarded',
     'not_sent',
     'outcome_unknown',
     'refused',
     'spaces_listed',
-    'space_set',
+    'space_only',
     'space_unknown',
   ]),
-  /** The "Run it now?" question a late message got. */
+  /** The question a held message got: "Run it now?" when late, or which space it is for. */
   promptTs: z.string().min(1).optional(),
-  /** A late message's text, kept only until the operator runs or discards it. */
+  /** A held message's text, kept only until the operator runs, places or discards it. */
   heldText: z.string().optional(),
   /** True when a late message opens with a Slack mention, which names no space when it runs. */
   opensWithMention: z.literal(true).optional(),
@@ -197,14 +198,6 @@ export const ThreadRecordSchema = z.object({
 });
 export type ThreadRecord = z.infer<typeof ThreadRecordSchema>;
 
-/** The space a new direct message in `channel` goes to when it names none. */
-export const CurrentSpaceRecordSchema = z.object({
-  channel: z.string().min(1),
-  spaceId: z.string().min(1),
-  updatedAt: z.string().min(1),
-});
-export type CurrentSpaceRecord = z.infer<typeof CurrentSpaceRecordSchema>;
-
 const StoreDataSchema = z.object({
   /** The ledger: every migration id applied, in order. */
   migrations: z.array(z.string()),
@@ -214,7 +207,6 @@ const StoreDataSchema = z.object({
   cards: z.array(CardRecordSchema),
   inbound: z.array(InboundRecordSchema),
   threads: z.array(ThreadRecordSchema),
-  currentSpaces: z.array(CurrentSpaceRecordSchema),
 });
 type StoreData = z.infer<typeof StoreDataSchema>;
 
@@ -262,6 +254,16 @@ const MIGRATIONS: readonly Migration[] = [
     id: '0006-current-spaces',
     apply: (data) => ({ ...data, currentSpaces: [] }),
   },
+  {
+    id: '0007-no-current-space',
+    apply: (data) => ({
+      ...Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'currentSpaces')),
+      inbound: (Array.isArray(data['inbound']) ? data['inbound'] : []).map((entry: unknown) => {
+        const record = entry as Record<string, unknown>;
+        return record['outcome'] === 'space_set' ? { ...record, outcome: 'space_only' } : record;
+      }),
+    }),
+  },
 ];
 
 /**
@@ -292,8 +294,8 @@ export class ChannelStore {
   private readonly claims = new Set<SentRecord>();
   /** Cards with a tap or reply at the API. Process memory, as the send claims are. */
   private readonly cardClaims = new Set<string>();
-  /** Late messages whose question has a tap at work. Process memory, as above. */
-  private readonly lateClaims = new Set<string>();
+  /** Held messages whose question has a tap at work. Process memory, as above. */
+  private readonly heldClaims = new Set<string>();
   /** Threads with a message starting or resuming their conversation. Process memory, as above. */
   private readonly threadClaims = new Set<string>();
 
@@ -467,22 +469,22 @@ export class ChannelStore {
     this.persist();
   }
 
-  /** The late message whose "Run it now?" question is this Slack message. */
+  /** The held message whose question is this Slack message. */
   inboundAtPrompt(channel: string, promptTs: string): InboundRecord | undefined {
     return this.data.inbound.find(
       (entry) => entry.channel === channel && entry.promptTs === promptTs,
     );
   }
 
-  /** Takes a late message for one tap at a time, as `claimCard` takes a card. */
-  claimLate(record: InboundRecord): boolean {
-    if (this.lateClaims.has(record.eventId)) return false;
-    this.lateClaims.add(record.eventId);
+  /** Takes a held message for one tap at a time, as `claimCard` takes a card. */
+  claimHeld(record: InboundRecord): boolean {
+    if (this.heldClaims.has(record.eventId)) return false;
+    this.heldClaims.add(record.eventId);
     return true;
   }
 
-  releaseLate(record: InboundRecord): void {
-    this.lateClaims.delete(record.eventId);
+  releaseHeld(record: InboundRecord): void {
+    this.heldClaims.delete(record.eventId);
   }
 
   threadAt(channel: string, threadTs: string): ThreadRecord | undefined {
@@ -529,20 +531,6 @@ export class ChannelStore {
     at: Date,
   ): void {
     Object.assign(thread, patch, { updatedAt: at.toISOString() });
-    this.persist();
-  }
-
-  /** The direct message channel's current space, when a message named one or an answer came. */
-  currentSpace(channel: string): string | undefined {
-    return this.data.currentSpaces.find((record) => record.channel === channel)?.spaceId;
-  }
-
-  /** Makes `spaceId` the channel's current space. */
-  setCurrentSpace(channel: string, spaceId: string, at: Date): void {
-    const updatedAt = at.toISOString();
-    const record = this.data.currentSpaces.find((entry) => entry.channel === channel);
-    if (record === undefined) this.data.currentSpaces.push({ channel, spaceId, updatedAt });
-    else Object.assign(record, { spaceId, updatedAt });
     this.persist();
   }
 

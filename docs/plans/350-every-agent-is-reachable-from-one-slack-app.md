@@ -1,6 +1,6 @@
 # Plan 350 — Every agent is reachable from one Slack app
 
-**Status:** a design note, with no code change. The owner reads it before any build and decides from §8.
+**Status:** accepted by the owner on 2026-12-13, and built slice by slice (§6). S1 is built. S2 to S6 are not built yet.
 
 **Builds on:** Plan 327 (the channel lane, its decisions D1 to D7 and its phases P0 to P2c as built), the thread routing note `docs/dev/slack-thread-routing.md` (#427, approved, with its P0 measurement built and not recorded), and Plan 316 and Plan 319 (`ai.decision.decide`).
 
@@ -219,6 +219,8 @@ _Rejected — keep sending the reply as text to the thread's space:_ that is the
 Each slice lands as its own pull request and proves one thing.
 
 **S1 — Remove the sticky space.** Drop `currentSpaces` and both writes to it. The home space is no destination. A new message that names no space gets the #427 question, because the decision step does not exist yet. A store migration drops the record set, and the help article says the new rule.
+
+_Built:_ the question holds the message as `held_unplaced`, and a tap records `placed`. It offers the first three reachable spaces as buttons, a select of all of them past three, and **Discard**. The #427 inbox and a typed `#slug` answer in the thread are not built. Migration `0007-no-current-space` drops the record set. `spaceRouting.test.ts` replays apt115 with Night Desk in its place.
 
 _Proves:_ the apt115 replay. After an answer from apt115, "status?" starts nothing and asks. A tap on Trading Joe starts the conversation there. No answer and no address changes where the next message goes.
 

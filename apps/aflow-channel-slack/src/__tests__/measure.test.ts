@@ -87,7 +87,6 @@ function agentApi(events: ConversationEvent[] | RouteRefusal) {
     spaces: () =>
       Promise.resolve({
         ok: true as const,
-        homeSpaceId: SPACE,
         spaces: [{ id: SPACE, name: 'Ops', slug: 'ops', reachable: true }],
       }),
     startConversation: (spaceId: string, _text: string, _key: string, agentSlug?: string) => {

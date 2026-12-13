@@ -240,7 +240,7 @@ describe('a reply under a message a Helmsman conversation sent', () => {
 });
 
 describe('a reply under a message no Helmsman conversation sent', () => {
-  it('starts a conversation in the run’s space, not the home space, with the run and the message', async () => {
+  it('starts a conversation in the run’s space with the run and the message', async () => {
     const message = await post('Three invoices are overdue.', {
       runId: 'wr-nightly',
       spaceId: NIGHT_DESK,

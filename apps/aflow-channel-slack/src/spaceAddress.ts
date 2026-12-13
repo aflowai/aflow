@@ -9,8 +9,10 @@
  * anywhere. Any other opening is the message itself. So `Note: …`, `#1 …` and
  * a Slack mention of a member or a group stay text.
  *
- * A message that names no space goes to the channel's current space, and to
- * the home space when there is none. `spaces` alone lists the spaces.
+ * A message that names no space goes nowhere until the operator chooses one
+ * (Plan 350 D4). No current space and no home space stand in for a name, and
+ * naming a space sets nothing for the next message. `spaces` alone lists the
+ * spaces.
  */
 import type { ListedSpace } from './aflowApi.js';
 import { escapeMrkdwn } from './cards.js';
@@ -26,7 +28,7 @@ export const UNKNOWN_SPACE =
   'This names no space you can reach, so it was not sent. The spaces you can reach:';
 
 export const ADDRESS_HINT =
-  'Start a direct message with `#slug`, `@slug` or the space’s name and a colon to send it there. A message that names none goes to the current space.';
+  'Start a direct message with `#slug`, `@slug` or the space’s name and a colon to send it there. A message that names none is asked which space it is for.';
 
 const SLUG_WORD = /^[#@](\S+)/;
 
@@ -78,41 +80,28 @@ export function parseSpaceAddress(
   return { kind: 'space', space: named, rest };
 }
 
-/**
- * The space a message that names none goes to: the channel's current space
- * while the operator still reaches it, else the home space.
- */
-export function currentSpaceOf(
-  current: string | undefined,
-  spaces: readonly ListedSpace[],
-  homeSpaceId: string,
-): string {
-  const reached = spaces.some((space) => space.reachable && space.id === current);
-  return reached && current !== undefined ? current : homeSpaceId;
-}
-
-/** One line per space the operator reaches, with its slug, the current one marked. */
-export function spaceLines(spaces: readonly ListedSpace[], currentId: string): string {
+/** One line per space the operator reaches, with its slug. */
+export function spaceLines(spaces: readonly ListedSpace[]): string {
   return spaces
     .filter((space) => space.reachable)
-    .map(
-      (space) =>
-        `• ${escapeMrkdwn(space.name)} \`#${space.slug}\`${space.id === currentId ? ' (current)' : ''}`,
-    )
+    .map((space) => `• ${escapeMrkdwn(space.name)} \`#${space.slug}\``)
     .join('\n');
 }
 
 /** The reply to `spaces`. */
-export function spacesListText(spaces: readonly ListedSpace[], currentId: string): string {
-  return `${SPACES_HEADING}\n${spaceLines(spaces, currentId)}\n${ADDRESS_HINT}`;
+export function spacesListText(spaces: readonly ListedSpace[]): string {
+  return `${SPACES_HEADING}\n${spaceLines(spaces)}\n${ADDRESS_HINT}`;
 }
 
 /** The one fixed reply to a message that names a space the operator does not reach. */
-export function unknownSpaceText(spaces: readonly ListedSpace[], currentId: string): string {
-  return `${UNKNOWN_SPACE}\n${spaceLines(spaces, currentId)}\n${ADDRESS_HINT}`;
+export function unknownSpaceText(spaces: readonly ListedSpace[]): string {
+  return `${UNKNOWN_SPACE}\n${spaceLines(spaces)}\n${ADDRESS_HINT}`;
 }
 
-/** The reply to a message that names a space and holds nothing else. */
-export function spaceSetText(space: ListedSpace): string {
-  return `New direct messages now go to ${escapeMrkdwn(space.name)}. Name another space to send them elsewhere.`;
+/** The reply to a message that names a space and holds nothing else, which starts nothing. */
+export function spaceOnlyText(space: ListedSpace): string {
+  return (
+    `This names ${escapeMrkdwn(space.name)} and holds no message, so nothing was sent. ` +
+    `Write the message after the name: \`#${space.slug} what runs now?\``
+  );
 }
