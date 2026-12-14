@@ -36,6 +36,16 @@ export type FireworksConfig = ProviderConfig;
 
 const FIREWORKS_BASE_URL = 'https://api.fireworks.ai/inference/v1';
 
+/**
+ * A prompt-cache hit needs the replica that holds the prefix, and Fireworks
+ * routes requests that share this key to one replica. The key is the
+ * conversation, never the space, so a space's conversations do not all land
+ * on one replica (Plan 352 S1).
+ */
+function sessionAffinityHeaders(runId: string): Record<string, string> {
+  return { 'x-session-affinity': runId };
+}
+
 // ============================================================================
 // Message Conversion (OpenAI-compatible)
 // ============================================================================
@@ -457,6 +467,7 @@ export function createFireworksAdapter(config: FireworksConfig): AIProviderAdapt
             reasoningBody,
           ),
           {
+            headers: sessionAffinityHeaders(request.runId),
             ...(request.signal ? { signal: request.signal } : {}),
             ...(request.maxRetries !== undefined ? { maxRetries: request.maxRetries } : {}),
           },
@@ -530,6 +541,7 @@ export function createFireworksAdapter(config: FireworksConfig): AIProviderAdapt
               reasoningBody,
             ),
             {
+              headers: sessionAffinityHeaders(request.runId),
               ...(request.signal ? { signal: request.signal } : {}),
               ...(request.maxRetries !== undefined ? { maxRetries: request.maxRetries } : {}),
             },
@@ -681,6 +693,7 @@ export function createFireworksAdapter(config: FireworksConfig): AIProviderAdapt
             reasoningBody,
           ),
           {
+            headers: sessionAffinityHeaders(request.runId),
             ...(request.signal ? { signal: request.signal } : {}),
             ...(request.maxRetries !== undefined ? { maxRetries: request.maxRetries } : {}),
           },
