@@ -1,6 +1,6 @@
 # Plan 352 — What an agent turn carries
 
-**Status:** decided in part, nothing built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. This round is a document only.
+**Status:** decided in part, S1 built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1 sends the `x-session-affinity` header, keyed to the conversation's session id, on each Fireworks chat completion. Its exit in §6 has not been read yet. S2 to S6 are not built.
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
