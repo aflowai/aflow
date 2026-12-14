@@ -74,7 +74,8 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
 
 const { handleAgentLinkAskInline, agentLinkCallsPerRootRun, agentLinkDeadlineError } =
   await import('./agentLinkAsk.js');
-const { AGENT_LINK_QUESTION_DEADLINE_MS, agentLinkLiveness } = await import('@aflow/schemas');
+const { AGENT_LINK_QUESTION_DEADLINE_MS, AGENT_LINK_TURNS_PER_LINKED_SESSION, agentLinkLiveness } =
+  await import('@aflow/schemas');
 
 interface HalfRow {
   id: string;
@@ -201,7 +202,9 @@ describe('agent.link.ask — a live link starts a linked session as the target',
       agentRoleOverride: 'subagent',
       target: { kind: 'platform-role', systemRole: 'helmsman' },
       parentSessionId: CALLER_RUN,
+      linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
     });
+    expect(AGENT_LINK_TURNS_PER_LINKED_SESSION).toBe(12);
     expect(queued['actorContextJson']).toBeUndefined();
     // The grant compiles from the role the owner holds there, never an assumed one.
     expect(JSON.parse(String(queued['grantJson']))).toMatchObject({

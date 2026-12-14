@@ -13,6 +13,7 @@ import {
   AGENT_LINK_CALLS_PER_ROOT_RUN_ENV,
   AGENT_LINK_QUESTION_DEADLINE_MS,
   AGENT_LINK_QUESTION_MAX_CHARS,
+  AGENT_LINK_TURNS_PER_LINKED_SESSION,
   AgentLinkCallerSchema,
   agentLinkCallerHeader,
   agentLinkLiveness,
@@ -432,7 +433,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
 
     // The target's identity, never the caller's: its space, its owner, its
     // own grant, and no actor context (D5). The grant rides the create literal
-    // (Plan 28 §P3).
+    // (Plan 28 §P3), and so does the turn budget (D9).
     const queuedState: SessionHotState = {
       sessionId: childSessionId,
       tenantId: context.tenantId,
@@ -450,6 +451,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       activatedByPerson: false,
       grantJson: serializeRunAccessGrant(grant),
       linkCallerJson: JSON.stringify(caller),
+      linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
       parentSessionId: context.runId,
       parentStepExecutionId: stepExecutionId,
       agentRoleOverride: 'subagent',

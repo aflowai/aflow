@@ -504,6 +504,9 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(existingRun?.linkCallerJson !== undefined
         ? { linkCallerJson: existingRun.linkCallerJson }
         : {}),
+      ...(existingRun?.linkTurnBudget !== undefined
+        ? { linkTurnBudget: existingRun.linkTurnBudget }
+        : {}),
       ...(existingRun?.waitingForChildSessionIds
         ? { waitingForChildSessionIds: existingRun.waitingForChildSessionIds }
         : {}),

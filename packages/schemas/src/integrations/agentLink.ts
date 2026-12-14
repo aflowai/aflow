@@ -28,6 +28,9 @@ export const AGENT_LINK_CALLS_PER_ROOT_RUN_ENV = 'AFLOW_AGENT_LINK_CALLS_PER_ROO
 /** D9: each question has this long from its call. */
 export const AGENT_LINK_QUESTION_DEADLINE_MS = 10 * 60 * 1000;
 
+/** D9: the `budget_limit` of model turns each linked session carries. */
+export const AGENT_LINK_TURNS_PER_LINKED_SESSION = 12;
+
 const AGENT_LINK_TOOL_ID = /^agent:([^/]+)\/ask$/;
 
 /** `agent:<halfId>/ask`, the link's tool id. */

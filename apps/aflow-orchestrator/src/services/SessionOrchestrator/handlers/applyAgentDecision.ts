@@ -57,6 +57,7 @@ import { lastMatchingResult, readTargetOperation, type LoopFinding } from './loo
 import { pauseForLoopFinding } from './loopGuardPause.js';
 import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
+import { closeLinkedSessionAtTurnCeiling } from './linkedSessionTurnCeiling.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
@@ -512,6 +513,16 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     version: currentRuntimeState.version + 1,
     updatedAtMs: now,
   };
+
+  if (
+    await closeLinkedSessionAtTurnCeiling(
+      redis,
+      { ...runHotState, runtimeState: currentRuntimeState },
+      decision.action,
+    )
+  ) {
+    return true;
+  }
 
   const budgetHints = stepDef?.config['turnPolicy'] as
     | {

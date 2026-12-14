@@ -249,6 +249,12 @@ export const SessionHotStateSchema = z.object({
    * variable: `${state.*}` cannot read it.
    */
   linkCallerJson: z.string().optional(),
+  /**
+   * The model turns a linked session may take (Plan 351 D9's `budget_limit`),
+   * set by `agent.link.ask` in the create literal. A session it delegates to
+   * does not inherit it.
+   */
+  linkTurnBudget: z.number().int().positive().optional(),
 
   usageSummary: RunUsageSummarySchema.optional(),
 
