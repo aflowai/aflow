@@ -80,6 +80,7 @@ import type { RequiredVariable } from '../../StepService/index.js';
 import { createMessage } from '@aflow/schemas';
 import { loadOrCreateConversation, storeConversation } from '../helpers/aiHistory.js';
 import { getClearedDelegationStatePatch } from '../helpers/delegationState.js';
+import { unrunToolResultsVarKey } from '../helpers/unrunToolCalls.js';
 import {
   enqueuePendingAndReconcile,
   isDelegationUpsertFailure,
@@ -484,6 +485,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
   const chatInputKey = agentChatInputVarId(result.stepId);
   const newVariables = { ...currentRuntimeState.variables };
   delete newVariables[chatInputKey];
+  delete newVariables[unrunToolResultsVarKey(result.stepId)];
 
   const interruptVarKey = `ai.agent.wasInterrupted.${result.stepId}`;
   delete newVariables[interruptVarKey];
@@ -528,7 +530,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       agentMessage: decision.message,
       stepUsage,
       now,
-      decisionAction: decision.action,
+      decision,
     })
   ) {
     return true;

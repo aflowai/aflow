@@ -64,6 +64,8 @@ vi.mock('../../../cybernetic/WorkflowRunHarness.js', () => ({
 }));
 
 const { applyAgentDecision } = await import('../applyAgentDecision.js');
+const { readUnrunToolResults, unrunToolResultsVarKey } =
+  await import('../../helpers/unrunToolCalls.js');
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
 const LINKED = 'linked-1';
@@ -244,6 +246,47 @@ describe('the turn ceiling gate in applyAgentDecision (D9, P5)', () => {
     expect(stored.data).toBe('Plan 346 looks likely. Checking its gate.');
     expect(runUpdates['finalOutputRef']).toBe(await store.mock.results.at(-1)!.value);
     expect(mocks.release).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF);
+  });
+
+  it('answers each call the ceiling stopped, for the next question to deliver', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
+    const { params } = makeParams({
+      action: 'invoke_steps',
+      calls: [
+        { toolId: 'lookup', args: { target: { path: 'a' } } },
+        { toolId: 'memory.store.get', args: { target: { path: 'b' } } },
+      ],
+    });
+
+    expect(await applyAgentDecision(params as never)).toBe(true);
+
+    const runUpdates = mocks.atomicCompleteStep.mock.calls[0]![3] as {
+      runtimeState: { variables: Record<string, unknown> };
+    };
+    const unrun = readUnrunToolResults(runUpdates.runtimeState as never, 'chat');
+    expect(unrun.map((r) => [r.toolCallId, r.name, r.status])).toEqual([
+      ['turnnow_0', 'lookup', 'FAILED'],
+      ['turnnow_1', 'memory.store.get', 'FAILED'],
+    ]);
+    expect(unrun[0]!.error).toMatchObject({ error: 'budget' });
+    expect(unrun[0]!.error!.message).toContain('never ran');
+  });
+
+  it('clears the stopped calls once the next turn has received them', async () => {
+    const { params } = makeParams(ANSWER);
+    params.currentRuntimeState = {
+      ...params.currentRuntimeState,
+      variables: {
+        [unrunToolResultsVarKey('chat')]: { ref: { kind: 'inline', value: [{ toolCallId: 'x' }] } },
+      },
+    };
+
+    expect(await applyAgentDecision(params as never)).toBe(true);
+
+    const runUpdates = mocks.atomicCompleteStep.mock.calls[0]![3] as {
+      runtimeState: { variables: Record<string, unknown> };
+    };
+    expect(runUpdates.runtimeState.variables).not.toHaveProperty(unrunToolResultsVarKey('chat'));
   });
 
   it('gives a follow-up its own ceiling: its 3rd turn runs on at a conversation ledger of 8', async () => {

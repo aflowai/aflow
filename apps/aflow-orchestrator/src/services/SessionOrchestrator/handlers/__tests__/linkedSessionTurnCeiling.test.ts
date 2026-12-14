@@ -204,7 +204,7 @@ describe('a delegatee at the question’s ceiling', () => {
       agentMessage: undefined,
       stepUsage: undefined,
       now: 1,
-      decisionAction: 'invoke_step',
+      decision: { action: 'invoke_step', toolId: 'lookup', args: {} },
     });
 
     expect(stopped).toBe(true);

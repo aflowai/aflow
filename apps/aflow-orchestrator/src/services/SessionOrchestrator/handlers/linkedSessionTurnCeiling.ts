@@ -8,12 +8,15 @@
  *
  * A question that reaches the ceiling meets a bound, and nothing refuses it.
  * The linked session rests with what it had found so far, and the call returns
- * that as an unanswered result. The next question over the link gets its own
+ * that as an unanswered result. A call the last turn asked for never runs, and
+ * the next question's first turn receives it as failed, so the conversation
+ * holds no unanswered call. The next question over the link gets its own
  * ceiling. A session the linked session delegated to stops, and its delegate
  * call fails, so the linked session's next turn meets the same ceiling.
  */
 import type { Redis } from 'ioredis';
 import type {
+  AgentToolError,
   AgentTurnDecision,
   CompiledRail,
   IdempotencyKey,
@@ -30,6 +33,8 @@ import {
 } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { execBudgetLimit } from '../../GuardrailGate/railExecutors.js';
+import { writeInlineVar } from '../helpers/runtimeState.js';
+import { unrunToolResults, unrunToolResultsVarKey } from '../helpers/unrunToolCalls.js';
 import { agentTurnsTaken, readAgentLinkQuestion } from './agentLinkAnswer.js';
 import {
   readLinkConversation,
@@ -121,12 +126,50 @@ export function linkedDelegateeTurnCeilingError(
   };
 }
 
+/** What a call the ceiling stopped before dispatch returns, on the next question's first turn. */
+export function linkedQuestionUnrunCallError(budget: number): AgentToolError {
+  return {
+    error: 'budget',
+    message:
+      `not_run: the previous question over the link used its ${String(budget)} turns ` +
+      'before this call was sent, so it never ran. Every result above still stands. ' +
+      'Make the call again only if the new question needs it.',
+    retry: true,
+  };
+}
+
+/**
+ * The runtime state the rest writes, holding a FAILED result for each call
+ * this turn asked for. The next question's first turn delivers them, so the
+ * resting conversation leaves no call unanswered.
+ */
+function withUnrunToolResults(
+  runtimeState: RestLinkedSessionParams['runtimeState'],
+  result: RestLinkedSessionParams['result'],
+  decision: AgentTurnDecision,
+  budget: number,
+): RestLinkedSessionParams['runtimeState'] {
+  const unrun = unrunToolResults(
+    decision,
+    result.stepExecutionId,
+    linkedQuestionUnrunCallError(budget),
+  );
+  if (unrun.length === 0) return runtimeState;
+  const variables = { ...runtimeState.variables };
+  writeInlineVar(variables, unrunToolResultsVarKey(result.stepId), unrun, {
+    nowMs: runtimeState.updatedAtMs,
+    stepExecutionId: result.stepExecutionId,
+    stepId: result.stepId,
+  });
+  return { ...runtimeState, variables, version: runtimeState.version + 1 };
+}
+
 export interface LinkedQuestionTurnCeilingParams extends Omit<
   RestLinkedSessionParams,
   'finalOutputRef' | 'agentAction' | 'linkQuestionJson'
 > {
   payloadStore: PayloadStore;
-  decisionAction: AgentTurnDecision['action'];
+  decision: AgentTurnDecision;
 }
 
 /**
@@ -140,7 +183,8 @@ export interface LinkedQuestionTurnCeilingParams extends Omit<
 export async function stopAtLinkedQuestionTurnCeiling(
   params: LinkedQuestionTurnCeilingParams,
 ): Promise<boolean> {
-  const { redis, result, runHotState, runtimeState, decisionAction } = params;
+  const { redis, result, runHotState, runtimeState, decision } = params;
+  const decisionAction = decision.action;
   const budget = runHotState.linkTurnBudget;
   if (budget === undefined) return false;
   const questionTurns = await countLinkedQuestionTurn(
@@ -162,6 +206,7 @@ export async function stopAtLinkedQuestionTurnCeiling(
     const question = { ...readAgentLinkQuestion(runHotState), turnCeilingReached: true };
     return restLinkedSessionAfterAnswer({
       ...params,
+      runtimeState: withUnrunToolResults(runtimeState, result, decision, budget),
       finalOutputRef: foundSoFarRef,
       agentAction: decisionAction,
       linkQuestionJson: JSON.stringify(question),

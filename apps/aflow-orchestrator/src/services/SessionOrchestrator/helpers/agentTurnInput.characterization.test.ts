@@ -962,6 +962,30 @@ describe('buildAgentTurnInput — turn continuity', () => {
     expect(turn.newToolResults?.[1]).not.toHaveProperty('summary');
     expect(turn.newToolResults).toMatchSnapshot();
   });
+
+  it('delivers the results of calls that never ran ahead of this turn’s own', async () => {
+    const turn = await renderTurn({
+      variables: {
+        'ai.agent.unrunToolResults.agent': inline([
+          {
+            toolCallId: 'stopped_0',
+            toolId: 'lookup',
+            name: 'lookup',
+            status: 'FAILED',
+            error: { error: 'budget', message: 'not_run', retry: true },
+          },
+        ]),
+      },
+      lastToolResults: [
+        { toolCallId: 'call-1', toolId: 'x', name: 'x', status: 'SUCCEEDED', summary: 'ok' },
+      ],
+    });
+
+    expect(turn.newToolResults?.map((r) => [r['toolCallId'], r['status']])).toEqual([
+      ['stopped_0', 'FAILED'],
+      ['call-1', 'SUCCEEDED'],
+    ]);
+  });
 });
 
 describe('buildAgentTurnInput — loop warnings', () => {

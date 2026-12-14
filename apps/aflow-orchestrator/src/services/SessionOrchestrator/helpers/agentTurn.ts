@@ -71,6 +71,7 @@ import type { SpaceContext, EntityDirectives, DirectiveCapabilityDiscovery } fro
 import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
+import { readUnrunToolResults } from './unrunToolCalls.js';
 import { loopVarKeys } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
@@ -1434,9 +1435,12 @@ export async function buildAgentTurnInput(
     );
   }
 
-  const newToolResults = lastToolResults
-    ? buildToolResultEnvelopes(lastToolResults, Date.now())
-    : undefined;
+  const toolResults = [
+    ...readUnrunToolResults(runtimeState, stepDef.stepId),
+    ...(lastToolResults ?? []),
+  ];
+  const newToolResults =
+    toolResults.length > 0 ? buildToolResultEnvelopes(toolResults, Date.now()) : undefined;
 
   // ── State-variable-first: read user input from canonical state variable ──
   const chatInputVarKey = `ai.agent.chatInput.${stepDef.stepId}`;
