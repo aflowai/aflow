@@ -6,11 +6,18 @@ const mockMarkSessionDirty = vi.fn();
 const mockHookSafe = vi.fn();
 const mockResumeParentOnChildComplete = vi.fn();
 const mockBubbleChildPauseToParent = vi.fn();
+const mockAddControlMessage = vi.fn();
+const mockForgetLinkedConversation = vi.fn();
 
 vi.mock('@aflow/redis', () => ({
   getSessionState: (...args: unknown[]) => mockGetSessionState(...args),
   updateSessionState: (...args: unknown[]) => mockUpdateSessionState(...args),
   markSessionDirty: (...args: unknown[]) => mockMarkSessionDirty(...args),
+  addControlMessage: (...args: unknown[]) => mockAddControlMessage(...args),
+}));
+
+vi.mock('../linkedConversation.js', () => ({
+  forgetLinkedConversation: (...args: unknown[]) => mockForgetLinkedConversation(...args),
 }));
 
 vi.mock('@aflow/cybernetic-runtime', () => ({
@@ -87,6 +94,7 @@ describe('reconcileParentDelegationForChild', () => {
         pauseReason: 'agent_link_rest',
         finalOutputRef: 'mem:answer-2',
         linkCallerJson: '{}',
+        linkAnsweredStepExecutionId: 'link-step-2',
       })
       .mockResolvedValueOnce({
         sessionId: 'caller-1',
@@ -112,6 +120,43 @@ describe('reconcileParentDelegationForChild', () => {
     );
     // The rest is no pause on a person: nothing bubbles to the caller.
     expect(mockBubbleChildPauseToParent).not.toHaveBeenCalled();
+  });
+
+  it('never hands a follow-up the answer to the question before it while its resume has not landed', async () => {
+    // The follow-up has pointed the session at link-step-2, and the resume
+    // that asks its question has not landed by the supervision sweep. The rest
+    // still holds the answer to link-step-1.
+    mockGetSessionState
+      .mockResolvedValueOnce({
+        sessionId: 'linked-1',
+        parentSessionId: 'caller-1',
+        parentStepExecutionId: 'link-step-2',
+        status: 'PAUSED',
+        pauseReason: 'agent_link_rest',
+        finalOutputRef: 'mem:answer-1',
+        linkCallerJson: '{}',
+        linkAnsweredStepExecutionId: 'link-step-1',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'caller-1',
+        status: 'WAITING_ON_CHILD',
+        waitingForChildSessionIds: ['linked-1'],
+      });
+
+    const outcome = await reconcileParentDelegationForChild({
+      redis: {} as never,
+      tenantId: 'a0000000-0000-0000-0000-000000000001',
+      childRunId: 'linked-1',
+      reason: 'delegation-supervision',
+    });
+
+    // The call waits for its own answer. It gets no stale answer and no
+    // failure, and the session is neither cancelled nor forgotten.
+    expect(outcome).toBe('child_not_resting');
+    expect(mockResumeParentOnChildComplete).not.toHaveBeenCalled();
+    expect(mockBubbleChildPauseToParent).not.toHaveBeenCalled();
+    expect(mockAddControlMessage).not.toHaveBeenCalled();
+    expect(mockForgetLinkedConversation).not.toHaveBeenCalled();
   });
 
   it('leaves a resting linked session alone once its caller no longer waits on it', async () => {

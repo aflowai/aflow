@@ -420,8 +420,9 @@ tenant one question, as a tool call. Its source kind is `agent`.
   message through `resume_run`, under the same header and as
   `agent_link_question` data. After an answer the session rests: it is
   `PAUSED` with `pauseReason: 'agent_link_rest'` and no `requestedInputRef`, so
-  it asks no person and is no Action Center item. The reconcile reads that rest
-  as the call's answer. A call while the conversation still answers an earlier
+  it asks no person and is no Action Center item. The rest names the call it
+  answered, and the reconcile reads it as the answer to that call alone. A
+  follow-up whose resume has not landed waits for its own answer. A call while the conversation still answers an earlier
   question fails with `AGENT_LINK_QUESTION_OPEN`, naming the open call.
 - **The bounds.** A linked session asks no person. A write its space's policy
   gates fails with a non-retryable `permission` error and is never parked. One

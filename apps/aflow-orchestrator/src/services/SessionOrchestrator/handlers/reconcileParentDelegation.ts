@@ -100,7 +100,10 @@ export type ReconcileOutcome =
   | 'parent_restored_to_waiting'
   /** Required payloadStore / agentDefLoader missing for a PAUSED child — bubble could not fire. */
   | 'bubble_dependencies_missing'
-  /** Child reached an unexpected status (RUNNING/QUEUED/...); nothing to dispatch yet. */
+  /**
+   * Child reached an unexpected status (RUNNING/QUEUED/...), or a linked session
+   * rests on an earlier call's answer; nothing to dispatch yet.
+   */
   | 'child_not_resting';
 
 /**
@@ -186,13 +189,24 @@ export async function reconcileParentDelegationForChild(
     return 'parent_restored_to_waiting';
   }
 
-  // A linked session that rests between questions has answered the call it
-  // waits on (Plan 351 P5). The rest asks no person, so the answer returns.
+  // A linked session resting between questions (Plan 351 P5). Its rest holds
+  // the answer to the call it answered, and asks no person. A follow-up points
+  // the session at its own call before its resume lands, so a rest that
+  // answered an earlier call holds nothing for this one. The call waits for
+  // its resume, and its deadline bounds the wait.
   if (
     childState.status === 'PAUSED' &&
     childState.linkCallerJson !== undefined &&
     childState.pauseReason === AGENT_LINK_REST_PAUSE_REASON
   ) {
+    if (childState.linkAnsweredStepExecutionId !== childState.parentStepExecutionId) {
+      log.debug(
+        `[delegation-reconcile] Linked session ${childRunId} rests on the answer to ` +
+          `${childState.linkAnsweredStepExecutionId ?? 'no call'}, not to call ` +
+          `${childState.parentStepExecutionId}; waiting for its resume (reason=${reason})`,
+      );
+      return 'child_not_resting';
+    }
     await resumeParentOnChildComplete(
       redis,
       tenantId,

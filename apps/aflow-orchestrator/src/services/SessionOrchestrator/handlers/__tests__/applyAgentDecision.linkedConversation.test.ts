@@ -174,6 +174,8 @@ function makeParams(decision: Record<string, unknown>, opts: { conversation?: bo
         linkCallerJson: CALLER,
         linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
         linkTurnsOf: LINKED,
+        parentSessionId: 'caller-1',
+        parentStepExecutionId: 'link-step-2',
         ...(opts.conversation === false
           ? {}
           : { linkConversationJson: JSON.stringify({ rootRunId: 'root-run', halfId: HALF }) }),
@@ -255,6 +257,8 @@ describe('an answer in a conversation (P5)', () => {
       pauseReason: 'agent_link_rest',
       currentStepId: 'chat',
       currentStepExecutionId: STEP_EXEC_ID,
+      // The rest names the call it answered, so a later call never takes it.
+      linkAnsweredStepExecutionId: 'link-step-2',
     });
     // The rest asks no one: no request a person could be shown or told of.
     expect(runUpdates['requestedInputRef']).toBeUndefined();

@@ -232,6 +232,9 @@ export async function restLinkedSessionAfterAnswer(
     currentStepId: result.stepId,
     currentStepExecutionId: result.stepExecutionId,
     ...(outputRef !== undefined ? { finalOutputRef: outputRef } : {}),
+    ...(runHotState.parentStepExecutionId !== undefined
+      ? { linkAnsweredStepExecutionId: runHotState.parentStepExecutionId }
+      : {}),
   };
   // The cleared delegation fields come first, so the rest's own pause fields
   // stand over them.

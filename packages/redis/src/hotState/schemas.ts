@@ -275,6 +275,13 @@ export const SessionHotStateSchema = z.object({
    * `agent.link.ask` on each call. The answer reports its cost from these bases.
    */
   linkQuestionJson: z.string().optional(),
+  /**
+   * The call whose answer the resting linked session holds: the
+   * `parentStepExecutionId` it answered, written with the rest (P5). A follow-up
+   * points the session at its own call before its resume lands, so a rest that
+   * names an earlier call holds no answer to the call it names now.
+   */
+  linkAnsweredStepExecutionId: z.string().optional(),
 
   usageSummary: RunUsageSummarySchema.optional(),
 
