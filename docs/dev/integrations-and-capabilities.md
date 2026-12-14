@@ -376,7 +376,9 @@ tenant one question, as a tool call. Its source kind is `agent`.
 - **Two halves.** Each space's admin binds the half its space holds, through
   `POST /v1/spaces/:spaceId/integrations/agent-links` with `{ peerSpaceId }`.
   `GET` lists the halves and `DELETE …/agent-links/:halfId` removes one. Each
-  half carries `ask` and `answer`, both on by default. A call from A to B is
+  half carries `ask` and `answer`, both on by default. A second `POST` for the
+  same peer sets only the switches its body names, and the others keep their
+  stored values. A call from A to B is
   live only while A's half has `ask` on and B's half has `answer` on. A half
   with no half back reports `awaiting_peer`.
 - **The tool.** A live link is one tool, `agent:<halfId>/ask`, called as

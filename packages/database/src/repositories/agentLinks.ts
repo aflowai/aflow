@@ -3,7 +3,7 @@
  * reads both halves every time it is made.
  */
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
-import type { TenantId } from '@aflow/schemas';
+import { agentLinkBindSwitches, type TenantId } from '@aflow/schemas';
 import type { Database } from '../database.js';
 import { createTenantContext } from '../tenant/context.js';
 import { withTenantSchema } from '../tenant/queries.js';
@@ -163,7 +163,9 @@ export async function readAgentLinkSpace(
 
 /**
  * Bind the half `spaceId` holds naming `peerSpaceId`, or set its switches when
- * it is bound already. One space's half is written, never the peer's.
+ * it is bound already. A first bind turns on each switch it does not name. A
+ * re-bind sets only the switches it names and keeps the others as stored.
+ * One space's half is written, never the peer's.
  */
 export async function upsertAgentLinkHalf(
   db: Database,
@@ -171,24 +173,24 @@ export async function upsertAgentLinkHalf(
   params: {
     spaceId: string;
     peerSpaceId: string;
-    ask: boolean;
-    answer: boolean;
+    ask?: boolean | undefined;
+    answer?: boolean | undefined;
     createdBy?: string | undefined;
   },
 ): Promise<AgentLinkHalfRow> {
+  const switches = agentLinkBindSwitches(params);
   return withTenantSchema(db, createTenantContext(tenantId), async (tx) => {
     const [row] = await tx
       .insert(agentLinkHalves)
       .values({
         spaceId: params.spaceId,
         peerSpaceId: params.peerSpaceId,
-        ask: params.ask,
-        answer: params.answer,
+        ...switches.create,
         ...(params.createdBy !== undefined ? { createdBy: params.createdBy } : {}),
       })
       .onConflictDoUpdate({
         target: [agentLinkHalves.spaceId, agentLinkHalves.peerSpaceId],
-        set: { ask: params.ask, answer: params.answer, updatedAt: new Date() },
+        set: { ...switches.update, updatedAt: new Date() },
       })
       .returning();
     if (!row) throw new Error('The link half was not written.');

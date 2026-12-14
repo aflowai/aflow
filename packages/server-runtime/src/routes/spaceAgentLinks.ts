@@ -7,7 +7,8 @@
  *   POST   /v1/spaces/:spaceId/integrations/agent-links           { peerSpaceId, ask?, answer? }
  *   DELETE /v1/spaces/:spaceId/integrations/agent-links/:halfId
  *
- * A second POST naming the same peer sets the half's switches.
+ * A second POST naming the same peer sets only the switches its body names.
+ * A switch it leaves out keeps its stored value.
  */
 import type { FastifyPluginCallback } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -88,7 +89,8 @@ export const spaceAgentLinksRoutes: FastifyPluginCallback = (fastify, _options, 
         tags: ['Spaces'],
         summary: "Bind this space's half of an agent link, or set its switches",
         description:
-          "Writes the half this space holds and never the peer's. Both switches are on by default. " +
+          "Writes the half this space holds and never the peer's. A first bind turns on each switch the body leaves out. " +
+          'A later bind sets only the switches the body names, and the others keep their stored values. ' +
           'The link takes questions only once the peer binds its half back.',
         params: z.object({ spaceId: z.string().uuid() }),
         body: AgentLinkBindInputSchema,

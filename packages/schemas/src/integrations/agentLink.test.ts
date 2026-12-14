@@ -1,6 +1,8 @@
 /** Plan 351 P1 — the schema half of an agent link. */
 import { describe, expect, it } from 'vitest';
 import {
+  agentLinkBindSwitches,
+  AgentLinkBindInputSchema,
   agentLinkCallName,
   agentLinkCallerHeader,
   agentLinkCard,
@@ -89,6 +91,31 @@ describe('liveness (D1)', () => {
 
   it('is live with both halves at their defaults, in both directions', () => {
     expect(agentLinkLiveness(on, on)).toEqual({ live: true });
+  });
+});
+
+describe('a bind writes only the switches it names (D1)', () => {
+  const peerSpaceId = '22222222-2222-4222-8222-222222222222';
+
+  it('keeps an absent switch absent from the parsed body', () => {
+    expect(AgentLinkBindInputSchema.parse({ peerSpaceId, ask: false })).toEqual({
+      peerSpaceId,
+      ask: false,
+    });
+  });
+
+  it('turns both switches on for a first bind that names neither', () => {
+    expect(agentLinkBindSwitches({}).create).toEqual({ ask: true, answer: true });
+  });
+
+  it('keeps answer off through a re-bind that names only ask', () => {
+    let stored = agentLinkBindSwitches({}).create;
+    stored = { ...stored, ...agentLinkBindSwitches({ answer: false }).update };
+    const rebind = agentLinkBindSwitches(
+      AgentLinkBindInputSchema.parse({ peerSpaceId, ask: false }),
+    );
+    expect(rebind.update).toEqual({ ask: false });
+    expect({ ...stored, ...rebind.update }).toEqual({ ask: false, answer: false });
   });
 });
 

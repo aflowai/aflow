@@ -151,13 +151,34 @@ export function agentLinkLiveness(
   return { live: true };
 }
 
-/** The bind body of `POST /v1/spaces/:spaceId/integrations/agent-links`. */
+/**
+ * The bind body of `POST /v1/spaces/:spaceId/integrations/agent-links`. A
+ * switch the body leaves out is on for a first bind. On a re-bind it keeps
+ * its stored value, so changing one switch never reopens the other.
+ */
 export const AgentLinkBindInputSchema = z.object({
   peerSpaceId: z.string().uuid(),
-  ask: z.boolean().default(true),
-  answer: z.boolean().default(true),
+  ask: z.boolean().optional(),
+  answer: z.boolean().optional(),
 });
 export type AgentLinkBindInput = z.infer<typeof AgentLinkBindInputSchema>;
+
+/**
+ * What a bind writes: `create` is a first bind's row, both switches on unless
+ * named. `update` is a re-bind's change, holding only the switches named.
+ */
+export function agentLinkBindSwitches(input: {
+  ask?: boolean | undefined;
+  answer?: boolean | undefined;
+}): { create: AgentLinkHalfSwitches; update: Partial<AgentLinkHalfSwitches> } {
+  return {
+    create: { ask: input.ask ?? true, answer: input.answer ?? true },
+    update: {
+      ...(input.ask !== undefined ? { ask: input.ask } : {}),
+      ...(input.answer !== undefined ? { answer: input.answer } : {}),
+    },
+  };
+}
 
 /** One half as the operator's listing reports it. */
 export const AgentLinkHalfSchema = z.object({
