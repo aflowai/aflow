@@ -212,11 +212,43 @@ export const AgentLinkAskOutputSchema = z.object({
     agentName: z.string(),
   }),
   linkedSessionId: z.string(),
-  /** Model turns the linked session took. */
+  /**
+   * True for a follow-up: the linked session answered an earlier question of
+   * this root run over the same link, and has it in its context (P5).
+   */
+  continued: z.boolean(),
+  /** Model turns this question took. */
   turns: z.number().int().min(0),
-  /** Tokens the linked session spent, input and output together. */
+  /** Tokens this question spent, input and output together. */
   tokens: z.number().int().min(0),
-  /** What the linked session cost in USD. The target space pays it. */
+  /** What this question cost in USD. The target space pays it. */
   costUsd: z.number().min(0),
 });
 export type AgentLinkAskOutput = z.infer<typeof AgentLinkAskOutputSchema>;
+
+/**
+ * Why a linked session rests between questions (P5). It waits for the next
+ * question over its link, as a chat session waits between messages. No
+ * person is asked, so the rest holds no request.
+ */
+export const AGENT_LINK_REST_PAUSE_REASON = 'agent_link_rest';
+
+/** The conversation a linked session holds: one link half within one root run (P5). */
+export const AgentLinkConversationSchema = z.object({
+  rootRunId: z.string().min(1),
+  halfId: z.string().uuid(),
+});
+export type AgentLinkConversation = z.infer<typeof AgentLinkConversationSchema>;
+
+/**
+ * The question a linked session answers now. The bases are the conversation's
+ * turns, tokens and cost when the question was asked, so the answer reports
+ * this question's cost alone.
+ */
+export const AgentLinkQuestionSchema = z.object({
+  continued: z.boolean(),
+  turnsBase: z.number().int().min(0),
+  tokensBase: z.number().min(0),
+  costUsdBase: z.number().min(0),
+});
+export type AgentLinkQuestion = z.infer<typeof AgentLinkQuestionSchema>;

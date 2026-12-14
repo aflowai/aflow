@@ -42,6 +42,7 @@ export const AgentLinkOperationRegistrations: OperationRegistration[] = [
       pitfalls: [
         'The other agent cannot see this conversation, so the question carries its own context',
         'One root run asks 8 questions over all its links unless the operator sets another number. Each question has 10 minutes',
+        'A follow-up over the same link in the same root run continues the other agent’s conversation, one question at a time, and its result says continued: true',
       ],
       minimalExampleInput: {
         question: 'Which plan covers the Store rehearsal gate?',

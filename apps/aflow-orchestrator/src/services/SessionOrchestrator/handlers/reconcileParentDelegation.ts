@@ -1,5 +1,6 @@
 import type { Redis } from 'ioredis';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
+import { AGENT_LINK_REST_PAUSE_REASON } from '@aflow/schemas';
 import type {
   AgentDefinition,
   IdempotencyKey,
@@ -23,6 +24,7 @@ import {
 } from '../helpers/delegationState.js';
 import { resumeParentOnChildComplete, type ChildErrorInfo } from './resumeParentOnChildComplete.js';
 import { bubbleChildPauseToParent } from './bubbleChildPause.js';
+import { forgetLinkedConversation } from './linkedConversation.js';
 
 type AgentDefLoader = (
   tenantId: string,
@@ -184,9 +186,29 @@ export async function reconcileParentDelegationForChild(
     return 'parent_restored_to_waiting';
   }
 
+  // A linked session that rests between questions has answered the call it
+  // waits on (Plan 351 P5). The rest asks no person, so the answer returns.
+  if (
+    childState.status === 'PAUSED' &&
+    childState.linkCallerJson !== undefined &&
+    childState.pauseReason === AGENT_LINK_REST_PAUSE_REASON
+  ) {
+    await resumeParentOnChildComplete(
+      redis,
+      tenantId,
+      childRunId,
+      'SUCCEEDED',
+      childState.finalOutputRef,
+      payloadStore,
+    );
+    return 'result_enqueued';
+  }
+
   // A linked session asks no person (Plan 351 D5), so its pause never climbs
-  // to the caller. The call fails and the linked session is cancelled.
+  // to the caller. The call fails, and the linked session is cancelled with
+  // its conversation.
   if (childState.status === 'PAUSED' && childState.linkCallerJson !== undefined) {
+    await forgetLinkedConversation(redis, childState);
     await resumeParentOnChildComplete(redis, tenantId, childRunId, 'FAILED', undefined, undefined, {
       code: 'LINKED_SESSION_PAUSED',
       message:

@@ -1,7 +1,9 @@
 /**
- * Plan 351 D9 — a linked session carries a `budget_limit` of 12 turns. A
- * session that reaches the ceiling and asks for another turn closes, and the
- * call that opened it fails naming the ceiling. A session under it runs on.
+ * Plan 351 D9, P5 — a conversation over a link carries a `budget_limit` of 12
+ * turns, counted in one ledger across its questions and the sessions its
+ * linked session delegates to. A session that reaches the ceiling and asks for
+ * another turn closes with its conversation, and the waiting call fails naming
+ * the ceiling. A session under it runs on.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_LINK_TURNS_PER_LINKED_SESSION } from '@aflow/schemas';
@@ -10,6 +12,11 @@ const mockGetSessionState = vi.fn();
 const mockGetStepState = vi.fn();
 const mockAddStepResult = vi.fn();
 const mockAddControlMessage = vi.fn();
+const ledger = vi.hoisted(() => ({
+  turns: new Set<string>(),
+  forgotten: [] as unknown[][],
+  order: [] as string[],
+}));
 
 vi.mock('@aflow/redis', () => ({
   getSessionState: (...args: unknown[]) => mockGetSessionState(...args),
@@ -21,6 +28,16 @@ vi.mock('@aflow/redis', () => ({
   addStepResult: (...args: unknown[]) => mockAddStepResult(...args),
   addControlMessage: (...args: unknown[]) => mockAddControlMessage(...args),
   removeWaitingChild: vi.fn(() => Promise.resolve(0)),
+  readAgentLinkTurns: () => Promise.resolve(ledger.turns.size),
+  countAgentLinkTurn: (_r: unknown, _t: string, _of: string, turn: string) => {
+    ledger.turns.add(turn);
+    return Promise.resolve(ledger.turns.size);
+  },
+  forgetAgentLinkConversation: (...args: unknown[]) => {
+    ledger.forgotten.push(args.slice(1));
+    ledger.order.push('forget');
+    return Promise.resolve();
+  },
 }));
 vi.mock('../../helpers/delegationState.js', () => ({ leaveChildWaitToRunning: vi.fn() }));
 
@@ -44,8 +61,20 @@ function linkedState(turns: number, linkTurnBudget: number | null = 12) {
   } as never;
 }
 
+/** The ledger already holds `turns` turns, as earlier questions and delegatees left it. */
+function ledgerHolds(turns: number): void {
+  ledger.turns = new Set(Array.from({ length: turns }, (_, i) => `earlier-turn-${String(i)}`));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  ledger.turns = new Set();
+  ledger.forgotten = [];
+  ledger.order = [];
+  mockAddStepResult.mockImplementation(() => {
+    ledger.order.push('fail');
+    return Promise.resolve();
+  });
   mockGetSessionState
     .mockResolvedValueOnce({
       sessionId: 'linked-1',
@@ -74,6 +103,7 @@ describe('the turn ceiling of a linked session', () => {
       {} as never,
       linkedState(AGENT_LINK_TURNS_PER_LINKED_SESSION),
       'invoke_step',
+      'turn-12',
     );
 
     expect(closed).toBe(true);
@@ -101,6 +131,7 @@ describe('the turn ceiling of a linked session', () => {
       {} as never,
       linkedState(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1),
       'invoke_steps',
+      'turn-11',
     );
 
     expect(closed).toBe(false);
@@ -110,11 +141,87 @@ describe('the turn ceiling of a linked session', () => {
 
   it('lets the last turn answer', () => {
     expect(
-      linkedSessionTurnCeilingError(linkedState(AGENT_LINK_TURNS_PER_LINKED_SESSION), 'complete'),
+      linkedSessionTurnCeilingError(
+        linkedState(0),
+        AGENT_LINK_TURNS_PER_LINKED_SESSION,
+        'complete',
+      ),
     ).toBeNull();
   });
 
   it('holds no ceiling for a session the link did not stamp', () => {
-    expect(linkedSessionTurnCeilingError(linkedState(40, null), 'invoke_step')).toBeNull();
+    expect(linkedSessionTurnCeilingError(linkedState(40, null), 40, 'invoke_step')).toBeNull();
+  });
+});
+
+describe('the turn ceiling binds the whole conversation (P5)', () => {
+  /** A session counting into the conversation ledger of `linked-1`. */
+  function ledgerState(ownTurns: number, conversation = true) {
+    return {
+      ...(linkedState(ownTurns) as object),
+      linkTurnsOf: 'linked-1',
+      ...(conversation
+        ? {
+            linkConversationJson: JSON.stringify({
+              rootRunId: 'root-run',
+              halfId: '33333333-3333-4333-8333-333333333333',
+            }),
+          }
+        : {}),
+    } as never;
+  }
+
+  it('counts turns across questions: a follow-up at turn 3 of its own closes at the 12th of the conversation', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+
+    const closed = await closeLinkedSessionAtTurnCeiling(
+      {} as never,
+      ledgerState(3),
+      'invoke_step',
+      'follow-up-turn-3',
+    );
+
+    expect(closed).toBe(true);
+    expect(ledger.turns.size).toBe(AGENT_LINK_TURNS_PER_LINKED_SESSION);
+    expect((mockAddStepResult.mock.calls[0]![1] as { error: { code: string } }).error.code).toBe(
+      AGENT_LINK_TURN_CEILING,
+    );
+    // The conversation is forgotten before the call fails, so the next call opens a new one.
+    expect(ledger.forgotten).toEqual([
+      [TENANT, 'root-run', '33333333-3333-4333-8333-333333333333', 'linked-1'],
+    ]);
+    expect(ledger.order).toEqual(['forget', 'fail']);
+  });
+
+  it('counts the turns of a session the linked session delegates to', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+
+    // A delegatee with one turn of its own: its turn is the conversation's 12th.
+    const closed = await closeLinkedSessionAtTurnCeiling(
+      {} as never,
+      ledgerState(1, false),
+      'invoke_step',
+      'delegatee-turn-1',
+    );
+
+    expect(closed).toBe(true);
+    expect(ledger.turns.has('delegatee-turn-1')).toBe(true);
+    // A delegatee holds no conversation of its own to forget.
+    expect(ledger.forgotten).toEqual([]);
+  });
+
+  it('counts a redelivered turn once', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 2);
+
+    await closeLinkedSessionAtTurnCeiling({} as never, ledgerState(5), 'invoke_step', 'turn-x');
+    const closed = await closeLinkedSessionAtTurnCeiling(
+      {} as never,
+      ledgerState(5),
+      'invoke_step',
+      'turn-x',
+    );
+
+    expect(closed).toBe(false);
+    expect(ledger.turns.size).toBe(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
   });
 });

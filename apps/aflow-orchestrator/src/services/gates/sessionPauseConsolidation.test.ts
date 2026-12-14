@@ -63,6 +63,9 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/applyAgentDecision.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/guardrailEscalationPause.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/loopGuardPause.ts',
+  // A linked session resting between questions (Plan 351 P5). applyAgentDecision
+  // returns handled=true, and the sweep's reconcile reads the rest as an answer.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/linkedConversation.ts',
   // Pauses at session creation; startRun routes right after it returns.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/inputPause.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/startRun.ts',

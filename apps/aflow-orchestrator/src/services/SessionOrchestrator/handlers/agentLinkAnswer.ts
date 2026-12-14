@@ -4,8 +4,10 @@
  */
 import {
   AgentLinkCallerSchema,
+  AgentLinkQuestionSchema,
   renderUntrustedData,
   type AgentLinkAskOutput,
+  type AgentLinkQuestion,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 
@@ -45,16 +47,46 @@ export interface AgentLinkAnsweredBy {
   agentName: string;
 }
 
+/** The question the linked session answers now. A session without one answers its first. */
+export function readAgentLinkQuestion(
+  state: Pick<SessionHotState, 'linkQuestionJson'>,
+): AgentLinkQuestion {
+  const first: AgentLinkQuestion = {
+    continued: false,
+    turnsBase: 0,
+    tokensBase: 0,
+    costUsdBase: 0,
+  };
+  if (state.linkQuestionJson === undefined) return first;
+  try {
+    const parsed = AgentLinkQuestionSchema.safeParse(JSON.parse(state.linkQuestionJson));
+    return parsed.success ? parsed.data : first;
+  } catch {
+    return first;
+  }
+}
+
 export function buildAgentLinkAnswer(params: {
   linkedSessionId: string;
-  childState: Pick<SessionHotState, 'runtimeState' | 'usageSummary' | 'spaceId' | 'linkCallerJson'>;
+  childState: Pick<
+    SessionHotState,
+    'runtimeState' | 'usageSummary' | 'spaceId' | 'linkCallerJson' | 'linkQuestionJson'
+  >;
   childOutput: unknown;
   answeredBy: AgentLinkAnsweredBy | undefined;
+  /** The conversation's turns from its ledger. Absent reads the session's own turns. */
+  turnsTaken?: number;
 }): AgentLinkAskOutput {
   const { childState } = params;
   // The caller stamp is checked so a session that is not linked never takes
   // this shape by accident. Its content is the caller's, not the answerer's.
   AgentLinkCallerSchema.parse(JSON.parse(childState.linkCallerJson ?? 'null'));
+  // A follow-up reports its own cost: the conversation's totals less what
+  // they were when this question was asked (P5).
+  const question = readAgentLinkQuestion(childState);
+  const turnsTaken = params.turnsTaken ?? agentTurnsTaken(childState);
+  const tokens = childState.usageSummary?.totalTokens ?? 0;
+  const costUsd = childState.usageSummary?.totalCostUsd ?? 0;
   return {
     answer: renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput)),
     answeredBy: params.answeredBy ?? {
@@ -63,9 +95,10 @@ export function buildAgentLinkAnswer(params: {
       agentName: '',
     },
     linkedSessionId: params.linkedSessionId,
-    turns: agentTurnsTaken(childState),
-    tokens: childState.usageSummary?.totalTokens ?? 0,
-    costUsd: childState.usageSummary?.totalCostUsd ?? 0,
+    continued: question.continued,
+    turns: Math.max(0, turnsTaken - question.turnsBase),
+    tokens: Math.max(0, tokens - question.tokensBase),
+    costUsd: Math.max(0, costUsd - question.costUsdBase),
   };
 }
 

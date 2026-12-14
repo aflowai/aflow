@@ -49,6 +49,47 @@ describe('buildAgentLinkAnswer', () => {
     });
   });
 
+  it('reports a follow-up as continued, with this question’s cost alone (P5)', () => {
+    const out = buildAgentLinkAnswer({
+      linkedSessionId: 'linked-1',
+      childState: {
+        linkCallerJson: CALLER,
+        linkQuestionJson: JSON.stringify({
+          continued: true,
+          turnsBase: 4,
+          tokensBase: 91_500,
+          costUsdBase: 0.42,
+        }),
+        spaceId: 'fc',
+        usageSummary: {
+          totalPromptTokens: 100_000,
+          totalCompletionTokens: 2_000,
+          totalTokens: 102_000,
+          totalCostUsd: 0.5,
+          models: ['glm-pro'],
+        },
+      },
+      childOutput: 'Plan 346 again.',
+      answeredBy: { spaceId: 'fc', spaceName: 'Full Circle', agentName: 'Helmsman' },
+      turnsTaken: 6,
+    });
+
+    expect(out).toMatchObject({ linkedSessionId: 'linked-1', continued: true, turns: 2 });
+    expect(out.tokens).toBe(10_500);
+    expect(out.costUsd).toBeCloseTo(0.08);
+  });
+
+  it('reports a first question as not continued', () => {
+    const out = buildAgentLinkAnswer({
+      linkedSessionId: 'linked-1',
+      childState: { linkCallerJson: CALLER },
+      childOutput: 'hi',
+      answeredBy: undefined,
+      turnsTaken: 1,
+    });
+    expect(out).toMatchObject({ continued: false, turns: 1, tokens: 0 });
+  });
+
   it('takes no shape for a session that is not linked', () => {
     expect(() =>
       buildAgentLinkAnswer({

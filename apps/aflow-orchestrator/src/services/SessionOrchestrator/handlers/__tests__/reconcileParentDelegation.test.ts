@@ -77,6 +77,70 @@ describe('reconcileParentDelegationForChild', () => {
     );
   });
 
+  it('reads a linked session resting between questions as the answer to its call (Plan 351 P5)', async () => {
+    mockGetSessionState
+      .mockResolvedValueOnce({
+        sessionId: 'linked-1',
+        parentSessionId: 'caller-1',
+        parentStepExecutionId: 'link-step-2',
+        status: 'PAUSED',
+        pauseReason: 'agent_link_rest',
+        finalOutputRef: 'mem:answer-2',
+        linkCallerJson: '{}',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'caller-1',
+        status: 'WAITING_ON_CHILD',
+        waitingForChildSessionIds: ['linked-1'],
+      });
+
+    const outcome = await reconcileParentDelegationForChild({
+      redis: {} as never,
+      tenantId: 'a0000000-0000-0000-0000-000000000001',
+      childRunId: 'linked-1',
+      reason: 'test:linked_rest',
+    });
+
+    expect(outcome).toBe('result_enqueued');
+    expect(mockResumeParentOnChildComplete).toHaveBeenCalledWith(
+      expect.anything(),
+      'a0000000-0000-0000-0000-000000000001',
+      'linked-1',
+      'SUCCEEDED',
+      'mem:answer-2',
+      undefined,
+    );
+    // The rest is no pause on a person: nothing bubbles to the caller.
+    expect(mockBubbleChildPauseToParent).not.toHaveBeenCalled();
+  });
+
+  it('leaves a resting linked session alone once its caller no longer waits on it', async () => {
+    mockGetSessionState
+      .mockResolvedValueOnce({
+        sessionId: 'linked-1',
+        parentSessionId: 'caller-1',
+        parentStepExecutionId: 'link-step-1',
+        status: 'PAUSED',
+        pauseReason: 'agent_link_rest',
+        linkCallerJson: '{}',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'caller-1',
+        status: 'RUNNING',
+        waitingForChildSessionIds: [],
+      });
+
+    const outcome = await reconcileParentDelegationForChild({
+      redis: {} as never,
+      tenantId: 'a0000000-0000-0000-0000-000000000001',
+      childRunId: 'linked-1',
+      reason: 'test:linked_rest_answered',
+    });
+
+    expect(outcome).toBe('parent_not_tracking_child');
+    expect(mockResumeParentOnChildComplete).not.toHaveBeenCalled();
+  });
+
   it('bubbles paused child state when parent is tracking child', async () => {
     mockGetSessionState
       .mockResolvedValueOnce({

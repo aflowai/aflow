@@ -78,6 +78,15 @@ export interface ProjectionWorkerDeps {
    * the step lifecycle at all.
    */
   completionSchedules?: CompletionScheduleRecorder;
+  /**
+   * Closes the conversations over agent links a root run opened, once the run
+   * is terminal (Plan 351 P5): `closeRootRunConversations`.
+   */
+  closeLinkConversations?: (
+    tenantId: string,
+    rootRunId: string,
+    traceId: string,
+  ) => Promise<unknown>;
 }
 
 export interface ProjectionWorker {
@@ -295,7 +304,15 @@ export function createProjectionWorker(
   deps: ProjectionWorkerDeps,
   config: ProjectionWorkerConfig = {},
 ): ProjectionWorker {
-  const { redis, db, sqlClient, manifestService, payloadStore, completionSchedules } = deps;
+  const {
+    redis,
+    db,
+    sqlClient,
+    manifestService,
+    payloadStore,
+    completionSchedules,
+    closeLinkConversations,
+  } = deps;
   const { intervalMs = 3000, batchSize = 50 } = config;
   const log = getOrchestratorLogger().child({ component: 'projection-worker' });
 
@@ -643,6 +660,17 @@ export function createProjectionWorker(
         err,
         { tenantId, runId },
       );
+    }
+
+    // A root run's end closes every conversation over a link it opened (Plan
+    // 351 P5). Here because projection sees every terminal transition. Not
+    // swallowed: a throw leaves the candidate armed, and the retry closes them.
+    if (
+      closeLinkConversations &&
+      TERMINAL_STATES.has(runState.status) &&
+      runState.parentSessionId === undefined
+    ) {
+      await closeLinkConversations(tenantId, runId, runState.traceId ?? '');
     }
 
     // Clean up recovery data for truly terminal runs
