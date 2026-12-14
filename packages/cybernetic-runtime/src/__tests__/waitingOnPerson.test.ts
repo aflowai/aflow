@@ -120,7 +120,7 @@ async function turn(): Promise<string> {
     db: {} as never,
     redis,
   });
-  return read.text;
+  return read.sections.map((s) => s.text).join('\n\n');
 }
 
 /** The section's lines, from its heading to the blank line that ends it. */

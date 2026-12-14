@@ -290,9 +290,7 @@ async function runNativeFunctionCallingPath(
           },
           // Only the tiers actually emitted. `applyCacheStrategy` marks the
           // FIRST N system blocks, and `assembleRequest` emits only non-empty
-          // tiers — so a fixed count would mark the volatile tail on any turn
-          // that ships fewer tiers, paying a cache write every turn for a block
-          // that never repeats.
+          // tiers, so a fixed count could mark a block that is not there.
           systemBreakpointCount: cacheableSystemBlockCount,
         }
       : undefined;

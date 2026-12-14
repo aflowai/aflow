@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { renderAttentionContext, type HelmsmanAttentionContext } from '../attentionBuilder.js';
+import {
+  renderAttentionContext,
+  renderAttentionSections,
+  type HelmsmanAttentionContext,
+} from '../attentionBuilder.js';
 
 /**
  * Plan 233 — surfaced items must carry their ids in the rendered attention block,
@@ -91,5 +95,58 @@ describe('renderAttentionContext — surfaced items carry ids (Plan 233)', () =>
       COLD,
     );
     expect(text).toContain(ANOMALY_ID);
+  });
+});
+
+describe('the attention block as sections — Plan 352 §5.1', () => {
+  const withProposal = (): HelmsmanAttentionContext => ({
+    ...baseContext(),
+    pendingProposals: 1,
+    pendingProposalDetails: [
+      {
+        id: PROPOSAL_ID,
+        kind: 'workflow_refinement',
+        summary: 'Make the execute goal prescriptive',
+        confidence: 'high',
+        proposedAt: '2026-07-03T11:17:15.469Z',
+        resolutionRoute: 'tenant_ratification',
+        authorityLevel: 'require_operator',
+      },
+    ],
+    pendingAnomalies: 1,
+    pendingAnomalyDetails: [
+      {
+        id: ANOMALY_ID,
+        kind: 'drift',
+        severity: 'high',
+        summary: 'Eval pass rate dropped',
+        reportedAt: '2026-07-03T10:00:00.000Z',
+      },
+    ],
+  });
+
+  it('gives each time as an absolute UTC minute, never a relative one', () => {
+    const text = renderAttentionContext(withProposal(), COLD);
+    expect(text).toContain('proposed 2026-07-03 11:17 UTC');
+    expect(text).toContain('reported 2026-07-03 10:00 UTC');
+    expect(text).not.toMatch(/\d+[mhd] ago|just now/);
+  });
+
+  it('keys each section by what it lists, and leaves out a section with nothing to say', () => {
+    const sections = renderAttentionSections(withProposal(), COLD);
+    expect(sections.map((s) => s.key)).toEqual(['Workflow runs', 'Pending proposals', 'Anomalies']);
+    expect(sections[0]?.text).toBe('No active workflow runs.');
+    expect(sections[1]?.text).toContain(PROPOSAL_ID);
+    expect(sections.every((s) => s.text === s.text.trim())).toBe(true);
+  });
+
+  it('renders the same sections the block reads, in its order', () => {
+    const text = renderAttentionContext(withProposal(), COLD);
+    let at = 0;
+    for (const section of renderAttentionSections(withProposal(), COLD)) {
+      const found = text.indexOf(section.text, at);
+      expect(found).toBeGreaterThanOrEqual(at);
+      at = found + section.text.length;
+    }
   });
 });

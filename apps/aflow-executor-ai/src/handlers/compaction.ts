@@ -229,6 +229,10 @@ interface CompactionRange {
  * a straddling exchange leaves the range alone and its turn's other atoms stay
  * in. Compacted atoms leave history, so nothing is compacted twice.
  */
+function isConversation(atom: AiMessageAtomV1): boolean {
+  return atom.sourceKind !== 'compaction_restore' && atom.sourceKind !== 'attention_update';
+}
+
 function identifyCompactionRange(
   allAtoms: AiMessageAtomV1[],
   shownAtoms: AiMessageAtomV1[],
@@ -263,19 +267,20 @@ function identifyCompactionRange(
   }
 
   const atoms = allAtoms.filter((a) => inRange.has(a.atomId));
-  // Restore atoms are removed with the range but do not count toward the
-  // minimum — enough real content turns must justify the summarizer call.
-  const contentTurns = new Set(
-    atoms.filter((a) => a.sourceKind !== 'compaction_restore').map((a) => a.turnNumber!),
-  );
+  // Restore atoms and attention updates are removed with the range but do not
+  // count toward the minimum — enough real content turns must justify the
+  // summarizer call.
+  const contentTurns = new Set(atoms.filter(isConversation).map((a) => a.turnNumber!));
   if (contentTurns.size < RETENTION_POLICY.minCompactableTurns) return undefined;
 
   const shownById = new Map(shownAtoms.map((a) => [a.atomId, a.message]));
   const entries: TranscriptEntry[] = [];
   for (const atom of atoms) {
     // Previous compaction_restore atoms are metadata, not conversation — the
-    // previous summary is passed separately via the merge prompt.
-    if (atom.sourceKind === 'compaction_restore') continue;
+    // previous summary is passed separately via the merge prompt. An attention
+    // update is state, not conversation: the first turn after a compaction
+    // appends the whole attention block again (Plan 352 §5.1).
+    if (!isConversation(atom)) continue;
     entries.push({
       turnNumber: atom.turnNumber!,
       sourceKind: atom.sourceKind,

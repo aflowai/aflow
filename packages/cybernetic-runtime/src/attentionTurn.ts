@@ -2,8 +2,9 @@ import type { Database } from '@aflow/database';
 import type { Redis } from 'ioredis';
 import {
   buildHelmsmanAttention,
-  renderAttentionContext,
+  renderAttentionSections,
   type AttentionConversation,
+  type AttentionSection,
 } from './attentionBuilder.js';
 import { markAttentionConsumed } from './ledger.js';
 import { getCyberneticLogger } from './logger.js';
@@ -11,7 +12,7 @@ import { pendingAttentionFor, renderedAttentionItemIds } from './pendingAttentio
 
 /** The attention block one Helmsman turn reads, and the ids of the attention items it shows. */
 export interface TurnAttention {
-  text: string;
+  sections: AttentionSection[];
   itemIds: string[];
 }
 
@@ -36,7 +37,7 @@ export async function readAttentionForTurn(params: {
     planRootIds: new Set(conversation.planRootIds),
   });
   return {
-    text: renderAttentionContext(attention, conversation),
+    sections: renderAttentionSections(attention, conversation),
     itemIds: renderedAttentionItemIds(items),
   };
 }

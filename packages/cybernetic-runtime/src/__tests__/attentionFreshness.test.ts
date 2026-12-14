@@ -252,7 +252,7 @@ async function turn(
       redis,
     });
   }
-  return attention.text;
+  return attention.sections.map((s) => s.text).join('\n\n');
 }
 
 function row(itemId: string): AttentionRow {
