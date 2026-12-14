@@ -165,6 +165,44 @@ describe('placeConnection', () => {
     ]);
   });
 
+  it('adds a link the stored list predates, and pins it (Plan 351 D2)', () => {
+    const link = connection({
+      bindingId: '33333333-3333-4333-8333-333333333333',
+      integrationId: '22222222-2222-4222-8222-222222222222',
+      label: 'Full Circle',
+      sourceKind: 'agent',
+      toolCount: 1,
+      tools: [{ name: 'ask', label: 'ask_full_circle', tokens: 90 }],
+    });
+    const stored: DirectiveConnectionRef[] = [
+      {
+        sourceKind: 'api',
+        integrationId: 'etoro',
+        bindingId: 'etoro-default',
+        placement: 'on_demand',
+      },
+    ];
+    expect(connectionPlacements(stored, [etoro, link])).toEqual({
+      'etoro-default': 'on_demand',
+    });
+    expect(
+      placeConnection({
+        stored,
+        connections: [etoro, link],
+        connection: link,
+        placement: 'always_on',
+      }),
+    ).toEqual([
+      ...stored,
+      {
+        sourceKind: 'agent',
+        integrationId: link.integrationId,
+        bindingId: link.bindingId,
+        placement: 'always_on',
+      },
+    ]);
+  });
+
   it('keeps a stored list once nothing is pinned, because its membership is a reach decision', () => {
     const stored: DirectiveConnectionRef[] = [
       {

@@ -1,16 +1,32 @@
 /**
- * Plan 351 P1 — a link on the agent's surface: one tool per live link, carded
- * from the peer space, reached only through a scope that names `agent`, and
- * lowered to `agent.link.ask`.
+ * Plan 351 — a link on the agent's surface: one tool per live link, carded
+ * from the peer space on every turn, reached only through a scope that names
+ * `agent`, pinned by an `always_on` connection, and lowered to
+ * `agent.link.ask`.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const linkHalves = vi.hoisted(() => ({ rows: [] as unknown[], reads: 0 }));
+vi.mock('@aflow/database', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getDatabase: () => ({}),
+  listAgentLinkHalves: vi.fn(async () => {
+    linkHalves.reads++;
+    return linkHalves.rows;
+  }),
+}));
+
 import { buildResult, type AgentLinkIntegrationRow } from './integrationReader.js';
 import { buildIntegrationScopeFilter } from './integrationScope.js';
-import { withPromotedToolsRevoked } from './capabilityShedding.js';
+import { applyCapabilitySettings, withPromotedToolsRevoked } from './capabilityShedding.js';
 import { effectiveOperationIdForSpec, loweredOperationForToolId } from './toolAccess.js';
-import { buildAgentLinkToolSpec } from './agentLinkTools.js';
-import type { DiscoveryScope } from './agentTurn.js';
-import type { IntegrationSourceKind } from '@aflow/schemas';
+import { buildAgentLinkToolSpec, resolveAgentLinkToolSpecs } from './agentLinkTools.js';
+import { buildAvailableTools, type DiscoveryScope } from './agentTurn.js';
+import {
+  agentLinkToolSpec,
+  type AgentDefinition,
+  type IntegrationSourceKind,
+} from '@aflow/schemas';
 
 const FULL_CIRCLE = '22222222-2222-4222-8222-222222222222';
 const HALF = '33333333-3333-4333-8333-333333333333';
@@ -127,5 +143,166 @@ describe('a promoted link tool', () => {
       { sourceKind: 'agent', integrationId: FULL_CIRCLE, bindingId: OTHER_HALF },
     ]);
     expect(Object.keys(kept ?? {})).toEqual(['agent:helmsman']);
+  });
+});
+
+describe('one store for the card (D3)', () => {
+  const TOOL_ID = `agent:${HALF}/ask`;
+  const on = { ask: true, answer: true };
+  const halfRow = (description: string | null, peerHalf: typeof on | null = on) => ({
+    half: { id: HALF, ...on },
+    peer: { id: FULL_CIRCLE, name: 'Full Circle', slug: 'full-circle', description },
+    peerHalf,
+  });
+
+  afterEach(() => {
+    linkHalves.rows = [];
+    linkHalves.reads = 0;
+  });
+
+  it('promotion and the turn build the same spec', () => {
+    const fromDescriptor = buildAgentLinkToolSpec(buildResult([linkRow()]).tools[0]!);
+    expect(fromDescriptor).toEqual(
+      agentLinkToolSpec(HALF, {
+        name: 'Full Circle',
+        slug: 'full-circle',
+        description: 'Plans and rehearses Store bundles.\nMore detail.',
+      }),
+    );
+  });
+
+  it('cards a promoted link from the peer row each turn, so an edit shows next turn', async () => {
+    const args = {
+      tenantId: 't',
+      spaceId: 'trading-joe',
+      pinnedHalfIds: new Set<string>(),
+      promotedToolIds: [TOOL_ID],
+    };
+    linkHalves.rows = [halfRow('Plans and rehearses Store bundles.')];
+    const before = await resolveAgentLinkToolSpecs(args);
+    linkHalves.rows = [halfRow('Runs the Store rehearsal gate.')];
+    const after = await resolveAgentLinkToolSpecs(args);
+
+    const firstLine = (turn: { promoted: Array<{ description: string }> }) =>
+      turn.promoted[0]!.description.split('\n')[0];
+    expect(firstLine(before)).toBe('Plans and rehearses Store bundles.');
+    expect(firstLine(after)).toBe('Runs the Store rehearsal gate.');
+    expect(linkHalves.reads).toBe(2);
+  });
+
+  it('reads nothing when the turn holds no link', async () => {
+    const turn = await resolveAgentLinkToolSpecs({
+      tenantId: 't',
+      spaceId: 'trading-joe',
+      pinnedHalfIds: new Set(),
+      promotedToolIds: ['agent:helmsman', 'api:b/ep'],
+    });
+    expect(turn).toEqual({ pinned: [], promoted: [] });
+    expect(linkHalves.reads).toBe(0);
+  });
+
+  it('drops a link that is no longer live', async () => {
+    linkHalves.rows = [halfRow('Plans.', { ask: true, answer: false })];
+    const turn = await resolveAgentLinkToolSpecs({
+      tenantId: 't',
+      spaceId: 'trading-joe',
+      pinnedHalfIds: new Set([HALF]),
+      promotedToolIds: [TOOL_ID],
+    });
+    expect(turn).toEqual({ pinned: [], promoted: [] });
+  });
+});
+
+describe('on demand by default (D2)', () => {
+  const TOOL_ID = `agent:${HALF}/ask`;
+  const on = { ask: true, answer: true };
+  const agent = {
+    schemaVersion: 1,
+    flowId: 'test-helmsman',
+    version: '1',
+    metadata: { name: 'Test', description: '' },
+    systemRole: null,
+    stateVariables: [],
+    steps: [
+      {
+        stepId: 'agent',
+        operation: 'ai.agent.turn',
+        stepType: 'ai',
+        config: {},
+        onSuccess: { next: [] },
+        onFailure: { next: [] },
+        tags: [],
+      },
+    ],
+    startStepId: 'agent',
+    allowedOperations: [],
+    supportedModes: ['api'],
+    status: 'published',
+  } as unknown as AgentDefinition;
+
+  const connection = (placement: 'always_on' | 'on_demand') => ({
+    sourceKind: 'agent',
+    integrationId: FULL_CIRCLE,
+    bindingId: HALF,
+    placement,
+  });
+
+  async function surface(placement: 'always_on' | 'on_demand', promoted: boolean) {
+    linkHalves.rows = [
+      {
+        half: { id: HALF, ...on },
+        peer: { id: FULL_CIRCLE, name: 'Full Circle', slug: 'full-circle', description: 'Plans.' },
+        peerHalf: on,
+      },
+    ];
+    const { pinnedConnections } = applyCapabilitySettings(
+      { coreOperations: [] },
+      { capabilityDiscovery: { connections: [connection(placement)] } },
+    );
+    const virtualTools = promoted ? { [TOOL_ID]: { discoveredAtTurn: 1 } } : undefined;
+    const links = await resolveAgentLinkToolSpecs({
+      tenantId: 't',
+      spaceId: 'trading-joe',
+      pinnedHalfIds: new Set(
+        (pinnedConnections ?? []).filter((c) => c.sourceKind === 'agent').map((c) => c.bindingId),
+      ),
+      promotedToolIds: Object.keys(virtualTools ?? {}),
+    });
+    const tools = buildAvailableTools(
+      agent,
+      'agent',
+      { coreOperations: [] },
+      virtualTools,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      links.pinned,
+      undefined,
+      undefined,
+      links.promoted,
+    );
+    return tools.filter((t) => t.toolId === TOOL_ID);
+  }
+
+  afterEach(() => {
+    linkHalves.rows = [];
+  });
+
+  it('keeps an unpinned link off the surface until it is promoted', async () => {
+    expect(await surface('on_demand', false)).toEqual([]);
+    const promoted = await surface('on_demand', true);
+    expect(promoted).toHaveLength(1);
+    expect(promoted[0]!.discoveredAtTurn).toBe(1);
+  });
+
+  it('puts a pinned link on every turn, once, with no promotion', async () => {
+    const pinned = await surface('always_on', false);
+    expect(pinned).toHaveLength(1);
+    expect(pinned[0]!.discoveredAtTurn).toBeUndefined();
+    expect(await surface('always_on', true)).toHaveLength(1);
   });
 });

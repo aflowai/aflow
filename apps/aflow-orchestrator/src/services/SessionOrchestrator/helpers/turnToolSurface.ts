@@ -11,7 +11,7 @@
  * definition fetch entirely, which is the difference between a turn that costs
  * a database round trip per integration and one that costs none.
  */
-import { readDiscoveredAgentLinkToolSpecs } from './agentLinkTools.js';
+import { resolveAgentLinkToolSpecs } from './agentLinkTools.js';
 import type { AgentToolSpec, ApiEndpoint, CatalogConfig } from '@aflow/schemas';
 import {
   mapApiEndpointToToolSpec,
@@ -35,7 +35,7 @@ export interface TurnToolSurface {
   discoveredApiToolSpecs: AgentToolSpec[] | undefined;
   mergedMcpToolSpecs: AgentToolSpec[] | undefined;
   discoveredMcpToolSpecs: AgentToolSpec[] | undefined;
-  /** Promoted agent links' tools (Plan 351), from the promotion cache. */
+  /** Promoted agent links' tools (Plan 351), carded from the peer's row this turn. */
   discoveredAgentLinkToolSpecs: AgentToolSpec[] | undefined;
   appletToolSpecs: AgentToolSpec[] | undefined;
   connectionToolSpecs: AgentToolSpec[];
@@ -56,6 +56,13 @@ export interface TurnToolSurfaceParams {
   runId: string;
   spaceId: string | undefined;
   pinnedConnections: PinnedConnection[] | undefined;
+  /**
+   * Whether this turn may hold agent links (Plan 351): its scope names
+   * `agent` and it is no linked session. False drops every link tool.
+   */
+  readsAgentLinks: boolean;
+  /** The promoted tool ids, from which the promoted links are read. */
+  promotedToolIds: readonly string[];
 }
 
 export async function resolveTurnToolSurface(
@@ -70,6 +77,8 @@ export async function resolveTurnToolSurface(
     runId,
     spaceId,
     pinnedConnections,
+    readsAgentLinks,
+    promotedToolIds,
   } = params;
   let coreAgentMetas: CoreAgentMeta[] | undefined;
   if (catalogConfig?.coreAgents && catalogConfig.coreAgents.length > 0) {
@@ -870,19 +879,34 @@ export async function resolveTurnToolSurface(
   ];
 
   const { resolvePinnedConnectionToolSpecs } = await import('./pinnedConnectionTools.js');
-  const connectionToolSpecs = await resolvePinnedConnectionToolSpecs({
+  const pinnedBindings = (pinnedConnections ?? []).filter((c) => c.sourceKind !== 'agent');
+  const bindingToolSpecs = await resolvePinnedConnectionToolSpecs({
     tenantId: tenantId,
     spaceId: spaceId,
-    connections: pinnedConnections ?? [],
+    connections: pinnedBindings,
     runtimeState,
   });
+  // Links read the peer's row every turn, outside the pinned-binding cache, so
+  // an edit to the peer's description reaches the next turn (Plan 351 D3).
+  const linkSpecs = readsAgentLinks
+    ? await resolveAgentLinkToolSpecs({
+        tenantId,
+        spaceId,
+        pinnedHalfIds: new Set(
+          (pinnedConnections ?? []).filter((c) => c.sourceKind === 'agent').map((c) => c.bindingId),
+        ),
+        promotedToolIds,
+      })
+    : { pinned: [], promoted: [] };
+  // A new array: the binding specs may be the cached one, which must not hold links.
+  const connectionToolSpecs = [...bindingToolSpecs, ...linkSpecs.pinned];
   return {
     coreAgentMetas,
     mergedApiToolSpecs,
     discoveredApiToolSpecs,
     mergedMcpToolSpecs: mergedMcpToolSpecs.length > 0 ? mergedMcpToolSpecs : undefined,
     discoveredMcpToolSpecs,
-    discoveredAgentLinkToolSpecs: readDiscoveredAgentLinkToolSpecs(runtimeState.variables),
+    discoveredAgentLinkToolSpecs: linkSpecs.promoted.length > 0 ? linkSpecs.promoted : undefined,
     appletToolSpecs,
     connectionToolSpecs,
     coreMcpToolIds: new Set((coreMcpToolSpecs ?? []).map((t) => t.toolId)),

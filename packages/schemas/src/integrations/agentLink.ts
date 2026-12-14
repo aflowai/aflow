@@ -18,7 +18,7 @@ export const AGENT_LINK_TOOL_NAME = 'ask';
 /** D7: the question is one string of at most this many characters. */
 export const AGENT_LINK_QUESTION_MAX_CHARS = 8000;
 
-/** D3, as P1 builds it: the first line of the peer's description, cut here. */
+/** D3: the first line of the peer's description, cut here. */
 export const AGENT_LINK_CARD_FIRST_LINE_MAX_CHARS = 200;
 
 /** D9: linked calls one root run may make, unless the operator sets another number. */
@@ -62,7 +62,7 @@ function oneLine(text: string): string {
 
 /**
  * The linked tool's description, built from the peer space's own row each
- * time a surface is built, and stored nowhere (D3). P1 builds the first line
+ * time a surface is built, and stored nowhere (D3). It holds the first line
  * of the description, or the name when there is none, then the name and slug.
  */
 export function agentLinkCard(peer: {

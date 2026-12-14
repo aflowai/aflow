@@ -49,6 +49,7 @@ import {
 } from '@aflow/schemas';
 import { applyToolAccess, type ToolAccessContext } from './toolAccess.js';
 import { resolveTurnToolSurface, type CoreAgentMeta } from './turnToolSurface.js';
+import { buildIntegrationScopeFilter } from './integrationScope.js';
 export type { CoreAgentMeta };
 import {
   MAX_TOTAL_TOOLS,
@@ -461,8 +462,9 @@ export function buildAvailableTools(
       }
 
       if (isAgentLinkToolId(vtId)) {
-        // A link's tool, carded at promotion (Plan 351 D3). Checked before the
-        // delegation branch: both ids start `agent:`.
+        // A link's tool, carded from the peer's row this turn (Plan 351 D3).
+        // Checked before the delegation branch: both ids start `agent:`. A
+        // pinned link already sits on the surface, so its promotion adds none.
         if (tools.some((t) => t.toolId === vtId)) continue;
         const fromLinks = discoveredAgentLinkToolSpecs?.find((s) => s.toolId === vtId);
         if (fromLinks) {
@@ -1076,6 +1078,16 @@ export async function buildAgentTurnInput(
     runId,
     spaceId: turnSpaceId,
     pinnedConnections,
+    // A linked session holds no links (Plan 351 D9), and an agent reaches a
+    // link only through a scope that names `agent`, pinned or promoted.
+    readsAgentLinks:
+      buildIntegrationScopeFilter(
+        resolvedDiscoveryScope,
+        false,
+        false,
+        flowContextDetails?.linkedSession !== true,
+      ).sourceKinds?.includes('agent') === true,
+    promotedToolIds: Object.keys(virtualToolsState ?? {}),
   });
 
   const availableTools = buildAvailableTools(

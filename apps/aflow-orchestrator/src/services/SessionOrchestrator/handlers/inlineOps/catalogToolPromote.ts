@@ -62,10 +62,7 @@ import {
   type SpacePolicyState,
 } from '../../helpers/spacePolicyCapabilities.js';
 import { readIntegrations } from '../../helpers/integrationReader.js';
-import {
-  buildAgentLinkToolSpec,
-  DISCOVERED_AGENT_LINK_TOOL_SPECS_VAR,
-} from '../../helpers/agentLinkTools.js';
+import { buildAgentLinkToolSpec } from '../../helpers/agentLinkTools.js';
 import { inlineArgsFromPositional, readInlineInput } from './readInlineInput.js';
 
 const CATALOG_PROMOTE_OP = buildOperationId('catalog', 'tool', 'promote');
@@ -475,9 +472,6 @@ export async function handleCatalogToolPromoteInline(
       }
       if (promotedSpecsMcp.length > 0) {
         mergeDiscoveredSpecs(newVars, 'ai.agent._discoveredMcpToolSpecs', promotedSpecsMcp);
-      }
-      if (promotedSpecsLinks.length > 0) {
-        mergeDiscoveredSpecs(newVars, DISCOVERED_AGENT_LINK_TOOL_SPECS_VAR, promotedSpecsLinks);
       }
 
       await updateSessionState(redis, context.tenantId, context.runId, {

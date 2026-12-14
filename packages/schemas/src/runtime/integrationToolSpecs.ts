@@ -3,6 +3,12 @@ import type { McpCachedTool } from '../models/mcpServerDefinition.js';
 import type { AgentToolSpec } from './agentTurn.js';
 import { buildVirtualToolSpec } from './agentTurn.js';
 import { estimateStringTokens } from './tokenEstimate.js';
+import {
+  agentLinkCallName,
+  agentLinkCard,
+  agentLinkToolId,
+  agentLinkToolInputSchema,
+} from '../integrations/agentLink.js';
 
 /**
  * The tools a bound integration contributes to an agent's surface.
@@ -207,6 +213,29 @@ export function mapMcpToolToToolSpec(
  */
 export function pinnedToolNameOf(spec: AgentToolSpec): string | undefined {
   return spec.apiMeta?.endpointId ?? spec.mcpMeta?.toolName;
+}
+
+/**
+ * A live link's one tool (Plan 351 D7), with the peer's card as its
+ * description. Built from the peer's `spaces` row on every read and stored
+ * nowhere (D3), so an edit to that row shows on the next turn. The connection
+ * listing prices this spec, and the turn emits it.
+ */
+export function agentLinkToolSpec(
+  halfId: string,
+  peer: { name: string; slug: string; description?: string | null | undefined },
+): AgentToolSpec {
+  const callName = agentLinkCallName(peer.slug);
+  return buildVirtualToolSpec({
+    operationId: agentLinkToolId(halfId),
+    stepType: 'agent',
+    name: callName,
+    description: agentLinkCard(peer),
+    inputSchema: agentLinkToolInputSchema(),
+    source: 'discovered',
+    lowering: 'agent_link',
+    callName,
+  });
 }
 
 /** Per-turn cost of one spec, so a UI can price a subset the same way. */
