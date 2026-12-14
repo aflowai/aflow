@@ -5,10 +5,11 @@
  * next question over the half continues it. Nothing in the rest asks a person:
  * the session holds no request, and its input policy stays `never`.
  *
- * Four bounds close a conversation: the root run's end, the turn ceiling
- * counted across its questions, a question past its deadline, and a half
- * switched off. A closed conversation is forgotten, so the next call over the
- * half opens a new linked session.
+ * Three bounds close a conversation: the root run's end, a question past its
+ * deadline, and a half switched off. A closed conversation is forgotten, so
+ * the next call over the half opens a new linked session. The turn ceiling is
+ * per question and closes nothing: a question that reaches it returns
+ * unanswered, and the session rests for the next one.
  */
 import type { Redis } from 'ioredis';
 import {
@@ -26,7 +27,6 @@ import {
   atomicCompleteStep,
   forgetAgentLinkConversation,
   readAgentLinkConversation,
-  readAgentLinkTurns,
   releaseAgentLinkQuestion,
   takeAgentLinkConversations,
   type SessionEvent,
@@ -36,7 +36,6 @@ import {
 import { getClearedDelegationStatePatch } from '../helpers/delegationState.js';
 import { buildRunPausedAfterStepSucceededRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import { generateEventId } from '../helpers/ids.js';
-import { agentTurnsTaken } from './agentLinkAnswer.js';
 
 /** The conversation a linked session holds, or null for any other session. */
 export function readLinkConversation(
@@ -161,13 +160,17 @@ export interface RestLinkedSessionParams {
   agentMessage: string | undefined;
   stepUsage: StepUsageBreakdown | undefined;
   now: number;
+  /** The decision the turn made. A turn the ceiling ended may have asked for a tool. */
+  agentAction?: string;
+  /** The question record the rest writes, when the answer changes it. */
+  linkQuestionJson?: string;
 }
 
 /**
  * Answer the question a linked session completed, and leave the session
- * resting for the next one over its link. False when the session holds no
- * conversation, or when the conversation has spent its turns: the session
- * then ends as P1's did, and the next call over the half opens a new one.
+ * resting for the next one over its link. Each question carries its own turn
+ * ceiling, so an answer never spends the conversation. False when the session
+ * holds no conversation.
  */
 export async function restLinkedSessionAfterAnswer(
   params: RestLinkedSessionParams,
@@ -175,16 +178,6 @@ export async function restLinkedSessionAfterAnswer(
   const { redis, result, runHotState, now } = params;
   const conversation = readLinkConversation(runHotState);
   if (conversation === null) return false;
-
-  const budget = runHotState.linkTurnBudget;
-  const turnsTaken =
-    runHotState.linkTurnsOf !== undefined
-      ? await readAgentLinkTurns(redis, result.tenantId, runHotState.linkTurnsOf)
-      : agentTurnsTaken({ runtimeState: params.runtimeState });
-  if (budget !== undefined && turnsTaken >= budget) {
-    await forgetLinkedConversation(redis, runHotState);
-    return false;
-  }
 
   const outputRef = params.finalOutputRef ?? result.outputRef ?? undefined;
   const stepSucceededEvent: SessionEvent = {
@@ -201,7 +194,7 @@ export async function restLinkedSessionAfterAnswer(
     metadata: {
       stepName: params.stepName,
       operationId: result.operationId,
-      agentAction: 'complete',
+      agentAction: params.agentAction ?? 'complete',
       agentRole: 'subagent',
       ...(params.agentMessage ? { agentMessage: params.agentMessage } : {}),
       ...(params.stepUsage ? { costJson: params.stepUsage } : {}),
@@ -235,6 +228,7 @@ export async function restLinkedSessionAfterAnswer(
     ...(runHotState.parentStepExecutionId !== undefined
       ? { linkAnsweredStepExecutionId: runHotState.parentStepExecutionId }
       : {}),
+    ...(params.linkQuestionJson !== undefined ? { linkQuestionJson: params.linkQuestionJson } : {}),
   };
   // The cleared delegation fields come first, so the rest's own pause fields
   // stand over them.

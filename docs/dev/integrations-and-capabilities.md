@@ -428,12 +428,15 @@ tenant one question, as a tool call. Its source kind is `agent`.
   gates fails with a non-retryable `permission` error and is never parked. One
   root run makes 8 linked calls, or `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`, and
   each follow-up is one of them. Each question has 10 minutes from its call,
-  and a question past it closes its conversation. A conversation carries a
-  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_LINKED_SESSION`), counted
-  in one ledger across its questions and the sessions its linked session
-  delegates to (`linkTurnsOf`). A session that asks for a 13th turn closes and
-  fails the call. An answer that spends the 12th ends the linked session, and
-  the next call opens a new one. A half switched off refuses the follow-up and
+  and a question past it closes its conversation. Each question carries a
+  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_QUESTION`). One ledger per
+  conversation counts the turns of its linked session and the sessions it
+  delegates to (`linkTurnsOf`), and each question counts from the ledger's
+  size when it was asked. A question that asks for a 13th turn returns
+  `answered: false` with what the target had found so far. It is no error,
+  and the conversation stays open for the next question, which gets its own
+  turns. Every result carries `bounds`: the turns this question left and the
+  calls the root run has left. A half switched off refuses the follow-up and
   closes the conversation. A root run that reaches a terminal state closes
   every conversation it opened, from the projection worker. A linked session
   holds no links of its own, and a call back toward its caller is refused as

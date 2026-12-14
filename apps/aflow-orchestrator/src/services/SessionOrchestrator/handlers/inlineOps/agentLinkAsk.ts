@@ -19,13 +19,13 @@ import type {
 } from '@aflow/schemas';
 import {
   AGENT_LINK_ASK_OPERATION_ID,
-  AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT,
   AGENT_LINK_CALLS_PER_ROOT_RUN_ENV,
   AGENT_LINK_QUESTION_DEADLINE_MS,
   AGENT_LINK_QUESTION_MAX_CHARS,
-  AGENT_LINK_TURNS_PER_LINKED_SESSION,
+  AGENT_LINK_TURNS_PER_QUESTION,
   AgentLinkCallerSchema,
   agentLinkCallerHeader,
+  agentLinkCallsPerRootRun,
   agentLinkLiveness,
   renderUntrustedData,
   type AgentLinkCaller,
@@ -89,16 +89,6 @@ export class AgentLinkRefusal extends Error {
     super(message);
     this.name = 'AgentLinkRefusal';
   }
-}
-
-/** D9: the operator's budget of linked calls per root run. */
-export function agentLinkCallsPerRootRun(
-  env: Record<string, string | undefined> = process.env,
-): number {
-  const raw = env[AGENT_LINK_CALLS_PER_ROOT_RUN_ENV];
-  if (raw === undefined || raw.trim() === '') return AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT;
 }
 
 /** The session at the top of `runId`'s chain: the root run every call counts against. */
@@ -385,7 +375,8 @@ export async function continueLinkedSession(
     );
   }
 
-  // The bases make the answer report this question's cost alone.
+  // The bases make the answer report this question's cost alone, and give
+  // the question its own turn ceiling (D9).
   const next: AgentLinkQuestion = {
     continued: true,
     turnsBase: await readAgentLinkTurns(
@@ -738,7 +729,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       activatedByPerson: false,
       grantJson: serializeRunAccessGrant(grant),
       linkCallerJson: JSON.stringify(caller),
-      linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
+      linkTurnBudget: AGENT_LINK_TURNS_PER_QUESTION,
       linkTurnsOf: childSessionId,
       linkConversationJson: JSON.stringify(conversation),
       linkQuestionJson: JSON.stringify(firstQuestion),
