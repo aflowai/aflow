@@ -276,7 +276,7 @@ The question reaches the other space's agent under a line the platform writes. T
 
 Within one run of the asking agent, a follow-up over the same link continues the same conversation. The other agent then answers with the earlier questions and answers in mind. A conversation takes one question at a time, and it ends with the run.
 
-The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions, follow-ups included. Each question has 10 minutes. A conversation has 12 turns of the answering agent in all, and once they are spent the next question starts a new one.
+The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions, follow-ups included. Each question has 10 minutes. Each question has 12 turns of the answering agent. A question that uses them comes back unanswered, with what the other agent had found so far, and the next question gets its own 12.
 
 ## Keep a link on every turn
 

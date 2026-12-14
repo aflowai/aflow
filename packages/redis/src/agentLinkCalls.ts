@@ -30,6 +30,17 @@ export async function countAgentLinkCall(
   return count;
 }
 
+/** The linked calls `rootRunId` has made so far, refused ones included. */
+export async function readAgentLinkCalls(
+  redis: Redis,
+  tenantId: string,
+  rootRunId: string,
+): Promise<number> {
+  const raw = await redis.get(agentLinkCallsKey(tenantId, rootRunId));
+  const count = raw === null ? 0 : Number(raw);
+  return Number.isFinite(count) ? count : 0;
+}
+
 /**
  * The conversations one root run holds (Plan 351 P5): a hash from each link
  * half's id to the linked session that answers over it. The platform keys a

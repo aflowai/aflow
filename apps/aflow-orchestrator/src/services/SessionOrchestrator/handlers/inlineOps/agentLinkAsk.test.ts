@@ -126,10 +126,13 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
   getOrchestratorLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-const { handleAgentLinkAskInline, agentLinkCallsPerRootRun, agentLinkDeadlineError } =
-  await import('./agentLinkAsk.js');
-const { AGENT_LINK_QUESTION_DEADLINE_MS, AGENT_LINK_TURNS_PER_LINKED_SESSION, agentLinkLiveness } =
-  await import('@aflow/schemas');
+const { handleAgentLinkAskInline, agentLinkDeadlineError } = await import('./agentLinkAsk.js');
+const {
+  AGENT_LINK_QUESTION_DEADLINE_MS,
+  AGENT_LINK_TURNS_PER_QUESTION,
+  agentLinkCallsPerRootRun,
+  agentLinkLiveness,
+} = await import('@aflow/schemas');
 
 interface HalfRow {
   id: string;
@@ -269,9 +272,9 @@ describe('agent.link.ask — a live link starts a linked session as the target',
       agentRoleOverride: 'subagent',
       target: { kind: 'platform-role', systemRole: 'helmsman' },
       parentSessionId: CALLER_RUN,
-      linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
+      linkTurnBudget: AGENT_LINK_TURNS_PER_QUESTION,
     });
-    expect(AGENT_LINK_TURNS_PER_LINKED_SESSION).toBe(12);
+    expect(AGENT_LINK_TURNS_PER_QUESTION).toBe(12);
     expect(queued['actorContextJson']).toBeUndefined();
     // The grant compiles from the role the owner holds there, never an assumed one.
     expect(JSON.parse(String(queued['grantJson']))).toMatchObject({
@@ -601,6 +604,34 @@ describe('agent.link.ask — a conversation (P5)', () => {
       stepExecutionId: stepId(2),
       reason: 'timeout',
     });
+  });
+
+  it('continues the conversation after a question met its turn ceiling, with a fresh ceiling', async () => {
+    await handleAgentLinkAskInline(call('Q1', TJ_HALF, { stepExecutionId: stepId(1) }));
+    const linkedSessionId = String(started()['sessionId']);
+    // The first question took 5 turns. The follow-up used its 12 without an answer.
+    rest(linkedSessionId, 17);
+    conversations.sessions.get(linkedSessionId)!['linkQuestionJson'] = JSON.stringify({
+      continued: true,
+      turnsBase: 5,
+      tokensBase: 0,
+      costUsdBase: 0,
+      turnCeilingReached: true,
+    });
+
+    await handleAgentLinkAskInline(call('Q3', TJ_HALF, { stepExecutionId: stepId(3) }));
+
+    expect(redisCalls.setSessionState).toHaveBeenCalledTimes(1);
+    expect(controlMessages().at(-1)).toMatchObject({ type: 'resume_run', runId: linkedSessionId });
+    // The new question counts its turns from the ledger as it stands, and is not marked.
+    const patch = conversations.updateSessionState.mock.calls.at(-1)!;
+    expect(JSON.parse(String(patch[3]['linkQuestionJson']))).toEqual({
+      continued: true,
+      turnsBase: 17,
+      tokensBase: 91_000,
+      costUsdBase: 0.4,
+    });
+    expect(lastResult()).toMatchObject({ status: 'PAUSED', stepExecutionId: stepId(3) });
   });
 
   it('starts a new linked session for a call from another root run', async () => {

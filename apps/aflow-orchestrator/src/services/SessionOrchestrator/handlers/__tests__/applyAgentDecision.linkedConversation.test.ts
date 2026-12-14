@@ -1,13 +1,13 @@
 /**
  * Plan 351 D9, P5 — the turn ceiling and the rest, as `applyAgentDecision`
- * applies them to a linked session's decision. The ceiling counts every turn
- * of the conversation in one ledger and closes a session past it. An answer
- * under it leaves the session resting for the next question, and an answer
- * that spends it ends the session and closes the conversation.
+ * applies them to a linked session's decision. The conversation's ledger
+ * counts every turn, and each question counts its own from its base. A
+ * question at its ceiling rests the session with what it had found, and
+ * closes nothing. An answer leaves the session resting for the next question.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentDefinition, SessionAgentTarget, StepExecutionId } from '@aflow/schemas';
-import { AGENT_LINK_TURNS_PER_LINKED_SESSION } from '@aflow/schemas';
+import { AGENT_LINK_TURNS_PER_QUESTION } from '@aflow/schemas';
 import type { SessionEvent } from '@aflow/redis';
 
 const mocks = vi.hoisted(() => ({
@@ -172,7 +172,7 @@ function makeParams(decision: Record<string, unknown>, opts: { conversation?: bo
         target: { kind: 'platform-role', systemRole: 'helmsman' } as SessionAgentTarget,
         runtimeState,
         linkCallerJson: CALLER,
-        linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
+        linkTurnBudget: AGENT_LINK_TURNS_PER_QUESTION,
         linkTurnsOf: LINKED,
         parentSessionId: 'caller-1',
         parentStepExecutionId: 'link-step-2',
@@ -213,24 +213,59 @@ beforeEach(() => {
 });
 
 describe('the turn ceiling gate in applyAgentDecision (D9, P5)', () => {
-  it('closes a linked session whose conversation reaches the ceiling, counted across its questions', async () => {
-    // The session's own counter says turn 3; the conversation's ledger says 12.
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
-    const { params, scheduleStep } = makeParams(TOOL_CALL);
+  it('rests a linked session whose question reaches the ceiling, with what it had found, and closes nothing', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
+    const { params, scheduleStep } = makeParams({
+      ...TOOL_CALL,
+      message: 'Plan 346 looks likely. Checking its gate.',
+    });
 
     expect(await applyAgentDecision(params as never)).toBe(true);
 
     expect(mocks.ledgerOf).toEqual([LINKED]);
     expect(scheduleStep).not.toHaveBeenCalled();
-    expect(mocks.forget).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF, LINKED);
-    expect(mocks.addControlMessage).toHaveBeenCalledWith(
-      {},
-      expect.objectContaining({ type: 'cancel_run', runId: LINKED }),
+    // No closed conversation and no cancelled session on the ceiling alone.
+    expect(mocks.forget).not.toHaveBeenCalled();
+    expect(mocks.addControlMessage).not.toHaveBeenCalled();
+
+    const runUpdates = mocks.atomicCompleteStep.mock.calls[0]![3] as Record<string, unknown>;
+    expect(runUpdates).toMatchObject({
+      status: 'PAUSED',
+      pauseReason: 'agent_link_rest',
+      linkAnsweredStepExecutionId: 'link-step-2',
+    });
+    expect(JSON.parse(String(runUpdates['linkQuestionJson']))).toMatchObject({
+      turnsBase: 0,
+      turnCeilingReached: true,
+    });
+    // The final output is what the agent had found so far.
+    const store = (params.payloadStore as unknown as { store: ReturnType<typeof vi.fn> }).store;
+    const stored = store.mock.calls.at(-1)![0] as { data: unknown };
+    expect(stored.data).toBe('Plan 346 looks likely. Checking its gate.');
+    expect(runUpdates['finalOutputRef']).toBe(await store.mock.results.at(-1)!.value);
+    expect(mocks.release).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF);
+  });
+
+  it('gives a follow-up its own ceiling: its 3rd turn runs on at a conversation ledger of 8', async () => {
+    // The first question took 5 turns. The follow-up was asked at a ledger of 5.
+    ledgerHolds(7);
+    const { params, scheduleStep } = makeParams(TOOL_CALL);
+    (params.runHotState as unknown as Record<string, unknown>)['linkQuestionJson'] = JSON.stringify(
+      { continued: true, turnsBase: 5, tokensBase: 0, costUsdBase: 0 },
     );
+
+    expect(await applyAgentDecision(params as never)).toBe(true);
+
+    expect(mocks.ledger.size).toBe(8);
+    expect(scheduleStep).toHaveBeenCalled();
+    const rested = mocks.atomicCompleteStep.mock.calls.some(
+      (call) => (call[3] as { pauseReason?: string }).pauseReason === 'agent_link_rest',
+    );
+    expect(rested).toBe(false);
   });
 
   it('closes a session the linked session delegated to, counting its turns in the same ledger', async () => {
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
     const { params, scheduleStep } = makeParams(TOOL_CALL, { conversation: false });
 
     expect(await applyAgentDecision(params as never)).toBe(true);
@@ -272,16 +307,17 @@ describe('an answer in a conversation (P5)', () => {
     expect(mocks.forget).not.toHaveBeenCalled();
   });
 
-  it('ends the session and closes the conversation once the answer spends the ceiling', async () => {
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+  it('rests the session after an answer on the question’s last turn, so the next question gets its own', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
     const { params } = makeParams(ANSWER);
 
     expect(await applyAgentDecision(params as never)).toBe(true);
 
     const runUpdates = mocks.atomicCompleteStep.mock.calls[0]![3] as Record<string, unknown>;
-    expect(runUpdates['status']).toBe('SUCCEEDED');
-    expect(mocks.forget).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF, LINKED);
-    expect(mocks.enqueuePendingAndReconcile).toHaveBeenCalledOnce();
+    expect(runUpdates['status']).toBe('PAUSED');
+    expect(runUpdates['linkQuestionJson']).toBeUndefined();
+    expect(mocks.forget).not.toHaveBeenCalled();
+    expect(mocks.enqueuePendingAndReconcile).not.toHaveBeenCalled();
   });
 
   it('a session the linked session delegated to completes as before, its turn counted', async () => {

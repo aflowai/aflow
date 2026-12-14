@@ -1,12 +1,13 @@
 /**
- * Plan 351 D9, P5 — a conversation over a link carries a `budget_limit` of 12
- * turns, counted in one ledger across its questions and the sessions its
- * linked session delegates to. A session that reaches the ceiling and asks for
- * another turn closes with its conversation, and the waiting call fails naming
- * the ceiling. A session under it runs on.
+ * Plan 351 D9, P5 — each question over a link carries a `budget_limit` of 12
+ * turns. The conversation's ledger counts every turn of the linked session
+ * and the sessions it delegates to, and each question counts from the ledger's
+ * size when it was asked. A question that reaches the ceiling closes nothing.
+ * A session it delegated to stops, and its delegate call fails naming the
+ * ceiling as a budget, never as a permission.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_LINK_TURNS_PER_LINKED_SESSION } from '@aflow/schemas';
+import { AGENT_LINK_TURNS_PER_QUESTION } from '@aflow/schemas';
 
 const mockGetSessionState = vi.fn();
 const mockGetStepState = vi.fn();
@@ -14,8 +15,6 @@ const mockAddStepResult = vi.fn();
 const mockAddControlMessage = vi.fn();
 const ledger = vi.hoisted(() => ({
   turns: new Set<string>(),
-  forgotten: [] as unknown[][],
-  order: [] as string[],
 }));
 
 vi.mock('@aflow/redis', () => ({
@@ -29,22 +28,19 @@ vi.mock('@aflow/redis', () => ({
   addControlMessage: (...args: unknown[]) => mockAddControlMessage(...args),
   removeWaitingChild: vi.fn(() => Promise.resolve(0)),
   readAgentLinkTurns: () => Promise.resolve(ledger.turns.size),
+  readAgentLinkCalls: () => Promise.resolve(0),
   countAgentLinkTurn: (_r: unknown, _t: string, _of: string, turn: string) => {
     ledger.turns.add(turn);
     return Promise.resolve(ledger.turns.size);
-  },
-  forgetAgentLinkConversation: (...args: unknown[]) => {
-    ledger.forgotten.push(args.slice(1));
-    ledger.order.push('forget');
-    return Promise.resolve();
   },
 }));
 vi.mock('../../helpers/delegationState.js', () => ({ leaveChildWaitToRunning: vi.fn() }));
 
 import {
   AGENT_LINK_TURN_CEILING,
-  closeLinkedSessionAtTurnCeiling,
-  linkedSessionTurnCeilingError,
+  countLinkedQuestionTurn,
+  linkedQuestionAtTurnCeiling,
+  stopAtLinkedQuestionTurnCeiling,
 } from '../linkedSessionTurnCeiling.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
@@ -66,162 +62,163 @@ function ledgerHolds(turns: number): void {
   ledger.turns = new Set(Array.from({ length: turns }, (_, i) => `earlier-turn-${String(i)}`));
 }
 
+/** A question record whose turns start at `turnsBase` in the conversation's ledger. */
+function questionJson(turnsBase: number): string {
+  return JSON.stringify({ continued: turnsBase > 0, turnsBase, tokensBase: 0, costUsdBase: 0 });
+}
+
+/** A delegatee of `linked-1`, counting into its ledger, with no question of its own. */
+function delegateeState() {
+  return {
+    sessionId: 'delegatee-1',
+    tenantId: TENANT,
+    traceId: 'trace-d',
+    linkTurnBudget: AGENT_LINK_TURNS_PER_QUESTION,
+    linkTurnsOf: 'linked-1',
+    runtimeState: { schemaVersion: 1, version: 0, updatedAtMs: 0, variables: {} },
+  } as never;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   ledger.turns = new Set();
-  ledger.forgotten = [];
-  ledger.order = [];
-  mockAddStepResult.mockImplementation(() => {
-    ledger.order.push('fail');
-    return Promise.resolve();
-  });
-  mockGetSessionState
-    .mockResolvedValueOnce({
-      sessionId: 'linked-1',
-      parentSessionId: 'caller',
-      parentStepExecutionId: 'link-step',
-      spaceId: 'fc',
-    })
-    .mockResolvedValueOnce({ sessionId: 'caller', status: 'WAITING_ON_CHILD', traceId: 't' });
   mockGetStepState.mockResolvedValue({
-    stepId: 'virtual_link_1',
+    stepId: 'virtual_delegate_1',
     stepType: 'agent',
     attempt: 1,
     parentStepExecutionId: 'turn-step',
-    operationId: 'agent.link.ask',
+    operationId: 'agent.control.delegate',
     inputRef: 'inline:e30=',
   });
 });
 
-describe('the turn ceiling of a linked session', () => {
-  it('is the D9 constant of 12 turns', () => {
-    expect(AGENT_LINK_TURNS_PER_LINKED_SESSION).toBe(12);
+describe('the turn ceiling of a question over a link', () => {
+  it('is the D9 constant of 12 turns a question', () => {
+    expect(AGENT_LINK_TURNS_PER_QUESTION).toBe(12);
   });
 
-  it('closes a session that reached the ceiling and fails the call naming it', async () => {
-    const closed = await closeLinkedSessionAtTurnCeiling(
-      {} as never,
-      linkedState(AGENT_LINK_TURNS_PER_LINKED_SESSION),
-      'invoke_step',
-      'turn-12',
-    );
-
-    expect(closed).toBe(true);
-    const result = mockAddStepResult.mock.calls[0]![1] as {
-      status: string;
-      sessionId: string;
-      stepExecutionId: string;
-      error: { code: string; message: string; retryable: boolean };
-    };
-    expect(result).toMatchObject({
-      status: 'FAILED',
-      sessionId: 'caller',
-      stepExecutionId: 'link-step',
-    });
-    expect(result.error.code).toBe(AGENT_LINK_TURN_CEILING);
-    expect(result.error.message).toContain('turn ceiling of 12 turns');
-    expect(result.error.retryable).toBe(false);
-
-    const cancel = mockAddControlMessage.mock.calls[0]![1] as Record<string, unknown>;
-    expect(cancel).toMatchObject({ type: 'cancel_run', runId: 'linked-1', tenantId: TENANT });
-  });
-
-  it('leaves a session under the ceiling alone', async () => {
-    const closed = await closeLinkedSessionAtTurnCeiling(
-      {} as never,
-      linkedState(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1),
-      'invoke_steps',
-      'turn-11',
-    );
-
-    expect(closed).toBe(false);
-    expect(mockAddStepResult).not.toHaveBeenCalled();
-    expect(mockAddControlMessage).not.toHaveBeenCalled();
+  it('is reached by a 12th turn that asks for another', () => {
+    expect(linkedQuestionAtTurnCeiling(linkedState(0), 12, 'invoke_step')).toBe(true);
+    expect(linkedQuestionAtTurnCeiling(linkedState(0), 11, 'invoke_steps')).toBe(false);
   });
 
   it('lets the last turn answer', () => {
-    expect(
-      linkedSessionTurnCeilingError(
-        linkedState(0),
-        AGENT_LINK_TURNS_PER_LINKED_SESSION,
-        'complete',
-      ),
-    ).toBeNull();
+    expect(linkedQuestionAtTurnCeiling(linkedState(0), 12, 'complete')).toBe(false);
   });
 
   it('holds no ceiling for a session the link did not stamp', () => {
-    expect(linkedSessionTurnCeilingError(linkedState(40, null), 40, 'invoke_step')).toBeNull();
+    expect(linkedQuestionAtTurnCeiling(linkedState(40, null), 40, 'invoke_step')).toBe(false);
   });
 });
 
-describe('the turn ceiling binds the whole conversation (P5)', () => {
-  /** A session counting into the conversation ledger of `linked-1`. */
-  function ledgerState(ownTurns: number, conversation = true) {
-    return {
-      ...(linkedState(ownTurns) as object),
+describe('each question counts its own turns (P5)', () => {
+  it('gives a follow-up its own full ceiling after a first question took 5', async () => {
+    // The first question took 5 turns. The follow-up was asked at a ledger of 5.
+    ledgerHolds(5);
+    const followUp = {
+      ...(linkedState(0) as object),
       linkTurnsOf: 'linked-1',
-      ...(conversation
-        ? {
-            linkConversationJson: JSON.stringify({
-              rootRunId: 'root-run',
-              halfId: '33333333-3333-4333-8333-333333333333',
-            }),
-          }
-        : {}),
+      linkQuestionJson: questionJson(5),
     } as never;
-  }
 
-  it('counts turns across questions: a follow-up at turn 3 of its own closes at the 12th of the conversation', async () => {
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
-
-    const closed = await closeLinkedSessionAtTurnCeiling(
-      {} as never,
-      ledgerState(3),
-      'invoke_step',
-      'follow-up-turn-3',
-    );
-
-    expect(closed).toBe(true);
-    expect(ledger.turns.size).toBe(AGENT_LINK_TURNS_PER_LINKED_SESSION);
-    expect((mockAddStepResult.mock.calls[0]![1] as { error: { code: string } }).error.code).toBe(
-      AGENT_LINK_TURN_CEILING,
-    );
-    // The conversation is forgotten before the call fails, so the next call opens a new one.
-    expect(ledger.forgotten).toEqual([
-      [TENANT, 'root-run', '33333333-3333-4333-8333-333333333333', 'linked-1'],
-    ]);
-    expect(ledger.order).toEqual(['forget', 'fail']);
+    for (let turn = 1; turn <= AGENT_LINK_TURNS_PER_QUESTION; turn++) {
+      const questionTurns = await countLinkedQuestionTurn(
+        {} as never,
+        followUp,
+        `follow-up-${String(turn)}`,
+      );
+      expect(questionTurns).toBe(turn);
+      const atCeiling = linkedQuestionAtTurnCeiling(followUp, questionTurns, 'invoke_step');
+      expect(atCeiling).toBe(turn === AGENT_LINK_TURNS_PER_QUESTION);
+    }
+    // The conversation holds 17 turns, and the follow-up still had all 12.
+    expect(ledger.turns.size).toBe(5 + AGENT_LINK_TURNS_PER_QUESTION);
   });
 
-  it('counts the turns of a session the linked session delegates to', async () => {
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+  it('reads a delegatee’s question base from the linked session', async () => {
+    ledgerHolds(7);
+    mockGetSessionState.mockResolvedValue({
+      sessionId: 'linked-1',
+      linkQuestionJson: questionJson(6),
+    });
 
-    // A delegatee with one turn of its own: its turn is the conversation's 12th.
-    const closed = await closeLinkedSessionAtTurnCeiling(
+    const questionTurns = await countLinkedQuestionTurn(
       {} as never,
-      ledgerState(1, false),
-      'invoke_step',
+      delegateeState(),
       'delegatee-turn-1',
     );
 
-    expect(closed).toBe(true);
-    expect(ledger.turns.has('delegatee-turn-1')).toBe(true);
-    // A delegatee holds no conversation of its own to forget.
-    expect(ledger.forgotten).toEqual([]);
+    expect(mockGetSessionState).toHaveBeenCalledWith({}, TENANT, 'linked-1');
+    expect(questionTurns).toBe(2);
   });
 
   it('counts a redelivered turn once', async () => {
-    ledgerHolds(AGENT_LINK_TURNS_PER_LINKED_SESSION - 2);
+    const state = {
+      ...(linkedState(0) as object),
+      linkTurnsOf: 'linked-1',
+      linkQuestionJson: questionJson(0),
+    } as never;
+    await countLinkedQuestionTurn({} as never, state, 'turn-x');
+    expect(await countLinkedQuestionTurn({} as never, state, 'turn-x')).toBe(1);
+  });
+});
 
-    await closeLinkedSessionAtTurnCeiling({} as never, ledgerState(5), 'invoke_step', 'turn-x');
-    const closed = await closeLinkedSessionAtTurnCeiling(
-      {} as never,
-      ledgerState(5),
-      'invoke_step',
-      'turn-x',
+describe('a delegatee at the question’s ceiling', () => {
+  it('stops, and its delegate call fails as a budget, not a permission', async () => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
+    mockGetSessionState.mockImplementation((_r: unknown, _t: string, id: string) =>
+      Promise.resolve(
+        id === 'linked-1'
+          ? {
+              sessionId: 'linked-1',
+              status: 'WAITING_ON_CHILD',
+              linkQuestionJson: questionJson(0),
+              traceId: 't',
+            }
+          : {
+              sessionId: 'delegatee-1',
+              parentSessionId: 'linked-1',
+              parentStepExecutionId: 'delegate-step',
+            },
+      ),
     );
 
-    expect(closed).toBe(false);
-    expect(ledger.turns.size).toBe(AGENT_LINK_TURNS_PER_LINKED_SESSION - 1);
+    const stopped = await stopAtLinkedQuestionTurnCeiling({
+      redis: {} as never,
+      payloadStore: {} as never,
+      result: {
+        tenantId: TENANT,
+        sessionId: 'delegatee-1',
+        stepId: 'chat',
+        stepExecutionId: 'delegatee-turn',
+        stepType: 'ai',
+        operationId: 'ai.agent.turn',
+        attempt: 1,
+        outputRef: null,
+      },
+      runHotState: delegateeState(),
+      stepUpdates: { stepExecutionId: 'delegatee-turn' },
+      stepName: 'Chat',
+      runtimeState: { schemaVersion: 1, version: 0, updatedAtMs: 0, variables: {} } as never,
+      usageSummary: undefined,
+      agentMessage: undefined,
+      stepUsage: undefined,
+      now: 1,
+      decisionAction: 'invoke_step',
+    });
+
+    expect(stopped).toBe(true);
+    const failed = mockAddStepResult.mock.calls[0]![1] as {
+      status: string;
+      sessionId: string;
+      error: { code: string; classification: string; retryable: boolean };
+    };
+    expect(failed).toMatchObject({ status: 'FAILED', sessionId: 'linked-1' });
+    expect(failed.error.code).toBe(AGENT_LINK_TURN_CEILING);
+    expect(failed.error.classification).toBe('budget');
+    expect(mockAddControlMessage).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ type: 'cancel_run', runId: 'delegatee-1' }),
+    );
   });
 });

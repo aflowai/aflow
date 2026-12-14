@@ -26,6 +26,7 @@ import {
   getSessionState,
   getStepState,
   markSessionDirty,
+  readAgentLinkCalls,
   readAgentLinkTurns,
   updateSessionState,
   updateStepState,
@@ -35,8 +36,9 @@ import {
 } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { extractVirtualPathToolCallIds, type ToolOutputIndex } from '@aflow/memory-paths';
-import { AGENT_LINK_ASK_OPERATION_ID } from '@aflow/schemas';
+import { AGENT_LINK_ASK_OPERATION_ID, agentLinkCallsPerRootRun } from '@aflow/schemas';
 import { buildAgentLinkAnswer, readAnsweredBy } from './agentLinkAnswer.js';
+import { readLinkConversation } from './linkedConversation.js';
 
 /**
  * Structured error info passed from the caller. Preferred over inline-ref
@@ -49,6 +51,20 @@ export interface ChildErrorInfo {
   message?: string;
   classification?: string;
   retryable?: boolean;
+}
+
+/** The linked calls the root run of a linked session's conversation has made (Plan 351 D9). */
+async function linkedCallsMade(
+  redis: Redis,
+  tenantId: string,
+  childState: Pick<SessionHotState, 'linkConversationJson'>,
+): Promise<{ made: number; perRootRun: number }> {
+  const conversation = readLinkConversation(childState);
+  return {
+    made:
+      conversation !== null ? await readAgentLinkCalls(redis, tenantId, conversation.rootRunId) : 0,
+    perRootRun: agentLinkCallsPerRootRun(),
+  };
 }
 
 export async function resumeParentOnChildComplete(
@@ -237,6 +253,7 @@ export async function resumeParentOnChildComplete(
           ...(childState.linkTurnsOf !== undefined
             ? { turnsTaken: await readAgentLinkTurns(redis, tenantId, childState.linkTurnsOf) }
             : {}),
+          calls: await linkedCallsMade(redis, tenantId, childState),
         })
       : undefined;
 

@@ -1,12 +1,16 @@
 /**
- * The turn ceiling of a conversation over a link (Plan 351 D9, P5).
+ * The turn ceiling of a question over a link (Plan 351 D9, P5).
  * `agent.link.ask` stamps the linked session with a `budget_limit` of model
  * turns, and a session it delegates to inherits it. Every turn of either
- * counts in one ledger, across every question the conversation answers, and
- * the guardrail gate's own `budget_limit` executor judges the ledger after
- * each turn. A session that has reached the ceiling and asks for one more
- * turn is closed, and so is the conversation. The call waiting on it fails
- * with the turn ceiling named.
+ * counts in the conversation's ledger. Each question counts its own turns from
+ * the ledger's size when it was asked, so a follow-up gets the whole ceiling.
+ * The guardrail gate's own `budget_limit` executor judges them after each turn.
+ *
+ * A question that reaches the ceiling meets a bound, and nothing refuses it.
+ * The linked session rests with what it had found so far, and the call returns
+ * that as an unanswered result. The next question over the link gets its own
+ * ceiling. A session the linked session delegated to stops, and its delegate
+ * call fails, so the linked session's next turn meets the same ceiling.
  */
 import type { Redis } from 'ioredis';
 import type {
@@ -14,13 +18,24 @@ import type {
   CompiledRail,
   IdempotencyKey,
   SessionId,
+  StepExecutionId,
   TenantId,
   TraceId,
 } from '@aflow/schemas';
-import { addControlMessage, countAgentLinkTurn, type SessionHotState } from '@aflow/redis';
+import {
+  addControlMessage,
+  countAgentLinkTurn,
+  getSessionState,
+  type SessionHotState,
+} from '@aflow/redis';
+import type { PayloadStore } from '@aflow/payload-store';
 import { execBudgetLimit } from '../../GuardrailGate/railExecutors.js';
-import { agentTurnsTaken } from './agentLinkAnswer.js';
-import { forgetLinkedConversation } from './linkedConversation.js';
+import { agentTurnsTaken, readAgentLinkQuestion } from './agentLinkAnswer.js';
+import {
+  readLinkConversation,
+  restLinkedSessionAfterAnswer,
+  type RestLinkedSessionParams,
+} from './linkedConversation.js';
 import { resumeParentOnChildComplete, type ChildErrorInfo } from './resumeParentOnChildComplete.js';
 
 export const AGENT_LINK_TURN_CEILING = 'AGENT_LINK_TURN_CEILING';
@@ -41,85 +56,134 @@ export function linkedSessionTurnRail(maxTurns: number): CompiledRail {
 }
 
 /**
- * The failure of a session that has reached its conversation's turn ceiling
- * and whose decision needs another turn. `turnsTaken` counts this turn. A
- * `complete` decision answers, so it passes on the last turn. Null for a
- * session under the ceiling or one with none.
+ * Whether a question at `questionTurns` turns, this turn counted, has reached
+ * its ceiling with a decision that needs another turn. A `complete` decision
+ * answers, so it passes on the last turn. False for a session with no ceiling.
  */
-export function linkedSessionTurnCeilingError(
+export function linkedQuestionAtTurnCeiling(
   state: Pick<SessionHotState, 'sessionId' | 'tenantId' | 'linkTurnBudget'>,
-  turnsTaken: number,
+  questionTurns: number,
   decisionAction: AgentTurnDecision['action'],
-): (ChildErrorInfo & { code: string; message: string }) | null {
+): boolean {
   const budget = state.linkTurnBudget;
-  if (budget === undefined || decisionAction === 'complete') return null;
+  if (budget === undefined || decisionAction === 'complete') return false;
   const verdict = execBudgetLimit(linkedSessionTurnRail(budget), null, {
     tenantId: state.tenantId,
     runId: state.sessionId,
     targetKey: 'agent_link',
-    turnNumber: turnsTaken + 1,
+    turnNumber: questionTurns + 1,
   });
-  if (verdict.passed) return null;
+  return !verdict.passed;
+}
+
+/**
+ * Count this turn in the conversation's ledger, and return the turns the
+ * question now open has taken. The question's base lives on the linked
+ * session, so a session it delegated to reads it from there.
+ */
+export async function countLinkedQuestionTurn(
+  redis: Redis,
+  state: Pick<
+    SessionHotState,
+    'sessionId' | 'tenantId' | 'linkTurnsOf' | 'linkQuestionJson' | 'runtimeState'
+  >,
+  turnStepExecutionId: string,
+): Promise<number> {
+  if (state.linkTurnsOf === undefined) {
+    return Math.max(0, agentTurnsTaken(state) - readAgentLinkQuestion(state).turnsBase);
+  }
+  const turnsTaken = await countAgentLinkTurn(
+    redis,
+    state.tenantId,
+    state.linkTurnsOf,
+    turnStepExecutionId,
+  );
+  const questionHolder =
+    state.linkQuestionJson !== undefined || state.linkTurnsOf === state.sessionId
+      ? state
+      : await getSessionState(redis, state.tenantId, state.linkTurnsOf);
+  const base = readAgentLinkQuestion(questionHolder ?? {}).turnsBase;
+  return Math.max(0, turnsTaken - base);
+}
+
+/** The failure of a session the linked session delegated to, once the question's turns are spent. */
+export function linkedDelegateeTurnCeilingError(
+  budget: number,
+): ChildErrorInfo & { code: string; message: string } {
   return {
     code: AGENT_LINK_TURN_CEILING,
     message:
-      `turn_ceiling: the linked agent reached the turn ceiling of ${String(budget)} turns a ` +
-      'conversation over a link carries, counted across its questions and the sessions it ' +
-      'delegated to, without an answer. Its session was closed and the question cancelled. ' +
-      'A new question over the link starts a new conversation. Ask a narrower question, or ' +
-      'answer without it.',
-    classification: 'permission',
+      `turn_ceiling: the question this session worked on over a link has used its ` +
+      `${String(budget)} turns, so this session was stopped. Answer the question with what ` +
+      'you have found so far.',
+    classification: 'budget',
     retryable: false,
   };
 }
 
+export interface LinkedQuestionTurnCeilingParams extends Omit<
+  RestLinkedSessionParams,
+  'finalOutputRef' | 'agentAction' | 'linkQuestionJson'
+> {
+  payloadStore: PayloadStore;
+  decisionAction: AgentTurnDecision['action'];
+}
+
 /**
- * Count this turn in the conversation's ledger, then judge the ceiling. A
- * session at its ceiling is closed: its conversation is forgotten, the call
- * waiting on it fails with the ceiling named, and the session is cancelled.
- * True when the session was closed.
+ * Count this turn against its question, then judge the ceiling. True when the
+ * question reached it. The linked session then rests, as after an answer,
+ * and its question is marked unanswered. Its final output is what the agent
+ * said this turn, which the call returns as what it had found so far. A
+ * session the linked session delegated to is cancelled instead, and its
+ * delegate call fails naming the ceiling.
  */
-export async function closeLinkedSessionAtTurnCeiling(
-  redis: Redis,
-  state: Pick<
-    SessionHotState,
-    | 'sessionId'
-    | 'tenantId'
-    | 'traceId'
-    | 'linkTurnBudget'
-    | 'linkTurnsOf'
-    | 'linkConversationJson'
-    | 'runtimeState'
-  >,
-  decisionAction: AgentTurnDecision['action'],
-  turnStepExecutionId: string,
+export async function stopAtLinkedQuestionTurnCeiling(
+  params: LinkedQuestionTurnCeilingParams,
 ): Promise<boolean> {
-  if (state.linkTurnBudget === undefined) return false;
-  const turnsTaken =
-    state.linkTurnsOf !== undefined
-      ? await countAgentLinkTurn(redis, state.tenantId, state.linkTurnsOf, turnStepExecutionId)
-      : agentTurnsTaken(state);
-  const error = linkedSessionTurnCeilingError(state, turnsTaken, decisionAction);
-  if (error === null) return false;
-  // Forgotten before the call fails, so the caller's next question over the
-  // link opens a new conversation rather than finding this one still open.
-  await forgetLinkedConversation(redis, state);
+  const { redis, result, runHotState, runtimeState, decisionAction } = params;
+  const budget = runHotState.linkTurnBudget;
+  if (budget === undefined) return false;
+  const questionTurns = await countLinkedQuestionTurn(
+    redis,
+    { ...runHotState, runtimeState },
+    result.stepExecutionId,
+  );
+  if (!linkedQuestionAtTurnCeiling(runHotState, questionTurns, decisionAction)) return false;
+
+  if (readLinkConversation(runHotState) !== null) {
+    const foundSoFarRef = await params.payloadStore.store({
+      tenantId: result.tenantId as TenantId,
+      runId: result.sessionId as SessionId,
+      stepExecutionId: result.stepExecutionId as StepExecutionId,
+      attempt: result.attempt,
+      kind: 'state_variable',
+      data: params.agentMessage ?? '',
+    });
+    const question = { ...readAgentLinkQuestion(runHotState), turnCeilingReached: true };
+    return restLinkedSessionAfterAnswer({
+      ...params,
+      finalOutputRef: foundSoFarRef,
+      agentAction: decisionAction,
+      linkQuestionJson: JSON.stringify(question),
+    });
+  }
+
   await resumeParentOnChildComplete(
     redis,
-    state.tenantId,
-    state.sessionId,
+    runHotState.tenantId,
+    runHotState.sessionId,
     'FAILED',
     undefined,
     undefined,
-    error,
+    linkedDelegateeTurnCeilingError(budget),
   );
   await addControlMessage(redis, {
     messageVersion: 1,
     type: 'cancel_run',
-    tenantId: state.tenantId as TenantId,
-    runId: state.sessionId as SessionId,
-    traceId: (state.traceId ?? '') as TraceId,
-    idempotencyKey: `linked-turn-ceiling-cancel:${state.sessionId}` as IdempotencyKey,
+    tenantId: runHotState.tenantId as TenantId,
+    runId: runHotState.sessionId as SessionId,
+    traceId: (runHotState.traceId ?? '') as TraceId,
+    idempotencyKey: `linked-turn-ceiling-cancel:${runHotState.sessionId}` as IdempotencyKey,
     requestedAtMs: Date.now(),
   });
   return true;

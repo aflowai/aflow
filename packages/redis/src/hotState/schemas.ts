@@ -250,10 +250,11 @@ export const SessionHotStateSchema = z.object({
    */
   linkCallerJson: z.string().optional(),
   /**
-   * The model turns a conversation may take (Plan 351 D9's `budget_limit`),
-   * set by `agent.link.ask` in the create literal. It counts across every
-   * question the conversation answers (P5). A session the linked session
-   * delegates to inherits it with `linkTurnsOf`, so its turns count too.
+   * The model turns each question over a link may take (Plan 351 D9's
+   * `budget_limit`), set by `agent.link.ask` in the create literal. Each
+   * question counts its own turns from its `turnsBase` (P5). A session the
+   * linked session delegates to inherits it with `linkTurnsOf`, so its turns
+   * count against the question too.
    */
   linkTurnBudget: z.number().int().positive().optional(),
   /**
@@ -271,8 +272,9 @@ export const SessionHotStateSchema = z.object({
   linkConversationJson: z.string().optional(),
   /**
    * The question the linked session answers now: a JSON
-   * `{ continued, turnsBase, tokensBase, costUsdBase }`, written by
-   * `agent.link.ask` on each call. The answer reports its cost from these bases.
+   * `{ continued, turnsBase, tokensBase, costUsdBase, turnCeilingReached? }`,
+   * written by `agent.link.ask` on each call. The answer reports its cost from
+   * these bases, and the turn ceiling counts the question's turns from them.
    */
   linkQuestionJson: z.string().optional(),
   /**

@@ -3,6 +3,7 @@
  * target's words as untrusted data, who answered, and what the answer cost.
  */
 import {
+  AGENT_LINK_TURNS_PER_QUESTION,
   AgentLinkCallerSchema,
   AgentLinkQuestionSchema,
   renderUntrustedData,
@@ -66,16 +67,41 @@ export function readAgentLinkQuestion(
   }
 }
 
+/**
+ * The answer of a question that used its turns without one (D9). The ceiling
+ * is a bound the question met, not a refusal, so the link takes the next
+ * question. What the target had found so far follows as untrusted data.
+ */
+export function agentLinkTurnCeilingAnswer(turnsPerQuestion: number, foundSoFar: unknown): string {
+  const turns = String(turnsPerQuestion);
+  const found =
+    typeof foundSoFar === 'string' && foundSoFar.trim().length > 0 ? foundSoFar : undefined;
+  const head =
+    `no answer within ${turns} turns: the linked agent used this question's ${turns} turns ` +
+    'without answering. The link stays open, and a question asked over it now gets its own ' +
+    `${turns} turns with this conversation in context.`;
+  return found === undefined
+    ? `${head} The linked agent reported nothing it had found so far.`
+    : `${head} What it had found so far:\n${renderUntrustedData('agent_link_answer', found)}`;
+}
+
 export function buildAgentLinkAnswer(params: {
   linkedSessionId: string;
   childState: Pick<
     SessionHotState,
-    'runtimeState' | 'usageSummary' | 'spaceId' | 'linkCallerJson' | 'linkQuestionJson'
+    | 'runtimeState'
+    | 'usageSummary'
+    | 'spaceId'
+    | 'linkCallerJson'
+    | 'linkQuestionJson'
+    | 'linkTurnBudget'
   >;
   childOutput: unknown;
   answeredBy: AgentLinkAnsweredBy | undefined;
   /** The conversation's turns from its ledger. Absent reads the session's own turns. */
   turnsTaken?: number;
+  /** The linked calls the root run has made, and the budget they count against. */
+  calls: { made: number; perRootRun: number };
 }): AgentLinkAskOutput {
   const { childState } = params;
   // The caller stamp is checked so a session that is not linked never takes
@@ -87,8 +113,14 @@ export function buildAgentLinkAnswer(params: {
   const turnsTaken = params.turnsTaken ?? agentTurnsTaken(childState);
   const tokens = childState.usageSummary?.totalTokens ?? 0;
   const costUsd = childState.usageSummary?.totalCostUsd ?? 0;
+  const turns = Math.max(0, turnsTaken - question.turnsBase);
+  const turnsPerQuestion = childState.linkTurnBudget ?? AGENT_LINK_TURNS_PER_QUESTION;
+  const answered = question.turnCeilingReached !== true;
   return {
-    answer: renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput)),
+    answered,
+    answer: answered
+      ? renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput))
+      : agentLinkTurnCeilingAnswer(turnsPerQuestion, params.childOutput),
     answeredBy: params.answeredBy ?? {
       spaceId: childState.spaceId ?? '',
       spaceName: '',
@@ -96,9 +128,15 @@ export function buildAgentLinkAnswer(params: {
     },
     linkedSessionId: params.linkedSessionId,
     continued: question.continued,
-    turns: Math.max(0, turnsTaken - question.turnsBase),
+    turns,
     tokens: Math.max(0, tokens - question.tokensBase),
     costUsd: Math.max(0, costUsd - question.costUsdBase),
+    bounds: {
+      turnsLeft: Math.max(0, turnsPerQuestion - turns),
+      turnsPerQuestion,
+      callsLeft: Math.max(0, params.calls.perRootRun - params.calls.made),
+      callsPerRootRun: params.calls.perRootRun,
+    },
   };
 }
 
