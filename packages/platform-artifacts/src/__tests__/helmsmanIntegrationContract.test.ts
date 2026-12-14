@@ -49,7 +49,7 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
     expect(core).not.toContain('capability.registry.lookup');
   });
 
-  it('configures discovery.integrations.mode = "bound" for api + mcp', () => {
+  it('configures discovery.integrations.mode = "bound" for api, mcp and agent links', () => {
     const helmsman = findHelmsman();
     const step = helmsman.steps.find((s) => s.operation === 'ai.agent.turn');
     const discovery = (
@@ -57,14 +57,16 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
         config: {
           catalog: {
             discovery?: {
-              integrations?: { mode: string; sourceKinds?: Array<'api' | 'mcp'> };
+              integrations?: { mode: string; sourceKinds?: Array<'api' | 'mcp' | 'agent'> };
             };
           };
         };
       }
     ).config.catalog.discovery;
     expect(discovery?.integrations?.mode).toBe('bound');
-    expect(discovery?.integrations?.sourceKinds).toEqual(['api', 'mcp']);
+    // Plan 351: the Helmsman is a space's default agent, so it reaches the
+    // space's live agent links on demand, as it reaches bound integrations.
+    expect(discovery?.integrations?.sourceKinds).toEqual(['api', 'mcp', 'agent']);
   });
 
   it('keeps platform-op discovery separate from integration scope — op-level allow-list has no api/mcp ops (Plan 233 Part 3)', () => {

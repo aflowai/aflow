@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IntegrationSourceKindSchema } from './sourceKind.js';
 
 /**
  * One bound connection as the space's connection listing reports it, and the
@@ -10,7 +11,7 @@ import { z } from 'zod';
  * wrong thing.
  */
 export const SpaceConnectionSchema = z.object({
-  sourceKind: z.enum(['api', 'mcp']),
+  sourceKind: IntegrationSourceKindSchema,
   integrationId: z.string(),
   bindingId: z.string(),
   label: z.string(),

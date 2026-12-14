@@ -423,9 +423,13 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
             // Who the agent is addressing on THIS turn. In a shared room that
             // is whoever last spoke, not whoever opened the session — telling
             // the agent otherwise makes it answer a second participant by the
-            // first one's name.
-            ...(currentActorUserId ? { createdBy: currentActorUserId } : {}),
+            // first one's name. A linked session addresses the calling agent
+            // its header names, never the space owner it runs as.
+            ...(currentActorUserId && runState.linkCallerJson === undefined
+              ? { createdBy: currentActorUserId }
+              : {}),
             ...(runState.trigger ? { trigger: runState.trigger } : {}),
+            ...(runState.linkCallerJson !== undefined ? { linkedSession: true } : {}),
             ...(runState.voiceMode === true ? { voiceMode: true } : {}),
             ...(hostContext ? { hostContext } : {}),
             ...(sessionParticipants.length > 0 ? { participants: sessionParticipants } : {}),

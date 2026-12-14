@@ -11,6 +11,7 @@
  * definition fetch entirely, which is the difference between a turn that costs
  * a database round trip per integration and one that costs none.
  */
+import { readDiscoveredAgentLinkToolSpecs } from './agentLinkTools.js';
 import type { AgentToolSpec, ApiEndpoint, CatalogConfig } from '@aflow/schemas';
 import {
   mapApiEndpointToToolSpec,
@@ -34,6 +35,8 @@ export interface TurnToolSurface {
   discoveredApiToolSpecs: AgentToolSpec[] | undefined;
   mergedMcpToolSpecs: AgentToolSpec[] | undefined;
   discoveredMcpToolSpecs: AgentToolSpec[] | undefined;
+  /** Promoted agent links' tools (Plan 351), from the promotion cache. */
+  discoveredAgentLinkToolSpecs: AgentToolSpec[] | undefined;
   appletToolSpecs: AgentToolSpec[] | undefined;
   connectionToolSpecs: AgentToolSpec[];
   /**
@@ -879,6 +882,7 @@ export async function resolveTurnToolSurface(
     discoveredApiToolSpecs,
     mergedMcpToolSpecs: mergedMcpToolSpecs.length > 0 ? mergedMcpToolSpecs : undefined,
     discoveredMcpToolSpecs,
+    discoveredAgentLinkToolSpecs: readDiscoveredAgentLinkToolSpecs(runtimeState.variables),
     appletToolSpecs,
     connectionToolSpecs,
     coreMcpToolIds: new Set((coreMcpToolSpecs ?? []).map((t) => t.toolId)),

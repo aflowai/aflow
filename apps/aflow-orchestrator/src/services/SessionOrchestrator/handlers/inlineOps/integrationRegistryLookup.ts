@@ -19,7 +19,7 @@ import {
 import type { InlineHandlerArgs } from './types.js';
 import { emitStepSuccess, emitStepError, readInlineOpInput } from './helpers.js';
 import { requireSpaceId } from './spaceScope.js';
-import { readIntegrations } from '../../helpers/integrationReader.js';
+import { apiAndMcpDescriptors, readIntegrations } from '../../helpers/integrationReader.js';
 import { buildIntegrationScopeFilter } from '../../helpers/integrationScope.js';
 import { loadDiscoveryScope } from './discoveryScopeReader.js';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
@@ -95,7 +95,7 @@ export async function handleIntegrationRegistryLookupInline(
     });
 
     const matches: IntegrationRegistryLookupOutput['matches'] = [];
-    for (const d of descriptors) {
+    for (const d of apiAndMcpDescriptors(descriptors)) {
       if (!matchesIdentifier(identifier, d.integrationId, d.bindingId, d.name)) {
         continue;
       }

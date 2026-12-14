@@ -10,6 +10,7 @@ import { z } from 'zod';
  * - step: authored graph step, routed via normal onSuccess edges
  * - run_step: virtual tool, synthesized as dynamic step via handleRunStepInline
  * - delegate: sub-agent delegation via agent.control.delegate
+ * - agent_link: a question to another space's agent via agent.link.ask (Plan 351)
  */
 export const AgentToolLoweringSchema = z.enum([
   'step',
@@ -17,6 +18,7 @@ export const AgentToolLoweringSchema = z.enum([
   'delegate',
   'api_call',
   'mcp_call',
+  'agent_link',
 ]);
 export type AgentToolLowering = z.infer<typeof AgentToolLoweringSchema>;
 

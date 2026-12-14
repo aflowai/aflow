@@ -354,6 +354,11 @@ export async function handleDelegateInline(args: InlineHandlerArgs): Promise<voi
       activatedByPerson,
       // A sub-agent works for the same chat, so its tool calls carry it too.
       ...(parentState?.chatId !== undefined ? { chatId: parentState.chatId } : {}),
+      // A session a linked session delegates to works for the same question,
+      // so it asks no person and parks no write either (Plan 351 D5).
+      ...(parentState?.linkCallerJson !== undefined
+        ? { linkCallerJson: parentState.linkCallerJson }
+        : {}),
       // A session a dry run's session delegates to holds its writes too.
       ...(parentDryRun.kind === 'dry_run'
         ? {

@@ -72,6 +72,8 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/bubbleChildPause.ts',
   // Step-level PAUSED results consumed by applyResult's routing branch.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/delegate.ts',
+  // agent.link.ask waits on its linked session as delegate.ts waits on a child.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/agentLinkAsk.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/helpers.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/resume.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/runnerOutput.ts',

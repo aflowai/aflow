@@ -27,6 +27,13 @@ export const CatalogToolSearchOutputSchema = z.discriminatedUnion('mode', [
         toolId: z.string().optional(),
         callName: z.string().optional(),
         type: z.enum(['platform', 'agent', 'api', 'mcp']),
+        kind: z
+          .enum(['delegate', 'link'])
+          .optional()
+          .describe(
+            "An agent result's kind: one of this space's agents to delegate to, or another space's agent asked over a link",
+          ),
+        spaceId: z.string().optional().describe("A link's peer space"),
         name: z.string().optional(),
         description: z.string(),
         matchReason: z.string(),

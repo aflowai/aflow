@@ -59,6 +59,8 @@ const DRY_RUN_MACHINERY_OPERATIONS = new Set([
   'agent.control.draft_get',
   'agent.control.submit_output',
   'agent.control.signal_blocked',
+  // The linked session is linked to the same dry run, so the target's writes are held.
+  'agent.link.ask',
   'human.chat.ask',
   'user.interaction.ask',
   'user.interaction.approve',

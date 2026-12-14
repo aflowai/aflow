@@ -483,36 +483,50 @@ export const DirectiveConnectionRefSchema = IntegrationDiscoveryAllowEntrySchema
   sourceKind: true,
   integrationId: true,
   bindingId: true,
-}).extend({
-  /**
-   * Mirrors `CapabilityBundlePlacement`, minus `off`: a connection's REACH is
-   * already governed by the allowlist this entry belongs to — removing the
-   * entry is how a connection is taken away — so placement decides only which
-   * TIER a reachable connection occupies and can never widen authority.
-   *
-   * `always_on` therefore holds only over an entry that names a `bindingId`.
-   * Pinning an integration alone would hand the agent tools whose account the
-   * executor re-resolves by scope, reaching a sibling binding this list
-   * excludes; an entry without one stays on demand.
-   */
-  placement: z.enum(['always_on', 'on_demand']).default('on_demand'),
-  /**
-   * Which of the connection's tools occupy the pinned tier. Omitted, all of
-   * them do.
-   *
-   * Deliberately NOT the sibling `toolNames` this entry could have picked up
-   * from `IntegrationDiscoveryAllowEntry`: that field is reach, and narrowing
-   * it would take the unlisted tools away entirely. This one is tier, so a tool
-   * left out stays exactly as reachable as it was — the agent finds it through
-   * search and promote, the way every connection worked before pinning existed.
-   *
-   * It earns its place from the cap: the pinned tier is bounded, and a
-   * connection can hold more tools than an operator wants to spend on it every
-   * turn. Without this the only way under the ceiling is to unpin the whole
-   * connection.
-   */
-  pinnedToolNames: z.array(z.string().min(1).max(256)).max(50).optional(),
-});
+})
+  .extend({
+    /**
+     * Mirrors `CapabilityBundlePlacement`, minus `off`: a connection's REACH is
+     * already governed by the allowlist this entry belongs to — removing the
+     * entry is how a connection is taken away — so placement decides only which
+     * TIER a reachable connection occupies and can never widen authority.
+     *
+     * `always_on` therefore holds only over an entry that names a `bindingId`.
+     * Pinning an integration alone would hand the agent tools whose account the
+     * executor re-resolves by scope, reaching a sibling binding this list
+     * excludes; an entry without one stays on demand.
+     */
+    placement: z.enum(['always_on', 'on_demand']).default('on_demand'),
+    /**
+     * Which of the connection's tools occupy the pinned tier. Omitted, all of
+     * them do.
+     *
+     * Deliberately NOT the sibling `toolNames` this entry could have picked up
+     * from `IntegrationDiscoveryAllowEntry`: that field is reach, and narrowing
+     * it would take the unlisted tools away entirely. This one is tier, so a tool
+     * left out stays exactly as reachable as it was — the agent finds it through
+     * search and promote, the way every connection worked before pinning existed.
+     *
+     * It earns its place from the cap: the pinned tier is bounded, and a
+     * connection can hold more tools than an operator wants to spend on it every
+     * turn. Without this the only way under the ceiling is to unpin the whole
+     * connection.
+     */
+    pinnedToolNames: z.array(z.string().min(1).max(256)).max(50).optional(),
+  })
+  .superRefine((entry, ctx) => {
+    // Plan 351 P1: a link is reached on demand only. Pinning its card on every
+    // turn is P2, with the card's cost shown before the operator pins it.
+    if (entry.sourceKind === 'agent' && entry.placement === 'always_on') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['placement'],
+        message:
+          'An agent link is reached on demand, through catalog.tool.search and catalog.tool.promote. ' +
+          'Set its placement to on_demand.',
+      });
+    }
+  });
 
 export type DirectiveConnectionRef = z.infer<typeof DirectiveConnectionRefSchema>;
 

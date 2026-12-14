@@ -1,6 +1,6 @@
 # Plan 351 — An agent asks an agent in another space
 
-**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. Nothing is built.
+**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. P1 is built (§6). The live rehearsal in §7 runs on the stack once P1 lands.
 
 **Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
 
@@ -265,9 +265,11 @@ _Proves:_ the owner can decide from the card. Each decision names what it reject
 
 **P1 — The smallest link: Trading Joe asks Full Circle.** The `agent_link_halves` table and its REST routes. The source kind `agent` in `readIntegrations`, search and promote, on demand only. The operation `agent.link.ask` and its handler. The caller header, both untrusted-data sources, the refused gated write, the budget, the deadline and a depth of one. The card is the first line and the space's name.
 
+_Built:_ the table and its migration 247, the REST routes and the connection listing, the source kind `agent` in `readIntegrations`, search and promote, `agent.link.ask` and its handler (`handlers/inlineOps/agentLinkAsk.ts`), the pause refusal in `scheduling/linkedSessionPause.ts`, the answer in `handlers/agentLinkAnswer.ts` and the deadline in the timeout timer. The handler attaches the 12-turn `budget_limit` to each linked session, from `AGENT_LINK_TURNS_PER_LINKED_SESSION`. The guardrail gate's `execBudgetLimit` judges it after each turn (`handlers/linkedSessionTurnCeiling.ts`). A linked session that has reached 12 turns and asks for another closes, and the call fails naming the turn ceiling. No screen changes, so the `integrations` help article waits for P2.
+
 _Proves:_ one question and one answer, with the caller named. An operator binds both halves. Trading Joe's Helmsman promotes `ask_full_circle` and asks which plan covers the Store rehearsal gate. Full Circle's Helmsman answers in a linked session whose header names Trading Joe. The answer returns as the tool's result, and no Action Center item or pause appears. P1 records the call's turns and tokens.
 
-**P2 — The card and the pinned pair (D2, D3).** The full card. The connections editor offers a link with its card's cost, and `always_on` pins it.
+**P2 — The card and the pinned pair (D2, D3).** The full card. The connections editor offers a link with its card's cost, and `always_on` pins it. The `integrations` help article, deferred from P1, describes the link halves on the integrations page and the pinned link in the connections editor.
 
 _Proves:_ a description edited in Full Circle's Space Settings changes the card on Trading Joe's next turn. No table holds card text. A pinned link sits on every turn, and an unpinned one only after promotion.
 

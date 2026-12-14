@@ -1,7 +1,19 @@
 import type { Redis } from 'ioredis';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
-import type { AgentDefinition, SessionId, SessionAgentTarget } from '@aflow/schemas';
-import { getSessionState, markSessionDirty, updateSessionState } from '@aflow/redis';
+import type {
+  AgentDefinition,
+  IdempotencyKey,
+  SessionId,
+  SessionAgentTarget,
+  TenantId,
+  TraceId,
+} from '@aflow/schemas';
+import {
+  addControlMessage,
+  getSessionState,
+  markSessionDirty,
+  updateSessionState,
+} from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { cyberneticHookSafe } from '@aflow/cybernetic-runtime';
 
@@ -170,6 +182,29 @@ export async function reconcileParentDelegationForChild(
         `(child=${childRunId}, childStatus=${childState.status}, reason=${reason})`,
     );
     return 'parent_restored_to_waiting';
+  }
+
+  // A linked session asks no person (Plan 351 D5), so its pause never climbs
+  // to the caller. The call fails and the linked session is cancelled.
+  if (childState.status === 'PAUSED' && childState.linkCallerJson !== undefined) {
+    await resumeParentOnChildComplete(redis, tenantId, childRunId, 'FAILED', undefined, undefined, {
+      code: 'LINKED_SESSION_PAUSED',
+      message:
+        'The linked agent stopped to wait on a person, and a session that answers over a link ' +
+        'waits on no one. Its question was cancelled.',
+      classification: 'permission',
+      retryable: false,
+    });
+    await addControlMessage(redis, {
+      messageVersion: 1,
+      type: 'cancel_run',
+      tenantId: tenantId as TenantId,
+      runId: childRunId as SessionId,
+      traceId: (childState.traceId ?? '') as TraceId,
+      idempotencyKey: `linked-pause-cancel:${childRunId}` as IdempotencyKey,
+      requestedAtMs: Date.now(),
+    });
+    return 'result_enqueued';
   }
 
   if (childState.status === 'PAUSED') {

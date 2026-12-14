@@ -239,6 +239,23 @@ export const SessionHotStateSchema = z.object({
    */
   dryRunTaskId: z.string().optional(),
 
+  /**
+   * Who asked, on a session the platform started to answer a question over an
+   * agent link (Plan 351 D4): an `AgentLinkCaller`, stamped from the calling
+   * session's own state in the create literal and never changed. Its presence
+   * makes the session a linked one: it asks no person, holds no links of its
+   * own, and a write its space's policy gates is refused rather than parked.
+   * A session it delegates to inherits it. Engine plumbing, not a state
+   * variable: `${state.*}` cannot read it.
+   */
+  linkCallerJson: z.string().optional(),
+  /**
+   * The model turns a linked session may take (Plan 351 D9's `budget_limit`),
+   * set by `agent.link.ask` in the create literal. A session it delegates to
+   * does not inherit it.
+   */
+  linkTurnBudget: z.number().int().positive().optional(),
+
   usageSummary: RunUsageSummarySchema.optional(),
 
   spaceContextJson: z.string().optional(),

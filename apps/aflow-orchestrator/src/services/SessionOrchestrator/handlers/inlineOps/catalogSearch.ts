@@ -5,6 +5,7 @@ import type {
   StepDefinition,
   IdempotencyKey,
   ApiEndpoint,
+  IntegrationSourceKind,
   IntegrationToolDescriptor,
   PersistentAgentTarget,
   SystemRole,
@@ -73,8 +74,8 @@ const INTEGRATION_FIELD_WEIGHTS: Record<string, number> = {
 };
 
 export interface IntegrationToolSearchResult {
-  type: 'api' | 'mcp';
-  sourceKind: 'api' | 'mcp';
+  type: IntegrationSourceKind;
+  sourceKind: IntegrationSourceKind;
   integrationId: string;
   integrationName: string;
   bindingId: string;
@@ -139,7 +140,11 @@ export function scoreIntegrationTools(
     const matchParts: string[] = [];
     if (matchedFields.has('integrationName')) {
       matchParts.push(
-        t.sourceKind === 'mcp' ? `server "${integrationName}"` : `API "${integrationName}"`,
+        t.sourceKind === 'mcp'
+          ? `server "${integrationName}"`
+          : t.sourceKind === 'agent'
+            ? `linked space "${integrationName}"`
+            : `API "${integrationName}"`,
       );
     }
     if (matchedFields.has('toolName')) matchParts.push('matches tool name');
@@ -162,10 +167,10 @@ export function scoreIntegrationTools(
     });
   }
 
-  // Per-source-kind quota: top N for each of `api` and `mcp`.
+  // Per-source-kind quota: top N for each of `api`, `mcp` and `agent`.
   scored.sort((a, b) => b.score - a.score);
   const out: IntegrationToolSearchResult[] = [];
-  const perKindCount = { api: 0, mcp: 0 } as Record<'api' | 'mcp', number>;
+  const perKindCount: Record<IntegrationSourceKind, number> = { api: 0, mcp: 0, agent: 0 };
   for (const r of scored) {
     if (perKindCount[r.sourceKind] >= maxResultsPerSource) continue;
     perKindCount[r.sourceKind]++;
@@ -196,6 +201,7 @@ export function agentDiscoveredItem(a: AgentSearchResult): Record<string, unknow
   return {
     target: a.target,
     type: 'agent' as const,
+    kind: 'delegate' as const,
     ...(a.slug ? { slug: a.slug } : {}),
     name: a.name,
     description: a.description,
@@ -381,9 +387,12 @@ export async function handleCatalogSearchInline(
         : [];
 
       let discoveryScope: DiscoveryScope | undefined;
+      // A linked session holds no links of its own (Plan 351 D9, depth one).
+      let linkedSession = false;
       {
         const { getSessionState: getSessionStateForScope } = await import('@aflow/redis');
         const scopeSession = await getSessionStateForScope(redis, context.tenantId, context.runId);
+        linkedSession = scopeSession?.linkCallerJson !== undefined;
         const scopeState = scopeSession?.runtimeState;
         if (scopeState) {
           const scopeEntry = scopeState.variables[DISCOVERY_SCOPE_VAR] as
@@ -507,13 +516,15 @@ export async function handleCatalogSearchInline(
 
       let integrationResults: IntegrationToolSearchResult[] = [];
       const searchApis = includeApis && !mcpOnly;
-      if (queryStr && (searchApis || includeMcp)) {
+      const searchLinks = includeAgents && !mcpOnly && !linkedSession;
+      if (queryStr && (searchApis || includeMcp || searchLinks)) {
         try {
           const spaceId = requireSpaceId(context);
           const integrationScopeFilter = buildIntegrationScopeFilter(
             discoveryScope,
             searchApis,
             includeMcp,
+            searchLinks,
           );
           const read = await readIntegrations(context.tenantId, spaceId, integrationScopeFilter);
           const { descriptors } = read;
@@ -676,6 +687,23 @@ export async function handleCatalogSearchInline(
         });
       }
 
+      for (const lr of integrationResults.filter((r) => r.sourceKind === 'agent')) {
+        allDiscovered.push({
+          item: {
+            operationId: lr.callName,
+            toolId: lr.toolId,
+            callName: lr.callName,
+            type: 'agent' as const,
+            kind: 'link' as const,
+            spaceId: lr.integrationId,
+            name: lr.integrationName,
+            description: lr.description,
+            matchReason: lr.matchReason,
+          },
+          score: lr.score,
+        });
+      }
+
       // Agent results have no BM25 score. One the query names by its handle or
       // name ranks first — it is what was asked for, and the tail pruning below
       // must not drop it under a strong operation match; the rest take a
@@ -709,6 +737,8 @@ export async function handleCatalogSearchInline(
           continue;
         } else if (t === 'platform' && typeof item['operationId'] === 'string') {
           promotionToolIds.push(item['operationId']);
+        } else if (t === 'agent' && item['kind'] === 'link' && typeof item['toolId'] === 'string') {
+          promotionToolIds.push(item['toolId']);
         } else if (t === 'agent') {
           // Promotion takes an agent by its handle; an agent that may not
           // delegate is shown the space's agents for their id alone.
@@ -733,7 +763,10 @@ export async function handleCatalogSearchInline(
             'Results marked opTaskOnly run only as operation tasks in a workflow: author them there. They are not in suggestedPromoteCall and cannot be called as tools.',
           );
         }
-        if (!mayDelegate && pruned.some((d) => d.item['type'] === 'agent')) {
+        if (
+          !mayDelegate &&
+          pruned.some((d) => d.item['type'] === 'agent' && d.item['kind'] !== 'link')
+        ) {
           parts.push(AGENT_REFERENCE_GUIDANCE);
         }
         if (apiTools.length > 0) {

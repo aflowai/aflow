@@ -7,6 +7,7 @@ export * from './repoBindings.js';
 export * from './hostBindings.js';
 export * from './storeInstalls.js';
 export * from './spaces.js';
+export * from './agentLinks.js';
 export * from './workflows.js';
 export * from './campaigns.js';
 export * from './planNodes.js';

@@ -583,6 +583,7 @@ export * from './hostRequests.js';
 export * from './browserHandoff.js';
 export * from './harnessBridge.js';
 export * from './sessionResidue.js';
+export * from './agentLinkCalls.js';
 export {
   acquireRuntimeLease,
   countRuntimeRequests,

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { IdempotencyKeySchema } from '../runtime/ids.js';
 import { PostInstallTaskSchema } from '../cybernetic/skillBundle.js';
-import { IntegrationSourceKindSchema } from '../integrations/index.js';
+import { ConnectorSourceKindSchema } from '../integrations/index.js';
 import { CatalogEntryKindSchema, CatalogIdSchema } from './catalogEntry.js';
 import { SpaceReadinessEntrySchema } from './spaceTemplate.js';
 import { StoreArtifactTypeSchema, StoreInstallSchema } from './provenance.js';
@@ -127,7 +127,7 @@ export const StoreInstallResultSchema = z.discriminatedUnion('kind', [
   StoreBundleInstallResultSchema,
   z.object({
     kind: z.literal('connector'),
-    sourceKind: IntegrationSourceKindSchema,
+    sourceKind: ConnectorSourceKindSchema,
     integrationId: z
       .string()
       .min(1)

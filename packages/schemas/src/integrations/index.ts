@@ -2,8 +2,9 @@ import { z } from 'zod';
 
 export * from './connectorCatalog.js';
 
-export const IntegrationSourceKindSchema = z.enum(['api', 'mcp']);
-export type IntegrationSourceKind = z.infer<typeof IntegrationSourceKindSchema>;
+import { IntegrationSourceKindSchema, type IntegrationSourceKind } from './sourceKind.js';
+
+export * from './sourceKind.js';
 
 /**
  * Integration readiness for agent prompts and operator UI.
@@ -17,12 +18,15 @@ export type IntegrationSourceKind = z.infer<typeof IntegrationSourceKindSchema>;
  * - `definition-only` — definition installed (e.g., from a bundle) but no
  *   binding has been configured yet. Tools are not callable. Hidden from
  *   `SpaceContext.integrations` by default; summarised as a count.
+ * - `awaiting_peer` — an agent link half whose peer space has bound no half
+ *   back (Plan 351 D1). Listed for the operator, never callable.
  */
 export const IntegrationStatusSchema = z.enum([
   'bound',
   'needs_credentials',
   'disabled',
   'definition-only',
+  'awaiting_peer',
 ]);
 export type IntegrationStatus = z.infer<typeof IntegrationStatusSchema>;
 
@@ -43,7 +47,7 @@ export * from './credentialStatus.js';
  */
 export const IntegrationDescriptorSchema = z.object({
   sourceKind: IntegrationSourceKindSchema,
-  /** API definition `apiId` or MCP server definition `serverId`. */
+  /** API definition `apiId`, MCP server definition `serverId`, or a link's peer space id. */
   integrationId: z.string().min(1).max(128),
   /** Present once a binding row is selected. Absent for definition-only entries. */
   bindingId: z.string().min(1).max(128).optional(),
@@ -106,17 +110,21 @@ export type IntegrationToolDescriptor = z.infer<typeof IntegrationToolDescriptor
  * Tool ID prefix helpers. The orchestrator uses these to route promotion and
  * lowering — `catalog.tool.promote` branches on the prefix to decide whether
  * to write to `_discoveredApiToolSpecs` or `_discoveredMcpToolSpecs`.
+ *
+ * An agent link's tool id is `agent:<halfId>/ask`. A delegation handle is
+ * `agent:<handle>` with no slash, so the slash tells the two apart.
  */
 export const INTEGRATION_TOOL_ID_PREFIX = {
   api: 'api:',
   mcp: 'mcp:',
+  agent: 'agent:',
 } as const;
 
 /** Parse a binding-scoped integration toolId into its parts, or null. */
 export function parseIntegrationToolId(
   toolId: string,
 ): { sourceKind: IntegrationSourceKind; bindingId: string; toolName: string } | null {
-  for (const sourceKind of ['api', 'mcp'] as const) {
+  for (const sourceKind of IntegrationSourceKindSchema.options) {
     const prefix = INTEGRATION_TOOL_ID_PREFIX[sourceKind];
     if (!toolId.startsWith(prefix)) continue;
     const rest = toolId.slice(prefix.length);
@@ -138,3 +146,4 @@ export function buildIntegrationToolId(
   return `${INTEGRATION_TOOL_ID_PREFIX[sourceKind]}${bindingId}/${toolName}`;
 }
 export * from './spaceConnection.js';
+export * from './agentLink.js';

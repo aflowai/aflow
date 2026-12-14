@@ -66,6 +66,7 @@ import { resolveMatchedToolCallIdForToolFailure } from '../helpers/resolveToolCa
 import { simulatedFulfillmentEventMeta } from '../../simulatedStepMarking.js';
 import { resolveOAuthConsentBlockedOn } from './oauthConsentPause.js';
 import { resolveWriteApprovalBlockedOn } from './writeApprovalPause.js';
+import { refuseLinkedSessionPause } from './linkedSessionPause.js';
 import {
   applyBridgeCallFailed,
   applyBridgeCallPaused,
@@ -298,6 +299,24 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
             pausedBridge,
             stepDef.name ?? stepDef.stepId,
           );
+          return;
+        }
+
+        // A linked session never waits on a person (Plan 351 D5): a gated write
+        // or a question to someone fails its step here, before a pause, a card
+        // or an Action Center item exists. A delegation's own wait is no pause
+        // on a person, so a session waiting on its child passes.
+        if (runState.linkCallerJson !== undefined && runState.status !== 'WAITING_ON_CHILD') {
+          const refusal = await refuseLinkedSessionPause(
+            { redis, payloadStore },
+            { ...result, sessionId },
+          );
+          getOrchestratorLogger().info('[applyResult] Refused a pause in a linked session', {
+            tenantId: result.tenantId,
+            sessionId,
+            stepExecutionId: result.stepExecutionId,
+            code: refusal.code,
+          });
           return;
         }
 
