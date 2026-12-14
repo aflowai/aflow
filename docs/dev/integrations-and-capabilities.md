@@ -373,7 +373,8 @@ Spec: Plan 185.
 A link lets an agent of one space ask the agent of another space of the same
 tenant one question, as a tool call. Its source kind is `agent`.
 
-- **Two halves.** Each space's admin binds the half its space holds, through
+- **Two halves.** Each space's admin binds the half its space holds, on the
+  integrations page under **Agent links** or through
   `POST /v1/spaces/:spaceId/integrations/agent-links` with `{ peerSpaceId }`.
   `GET` lists the halves and `DELETE …/agent-links/:halfId` removes one. Each
   half carries `ask` and `answer`, both on by default. A second `POST` for the
@@ -384,13 +385,21 @@ tenant one question, as a tool call. Its source kind is `agent`.
 - **The tool.** A live link is one tool, `agent:<halfId>/ask`, called as
   `ask_<peer slug>` with the one argument `question`. Its description is the
   peer's card: the first line of the peer's description, cut at 200
-  characters, or its name, then its name and slug.
+  characters, or its name, then its name and slug. The card is built from the
+  peer's `spaces` row each time a turn's surface is built, and no table or
+  session variable holds it. An edit to the peer's description shows on the
+  next turn. A link that stops being live drops off the surface.
 - **Reach.** `readIntegrations` reads links only for a filter that names
   `agent`. An agent reaches links only through an integration scope whose
   `sourceKinds` names `agent`. The Helmsman's does. A connection list narrows
   links as it narrows bindings, with the peer space id as `integrationId` and
-  the half id as `bindingId`. A link is on demand in P1, so a connection
-  entry for one refuses `always_on`.
+  the half id as `bindingId`.
+- **Placement.** A link is on demand by default: its tool reaches the surface
+  only after `catalog.tool.promote`. A connection entry with `always_on`
+  pins it, and its tool then sits on every turn. The connection listing
+  (`GET /v1/spaces/:spaceId/connections`) reports each live link as pinnable,
+  priced from the card it gives now. A linked session holds no link, pinned
+  or promoted.
 - **The call.** `agent.link.ask` reads both halves on every call. It starts a
   linked session as the target space: the target's `spaceId`, its owner as
   `createdBy`, a grant from its own capability profile and no actor context.
@@ -403,8 +412,11 @@ tenant one question, as a tool call. Its source kind is `agent`.
 - **The bounds.** A linked session asks no person. A write its space's policy
   gates fails with a non-retryable `permission` error and is never parked. One
   root run makes 8 linked calls, or `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`.
-  Each question has 10 minutes from its call. A linked session holds no links
-  of its own, and a call back toward its caller is refused as a cycle.
+  Each question has 10 minutes from its call. Each linked session carries a
+  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_LINKED_SESSION`), and
+  one that asks for a 13th turn closes and fails the call. A linked session
+  holds no links of its own, and a call back toward its caller is refused as
+  a cycle.
 
 ## Adding a new integration source kind
 

@@ -32,13 +32,9 @@ import {
   mcpServerDefinitions,
 } from '@aflow/database';
 import {
-  agentLinkCallName,
-  agentLinkCard,
   agentLinkLiveness,
-  agentLinkToolId,
-  agentLinkToolInputSchema,
+  agentLinkToolSpec,
   AGENT_LINK_TOOL_NAME,
-  buildVirtualToolSpec,
   type TenantId,
   applyToolFilter,
   estimatePinnedToolTokens,
@@ -230,25 +226,17 @@ export async function loadSpaceConnections(
     });
   }
 
-  // Live agent links (Plan 351). Each carries its one tool, priced as its card
-  // would be pinned. A link is reached on demand in P1, so none is pinnable.
+  // Live agent links (Plan 351 D2). Each carries its one tool, priced from the
+  // card the peer's row gives now. A live link carries no blockedReason: the
+  // editor lists a blocked row under Unavailable with no control, and a stored
+  // list that predates the link could then never reach it.
   for (const { half, peer, peerHalf } of await listAgentLinkHalves(
     db,
     tenantId as TenantId,
     spaceId,
   )) {
     if (!agentLinkLiveness(half, peerHalf).live) continue;
-    const callName = agentLinkCallName(peer.slug);
-    const spec = buildVirtualToolSpec({
-      operationId: agentLinkToolId(half.id),
-      stepType: 'agent',
-      name: callName,
-      description: agentLinkCard(peer),
-      inputSchema: agentLinkToolInputSchema(),
-      source: 'discovered',
-      lowering: 'agent_link',
-      callName,
-    });
+    const spec = agentLinkToolSpec(half.id, peer);
     const tokens = estimatePinnedToolTokens([spec]);
     connections.push({
       sourceKind: 'agent',
@@ -257,10 +245,8 @@ export async function loadSpaceConnections(
       label: peer.name,
       toolCount: 1,
       alwaysOnTokens: tokens,
-      tools: [{ name: AGENT_LINK_TOOL_NAME, label: callName, tokens }],
-      pinnable: false,
-      blockedReason:
-        'A link is reached on demand. Its agent promotes the tool through catalog.tool.search and catalog.tool.promote.',
+      tools: [{ name: AGENT_LINK_TOOL_NAME, label: spec.callName ?? spec.name, tokens }],
+      pinnable: true,
     });
   }
 
@@ -286,7 +272,7 @@ export const spaceConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
         tags: ['Spaces'],
         summary: 'Connections this space has bound, with the cost of pinning each',
         description:
-          'Every API and MCP binding in the space, with the tools and per-turn tokens it pins when placed always_on via directives.capabilityDiscovery.connections, and every live agent link, which is reached on demand.',
+          'Every API and MCP binding in the space, with the tools and per-turn tokens it pins when placed always_on via directives.capabilityDiscovery.connections, and every live agent link, priced from the card its peer space gives now.',
         params: z.object({ spaceId: z.string().uuid() }),
         response: {
           200: z.object({ connections: z.array(SpaceConnectionSchema) }),

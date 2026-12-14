@@ -35,6 +35,7 @@ import { useRepoBindings } from '../hooks/use-repo-bindings.js';
 import type { RepoBindingSummary } from '../hooks/use-repo-bindings.js';
 import { RepoBindingCard } from '../components/integrations-repo/RepoBindingCard.js';
 import { RepoBindingFormDialog } from '../components/integrations-repo/RepoBindingFormDialog.js';
+import { AgentLinksSection } from '../components/integrations/AgentLinksSection.js';
 
 type UnifiedItem =
   | { kind: 'api'; def: ReturnType<typeof useIntegrations>['definitions'][number] }
@@ -466,6 +467,8 @@ function IntegrationsPageInner() {
               ),
             )
           )}
+          {/* The link routes are space-admin only (Plan 351 D1). */}
+          {routeSpace?.myRole === 'admin' && <AgentLinksSection spaceId={spaceId} />}
         </Column>
 
         {showAddApi && (

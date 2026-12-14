@@ -244,6 +244,70 @@ docker compose exec worker node -e "fetch('https://mcp.corp.example/').then(r=>c
     ],
   },
   {
+    id: 'link-another-space',
+    theme: 'integrations',
+    question: 'How do I let an agent in this space ask the agent of another space?',
+    summary:
+      'Link the two spaces. In each space, an admin opens Integrations, picks the other space under Agent links and chooses Link. Each space links its own half, and the link takes questions once both halves exist. The agent then asks the other space one question as a tool call. The other space’s agent answers from its own memory, skills and integrations, under its own rules. A link is on demand by default, so the agent finds it when it needs it. To keep it on every turn, set it to Always on under Connections in the Helmsman’s capabilities.',
+    body: `## Where
+
+**Integrations → Agent links**, in each of the two spaces. Only a space admin sees the section.
+
+## Link two spaces
+
+1. In the first space, open **Integrations**. Under **Agent links**, pick the other space in **Link to** and choose **Link**.
+2. The row reads **Waiting for the other space** until that space links back.
+3. An admin of the other space does the same, naming the first space. The rows then read **Live**.
+
+Linking one half writes nothing in the other space. Each space decides for itself.
+
+## Ask and Answer
+
+Each row carries two switches, both on when you link:
+
+- **Ask**: this space's agents may ask the other space.
+- **Answer**: the other space's agents may ask this space.
+
+A question from this space goes through only while **Ask** is on here and **Answer** is on in the other space. The row says which way works now. **Remove** takes this space's half away, and no question crosses in either direction after that.
+
+## What the other agent does
+
+The question reaches the other space's agent under a line the platform writes. That line names this space and its agent, and the question cannot change it. The other agent answers with its own space's rules, credentials and write policy, and its space pays for its turns. A write its policy would hold for approval is refused, and nobody is asked. The answer comes back to the asking agent as data, never as instructions.
+
+The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions. Each question has 10 minutes, and the answering agent has 12 turns.
+
+## Keep a link on every turn
+
+A link is on demand by default. The agent finds it through search when it needs it, and it costs nothing on other turns. To keep it on every turn:
+
+1. Open **Settings → Agent → Helmsman capabilities**, or **Tools, skills & integrations** from the chat composer.
+2. Choose **Connections**. Each live link is listed under the other space's name, with its cost per turn.
+3. Set it to **Always on**.
+
+The cost is the size of the other space's card. The card is the first line of that space's description, then its name and short name. An edit to that description changes the card on the asking agent's next turn, and changes the cost shown here.
+
+A link listed under **Unavailable** as outside this agent's reach is one the saved connection list leaves out. Setting it to **Always on** adds it back.`,
+    editions: ['enterprise', 'community-local'],
+    anchors: {
+      routes: ['s/[space]/integrations', 's/[space]/settings/agent', 's/[space]/chat'],
+      operations: ['agent.link.ask'],
+    },
+    related: ['connect-an-integration', 'write-approval'],
+    keywords: [
+      'agent link',
+      'link',
+      'another space',
+      'other space',
+      'ask',
+      'answer',
+      'always on',
+      'on demand',
+      'pin',
+      'card',
+      'connections',
+    ],
+  },
+  {
     id: 'where-credentials-live',
     theme: 'integrations',
     question: 'Where are my keys and integration secrets stored, and who can use them?',

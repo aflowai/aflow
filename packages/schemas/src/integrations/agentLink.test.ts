@@ -20,6 +20,7 @@ import {
   parseIntegrationToolId,
 } from './index.js';
 import { DirectiveConnectionRefSchema } from '../cybernetic/directives.js';
+import { agentLinkToolSpec } from '../runtime/integrationToolSpecs.js';
 import { UntrustedDataSourceSchema, renderUntrustedData } from '../runtime/hostContext.js';
 import { resolveAgentPoliciesFromConfig } from '../runtime/agentPolicies.js';
 import { getOperation, isRunnerExcludedOperation } from '../catalog/registry.js';
@@ -55,7 +56,7 @@ describe('agent link source kind and tool ids', () => {
   });
 });
 
-describe('the card (D3, as P1 builds it)', () => {
+describe('the card (D3)', () => {
   it('opens with the first line of the description, then the name and slug', () => {
     const card = agentLinkCard({
       name: 'Full Circle',
@@ -140,17 +141,34 @@ describe('the caller header and the untrusted blocks (D4, D8)', () => {
   });
 });
 
-describe('a link as a connection (D2, on demand in P1)', () => {
+describe('a link as a connection (D2)', () => {
   const ref = { sourceKind: 'agent', integrationId: 'peer-space', bindingId: HALF };
 
-  it('accepts a link half as a binding', () => {
+  it('accepts a link half as a binding, on demand by default', () => {
     expect(DirectiveConnectionRefSchema.parse(ref)).toMatchObject({ placement: 'on_demand' });
   });
 
-  it('refuses always_on for a link, naming on_demand', () => {
-    const parsed = DirectiveConnectionRefSchema.safeParse({ ...ref, placement: 'always_on' });
-    expect(parsed.success).toBe(false);
-    expect(parsed.error?.issues[0]?.message).toContain('on_demand');
+  it('accepts always_on, which pins the link', () => {
+    expect(DirectiveConnectionRefSchema.parse({ ...ref, placement: 'always_on' })).toMatchObject({
+      placement: 'always_on',
+    });
+  });
+});
+
+describe('the link tool spec', () => {
+  it('carries the card as its description and question as its only input', () => {
+    const spec = agentLinkToolSpec(HALF, {
+      name: 'Full Circle',
+      slug: 'full-circle',
+      description: 'Plans and rehearses Store bundles.',
+    });
+    expect(spec).toMatchObject({
+      toolId: `agent:${HALF}/ask`,
+      callName: 'ask_full_circle',
+      lowering: 'agent_link',
+    });
+    expect(spec.description.startsWith('Plans and rehearses Store bundles.')).toBe(true);
+    expect(Object.keys(spec.inputSchema['properties'] as object)).toEqual(['question']);
   });
 });
 

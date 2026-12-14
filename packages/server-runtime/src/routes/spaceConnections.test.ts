@@ -3,7 +3,7 @@
  * connections` reports per binding, and the tool-cap refusal that keeps an
  * always-on list from silently degrading at run time.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import {
@@ -14,6 +14,12 @@ import {
   spaceMemberships,
   spaces,
 } from '@aflow/database';
+
+const linkHalves = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock('@aflow/database', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  listAgentLinkHalves: vi.fn(async () => linkHalves.rows),
+}));
 
 vi.mock('../services/entityBootstrap.js', () => ({
   bootstrapCyberneticEntity: vi.fn(async () => ({
@@ -136,7 +142,7 @@ function endpoint(endpointId: string) {
 }
 
 interface ConnectionRow {
-  sourceKind: 'api' | 'mcp';
+  sourceKind: 'api' | 'mcp' | 'agent';
   integrationId: string;
   bindingId: string;
   label: string;
@@ -304,6 +310,56 @@ describe('GET /v1/spaces/:spaceId/connections', () => {
     });
     expect(connections[0]).toMatchObject({ pinnable: false, toolCount: 1 });
     expect(connections[0]!.blockedReason).toMatch(/binding is disabled/i);
+  });
+
+  describe('agent links (Plan 351 D2)', () => {
+    const HALF = '33333333-3333-4333-8333-333333333333';
+    const PEER = '22222222-2222-4222-8222-222222222222';
+    const peer = (description: string | null) => ({
+      id: PEER,
+      name: 'Full Circle',
+      slug: 'full-circle',
+      description,
+    });
+    const switches = { ask: true, answer: true };
+
+    afterEach(() => {
+      linkHalves.rows = [];
+    });
+
+    it('offers a live link as pinnable, with no blocked reason, priced from its card', async () => {
+      linkHalves.rows = [
+        { half: { id: HALF, ...switches }, peer: peer('Plans bundles.'), peerHalf: switches },
+      ];
+      const [link] = await listConnections({});
+      expect(link).toMatchObject({
+        sourceKind: 'agent',
+        integrationId: PEER,
+        bindingId: HALF,
+        label: 'Full Circle',
+        toolCount: 1,
+        pinnable: true,
+      });
+      expect(link!.blockedReason).toBeUndefined();
+      expect(link!.alwaysOnTokens).toBeGreaterThan(0);
+    });
+
+    it('prices the card the peer row gives now, so a longer description costs more', async () => {
+      linkHalves.rows = [
+        { half: { id: HALF, ...switches }, peer: peer('Short.'), peerHalf: switches },
+      ];
+      const [short] = await listConnections({});
+      linkHalves.rows = [
+        { half: { id: HALF, ...switches }, peer: peer('Long. '.repeat(30)), peerHalf: switches },
+      ];
+      const [long] = await listConnections({});
+      expect(long!.alwaysOnTokens).toBeGreaterThan(short!.alwaysOnTokens);
+    });
+
+    it('leaves out a link that is not live', async () => {
+      linkHalves.rows = [{ half: { id: HALF, ...switches }, peer: peer(null), peerHalf: null }];
+      expect(await listConnections({})).toEqual([]);
+    });
   });
 });
 

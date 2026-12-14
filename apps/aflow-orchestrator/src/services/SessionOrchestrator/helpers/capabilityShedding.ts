@@ -83,7 +83,8 @@ function toReachEntry(entry: DirectiveConnectionRef): IntegrationDiscoveryAllowE
 
 /** One binding an operator placed `always_on`, as the pinned tier resolves it. */
 export interface PinnedConnection {
-  sourceKind: 'api' | 'mcp';
+  /** An `agent` entry names a link half as its binding (Plan 351 D2). */
+  sourceKind: IntegrationSourceKind;
   integrationId: string;
   bindingId: string;
   /** Pin only these tools. Absent pins all of them. Tier, never reach. */
@@ -109,9 +110,6 @@ function resolvePinnedConnections(
   const unbound: string[] = [];
   for (const entry of connections) {
     if (entry.placement !== 'always_on') continue;
-    // Plan 351 P1: a link is reached on demand only, and its schema refuses
-    // `always_on`. The guard keeps the type narrow for the pinned tier.
-    if (entry.sourceKind === 'agent') continue;
     if (entry.bindingId === undefined) {
       unbound.push(`${entry.sourceKind}:${entry.integrationId}`);
       continue;
