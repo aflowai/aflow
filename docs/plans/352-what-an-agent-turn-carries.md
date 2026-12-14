@@ -35,7 +35,7 @@
 
 - A smaller tool set costs a promotion turn whenever the agent needs a demoted tool. One extra turn costs a whole prompt. Mitigation: the 75% rule, the id index in the awareness block, and the existing per-space placement control.
 - A folded space context may hide what the agent needed, so it asks or guesses. Mitigation: the top level names every section with its count, and one pinned call opens any fold.
-- Moving the attention block after history may give its instructions less weight. Mitigation: S2's exit reads the same four conversations after it lands.
+- Moving the attention block after history may give its instructions less weight. Mitigation: S2's exit reads the same six conversations of §1.1 after it lands.
 - A Fireworks affinity key may concentrate load on one replica. It saves nothing if routing is not the cause.
 - A smaller history budget clears and compacts more often, and a long run may lose its working set. Mitigation: S6 comes last, after the cache slices have changed its economics.
 
@@ -147,27 +147,35 @@ A tool joins the always-on set beyond the basics only if more than 75% of conver
 
 No frequency is measured, and this plan adds no measurement. So the rule is applied by judgement, and the first tool called in each baseline conversation (§1.1) checks it. Each of today's 28 pinned operations:
 
-| Operation                                                                      | Decision  | Reason                                                                                                            |
-| ------------------------------------------------------------------------------ | --------- | ----------------------------------------------------------------------------------------------------------------- |
-| `catalog.tool.search`, `catalog.tool.promote`                                  | Basic     | §3.1                                                                                                              |
-| `catalog.skill.search`                                                         | Basic     | §3.1                                                                                                              |
-| `memory.store.get`                                                             | Basic     | §3.1                                                                                                              |
-| `catalog.tool.list`                                                            | On demand | The id index in the awareness block replaces it.                                                                  |
-| `memory.store.query`                                                           | On demand | It is the nearest to the line. It returns to always-on if three of the four baseline conversations start with it. |
-| `memory.context.list`                                                          | On demand | It lists the standing-note register, an occasional read.                                                          |
-| `plan.node.get`, `list`, `create`, `update`, `link`                            | On demand | The attention block carries the plan items, and S5's fold opens a node.                                           |
-| `workflow.manage.get`, `run.start`, `run.resume`, `run.cancel`, `run.detail`   | On demand | A skill run starts after a skill search. Promoting in the same turn as that search costs no extra turn.           |
-| `workflow.wait`                                                                | On demand | It is used after a run starts, not at the start of a conversation.                                                |
-| `proposal.get`                                                                 | On demand | The attention block lists pending proposals. This is the drill-in.                                                |
-| `human.chat.ask`, `human.action_center.focus`                                  | On demand | A plain reply reaches the operator in a conversation. The structured ask is occasional.                           |
-| `search.web.search`, `search.web.fetch`                                        | On demand | Most conversations are about the space, not the web.                                                              |
-| `host.harness.run`                                                             | On demand | It costs about 2,028 tokens (Plan 324), and most conversations commission no coding work.                         |
-| `host.file.list`, `host.file.get`, `browser.page.open`, `model.runtime.status` | On demand | These local reads serve some turns, not the start of most conversations.                                          |
+| Operation                                                                      | Decision  | Reason                                                                                                          |
+| ------------------------------------------------------------------------------ | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `catalog.tool.search`, `catalog.tool.promote`                                  | Basic     | §3.1                                                                                                            |
+| `catalog.skill.search`                                                         | Basic     | §3.1                                                                                                            |
+| `memory.store.get`                                                             | Basic     | §3.1                                                                                                            |
+| `catalog.tool.list`                                                            | On demand | The id index in the awareness block replaces it.                                                                |
+| `memory.store.query`                                                           | On demand | It is the nearest to the line. It returns to always-on if five of the six baseline conversations start with it. |
+| `memory.context.list`                                                          | On demand | It lists the standing-note register, an occasional read.                                                        |
+| `plan.node.get`, `list`, `create`, `update`, `link`                            | On demand | The attention block carries the plan items, and S5's fold opens a node.                                         |
+| `workflow.manage.get`, `run.start`, `run.resume`, `run.cancel`, `run.detail`   | On demand | A skill run starts after a skill search. Promoting in the same turn as that search costs no extra turn.         |
+| `workflow.wait`                                                                | On demand | It is used after a run starts, not at the start of a conversation.                                              |
+| `proposal.get`                                                                 | On demand | The attention block lists pending proposals. This is the drill-in.                                              |
+| `human.chat.ask`, `human.action_center.focus`                                  | On demand | A plain reply reaches the operator in a conversation. The structured ask is occasional.                         |
+| `search.web.search`, `search.web.fetch`                                        | On demand | Most conversations are about the space, not the web.                                                            |
+| `host.harness.run`                                                             | On demand | It costs about 2,028 tokens (Plan 324), and most conversations commission no coding work.                       |
+| `host.file.list`, `host.file.get`, `browser.page.open`, `model.runtime.status` | On demand | These local reads serve some turns, not the start of most conversations.                                        |
 
 ### 3.3 What changes
 
 - **S3.** A call to a promoted tool records the turn it was called. A promoted tool not called in its last 16 turns, twice the history floor, leaves the surface. It leaves only on a turn whose tool schemas change anyway, or where retention already rewrites history. So demotion causes no cache miss of its own. The cap of 20 then evicts by use.
 - **S4.** The every-turn set becomes the basics. The awareness block lists every on-demand operation id by group, about 700 tokens, so the agent promotes by id with no search. That cuts the path to an on-demand tool from three turns to two. Integration endpoints stay behind search, because a space may bind hundreds.
+
+_Rejected for S3 — demote a tool on the turn it reaches 16 unused turns:_ that turn's tool schemas change, so the whole prefix misses cache once for each demotion. Waiting for a turn that changes anyway costs nothing.
+
+_Rejected for S3 — lower the cap of 20:_ the cap still evicts by promotion order, so a tool in use can leave while an unused one stays.
+
+_Rejected for S4 — keep the 28 pinned operations and cut only the largest schemas, such as `host.harness.run`:_ that saves part of the 8,900 tokens. It also leaves no rule, so the next operation added joins the pinned set by default.
+
+_Rejected for S4 — drop the pinned operations with no id index:_ every on-demand tool then takes three turns, search, promote and call. Each extra turn costs a whole prompt, more than the index's 700 tokens.
 
 ### Saving, risk and switch-back
 
@@ -230,6 +238,14 @@ _Rejected — fold only the guidance strings:_ that saves a few hundred tokens a
 
 The stable part is then tools, system prompt and the space's top level, in that order. It is the same for every conversation in one space, so a fresh conversation reads it from cache too.
 
+_Rejected for S1 — the Anthropic conversation breakpoint (Plan 349 A4):_ the default model runs on Fireworks, so the breakpoint does not reach the turns this plan measures.
+
+_Rejected for S2 — keep the volatile tier before history and change it less often:_ any change still makes the provider reread all of history uncached. The attention block changes whenever the operator or a run acts, so the misses stay.
+
+_Rejected for S2 — take the attention block off the turn and let the agent read it with a tool:_ each look then costs a turn. An agent that does not look may miss a pending item.
+
+_Rejected for S2 — round relative times to coarser steps, such as "today":_ the text still changes at each step's edge and breaks the prefix there. It also loses the precision the agent reads.
+
 ### Saving, risk and switch-back
 
 - **Saving.** Up to about 85,000 of 99,000 tokens a turn move to cached, about 64% of the price. S1 reaches that only if routing is the cause. S2 reaches it on turns where the volatile tier moved. The token count stays as it was.
@@ -238,16 +254,16 @@ The stable part is then tools, system prompt and the space's top level, in that 
 
 ## 6. Slices
 
-Ordered by saving per risk. Each is one pull request and can be reverted alone. Each exit is one read of the Timeline and Context tabs of the four conversations in §1.1, over about ten turns after the merge. No exit needs a new tool.
+Ordered by saving per risk. Each is one pull request and can be reverted alone. Each exit is one read of the Timeline and Context tabs of the six conversations in §1.1, over about ten turns after the merge. No exit needs a new tool.
 
-| Slice | Change                                                                                                      | Expected saving per turn                      | Exit                                                                                                |
-| ----- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| S1    | The Fireworks adapter sends a session-affinity key per conversation. It lands in a day.                     | Up to about 64% of the price, or nothing      | The cached share on the Timeline, against §1.1. Either result sets how much S2 is worth.            |
-| S2    | The volatile tier moves after history, and no relative time sits in a prefix block.                         | Up to history, on turns where that tier moved | The cached share rises on turns with attention changes. The agent still acts on attention items.    |
-| S3    | A call records its turn. A promoted tool unused for 16 turns leaves on a turn whose surface changes anyway. | Up to the promoted set, at most 8,000         | The Context tab shows fewer promoted tools in a long conversation, with no repeated promotion.      |
-| S4    | The every-turn set becomes the basics of §3.1, and the awareness block lists on-demand ids by group.        | About 8,000 sent                              | The Tools part falls by about that. Promotions per conversation stay near one or two.               |
-| S5    | The space context becomes a short top level, and `space.context.open` opens a fold.                         | About 8,000 sent, more in Full Circle         | The Context part falls under 1,500 estimated. A question about a folded item still gets its answer. |
-| S6    | The Helmsman's working budget falls from 185,904 to about 120,000 tokens, for the Helmsman only.            | Up to about 39,000 sent at the plateau        | Built only if the owner decides so after S2 (open question).                                        |
+| Slice | Change                                                                                                      | Expected saving per turn                      | Exit                                                                                                                                                                                                                                                                                       |
+| ----- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S1    | The Fireworks adapter sends a session-affinity key per conversation. It lands in a day.                     | Up to about 64% of the price, or nothing      | Pass: over ten turns after the merge, the mean cached share on the Timeline of a long Helmsman conversation is at least 50%, against about 13% in §1.1. Under 50% fails, and routing is not the cause.                                                                                     |
+| S2    | The volatile tier moves after history, and no relative time sits in a prefix block.                         | Up to history, on turns where that tier moved | The cached share rises on turns with attention changes. The agent still acts on attention items.                                                                                                                                                                                           |
+| S3    | A call records its turn. A promoted tool unused for 16 turns leaves on a turn whose surface changes anyway. | Up to the promoted set, at most 8,000         | The Context tab shows fewer promoted tools in a long conversation, with no repeated promotion.                                                                                                                                                                                             |
+| S4    | The every-turn set becomes the basics of §3.1, and the awareness block lists on-demand ids by group.        | About 8,000 sent                              | The Tools part falls by about that. Promotions per conversation stay near one or two.                                                                                                                                                                                                      |
+| S5    | The space context becomes a short top level, and `space.context.open` opens a fold.                         | About 8,000 sent, more in Full Circle         | The Context part falls under 1,500 estimated. A question about a folded item still gets its answer.                                                                                                                                                                                        |
+| S6    | The Helmsman's working budget falls from 185,904 to about 120,000 tokens, for the Helmsman only.            | Up to about 39,000 sent at the plateau        | Built only if the owner decides so after S2 (open question). Pass: over ten turns of a long Helmsman conversation, the Context tab's `tokenEstimate` stays under 120,000 on every turn. The Timeline shows at most one `memory.store.get` re-read of a cleared tool result in those turns. |
 
 S1 is small enough to land in a day: one key in `packages/ai-client/src/providers/fireworks.ts`, and a test that it is sent.
 

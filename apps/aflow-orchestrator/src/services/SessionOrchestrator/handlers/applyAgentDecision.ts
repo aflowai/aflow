@@ -57,7 +57,7 @@ import { lastMatchingResult, readTargetOperation, type LoopFinding } from './loo
 import { pauseForLoopFinding } from './loopGuardPause.js';
 import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
-import { closeLinkedSessionAtTurnCeiling } from './linkedSessionTurnCeiling.js';
+import { stopAtLinkedQuestionTurnCeiling } from './linkedSessionTurnCeiling.js';
 import { restLinkedSessionAfterAnswer } from './linkedConversation.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
@@ -80,6 +80,7 @@ import type { RequiredVariable } from '../../StepService/index.js';
 import { createMessage } from '@aflow/schemas';
 import { loadOrCreateConversation, storeConversation } from '../helpers/aiHistory.js';
 import { getClearedDelegationStatePatch } from '../helpers/delegationState.js';
+import { unrunToolResultsVarKey } from '../helpers/unrunToolCalls.js';
 import {
   enqueuePendingAndReconcile,
   isDelegationUpsertFailure,
@@ -484,6 +485,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
   const chatInputKey = agentChatInputVarId(result.stepId);
   const newVariables = { ...currentRuntimeState.variables };
   delete newVariables[chatInputKey];
+  delete newVariables[unrunToolResultsVarKey(result.stepId)];
 
   const interruptVarKey = `ai.agent.wasInterrupted.${result.stepId}`;
   delete newVariables[interruptVarKey];
@@ -516,12 +518,20 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
   };
 
   if (
-    await closeLinkedSessionAtTurnCeiling(
+    await stopAtLinkedQuestionTurnCeiling({
       redis,
-      { ...runHotState, runtimeState: currentRuntimeState },
-      decision.action,
-      result.stepExecutionId,
-    )
+      payloadStore,
+      result,
+      runHotState,
+      stepUpdates,
+      stepName: stepDef?.name ?? result.stepId,
+      runtimeState: currentRuntimeState,
+      usageSummary: updatedUsageSummary,
+      agentMessage: decision.message,
+      stepUsage,
+      now,
+      decision,
+    })
   ) {
     return true;
   }
@@ -739,7 +749,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       }
 
       // A linked session answers and rests for the next question over its
-      // link, unless its conversation has spent its turns (Plan 351 P5).
+      // link (Plan 351 P5).
       if (
         await restLinkedSessionAfterAnswer({
           redis,

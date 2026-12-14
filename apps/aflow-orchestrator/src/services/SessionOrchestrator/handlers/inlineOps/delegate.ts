@@ -359,8 +359,8 @@ export async function handleDelegateInline(args: InlineHandlerArgs): Promise<voi
       ...(parentState?.linkCallerJson !== undefined
         ? { linkCallerJson: parentState.linkCallerJson }
         : {}),
-      // Its turns count against the conversation's ceiling too (Plan 351 D9,
-      // P5), so delegating cannot widen the 12 turns a conversation carries.
+      // Its turns count against the question's ceiling too (Plan 351 D9,
+      // P5), so delegating cannot widen the 12 turns a question carries.
       ...(parentState?.linkTurnBudget !== undefined && parentState.linkTurnsOf !== undefined
         ? { linkTurnBudget: parentState.linkTurnBudget, linkTurnsOf: parentState.linkTurnsOf }
         : {}),

@@ -28,8 +28,21 @@ export const AGENT_LINK_CALLS_PER_ROOT_RUN_ENV = 'AFLOW_AGENT_LINK_CALLS_PER_ROO
 /** D9: each question has this long from its call. */
 export const AGENT_LINK_QUESTION_DEADLINE_MS = 10 * 60 * 1000;
 
-/** D9: the `budget_limit` of model turns each linked session carries. */
-export const AGENT_LINK_TURNS_PER_LINKED_SESSION = 12;
+/**
+ * D9: the `budget_limit` of model turns each question over a link carries. A
+ * real answer has taken 5 to 6 turns, and a follow-up gets its own 12.
+ */
+export const AGENT_LINK_TURNS_PER_QUESTION = 12;
+
+/** D9: the operator's budget of linked calls per root run. */
+export function agentLinkCallsPerRootRun(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env[AGENT_LINK_CALLS_PER_ROOT_RUN_ENV];
+  if (raw === undefined || raw.trim() === '') return AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT;
+}
 
 const AGENT_LINK_TOOL_ID = /^agent:([^/]+)\/ask$/;
 
@@ -202,9 +215,29 @@ export const AgentLinkHalfSchema = z.object({
 });
 export type AgentLinkHalf = z.infer<typeof AgentLinkHalfSchema>;
 
+/** How much of each bound a linked call leaves, as its result reports it (D9). */
+export const AgentLinkBoundsSchema = z.object({
+  /** Model turns this question left unspent. The next question gets its own `turnsPerQuestion`. */
+  turnsLeft: z.number().int().min(0),
+  turnsPerQuestion: z.number().int().min(0),
+  /** Linked calls this root run may still make, over every link. */
+  callsLeft: z.number().int().min(0),
+  callsPerRootRun: z.number().int().min(0),
+});
+export type AgentLinkBounds = z.infer<typeof AgentLinkBoundsSchema>;
+
 /** What a linked call returns to the caller (D7, D8). */
 export const AgentLinkAskOutputSchema = z.object({
-  /** The target's answer, rendered as an `agent_link_answer` untrusted data block. */
+  /**
+   * False when the question used its turns without an answer. The link stays
+   * open, and the next question over it gets its own turns.
+   */
+  answered: z.boolean(),
+  /**
+   * The target's answer, rendered as an `agent_link_answer` untrusted data
+   * block. An unanswered question says so first, then carries what the
+   * target had found so far, if it reported anything.
+   */
   answer: z.string(),
   answeredBy: z.object({
     spaceId: z.string(),
@@ -223,6 +256,7 @@ export const AgentLinkAskOutputSchema = z.object({
   tokens: z.number().int().min(0),
   /** What this question cost in USD. The target space pays it. */
   costUsd: z.number().min(0),
+  bounds: AgentLinkBoundsSchema,
 });
 export type AgentLinkAskOutput = z.infer<typeof AgentLinkAskOutputSchema>;
 
@@ -243,12 +277,14 @@ export type AgentLinkConversation = z.infer<typeof AgentLinkConversationSchema>;
 /**
  * The question a linked session answers now. The bases are the conversation's
  * turns, tokens and cost when the question was asked, so the answer reports
- * this question's cost alone.
+ * this question's cost alone and the turn ceiling counts its turns alone.
+ * `turnCeilingReached` marks a question that used its turns without an answer.
  */
 export const AgentLinkQuestionSchema = z.object({
   continued: z.boolean(),
   turnsBase: z.number().int().min(0),
   tokensBase: z.number().min(0),
   costUsdBase: z.number().min(0),
+  turnCeilingReached: z.boolean().optional(),
 });
 export type AgentLinkQuestion = z.infer<typeof AgentLinkQuestionSchema>;
