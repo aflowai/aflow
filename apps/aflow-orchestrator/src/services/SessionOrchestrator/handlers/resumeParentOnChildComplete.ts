@@ -26,6 +26,7 @@ import {
   getSessionState,
   getStepState,
   markSessionDirty,
+  readAgentLinkTurns,
   updateSessionState,
   updateStepState,
   removeWaitingChild,
@@ -233,6 +234,9 @@ export async function resumeParentOnChildComplete(
           childState,
           childOutput: outputData['childOutput'],
           answeredBy: readAnsweredBy(stepState.outputRef),
+          ...(childState.linkTurnsOf !== undefined
+            ? { turnsTaken: await readAgentLinkTurns(redis, tenantId, childState.linkTurnsOf) }
+            : {}),
         })
       : undefined;
 
@@ -261,7 +265,11 @@ export async function resumeParentOnChildComplete(
     operationId: ((stepState.operationId as OperationId | undefined) ??
       'agent.control.delegate') as OperationId,
     attempt: (stepState.attempt as number | undefined) ?? 1,
-    idempotencyKey: `subflow-complete:${childRunId}` as IdempotencyKey,
+    // A linked session answers one call per question of its conversation, so
+    // the key names the call as well (Plan 351 P5).
+    idempotencyKey: (isLinkedCall
+      ? `subflow-complete:${childRunId}:${parentStepExecutionId}`
+      : `subflow-complete:${childRunId}`) as IdempotencyKey,
     resolvedInputRef: (stepState.inputRef as string | undefined) ?? '',
     durationMs: 0,
     traceId: ((parentState.traceId as TraceId | undefined) ?? '') as TraceId,

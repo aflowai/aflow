@@ -408,13 +408,34 @@ tenant one question, as a tool call. Its source kind is `agent`.
   `linkCallerJson` stamps the caller from the calling session's state. The
   first input is the engine's header, then the question as
   `agent_link_question` untrusted data. The answer returns inside an
-  `agent_link_answer` block, with `turns`, `tokens` and `costUsd`.
+  `agent_link_answer` block, with `continued`, `turns`, `tokens` and
+  `costUsd`. The last three report this question's cost alone.
+- **A conversation.** The platform keeps one linked session per link half
+  within one root run (`linkedConversation.ts`). The first call over the half
+  starts it. A later call over the same half in the same root run continues it,
+  and its result has `continued: true`. The conversation is keyed by the root
+  run's id and the half's id, read from hot state
+  (`aflow:agent-link-conversations:<tenant>:<rootRunId>`). A question cannot
+  name a session. A follow-up enters the linked session as its next user-role
+  message through `resume_run`, under the same header and as
+  `agent_link_question` data. After an answer the session rests: it is
+  `PAUSED` with `pauseReason: 'agent_link_rest'` and no `requestedInputRef`, so
+  it asks no person and is no Action Center item. The rest names the call it
+  answered, and the reconcile reads it as the answer to that call alone. A
+  follow-up whose resume has not landed waits for its own answer. A call while the conversation still answers an earlier
+  question fails with `AGENT_LINK_QUESTION_OPEN`, naming the open call.
 - **The bounds.** A linked session asks no person. A write its space's policy
   gates fails with a non-retryable `permission` error and is never parked. One
-  root run makes 8 linked calls, or `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`.
-  Each question has 10 minutes from its call. Each linked session carries a
-  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_LINKED_SESSION`), and
-  one that asks for a 13th turn closes and fails the call. A linked session
+  root run makes 8 linked calls, or `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`, and
+  each follow-up is one of them. Each question has 10 minutes from its call,
+  and a question past it closes its conversation. A conversation carries a
+  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_LINKED_SESSION`), counted
+  in one ledger across its questions and the sessions its linked session
+  delegates to (`linkTurnsOf`). A session that asks for a 13th turn closes and
+  fails the call. An answer that spends the 12th ends the linked session, and
+  the next call opens a new one. A half switched off refuses the follow-up and
+  closes the conversation. A root run that reaches a terminal state closes
+  every conversation it opened, from the projection worker. A linked session
   holds no links of its own, and a call back toward its caller is refused as
   a cycle.
 

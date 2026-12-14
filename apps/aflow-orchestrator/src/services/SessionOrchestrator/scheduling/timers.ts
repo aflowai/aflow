@@ -38,6 +38,7 @@ import {
 } from '@aflow/redis';
 import { AGENT_LINK_ASK_OPERATION_ID, backgroundTaskControlPlane } from '@aflow/schemas';
 import { agentLinkDeadlineError } from '../handlers/inlineOps/agentLinkAsk.js';
+import { forgetLinkedConversation } from '../handlers/linkedConversation.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
 import type { TimerItem } from '@aflow/schemas';
@@ -618,8 +619,12 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           );
           const childrenForThisDelegate: string[] = [];
           for (let i = 0; i < allChildIds.length; i++) {
-            if (childStates[i]?.parentStepExecutionId === timer.stepExecutionId) {
+            const childState = childStates[i];
+            if (childState?.parentStepExecutionId === timer.stepExecutionId) {
               childrenForThisDelegate.push(allChildIds[i]!);
+              // A question past its deadline closes its conversation, so the
+              // next call over the link opens a new one (Plan 351 P5).
+              await forgetLinkedConversation(redis, childState);
             }
           }
 

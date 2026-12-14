@@ -58,6 +58,7 @@ import { pauseForLoopFinding } from './loopGuardPause.js';
 import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
 import { closeLinkedSessionAtTurnCeiling } from './linkedSessionTurnCeiling.js';
+import { restLinkedSessionAfterAnswer } from './linkedConversation.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
@@ -519,6 +520,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       redis,
       { ...runHotState, runtimeState: currentRuntimeState },
       decision.action,
+      result.stepExecutionId,
     )
   ) {
     return true;
@@ -733,6 +735,26 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           scheduleStep,
           ...(guardrailGate ? { guardrailGate } : {}),
         });
+        return true;
+      }
+
+      // A linked session answers and rests for the next question over its
+      // link, unless its conversation has spent its turns (Plan 351 P5).
+      if (
+        await restLinkedSessionAfterAnswer({
+          redis,
+          result,
+          runHotState,
+          stepUpdates,
+          stepName: stepDef?.name ?? result.stepId,
+          runtimeState: currentRuntimeState,
+          usageSummary: updatedUsageSummary,
+          finalOutputRef,
+          agentMessage: decision.message,
+          stepUsage,
+          now,
+        })
+      ) {
         return true;
       }
 

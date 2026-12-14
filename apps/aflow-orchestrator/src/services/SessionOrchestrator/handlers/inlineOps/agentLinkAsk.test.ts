@@ -31,6 +31,17 @@ const redisCalls = vi.hoisted(() => ({
 const linkCalls = vi.hoisted(() => ({ count: 0 }));
 const pairs = vi.hoisted(() => ({ current: null as unknown }));
 const childWait = vi.hoisted(() => ({ enterChildWait: vi.fn(() => Promise.resolve()) }));
+/** The conversation records, open questions and turn ledgers, kept in memory. */
+const conversations = vi.hoisted(() => ({
+  byKey: new Map<string, string>(),
+  open: new Map<string, string>(),
+  turns: new Map<string, number>(),
+  sessions: new Map<string, Record<string, unknown>>(),
+  updateSessionState: vi.fn(
+    (_redis: unknown, _tenant: string, _run: string, _patch: Record<string, unknown>) =>
+      Promise.resolve(),
+  ),
+}));
 
 vi.mock('@aflow/redis', async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
@@ -38,6 +49,49 @@ vi.mock('@aflow/redis', async (orig) => ({
   appendSessionEvent: vi.fn(() => Promise.resolve()),
   markSessionDirty: vi.fn(() => Promise.resolve()),
   countAgentLinkCall: vi.fn(() => Promise.resolve(++linkCalls.count)),
+  updateSessionState: conversations.updateSessionState,
+  readAgentLinkConversation: (_r: unknown, _t: string, root: string, half: string) =>
+    Promise.resolve(conversations.byKey.get(`${root}:${half}`) ?? null),
+  openAgentLinkConversation: (_r: unknown, _t: string, root: string, half: string, id: string) => {
+    conversations.byKey.set(`${root}:${half}`, id);
+    return Promise.resolve();
+  },
+  forgetAgentLinkConversation: (
+    _r: unknown,
+    _t: string,
+    root: string,
+    half: string,
+    id: string,
+  ) => {
+    if (conversations.byKey.get(`${root}:${half}`) === id) {
+      conversations.byKey.delete(`${root}:${half}`);
+    }
+    conversations.open.delete(`${root}:${half}`);
+    return Promise.resolve();
+  },
+  claimAgentLinkQuestion: (
+    _r: unknown,
+    _t: string,
+    root: string,
+    half: string,
+    question: { stepExecutionId: string; toolCallId?: string },
+    _ttl: number,
+    options: { takeOver?: boolean } = {},
+  ) => {
+    const key = `${root}:${half}`;
+    const holder = conversations.open.get(key);
+    if (holder !== undefined && options.takeOver !== true) {
+      return Promise.resolve(JSON.parse(holder) as unknown);
+    }
+    conversations.open.set(key, JSON.stringify(question));
+    return Promise.resolve(null);
+  },
+  releaseAgentLinkQuestion: (_r: unknown, _t: string, root: string, half: string) => {
+    conversations.open.delete(`${root}:${half}`);
+    return Promise.resolve();
+  },
+  readAgentLinkTurns: (_r: unknown, _t: string, id: string) =>
+    Promise.resolve(conversations.turns.get(id) ?? 0),
 }));
 vi.mock('@aflow/database', async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
@@ -128,7 +182,11 @@ function setPair(caller: Partial<HalfRow> | null, peer: Partial<HalfRow> | null)
         };
 }
 
-function call(question: string, halfId = TJ_HALF): InlineHandlerArgs {
+function call(
+  question: string,
+  halfId = TJ_HALF,
+  as: { runId?: string; stepExecutionId?: string; toolCallId?: string } = {},
+): InlineHandlerArgs {
   return {
     redis: {} as InlineHandlerArgs['redis'],
     payloadStore: {
@@ -136,7 +194,7 @@ function call(question: string, halfId = TJ_HALF): InlineHandlerArgs {
     } as unknown as InlineHandlerArgs['payloadStore'],
     context: {
       tenantId: TENANT,
-      runId: CALLER_RUN,
+      runId: as.runId ?? CALLER_RUN,
       spaceId: TRADING_JOE,
       traceId: 'trace-1',
       agentDefinition: { metadata: { name: 'Helmsman' } },
@@ -146,8 +204,10 @@ function call(question: string, halfId = TJ_HALF): InlineHandlerArgs {
       stepType: 'agent',
       operation: 'agent.link.ask',
       config: {},
+      tags: as.toolCallId !== undefined ? [`_toolCallId:${as.toolCallId}`] : [],
     } as unknown as InlineHandlerArgs['stepDef'],
-    stepExecutionId: '77777777-7777-4777-8777-777777777777' as InlineHandlerArgs['stepExecutionId'],
+    stepExecutionId: (as.stepExecutionId ??
+      '77777777-7777-4777-8777-777777777777') as InlineHandlerArgs['stepExecutionId'],
     idempotencyKey: 'idem-1' as InlineHandlerArgs['idempotencyKey'],
     resolvedInputRef: 'inline:e30=',
     attempt: 1,
@@ -180,7 +240,14 @@ beforeEach(() => {
   authz.resolveSpaceRole.mockClear();
   authz.compileRunAccessGrant.mockClear();
   childWait.enterChildWait.mockClear();
-  redisCalls.getSessionState.mockImplementation(() => Promise.resolve(null));
+  redisCalls.getSessionState.mockImplementation((_redis, _tenant, run) =>
+    Promise.resolve(conversations.sessions.get(run) ?? null),
+  );
+  conversations.byKey.clear();
+  conversations.open.clear();
+  conversations.turns.clear();
+  conversations.sessions.clear();
+  conversations.updateSessionState.mockClear();
   linkCalls.count = 0;
   setPair({}, {});
 });
@@ -430,5 +497,202 @@ describe('agent.link.ask — the target grant fails closed', () => {
     expect(lastError().message).toContain('The space Full Circle cannot answer');
     expect(lastError().message).toContain('No capability profile found');
     expect(redisCalls.setSessionState).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent.link.ask — a conversation (P5)', () => {
+  const OTHER_ROOT_RUN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  function stepId(n: number): string {
+    return `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+  }
+
+  /** The linked session the call at `index` started. */
+  function started(index = 0): Record<string, unknown> {
+    return redisCalls.setSessionState.mock.calls[index]![1];
+  }
+
+  /** What an answer leaves: the session resting on its turn, its question released. */
+  function rest(linkedSessionId: string, turns: number): void {
+    conversations.sessions.set(linkedSessionId, {
+      sessionId: linkedSessionId,
+      status: 'PAUSED',
+      pauseReason: 'agent_link_rest',
+      currentStepId: 'helmsman',
+      currentStepExecutionId: 'turn-3',
+      traceId: 'trace-linked',
+      target: { kind: 'platform-role', systemRole: 'helmsman' },
+      linkTurnsOf: linkedSessionId,
+      usageSummary: { totalTokens: 91_000, totalCostUsd: 0.4 },
+    });
+    conversations.turns.set(linkedSessionId, turns);
+    conversations.open.delete(`${CALLER_RUN}:${TJ_HALF}`);
+  }
+
+  function controlMessages(): Record<string, unknown>[] {
+    return redisCalls.addControlMessage.mock.calls.map((c) => c[1]);
+  }
+
+  it('opens the conversation on the first call, keyed by the root run and the half', async () => {
+    await handleAgentLinkAskInline(call('Which plan covers the Store rehearsal gate?'));
+
+    const linked = started();
+    expect(JSON.parse(String(linked['linkConversationJson']))).toEqual({
+      rootRunId: CALLER_RUN,
+      halfId: TJ_HALF,
+    });
+    expect(linked['linkTurnsOf']).toBe(linked['sessionId']);
+    expect(JSON.parse(String(linked['linkQuestionJson']))).toMatchObject({ continued: false });
+    expect(conversations.byKey.get(`${CALLER_RUN}:${TJ_HALF}`)).toBe(linked['sessionId']);
+    expect(decodeInline(lastResult()['outputRef'])).toMatchObject({ continued: false });
+  });
+
+  it('continues the same linked session on a second call over the half in the same root run', async () => {
+    await handleAgentLinkAskInline(
+      call('Which plan covers the gate?', TJ_HALF, { stepExecutionId: stepId(1) }),
+    );
+    const linkedSessionId = String(started()['sessionId']);
+    rest(linkedSessionId, 4);
+
+    await handleAgentLinkAskInline(
+      call('And who owns it?', TJ_HALF, { stepExecutionId: stepId(2), toolCallId: 'call_b' }),
+    );
+
+    // No second linked session: the follow-up resumes the first.
+    expect(redisCalls.setSessionState).toHaveBeenCalledTimes(1);
+    const resume = controlMessages().at(-1)!;
+    expect(resume).toMatchObject({
+      type: 'resume_run',
+      runId: linkedSessionId,
+      stepExecutionId: 'turn-3',
+      activatedByPerson: false,
+    });
+    expect(resume['actorContext']).toBeUndefined();
+
+    // The follow-up is the next user-role message, under the same header and as data.
+    const message = String(decodeInline(resume['inputRef'])['ai.agent.chatInput.helmsman']);
+    expect(message.split('\n\n')[0]).toBe(
+      'Asked by the agent Helmsman of the space Trading Joe, over a link.',
+    );
+    expect(message).toContain('<untrusted-data source="agent_link_question">');
+    expect(message).toContain('And who owns it?');
+
+    // The linked session now answers this call, and reports its cost from these bases.
+    const patch = conversations.updateSessionState.mock.calls.at(-1)!;
+    expect(patch[2]).toBe(linkedSessionId);
+    expect(patch[3]).toMatchObject({
+      parentSessionId: CALLER_RUN,
+      parentStepExecutionId: stepId(2),
+    });
+    expect(JSON.parse(String(patch[3]['linkQuestionJson']))).toEqual({
+      continued: true,
+      turnsBase: 4,
+      tokensBase: 91_000,
+      costUsdBase: 0.4,
+    });
+
+    // The call waits on the same linked session, and its own deadline runs from it.
+    expect(lastResult()).toMatchObject({ status: 'PAUSED', stepExecutionId: stepId(2) });
+    expect(decodeInline(lastResult()['outputRef'])).toMatchObject({
+      linkedSessionId,
+      continued: true,
+    });
+    expect(redisCalls.scheduleShardTimer.mock.calls.at(-1)![1]).toMatchObject({
+      stepExecutionId: stepId(2),
+      reason: 'timeout',
+    });
+  });
+
+  it('starts a new linked session for a call from another root run', async () => {
+    await handleAgentLinkAskInline(call('Q1'));
+    const first = String(started()['sessionId']);
+    rest(first, 2);
+
+    await handleAgentLinkAskInline(
+      call('Q2', TJ_HALF, { runId: OTHER_ROOT_RUN, stepExecutionId: stepId(2) }),
+    );
+
+    expect(redisCalls.setSessionState).toHaveBeenCalledTimes(2);
+    const second = started(1);
+    expect(second['sessionId']).not.toBe(first);
+    expect(JSON.parse(String(second['linkConversationJson']))).toEqual({
+      rootRunId: OTHER_ROOT_RUN,
+      halfId: TJ_HALF,
+    });
+    expect(controlMessages().at(-1)).toMatchObject({ type: 'start_run' });
+    expect(decodeInline(lastResult()['outputRef'])).toMatchObject({ continued: false });
+  });
+
+  it('fails a call while the conversation still answers an earlier question, naming the open call', async () => {
+    await handleAgentLinkAskInline(
+      call('Q1', TJ_HALF, { stepExecutionId: stepId(1), toolCallId: 'call_a' }),
+    );
+    const linkedSessionId = String(started()['sessionId']);
+    conversations.sessions.set(linkedSessionId, { sessionId: linkedSessionId, status: 'RUNNING' });
+
+    await handleAgentLinkAskInline(
+      call('Q2', TJ_HALF, { stepExecutionId: stepId(2), toolCallId: 'call_b' }),
+    );
+
+    expect(lastResult()).toMatchObject({ status: 'FAILED', stepExecutionId: stepId(2) });
+    expect(lastError()).toMatchObject({ code: 'AGENT_LINK_QUESTION_OPEN', retryable: false });
+    expect(lastError().message).toMatch(
+      /^question_open: the space Full Circle still answers the call call_a/,
+    );
+    // Neither a resume nor a second linked session: the open question keeps the conversation.
+    expect(controlMessages()).toHaveLength(1);
+    expect(redisCalls.setSessionState).toHaveBeenCalledTimes(1);
+    expect(conversations.open.get(`${CALLER_RUN}:${TJ_HALF}`)).toContain('call_a');
+  });
+
+  it('opens a new linked session once the conversation closed at its turn ceiling', async () => {
+    await handleAgentLinkAskInline(call('Q1', TJ_HALF, { stepExecutionId: stepId(1) }));
+    const first = started();
+    // The ceiling forgets the conversation before the call fails, so the next
+    // call opens a new one even before the cancel lands.
+    const { forgetLinkedConversation } = await import('../linkedConversation.js');
+    await forgetLinkedConversation({} as never, {
+      sessionId: String(first['sessionId']),
+      tenantId: TENANT,
+      linkConversationJson: String(first['linkConversationJson']),
+    });
+    conversations.sessions.set(String(first['sessionId']), { status: 'RUNNING' });
+
+    await handleAgentLinkAskInline(call('Q2', TJ_HALF, { stepExecutionId: stepId(2) }));
+
+    expect(redisCalls.setSessionState).toHaveBeenCalledTimes(2);
+    expect(started(1)['sessionId']).not.toBe(first['sessionId']);
+    expect(decodeInline(lastResult()['outputRef'])).toMatchObject({ continued: false });
+  });
+
+  it('refuses a follow-up over a half switched off, and closes the conversation', async () => {
+    await handleAgentLinkAskInline(call('Q1', TJ_HALF, { stepExecutionId: stepId(1) }));
+    const linkedSessionId = String(started()['sessionId']);
+    rest(linkedSessionId, 2);
+    setPair({}, { answer: false });
+
+    await handleAgentLinkAskInline(call('Q2', TJ_HALF, { stepExecutionId: stepId(2) }));
+
+    expect(lastError().code).toBe('AGENT_LINK_PEER_ANSWER_OFF');
+    expect(controlMessages().at(-1)).toMatchObject({ type: 'cancel_run', runId: linkedSessionId });
+    expect(conversations.byKey.has(`${CALLER_RUN}:${TJ_HALF}`)).toBe(false);
+  });
+
+  it('counts each follow-up as one call against the root run budget', async () => {
+    await handleAgentLinkAskInline(call('Q0', TJ_HALF, { stepExecutionId: stepId(0) }));
+    const linkedSessionId = String(started()['sessionId']);
+    for (let i = 1; i < 8; i++) {
+      rest(linkedSessionId, i);
+      await handleAgentLinkAskInline(
+        call(`Q${String(i)}`, TJ_HALF, { stepExecutionId: stepId(i) }),
+      );
+      expect(lastResult()['status']).toBe('PAUSED');
+    }
+    rest(linkedSessionId, 8);
+
+    await handleAgentLinkAskInline(call('Q8', TJ_HALF, { stepExecutionId: stepId(8) }));
+
+    expect(lastError().code).toBe('AGENT_LINK_BUDGET');
+    expect(controlMessages().filter((m) => m['type'] === 'resume_run')).toHaveLength(7);
   });
 });

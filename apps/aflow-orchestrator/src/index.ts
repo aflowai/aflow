@@ -50,6 +50,7 @@ import { createControlConsumer } from './services/ControlConsumer.js';
 import { createResultConsumer } from './services/ResultConsumer.js';
 import { createWakeHold } from './services/wakeHold.js';
 import { createProjectionWorker } from './services/ProjectionWorker.js';
+import { closeRootRunConversations } from './services/SessionOrchestrator/handlers/linkedConversation.js';
 import { createManifestService } from './services/ManifestService.js';
 import { createSnapshotService } from './services/SnapshotService.js';
 import { randomUUID } from 'node:crypto';
@@ -365,6 +366,8 @@ async function main(): Promise<void> {
             manifestService,
             payloadStore,
             completionSchedules: scheduleEvaluator,
+            closeLinkConversations: (tenantId, rootRunId, traceId) =>
+              closeRootRunConversations(redis, tenantId, rootRunId, traceId),
           },
           {
             intervalMs: projectionRuntime.intervalMs ?? 3000,

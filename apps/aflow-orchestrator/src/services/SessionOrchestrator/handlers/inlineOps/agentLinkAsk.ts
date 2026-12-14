@@ -5,8 +5,18 @@
  * a `start_run`, `addWaitingChild`, the parent's resume when the child ends —
  * but it never calls `agent.control.delegate`: a delegated child inherits the
  * caller's space and authority, and a linked session runs as the target (D5).
+ *
+ * From P5 the first call over a half in a root run starts the linked session,
+ * and each later call over it continues the session while it rests
+ * (`linkedConversation.ts`).
  */
-import type { IdempotencyKey, OperationId, SessionId, TraceId } from '@aflow/schemas';
+import type {
+  IdempotencyKey,
+  OperationId,
+  SessionId,
+  StepExecutionId,
+  TraceId,
+} from '@aflow/schemas';
 import {
   AGENT_LINK_ASK_OPERATION_ID,
   AGENT_LINK_CALLS_PER_ROOT_RUN_DEFAULT,
@@ -19,6 +29,8 @@ import {
   agentLinkLiveness,
   renderUntrustedData,
   type AgentLinkCaller,
+  type AgentLinkConversation,
+  type AgentLinkQuestion,
   type PersistentAgentTarget,
   type RunAccessGrant,
 } from '@aflow/schemas';
@@ -27,12 +39,19 @@ import {
   addStepResult,
   addWaitingChild,
   appendSessionEvent,
+  claimAgentLinkQuestion,
   countAgentLinkCall,
   getSessionState,
   markSessionDirty,
+  openAgentLinkConversation,
+  readAgentLinkConversation,
+  readAgentLinkTurns,
+  releaseAgentLinkQuestion,
   scheduleShardTimer,
   serializeRunAccessGrant,
   setSessionState,
+  updateSessionState,
+  type AgentLinkOpenQuestion,
   type SessionEvent,
   type SessionHotState,
 } from '@aflow/redis';
@@ -49,6 +68,8 @@ import {
 import { resolveSessionDryRun } from '@aflow/cybernetic-runtime';
 import type { Redis } from 'ioredis';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
+import { agentChatInputVarId } from '../../helpers/inputPause.js';
+import { closeAgentLinkConversationOver, isRestingLinkedSession } from '../linkedConversation.js';
 import type { InlineHandlerArgs } from './types.js';
 import { requireSpaceId } from './spaceScope.js';
 import { readInlineInput } from './readInlineInput.js';
@@ -229,8 +250,8 @@ export function agentLinkDeadlineError(): {
   };
 }
 
-/** The question as the linked session first reads it: the engine's header, then the data. */
-export function agentLinkFirstInput(caller: AgentLinkCaller, question: string): string {
+/** A question as the linked session reads it, first or follow-up: the engine's header, then the data. */
+export function agentLinkQuestionInput(caller: AgentLinkCaller, question: string): string {
   return `${agentLinkCallerHeader(caller)}\n\n${renderUntrustedData('agent_link_question', question)}`;
 }
 
@@ -252,6 +273,161 @@ export function agentLinkDepthRefusal(
     'link_depth: this session answers a question asked over a link, and a linked session asks ' +
       'no link of its own. Answer from this space instead.',
   );
+}
+
+/** A conversation resting between questions, which this call continues (P5). */
+export interface RestingConversation {
+  linkedSessionId: string;
+  state: SessionHotState;
+}
+
+function isTerminalStatus(status: string): boolean {
+  return status === 'SUCCEEDED' || status === 'FAILED' || status === 'CANCELLED';
+}
+
+/** The refusal of a call while its conversation still answers an earlier one (P5). */
+export function agentLinkOpenQuestionRefusal(
+  open: AgentLinkOpenQuestion,
+  peerName: string,
+): AgentLinkRefusal {
+  const openCall =
+    open.toolCallId !== undefined
+      ? `the call ${open.toolCallId}`
+      : open.stepExecutionId.length > 0
+        ? `the call ${open.stepExecutionId}`
+        : 'an earlier call';
+  return new AgentLinkRefusal(
+    'AGENT_LINK_QUESTION_OPEN',
+    `question_open: the space ${peerName} still answers ${openCall}, asked earlier over this ` +
+      'link in this run, and a conversation over a link takes one question at a time. The ' +
+      'call just attempted was not asked, and every result above still stands. Ask it again ' +
+      'once that answer returns.',
+  );
+}
+
+/**
+ * Claim the conversation over `halfId` in `rootRunId` for this call. Returns
+ * the resting conversation the call continues, or null when the call opens a
+ * new one. Throws the refusal naming the open call while the conversation
+ * still answers an earlier question.
+ */
+export async function claimConversation(
+  args: Pick<InlineHandlerArgs, 'redis' | 'context' | 'stepDef' | 'stepExecutionId'>,
+  rootRunId: string,
+  halfId: string,
+  peerName: string,
+): Promise<RestingConversation | null> {
+  const { redis, context, stepDef, stepExecutionId } = args;
+  const toolCallTag = stepDef.tags.find((tag) => tag.startsWith('_toolCallId:'));
+  const claim: AgentLinkOpenQuestion = {
+    stepExecutionId,
+    ...(toolCallTag !== undefined ? { toolCallId: toolCallTag.slice('_toolCallId:'.length) } : {}),
+  };
+  // The claim outlives the deadline a little, so a question the deadline
+  // closes never leaves its conversation held.
+  const ttlMs = AGENT_LINK_QUESTION_DEADLINE_MS + 60_000;
+  const holder = await claimAgentLinkQuestion(
+    redis,
+    context.tenantId,
+    rootRunId,
+    halfId,
+    claim,
+    ttlMs,
+  );
+  const linkedSessionId = await readAgentLinkConversation(
+    redis,
+    context.tenantId,
+    rootRunId,
+    halfId,
+  );
+  const state =
+    linkedSessionId !== null
+      ? await getSessionState(redis, context.tenantId, linkedSessionId)
+      : null;
+  const live = linkedSessionId !== null && state !== null && !isTerminalStatus(state.status);
+
+  if (holder !== null) {
+    if (live) throw agentLinkOpenQuestionRefusal(holder, peerName);
+    // The holder's conversation has closed, so its claim holds nothing.
+    await claimAgentLinkQuestion(redis, context.tenantId, rootRunId, halfId, claim, ttlMs, {
+      takeOver: true,
+    });
+  }
+  if (!live) return null;
+  if (isRestingLinkedSession(state)) return { linkedSessionId, state };
+
+  // Still answering, though no claim names its call: name the call it waits on.
+  await releaseAgentLinkQuestion(redis, context.tenantId, rootRunId, halfId);
+  throw agentLinkOpenQuestionRefusal(
+    { stepExecutionId: state.parentStepExecutionId ?? '' },
+    peerName,
+  );
+}
+
+/**
+ * Send a follow-up into a resting linked session as its next user-role
+ * message, under the same engine header and as `agent_link_question` data
+ * (D4, D8). The session answers with its earlier questions in its context.
+ */
+export async function continueLinkedSession(
+  args: Pick<InlineHandlerArgs, 'redis' | 'context' | 'stepExecutionId'>,
+  resting: RestingConversation,
+  caller: AgentLinkCaller,
+  question: string,
+): Promise<void> {
+  const { redis, context, stepExecutionId } = args;
+  const { linkedSessionId, state } = resting;
+  const turnStepId = state.currentStepId;
+  const restStepExecutionId = state.currentStepExecutionId;
+  if (turnStepId === undefined || restStepExecutionId === undefined) {
+    throw new Error(
+      `The linked session ${linkedSessionId} rests on no turn it could continue, so no question was asked.`,
+    );
+  }
+
+  // The bases make the answer report this question's cost alone.
+  const next: AgentLinkQuestion = {
+    continued: true,
+    turnsBase: await readAgentLinkTurns(
+      redis,
+      context.tenantId,
+      state.linkTurnsOf ?? linkedSessionId,
+    ),
+    tokensBase: state.usageSummary?.totalTokens ?? 0,
+    costUsdBase: state.usageSummary?.totalCostUsd ?? 0,
+  };
+  await updateSessionState(redis, context.tenantId, linkedSessionId, {
+    parentSessionId: context.runId,
+    parentStepExecutionId: stepExecutionId,
+    linkQuestionJson: JSON.stringify(next),
+  });
+
+  const inputRef = `inline:${Buffer.from(
+    JSON.stringify({ [agentChatInputVarId(turnStepId)]: agentLinkQuestionInput(caller, question) }),
+  ).toString('base64')}`;
+  await addControlMessage(redis, {
+    messageVersion: 1,
+    type: 'resume_run',
+    tenantId: context.tenantId,
+    runId: linkedSessionId as SessionId,
+    stepExecutionId: restStepExecutionId as StepExecutionId,
+    inputRef,
+    traceId: (state.traceId ?? context.traceId) as TraceId,
+    idempotencyKey: `agent-link-follow-up:${context.runId}:${stepExecutionId}` as IdempotencyKey,
+    requestedAtMs: Date.now(),
+    activatedByPerson: false,
+  });
+}
+
+/** The name of the agent that answers in a conversation already open. */
+async function answeringAgentName(
+  db: Database,
+  tenantId: Parameters<typeof loadAgentTargetDefinition>[1],
+  state: SessionHotState,
+  peer: AgentLinkSpace,
+): Promise<string> {
+  const target = state.target.kind === 'inline-agent' ? targetOf(peer) : state.target;
+  return (await resolveTargetAgent(db, tenantId, target)).agentName;
 }
 
 export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise<void> {
@@ -294,6 +470,69 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       durationMs: Date.now() - startTime,
       traceId: context.traceId,
       finishedAtMs: Date.now(),
+    });
+  };
+
+  // The conversation this call has claimed, until its question is sent.
+  let heldClaim: { rootRunId: string; halfId: string } | null = null;
+
+  // Wait on the linked session's answer: the child wait, the paused call and
+  // the deadline, which bounds the question from its call (D9).
+  const awaitAnswer = async (wait: {
+    linkedSessionId: string;
+    continued: boolean;
+    answeredBy: { spaceId: string; spaceName: string; agentName: string };
+    now: number;
+  }): Promise<void> => {
+    await addWaitingChild(
+      redis,
+      context.tenantId,
+      context.runId,
+      stepExecutionId,
+      wait.linkedSessionId,
+    );
+    const { enterChildWait } = await import('../../helpers/delegationState.js');
+    await enterChildWait(redis, context.tenantId, context.runId, { waitMode: 'true' });
+
+    // `answeredBy` rides the paused output, where the resume reads it back.
+    const outputData = {
+      linkedSessionId: wait.linkedSessionId,
+      continued: wait.continued,
+      status: 'RUNNING' as const,
+      waiting: true,
+      answeredBy: wait.answeredBy,
+    };
+    await addStepResult(redis, {
+      messageVersion: 1,
+      tenantId: context.tenantId,
+      sessionId: context.runId,
+      stepExecutionId,
+      parentStepExecutionId: parentStepExecutionId ?? null,
+      stepId: stepDef.stepId,
+      stepType: 'agent',
+      operationId: OPERATION_ID,
+      attempt,
+      idempotencyKey,
+      status: 'PAUSED',
+      outputRef: `inline:${Buffer.from(JSON.stringify(outputData)).toString('base64')}`,
+      resolvedInputRef,
+      durationMs: Date.now() - startTime,
+      traceId: context.traceId,
+      finishedAtMs: Date.now(),
+    });
+
+    await scheduleShardTimer(redis, {
+      tenantId: context.tenantId,
+      sessionId: context.runId,
+      stepExecutionId,
+      stepId: stepDef.stepId,
+      operationId: OPERATION_ID,
+      stepType: 'agent',
+      reason: 'timeout',
+      attempt,
+      inputRef: resolvedInputRef,
+      traceId: context.traceId,
+      dueAtMs: wait.now + AGENT_LINK_QUESTION_DEADLINE_MS,
     });
   };
 
@@ -354,8 +593,22 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       throw agentLinkDepthRefusal(linkCaller, pair.peer.id, pair.peer.name);
     }
 
+    // The conversation is keyed by the root run and the half, both read from
+    // state. Nothing the question says can reach another run's (P5).
+    const rootRunId = await resolveRootRunId(redis, context.tenantId, context.runId, callerState);
+
+    // A half switched off refuses the follow-up and closes the conversation.
     const liveness = agentLinkLivenessRefusal(pair);
-    if (liveness) throw liveness;
+    if (liveness) {
+      await closeAgentLinkConversationOver(
+        redis,
+        context.tenantId,
+        rootRunId,
+        pair.half.id,
+        context.traceId,
+      );
+      throw liveness;
+    }
 
     const currentChildren = callerState?.waitingForChildSessionIds?.length ?? 0;
     const maxParallel = (stepDef.config['maxParallelDelegates'] as number | undefined) ?? 5;
@@ -367,9 +620,9 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       );
     }
 
-    // The budget counts every call that got this far, so the 9th of a budget
-    // of 8 is refused and its failure counts as any tool failure does (D9).
-    const rootRunId = await resolveRootRunId(redis, context.tenantId, context.runId, callerState);
+    // The budget counts every call that got this far, a follow-up included, so
+    // the 9th of a budget of 8 is refused and its failure counts as any tool
+    // failure does (D9, P5).
     const budget = agentLinkCallsPerRootRun();
     const callNumber = await countAgentLinkCall(redis, context.tenantId, rootRunId);
     if (callNumber > budget) {
@@ -382,6 +635,42 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
     }
 
     const peer = pair.peer;
+    const caller: AgentLinkCaller = {
+      callingSpaceId: pair.holder.id,
+      callingSpaceName: pair.holder.name,
+      callingAgentName: context.agentDefinition.metadata.name || 'agent',
+      halfId: pair.half.id,
+      callingSessionId: context.runId,
+    };
+    const now = Date.now();
+
+    // One question at a time: this call claims the conversation, or is
+    // refused naming the call that holds it (P5).
+    const resting = await claimConversation(args, rootRunId, pair.half.id, peer.name);
+    heldClaim = { rootRunId, halfId: pair.half.id };
+
+    if (resting !== null) {
+      const agentName = await answeringAgentName(db, context.tenantId, resting.state, peer);
+      await continueLinkedSession(args, resting, caller, question);
+      heldClaim = null;
+      await awaitAnswer({
+        linkedSessionId: resting.linkedSessionId,
+        continued: true,
+        answeredBy: { spaceId: peer.id, spaceName: peer.name, agentName },
+        now,
+      });
+      getOrchestratorLogger().info('[agent.link.ask] continued a linked session', {
+        tenantId: context.tenantId,
+        runId: context.runId,
+        linkedSessionId: resting.linkedSessionId,
+        halfId: pair.half.id,
+        peerSpaceId: peer.id,
+        callNumber,
+        budget,
+      });
+      return;
+    }
+
     const ownerId = peer.ownerId ?? peer.createdBy;
     if (!ownerId) {
       throw new AgentLinkRefusal(
@@ -394,20 +683,11 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
     const { agentVersion, agentName } = await resolveTargetAgent(db, context.tenantId, target);
     const grant = await compileTargetGrant(db, redis, context.tenantId, peer, ownerId);
 
-    const caller: AgentLinkCaller = {
-      callingSpaceId: pair.holder.id,
-      callingSpaceName: pair.holder.name,
-      callingAgentName: context.agentDefinition.metadata.name || 'agent',
-      halfId: pair.half.id,
-      callingSessionId: context.runId,
-    };
-
     const childSessionId = crypto.randomUUID() as SessionId;
     const childTraceId = crypto.randomUUID() as TraceId;
     const childIdempotencyKey = `agent-link:${context.runId}:${stepExecutionId}` as IdempotencyKey;
-    const now = Date.now();
     const inputRef = `inline:${Buffer.from(
-      JSON.stringify({ input: agentLinkFirstInput(caller, question) }),
+      JSON.stringify({ input: agentLinkQuestionInput(caller, question) }),
     ).toString('base64')}`;
 
     // A call from a dry run's session links its linked session to the same dry
@@ -433,7 +713,14 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
 
     // The target's identity, never the caller's: its space, its owner, its
     // own grant, and no actor context (D5). The grant rides the create literal
-    // (Plan 28 §P3), and so does the turn budget (D9).
+    // (Plan 28 §P3), and so do the turn budget (D9) and the conversation (P5).
+    const firstQuestion: AgentLinkQuestion = {
+      continued: false,
+      turnsBase: 0,
+      tokensBase: 0,
+      costUsdBase: 0,
+    };
+    const conversation: AgentLinkConversation = { rootRunId, halfId: pair.half.id };
     const queuedState: SessionHotState = {
       sessionId: childSessionId,
       tenantId: context.tenantId,
@@ -452,6 +739,9 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       grantJson: serializeRunAccessGrant(grant),
       linkCallerJson: JSON.stringify(caller),
       linkTurnBudget: AGENT_LINK_TURNS_PER_LINKED_SESSION,
+      linkTurnsOf: childSessionId,
+      linkConversationJson: JSON.stringify(conversation),
+      linkQuestionJson: JSON.stringify(firstQuestion),
       parentSessionId: context.runId,
       parentStepExecutionId: stepExecutionId,
       agentRoleOverride: 'subagent',
@@ -465,6 +755,13 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
         : {}),
     };
     await setSessionState(redis, queuedState);
+    await openAgentLinkConversation(
+      redis,
+      context.tenantId,
+      rootRunId,
+      pair.half.id,
+      childSessionId,
+    );
 
     const queuedEvent: SessionEvent = {
       eventId: crypto.randomUUID(),
@@ -496,50 +793,13 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       createdBy: ownerId,
       activatedByPerson: false,
     });
+    heldClaim = null;
 
-    await addWaitingChild(redis, context.tenantId, context.runId, stepExecutionId, childSessionId);
-    const { enterChildWait } = await import('../../helpers/delegationState.js');
-    await enterChildWait(redis, context.tenantId, context.runId, { waitMode: 'true' });
-
-    // `answeredBy` rides the paused output, where the resume reads it back.
-    const outputData = {
+    await awaitAnswer({
       linkedSessionId: childSessionId,
-      status: 'RUNNING' as const,
-      waiting: true,
+      continued: false,
       answeredBy: { spaceId: peer.id, spaceName: peer.name, agentName },
-    };
-    await addStepResult(redis, {
-      messageVersion: 1,
-      tenantId: context.tenantId,
-      sessionId: context.runId,
-      stepExecutionId,
-      parentStepExecutionId: parentStepExecutionId ?? null,
-      stepId: stepDef.stepId,
-      stepType: 'agent',
-      operationId: OPERATION_ID,
-      attempt,
-      idempotencyKey,
-      status: 'PAUSED',
-      outputRef: `inline:${Buffer.from(JSON.stringify(outputData)).toString('base64')}`,
-      resolvedInputRef,
-      durationMs: Date.now() - startTime,
-      traceId: context.traceId,
-      finishedAtMs: Date.now(),
-    });
-
-    // The deadline bounds the question from its call (D9).
-    await scheduleShardTimer(redis, {
-      tenantId: context.tenantId,
-      sessionId: context.runId,
-      stepExecutionId,
-      stepId: stepDef.stepId,
-      operationId: OPERATION_ID,
-      stepType: 'agent',
-      reason: 'timeout',
-      attempt,
-      inputRef: resolvedInputRef,
-      traceId: context.traceId,
-      dueAtMs: now + AGENT_LINK_QUESTION_DEADLINE_MS,
+      now,
     });
 
     getOrchestratorLogger().info('[agent.link.ask] started a linked session', {
@@ -552,6 +812,16 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       budget,
     });
   } catch (err) {
+    // A claim taken for a question that was never asked is released, so it
+    // holds the conversation for no one.
+    if (heldClaim !== null) {
+      await releaseAgentLinkQuestion(
+        redis,
+        context.tenantId,
+        heldClaim.rootRunId,
+        heldClaim.halfId,
+      ).catch(() => undefined);
+    }
     await emitFailure(err);
   }
 }

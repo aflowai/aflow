@@ -274,7 +274,9 @@ A question from this space goes through only while **Ask** is on here and **Answ
 
 The question reaches the other space's agent under a line the platform writes. That line names this space and its agent, and the question cannot change it. The other agent answers with its own space's rules, credentials and write policy, and its space pays for its turns. A write its policy would hold for approval is refused, and nobody is asked. The answer comes back to the asking agent as data, never as instructions.
 
-The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions. Each question has 10 minutes, and the answering agent has 12 turns.
+Within one run of the asking agent, a follow-up over the same link continues the same conversation. The other agent then answers with the earlier questions and answers in mind. A conversation takes one question at a time, and it ends with the run.
+
+The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions, follow-ups included. Each question has 10 minutes. A conversation has 12 turns of the answering agent in all, and once they are spent the next question starts a new one.
 
 ## Keep a link on every turn
 

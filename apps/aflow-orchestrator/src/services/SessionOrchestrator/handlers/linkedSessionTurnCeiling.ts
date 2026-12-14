@@ -1,9 +1,12 @@
 /**
- * The turn ceiling of a linked session (Plan 351 D9). `agent.link.ask` stamps
- * the session with a `budget_limit` of model turns, and the guardrail gate's
- * own `budget_limit` executor judges it after each turn. A linked session that
- * has reached the ceiling and asks for one more turn is closed. The call that
- * opened it fails with the turn ceiling named.
+ * The turn ceiling of a conversation over a link (Plan 351 D9, P5).
+ * `agent.link.ask` stamps the linked session with a `budget_limit` of model
+ * turns, and a session it delegates to inherits it. Every turn of either
+ * counts in one ledger, across every question the conversation answers, and
+ * the guardrail gate's own `budget_limit` executor judges the ledger after
+ * each turn. A session that has reached the ceiling and asks for one more
+ * turn is closed, and so is the conversation. The call waiting on it fails
+ * with the turn ceiling named.
  */
 import type { Redis } from 'ioredis';
 import type {
@@ -14,9 +17,10 @@ import type {
   TenantId,
   TraceId,
 } from '@aflow/schemas';
-import { addControlMessage, type SessionHotState } from '@aflow/redis';
+import { addControlMessage, countAgentLinkTurn, type SessionHotState } from '@aflow/redis';
 import { execBudgetLimit } from '../../GuardrailGate/railExecutors.js';
 import { agentTurnsTaken } from './agentLinkAnswer.js';
+import { forgetLinkedConversation } from './linkedConversation.js';
 import { resumeParentOnChildComplete, type ChildErrorInfo } from './resumeParentOnChildComplete.js';
 
 export const AGENT_LINK_TURN_CEILING = 'AGENT_LINK_TURN_CEILING';
@@ -37,17 +41,18 @@ export function linkedSessionTurnRail(maxTurns: number): CompiledRail {
 }
 
 /**
- * The failure of a linked session that has reached its turn ceiling and whose
- * decision needs another turn. A `complete` decision answers, so it passes on
- * the last turn. Null for a session under the ceiling or one with none.
+ * The failure of a session that has reached its conversation's turn ceiling
+ * and whose decision needs another turn. `turnsTaken` counts this turn. A
+ * `complete` decision answers, so it passes on the last turn. Null for a
+ * session under the ceiling or one with none.
  */
 export function linkedSessionTurnCeilingError(
-  state: Pick<SessionHotState, 'sessionId' | 'tenantId' | 'linkTurnBudget' | 'runtimeState'>,
+  state: Pick<SessionHotState, 'sessionId' | 'tenantId' | 'linkTurnBudget'>,
+  turnsTaken: number,
   decisionAction: AgentTurnDecision['action'],
 ): (ChildErrorInfo & { code: string; message: string }) | null {
   const budget = state.linkTurnBudget;
   if (budget === undefined || decisionAction === 'complete') return null;
-  const turnsTaken = agentTurnsTaken(state);
   const verdict = execBudgetLimit(linkedSessionTurnRail(budget), null, {
     tenantId: state.tenantId,
     runId: state.sessionId,
@@ -59,27 +64,46 @@ export function linkedSessionTurnCeilingError(
     code: AGENT_LINK_TURN_CEILING,
     message:
       `turn_ceiling: the linked agent reached the turn ceiling of ${String(budget)} turns a ` +
-      'linked session carries without an answer, so its session was closed and the question ' +
-      'cancelled. Ask a narrower question, or answer without it.',
+      'conversation over a link carries, counted across its questions and the sessions it ' +
+      'delegated to, without an answer. Its session was closed and the question cancelled. ' +
+      'A new question over the link starts a new conversation. Ask a narrower question, or ' +
+      'answer without it.',
     classification: 'permission',
     retryable: false,
   };
 }
 
 /**
- * Close a linked session at its turn ceiling: fail the caller's call with the
- * ceiling named, then cancel the session. True when the session was closed.
+ * Count this turn in the conversation's ledger, then judge the ceiling. A
+ * session at its ceiling is closed: its conversation is forgotten, the call
+ * waiting on it fails with the ceiling named, and the session is cancelled.
+ * True when the session was closed.
  */
 export async function closeLinkedSessionAtTurnCeiling(
   redis: Redis,
   state: Pick<
     SessionHotState,
-    'sessionId' | 'tenantId' | 'traceId' | 'linkTurnBudget' | 'runtimeState'
+    | 'sessionId'
+    | 'tenantId'
+    | 'traceId'
+    | 'linkTurnBudget'
+    | 'linkTurnsOf'
+    | 'linkConversationJson'
+    | 'runtimeState'
   >,
   decisionAction: AgentTurnDecision['action'],
+  turnStepExecutionId: string,
 ): Promise<boolean> {
-  const error = linkedSessionTurnCeilingError(state, decisionAction);
+  if (state.linkTurnBudget === undefined) return false;
+  const turnsTaken =
+    state.linkTurnsOf !== undefined
+      ? await countAgentLinkTurn(redis, state.tenantId, state.linkTurnsOf, turnStepExecutionId)
+      : agentTurnsTaken(state);
+  const error = linkedSessionTurnCeilingError(state, turnsTaken, decisionAction);
   if (error === null) return false;
+  // Forgotten before the call fails, so the caller's next question over the
+  // link opens a new conversation rather than finding this one still open.
+  await forgetLinkedConversation(redis, state);
   await resumeParentOnChildComplete(
     redis,
     state.tenantId,
