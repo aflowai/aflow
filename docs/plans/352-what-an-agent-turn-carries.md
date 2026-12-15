@@ -12,7 +12,7 @@
 
 **What changes**
 
-- Today: a long Helmsman turn sends about 99,000 to 129,000 prompt tokens, and a fresh one about 29,000. With no affinity key sent, 44% of prompt tokens were read from cache over 80 turns of one conversation (§1.1). With the affinity header alone, 23% were read over 28 turns on 2026-12-13, the before window of S1's exit (§6). History is about two thirds of a long turn, and tools a seventh to a sixth.
+- Today: a long Helmsman turn sends about 99,000 to 129,000 prompt tokens, and a fresh one about 29,000. With no affinity key sent, 44% of prompt tokens were read from cache over 80 turns of one conversation (§1.1). With the affinity header alone, 23% were read over 28 turns on 2026-12-15, the before window of S1's exit (§6). History is about two thirds of a long turn, and tools a seventh to a sixth.
 - After: the stable part of the prompt is read from cache, and the every-turn tool set holds only the basics. The space context names every agent, skill, integration, active plan item and memory root, and folds each one's detail.
 
 **Why**
@@ -79,7 +79,7 @@ One table, read from each conversation's own Timeline and Context tabs. The Time
 | Trading Joe, a fresh Helmsman conversation, `c5d479ab` | Medium       | 28,912, after 3 turns             | missing      | missing                    | 7,596       | 4,864        | 13,352: 30 active, 28 pinned, 1 promoted, 13,127 schema tokens, 119 discoverable                        | 3,100                  | Owner's read, Context tab 2026-12-14 21:20Z                                       |
 | A fresh conversation, a quiet space                    | Light        | missing                           | missing      | missing                    | missing     | missing      | missing                                                                                                 | missing                | Not read, see below                                                               |
 
-**The cache baseline.** One conversation, the Full Circle Helmsman's own, run `ef589e68`, one evening, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read. It is the unkeyed baseline: the cached share of these 80 turns, with no affinity key sent. It is not the before window of S1's exit. That window reads 23% over 28 turns of 2026-12-13, with the header alone (§6).
+**The cache baseline.** One conversation, the Full Circle Helmsman's own, run `ef589e68`, one evening, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read. It is the unkeyed baseline: the cached share of these 80 turns, with no affinity key sent. It is not the before window of S1's exit. That window reads 23% over 28 turns of 2026-12-15, with the header alone (§6).
 
 The apt115 parts are given as recorded: System 7,600, Context 10,100, Tools 14,300 and History 67,000. They already sum to the 99,000 total. The same record also lists 7,600 tokens attributed to no part. That line cannot hold beside the total, so this document reads it as a discrepancy in the source record, not a fifth part. The next read of the Context tab settles which holds, once its route returns a body and not an error.
 
@@ -376,10 +376,10 @@ The next read tests the gap before each zero read, and that test has limits. Zer
 
 - Cached share is one number: the sum of `cacheReadTokens` over the sum of `promptTokens` across the agent turns in the window, a turn without the field counting zero.
 - Window after: the first 30 agent turns after the stack is restarted onto #483.
-- Window before: the 28 turns of 01:20Z to 01:40Z on 2026-12-13, in the Full Circle Helmsman conversation of the aflowai workspace, 23 percent.
+- Window before: the 28 turns of 01:20Z to 01:40Z on 2026-12-15, in the Full Circle Helmsman conversation of the aflowai workspace, 23 percent. The window ran on `fe395a1c`, the commit carrying #479's header.
 - Pass: 50 percent or more. Fail: under 50, and the plan records that this provider's serverless cache did not respond to the header or the body key, with both numbers.
 
-**Two measurements, not one baseline.** The before window's 23 percent is the cached share of 28 turns on 2026-12-13, with the `x-session-affinity` header alone. The 44% of §1.1 is the cached share of 80 turns of `ef589e68` before #479, with no affinity key sent. S1's exit compares against the 23 percent only. §1.1, S2's exit and the proof section compare against the unkeyed 44%.
+**Two measurements, not one baseline.** The before window's 23 percent is the cached share of 28 turns on 2026-12-15, with the `x-session-affinity` header alone. The 44% of §1.1 is the cached share of 80 turns of `ef589e68` before #479, with no affinity key sent. S1's exit compares against the 23 percent only. §1.1, S2's exit and the proof section compare against the unkeyed 44%.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -436,7 +436,7 @@ Each item left out says why doing it lost.
 
 ## How it is proven
 
-The case that fails if this plan is wrong: after S1 and S2, the mean cached share on the Timeline of a long Helmsman conversation stays under 50%, against the unkeyed 44% of §1.1, read over 80 turns with no affinity key sent. Then neither routing nor the volatile tier is the cause, and §5 is wrong. S1 alone is decided by the operator's marks of 2026-12-15. Their before window is a different measurement, 23% over 28 turns of 2026-12-13 with the header alone (§6).
+The case that fails if this plan is wrong: after S1 and S2, the mean cached share on the Timeline of a long Helmsman conversation stays under 50%, against the unkeyed 44% of §1.1, read over 80 turns with no affinity key sent. Then neither routing nor the volatile tier is the cause, and §5 is wrong. S1 alone is decided by the operator's marks of 2026-12-15. Their before window is a different measurement, 23% over 28 turns of 2026-12-15 with the header alone (§6).
 
 For S4 and S5, the cases that fail are their exits in §6. A Tools part that falls by less than 6,000, or a third promotion in ten turns, shows the always-on set of §3.1 is too small. A Context part that falls by less than 7,000 shows the top level in §4 holds details it should fold. A reply that misnames the agents and skills with no fold opened shows it folds names it should surface.
 
