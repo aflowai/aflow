@@ -143,7 +143,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [349](349-where-helmsman-turn-tokens-go.md)                                 | Where Helmsman turn tokens go (a measurement, nothing built)                                            |
 | [350](350-every-agent-is-reachable-from-one-slack-app.md)                   | Every agent is reachable from one Slack app (a design note, nothing built)                              |
 | [351](351-an-agent-asks-an-agent-in-another-space.md)                       | An agent asks an agent in another space (accepted, nothing built)                                       |
-| [352](352-what-an-agent-turn-carries.md)                                    | What an agent turn carries (decided in part: S1 to S5 accepted 2026-12-14, S6 undecided, nothing built) |
+| [352](352-what-an-agent-turn-carries.md)                                    | What an agent turn carries (S1 to S5 accepted 2026-12-14, S6 and Anthropic 2026-12-15, S1 to S4 merged) |
 
 ## What a plan is not
 
