@@ -35,6 +35,8 @@ import type {
   SessionMetadata,
   RunTrigger,
   HostContext,
+  ApiSessionEvent,
+  SessionTimelineTotals,
 } from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 import {
@@ -81,6 +83,7 @@ import {
 import { recordAdmissionReject } from '@aflow/observability';
 import { dispatchResume, loadParkedStepWaitersForSession } from '@aflow/cybernetic-runtime';
 import { createSessionTailService } from './sessionTail.js';
+import { foldTimelineTotals, readEventBodies, readTimelineTotals } from './sessionTimeline.js';
 import { scanStepStatuses, STEP_STATUS_PAGE_SIZE } from './sessionDebugSteps.js';
 
 // ============================================================================
@@ -578,6 +581,17 @@ export interface SessionService {
     beforeCursor?: string,
     limit?: number,
   ): Promise<GetSessionEventsBeforeResult>;
+  /** The Timeline header's totals for the whole conversation, not one page of it. */
+  getSessionTimelineTotals(
+    tenantId: TenantId,
+    sessionId: SessionId,
+  ): Promise<SessionTimelineTotals>;
+  /** The named events with their payload bodies, which the events list leaves out. */
+  getSessionEventBodies(
+    tenantId: TenantId,
+    sessionId: SessionId,
+    eventIds: readonly string[],
+  ): Promise<ApiSessionEvent[]>;
   isSessionCorrupt(tenantId: TenantId, sessionId: SessionId): Promise<boolean>;
   getSessionDebug(
     tenantId: TenantId,
@@ -791,6 +805,29 @@ function createMockSessionService(): SessionService {
         ...(last ? { nextCursor: last.eventId } : {}),
         hasMore,
       };
+    },
+
+    async getSessionTimelineTotals(_tenantId, sessionId) {
+      const events = mockEvents.get(sessionId) ?? [];
+      return foldTimelineTotals(
+        events.map((e) => ({
+          eventId: e.eventId,
+          eventType: e.eventType,
+          timestampMs: Date.parse(e.timestamp),
+          stepId: e.data.stepId,
+          stepExecutionId: e.stepExecutionId,
+          attempt: e.data.attempt,
+          metadata: e.metadata,
+        })),
+      );
+    },
+
+    async getSessionEventBodies(_tenantId, sessionId, eventIds) {
+      const events = mockEvents.get(sessionId) ?? [];
+      return eventIds.flatMap((id) => {
+        const event = events.find((e) => e.eventId === id);
+        return event ? [event] : [];
+      });
     },
 
     async isSessionCorrupt(_tenantId, _sessionId) {
@@ -1432,6 +1469,16 @@ function createRealSessionService(ctx: AppContext): SessionService {
     async isSessionCorrupt(tenantId, sessionId) {
       if (!redis) return false;
       return isSessionCorrupt(redis, tenantId, sessionId);
+    },
+
+    async getSessionTimelineTotals(tenantId, sessionId) {
+      if (!db) return foldTimelineTotals([]);
+      return readTimelineTotals(dbTyped, redis, tenantId, sessionId);
+    },
+
+    async getSessionEventBodies(tenantId, sessionId, eventIds) {
+      if (!db || eventIds.length === 0) return [];
+      return readEventBodies(dbTyped, redis, tenantId, sessionId, eventIds);
     },
 
     async getSessionById(tenantId, sessionId) {

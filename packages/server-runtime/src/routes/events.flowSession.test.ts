@@ -8,9 +8,11 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { SessionEvent as RedisRunEvent } from '@aflow/redis';
 import type { EventLogRow } from '@aflow/database';
-import { ApiSessionEventSchema } from '@aflow/schemas';
+import { ApiSessionEventSchema, SessionTimelineTotalsSchema } from '@aflow/schemas';
 import { beforeFrom, tailAfterFrom, type TailAfterPort } from '../services/sessionTail.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../services/sessionCursor.js';
+import { projectPostgresEventToApi } from '../services/eventProjection.js';
+import { foldTimelineTotals } from '../services/sessionTimeline.js';
 
 const TENANT = '00000000-0000-4000-8000-000000000001';
 const SPACE = '00000000-0000-4000-8000-000000000002';
@@ -145,6 +147,14 @@ vi.mock('../services/sessions.js', () => ({
     },
     getSessionEvents: async (_t: unknown, _s: unknown, after: string | undefined, limit: number) =>
       tailAfterFrom(durableOnlyPort(), after, limit),
+    getSessionEventBodies: async (_t: unknown, _s: unknown, ids: readonly string[]) =>
+      ids.flatMap((id) => {
+        const found = durableRows.find((r) => r.eventId === id);
+        const projected = found ? projectPostgresEventToApi(found) : null;
+        return projected ? [projected] : [];
+      }),
+    getSessionTimelineTotals: async () =>
+      foldTimelineTotals(flowEvents.map((e) => ({ ...e, timestampMs: e.timestamp }))),
   }),
 }));
 
@@ -203,9 +213,10 @@ describe('GET /v1/sessions/:id/events for a finished flow session', () => {
     expect(completed?.timestamp).toBe(new Date(TS + 3).toISOString());
     expect(completed?.data).toEqual({
       stepId: 'fetch',
-      payloadRef: 'inline:e30=',
-      outputVariables: [{ key: 'result', name: 'Result', value: null }],
+      outputVariables: [{ key: 'result', name: 'Result' }],
     });
+    expect(completed?.bodiesOmitted).toBe(true);
+    expect(body.events[0]?.bodiesOmitted).toBeUndefined();
     expect(body.hasMore).toBe(false);
   });
 
@@ -249,5 +260,64 @@ describe('GET /v1/sessions/:id/events for a finished flow session', () => {
     expect(nextBody.events.map((e) => e.eventType)).toEqual(['StepScheduled']);
     expect(nextBody.hasOlder).toBe(true);
     expect(decodeSessionCursor(nextBody.olderCursor ?? '')?.postgresSequence).toBe(2);
+  });
+});
+
+describe('GET /v1/sessions/:id/events/bodies', () => {
+  it('returns the named events whole, with the bodies the list leaves out', async () => {
+    const completedId = flowEvents[2]?.eventId ?? '';
+    const startedId = flowEvents[0]?.eventId ?? '';
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events/bodies?eventIds=${completedId},${startedId}&spaceId=${SPACE}`,
+    });
+    await app.close();
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json<EventsBody>();
+    expect(body.events.map((e) => e.eventId)).toEqual([completedId, startedId]);
+    expect(body.events[0]?.data).toEqual({
+      stepId: 'fetch',
+      payloadRef: 'inline:e30=',
+      outputVariables: [{ key: 'result', name: 'Result', value: null }],
+    });
+    expect(body.events[0]?.bodiesOmitted).toBeUndefined();
+  });
+
+  it('refuses a request naming no event or more than fifty', async () => {
+    const ids = Array.from(
+      { length: 51 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    const app = await buildApp();
+    const none = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events/bodies?eventIds=&spaceId=${SPACE}`,
+    });
+    const tooMany = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events/bodies?eventIds=${ids.join(',')}&spaceId=${SPACE}`,
+    });
+    await app.close();
+
+    expect(none.statusCode).toBe(400);
+    expect(tooMany.statusCode).toBe(400);
+  });
+});
+
+describe('GET /v1/sessions/:id/events/totals', () => {
+  it('answers with the totals of the whole session in the declared shape', async () => {
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/sessions/${SESSION}/events/totals?spaceId=${SPACE}`,
+    });
+    await app.close();
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json<Record<string, unknown>>();
+    expect(SessionTimelineTotalsSchema.parse(body)).toEqual(body);
+    expect(body).toMatchObject({ totalSteps: 1, completedSteps: 0, failedSteps: 0 });
   });
 });

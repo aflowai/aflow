@@ -50,6 +50,7 @@ import {
 import { ev } from './run-timeline/eventAccessor';
 import { RunSummaryBar, type RunSummary } from './run-timeline/RunSummaryBar';
 import { StepGroupCard } from './run-timeline/StepGroupCard';
+import { useEventBodies } from './run-timeline/useEventBodies';
 import type {
   RunTimelineProps,
   StepGroup,
@@ -175,9 +176,10 @@ export function RunTimeline({
   loading = false,
   historyEdge,
   foldTurnTools = false,
+  totals,
 }: RunTimelineProps) {
   const entries = useMemo(() => buildTimelineEntries(events), [events]);
-  const summary = useMemo(() => computeRunSummary(entries), [entries]);
+  const summary = useMemo(() => totals ?? computeRunSummary(entries), [totals, entries]);
 
   if (events.length === 0) {
     return (
@@ -244,8 +246,15 @@ export function RunTimeline({
   );
 }
 
-function FlowEventRow({ event }: { event: SessionEvent }) {
+/** The event with its payload bodies, read once the row is opened. */
+function useOpenedEvent(event: SessionEvent, expanded: boolean): SessionEvent {
+  const single = useMemo(() => [event], [event]);
+  return useEventBodies(single, expanded)[0] ?? event;
+}
+
+function FlowEventRow({ event: listed }: { event: SessionEvent }) {
   const [expanded, setExpanded] = useState(false);
+  const event = useOpenedEvent(listed, expanded);
 
   const e = ev(event);
   const label = friendlyEventLabel(event.eventType, e.stepName, e.pauseType);
@@ -321,6 +330,7 @@ function FlowEventRow({ event }: { event: SessionEvent }) {
 
 function SubflowEventCard({ entry }: { entry: SubflowEntry }) {
   const [expanded, setExpanded] = useState(false);
+  const opened = useOpenedEvent(entry.event, expanded);
   const label = subflowEventLabel(entry);
   const icon = subflowEventIcon(entry.sourceEventType);
   const color = subflowEventColor(entry.sourceEventType);
@@ -433,8 +443,8 @@ function SubflowEventCard({ entry }: { entry: SubflowEntry }) {
           <div style={{ marginTop: entry.agentMessage ? 0 : 'var(--space-2)' }}>
             <JsonViewer
               data={{
-                ...(entry.event.metadata ?? {}),
-                ...(entry.event.data ?? {}),
+                ...(opened.metadata ?? {}),
+                ...(opened.data ?? {}),
               }}
               collapseDepth={2}
               maxHeight="200px"
@@ -446,8 +456,9 @@ function SubflowEventCard({ entry }: { entry: SubflowEntry }) {
   );
 }
 
-function CompactEventRow({ event }: { event: SessionEvent }) {
+function CompactEventRow({ event: listed }: { event: SessionEvent }) {
   const [expanded, setExpanded] = useState(false);
+  const event = useOpenedEvent(listed, expanded);
   const e = ev(event);
   const label = friendlyEventLabel(event.eventType, e.stepName, e.pauseType);
   const stepName = e.stepName ?? e.stepId;
