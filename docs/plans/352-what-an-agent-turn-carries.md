@@ -458,7 +458,7 @@ _Rejected for S6 — an exact match to the claimed share in place of the five-po
 
 The slice respects the provider's documented limits and lifetimes. It reads usage back, cache read and cache write both, priced as the catalog has them. It also does whatever else that cache needs to be dependable on Anthropic. That includes the attention reminder's role on models that take a mid-conversation system message, which §5.1's table already notes. Which models take breakpoints is catalog data, not a string match in the adapter. No space switches to an Anthropic model.
 
-_The gap the Anthropic slice closes:_ on an Anthropic model the request today carries no explicit cache breakpoints. The provider's automatic caching is the only caching. So the stable tiers are not pinned: tools, the system prompt and the stable context, and the run-stable tier.
+_The gap the Anthropic slice closes:_ on an Anthropic model the request today already pins the stable tiers. `cacheStrategy` in `agentTurnModel.ts` marks the last tool and each system block: the system prompt, the stable tier and the run-stable tier. `applyCacheStrategy` in `anthropic.ts` places those marks, four at most. Three things stay open. No breakpoint sits at the end of stored history, so no call can read history from the cache. The tool mark and the three system marks spend all four, so no mark is left for a history cut. Which requests carry breakpoints follows a `provider === 'anthropic'` match in `agentTurnModel.ts`, not catalog data.
 
 _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. These terms fix what is read:
 
@@ -478,16 +478,18 @@ _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic mo
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
 - The rule maps tokens to tiers by breakpoint position, not by model. A stable breakpoint is one that sat on the system or the tools section. A breakpoint at a history cut is not stable.
 - The stable prefix is the tools, the system prompt and the context tiers, in the request's order. Its length is the turn's tools, system and context sections in the printed split.
-- A call's cache write falls on the stable tiers when its breakpoint sat on the system or the tools section. The reader finds it from the call's tokens: its request carried a stable breakpoint, and its `cacheReadTokens` fell short of the stable prefix.
-- A call's cache read falls on the stable tiers when a stable breakpoint on a prior turn covered the read's tokens. The reader finds it from the call's tokens: a prior turn carried a stable breakpoint, and the call's `cacheReadTokens` reach the stable prefix.
+- A breakpoint model is one the catalog marks as taking breakpoints. The reader looks up each call's printed `resolvedModel` in the catalog.
+- A call counts as a stable-tier write when its printed `cacheWriteTokens` exceed zero and its `resolvedModel` is a breakpoint model.
+- A call counts as a stable-tier read when its printed `cacheReadTokens` exceed zero on a later turn of the window than a stable-tier write.
+- The per-call rule reads only what the seed prints for that call. The code-path read is a separate check, and it fixes where a breakpoint model's marks sit.
 - The split is a character estimate, so a read reaches the stable prefix when it is within five percent of the prefix's length or above it.
-- The reader applies the rule to each call from its own positions, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
+- The reader applies the rule to each call from its own printed `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
 - A turn shows a cache read on the stable tiers when one of its calls shows one.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 
 The read passes on all three of these:
 
-- The breakpoint positions show the three positions above: after tools, the system prompt and the stable context, after the run-stable tier and at the end of stored history. The usage read-back shows cache writes on the stable tiers and cache reads on the stable tiers on the turns after them.
+- The code-path read at the commit under test shows exactly the three planned positions: after tools, the system prompt and the stable context, after the run-stable tier and at the end of stored history. The pre-slice code fails this, because it marks no history cut. The read also shows catalog data, not the `provider === 'anthropic'` match, deciding which models take breakpoints. On every turn after the warm turn, at least one call prints `cacheReadTokens` above the stable prefix by more than five percent of the prefix's length. No call can show that before the slice, because no breakpoint sits past the stable tiers.
 - Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
 - On every call, `recordedCost.totalUsd` is within one percent of `cost.totalUsd`, and `recordedCost.costBasis` is `priced`. So the platform records cache read and cache write tokens at the catalog's prices, and the read shows the saving, not only the share.
 
