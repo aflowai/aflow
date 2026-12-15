@@ -416,7 +416,9 @@ The gaps are stated against this, and the slices reuse the envelope and the ref.
 
 _Exit of the design document:_ the owner reads and approves three parts. They are the sourced section, the table of today against the published form with its gaps, and the slices ordered by saving per risk. The document answers both questions explicitly: the folding threshold with its basis, and whether a summarise-on-demand operation belongs on the agent's surface.
 
-_Exit of each S6 slice:_ the slice's tests pass. Then the same per-conversation cost read S2 used shows the slice's share of the gap closed.
+_The gap the S6 slices close:_ history is 70 percent of a Full Circle turn's prompt tokens. The figure is measured on this conversation's own turn events. They are the per-turn prompt-token counts the provider reports, attributed to sections by the request build.
+
+_Exit of each S6 slice:_ one read on a seeded long conversation, the same section-attributed read before and after the slice. The read shows the slice's stated share of the history-token gap closed. Each slice's brief names the share it claims, and the read confirms or refutes it. A slice's tests passing is necessary but not sufficient. The read is the exit.
 
 **The Anthropic slice.** Anthropic is fully enabled, as a slice inside this plan after the token slices. On an Anthropic model, the request carries the provider's explicit cache breakpoints at the places S2's order gives:
 
