@@ -1,6 +1,6 @@
 # Plan 352 — What an agent turn carries
 
-**Status:** decided in part, S1 built in part. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live. It is keyed to the conversation's run id and sent on each Fireworks request. Its interim read in §6 fell under 50% on the evidence so far. S1's `prompt_cache_key` body key is not built. PR #483, open and pending merge, carries it. Once #483 merges and the stack restarts onto it, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). S3's deliverable so far is this document alone. Its constant, `PROMOTED_TOOL_IDLE_TURNS`, lands in the demotion slice with the code that reads it (§3.3). S2 to S6 are not built.
+**Status:** decided in part, S1 built in part, S2 built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live. It is keyed to the conversation's run id and sent on each Fireworks request. Its interim read in §6 fell under 50% on the evidence so far. S1's `prompt_cache_key` body key is not built. PR #483, open and pending merge, carries it. Once #483 merges and the stack restarts onto it, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). S3's deliverable so far is this document alone. Its constant, `PROMOTED_TOOL_IDLE_TURNS`, lands in the demotion slice with the code that reads it (§3.3). S2 is built. PR #480 has merged, and the stack has run it since the 01:20Z restart onto `fe395a1c` on 2026-12-15. S3 to S6 are not built.
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
@@ -375,11 +375,11 @@ The next read tests the gap before each zero read, and that test has limits. Zer
 **S1's exit on the body key.** PR #483 is open and pending merge. Once it lands, the Fireworks adapter sends `prompt_cache_key` in every chat completion body, set to the conversation id. The adapter sends no such field until then. The operator set these exit marks on 2026-12-15, and they alone decide S1:
 
 - Cached share is one number: the sum of `cacheReadTokens` over the sum of `promptTokens` across the agent turns in the window, a turn without the field counting zero.
-- Window after: the first 30 agent turns after the stack is restarted onto #483.
-- Window before: the 28 turns of 01:20Z to 01:40Z on 2026-12-15, in the Full Circle Helmsman conversation of the aflowai workspace, 23 percent. The window ran on `fe395a1c`, the commit carrying #479's header.
+- Window after: the first 30 agent turns of the Full Circle Helmsman conversation of the aflowai workspace, after the stack is restarted onto #483.
+- Window before: the 28 turns of 01:20Z to 01:40Z on 2026-12-15, in the Full Circle Helmsman conversation of the aflowai workspace, 23 percent. The window ran on `fe395a1c`, which carries #479's affinity header and #480's appended volatile tier of S2, with no body key. So the exit compares `fe395a1c` against `fe395a1c` plus the body key, and the body key is the one change.
 - Pass: 50 percent or more. Fail: under 50, and the plan records that this provider's serverless cache did not respond to the header or the body key, with both numbers.
 
-**Two measurements, not one baseline.** The before window's 23 percent is the cached share of 28 turns on 2026-12-15, with the `x-session-affinity` header alone. The 44% of §1.1 is the cached share of 80 turns of `ef589e68` before #479, with no affinity key sent. S1's exit compares against the 23 percent only. §1.1, S2's exit and the proof section compare against the unkeyed 44%.
+**Two measurements, not one baseline.** The before window's 23 percent is the cached share of 28 turns on 2026-12-15, on `fe395a1c`. That commit carries the `x-session-affinity` header and S2's appended volatile tier, with no body key. The 44% of §1.1 is the cached share of 80 turns of `ef589e68` before #479, with no affinity key sent. S1's exit compares against the 23 percent only. §1.1, S2's exit and the proof section compare against the unkeyed 44%.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -436,7 +436,7 @@ Each item left out says why doing it lost.
 
 ## How it is proven
 
-The case that fails if this plan is wrong: after S1 and S2, the mean cached share on the Timeline of a long Helmsman conversation stays under 50%, against the unkeyed 44% of §1.1, read over 80 turns with no affinity key sent. Then neither routing nor the volatile tier is the cause, and §5 is wrong. S1 alone is decided by the operator's marks of 2026-12-15. Their before window is a different measurement, 23% over 28 turns of 2026-12-15 with the header alone (§6).
+The case that fails if this plan is wrong: after S1 and S2, the mean cached share on the Timeline of a long Helmsman conversation stays under 50%, against the unkeyed 44% of §1.1, read over 80 turns with no affinity key sent. Then neither routing nor the volatile tier is the cause, and §5 is wrong. S1 alone is decided by the operator's marks of 2026-12-15. Their before window is a different measurement, 23% over 28 turns of 2026-12-15 on `fe395a1c`, with the header and S2's volatile tier but no body key (§6).
 
 For S4 and S5, the cases that fail are their exits in §6. A Tools part that falls by less than 6,000, or a third promotion in ten turns, shows the always-on set of §3.1 is too small. A Context part that falls by less than 7,000 shows the top level in §4 holds details it should fold. A reply that misnames the agents and skills with no fold opened shows it folds names it should surface.
 
