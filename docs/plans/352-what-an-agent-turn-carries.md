@@ -424,7 +424,15 @@ _Exit of each S6 slice:_ the slice's tests pass. Then the same per-conversation 
 - After the run-stable tier.
 - At the end of stored history.
 
-The slice respects the provider's documented limits and lifetimes. It reads usage back, cache read and cache write both, priced as the catalog has them. It also does whatever else that cache needs to be dependable on Anthropic. That includes the attention reminder's role on models that take a mid-conversation system message, which §5.1's table already notes. Which models take breakpoints is catalog data, not a string match in the adapter. The exit is the same per-conversation cost read as the S6 slices, on a conversation run on an Anthropic model. No space switches to an Anthropic model. The exit run is arranged with the owner when the slice is ready.
+The slice respects the provider's documented limits and lifetimes. It reads usage back, cache read and cache write both, priced as the catalog has them. It also does whatever else that cache needs to be dependable on Anthropic. That includes the attention reminder's role on models that take a mid-conversation system message, which §5.1's table already notes. Which models take breakpoints is catalog data, not a string match in the adapter. No space switches to an Anthropic model.
+
+_The gap the Anthropic slice closes:_ on an Anthropic model the request today carries no explicit cache breakpoints. The provider's automatic caching is the only caching. So the stable tiers are not pinned: tools, the system prompt and the stable context, and the run-stable tier.
+
+_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. The read passes on all three of these:
+
+- The usage read-back shows cache writes on the stable tiers and cache reads on the turns after them.
+- Once the conversation is warm, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
+- Cache read tokens and cache write tokens are both priced as the catalog has them, so the read shows the saving, not only the share.
 
 **S6 as first designed.** The owner's decision above replaces the design that follows. It stays as the record of the earlier one-number analysis.
 
