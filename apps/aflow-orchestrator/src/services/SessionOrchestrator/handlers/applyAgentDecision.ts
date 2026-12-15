@@ -51,7 +51,7 @@ import type { Database } from '@aflow/database';
 import { routeRunnerTerminalToHarness } from '../../cybernetic/WorkflowRunHarness.js';
 import { wakeForRunWakeupsAtSettle } from './settleRunWakeups.js';
 import { pauseForGuardrailEscalation } from './guardrailEscalationPause.js';
-import { CATALOG_PROMOTE_OPERATION_ID, type ResolveCallOperation } from './callSignature.js';
+import type { ResolveCallOperation } from './callSignature.js';
 import { applyLoopTurn } from './loopTurnState.js';
 import { lastMatchingResult, readTargetOperation, type LoopFinding } from './loopFinding.js';
 import { pauseForLoopFinding } from './loopGuardPause.js';
@@ -1141,9 +1141,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
         nowMs: varMeta.nowMs,
         stepExecutionId: varMeta.stepExecutionId,
       },
-      readStoredToolSurface(currentRuntimeState, result.stepId)?.includes(
-        CATALOG_PROMOTE_OPERATION_ID,
-      ) === true,
+      readStoredToolSurface(currentRuntimeState, result.stepId),
     );
     for (const { label, detail } of warningLogs) {
       console.warn(`[SessionOrchestrator] ${label} for run ${result.sessionId}: ${detail}`);

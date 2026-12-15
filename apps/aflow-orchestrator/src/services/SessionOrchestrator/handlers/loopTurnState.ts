@@ -1,6 +1,7 @@
 import type { SessionHotState } from '@aflow/redis';
 import { getVariableVersion, readInlineVar, writeInlineVar } from '../helpers/runtimeState.js';
 import {
+  CATALOG_PROMOTE_OPERATION_ID,
   evaluateLoopTurn,
   loopVarKeys,
   type LoopTurnVerdict,
@@ -22,7 +23,7 @@ export interface LoopTurnStateUpdate {
  * Runs both loop rules over one agent turn's calls and writes what they
  * leave for the next turn. Each rule owns its own warning variable, so a
  * turn that trips one rule leaves the other rule's warning cleared.
- * `canPromote` says the turn's surface carries catalog.tool.promote.
+ * `surface` is the turn's tool ids, when the turn stored them.
  */
 export function applyLoopTurn(
   runtimeState: RuntimeState,
@@ -30,7 +31,7 @@ export function applyLoopTurn(
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation,
   meta: { nowMs: number; stepExecutionId: string },
-  canPromote = false,
+  surface?: readonly string[],
 ): LoopTurnStateUpdate {
   const keys = loopVarKeys(stepId);
   const verdict = evaluateLoopTurn(
@@ -40,7 +41,8 @@ export function applyLoopTurn(
     },
     calls,
     resolveOperation,
-    canPromote,
+    surface?.includes(CATALOG_PROMOTE_OPERATION_ID) === true,
+    surface,
   );
   const varMeta = { ...meta, stepId };
   const variables = { ...runtimeState.variables };

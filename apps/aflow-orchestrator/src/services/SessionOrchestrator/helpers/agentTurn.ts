@@ -294,6 +294,33 @@ export function buildToolsDemotingIdle(params: {
 }
 
 /**
+ * The reminder a turn carries when it demoted promoted tools, as a volatile
+ * block, so it reaches the model as the appended attention update of Plan 352
+ * §5.1. It names each id as `catalog.tool.promote` takes it. Undefined when
+ * the turn demoted nothing.
+ */
+export function demotedToolsReminder(demoted: readonly string[]):
+  | {
+      key: 'DemotedTools';
+      cacheHint: 'volatile';
+      content: { removedToolIds: string[]; idleTurns: number; guidance: string };
+    }
+  | undefined {
+  if (demoted.length === 0) return undefined;
+  return {
+    key: 'DemotedTools',
+    cacheHint: 'volatile',
+    content: {
+      removedToolIds: [...demoted],
+      idleTurns: PROMOTED_TOOL_IDLE_TURNS,
+      guidance:
+        `These promoted tools left your tool list on this turn, after ${String(PROMOTED_TOOL_IDLE_TURNS)} turns without a call. ` +
+        'Each is one catalog.tool.promote call away.',
+    },
+  };
+}
+
+/**
  * The spec a promoted `agent:{agentId}` carries. The surface has no cached
  * metadata for a discovered agent, so it offers a generic delegate.
  */
@@ -1354,6 +1381,8 @@ export async function buildAgentTurnInput(
           'These promoted tools are not callable on this turn because they exceed the active count or schema budget, or are no longer authorized. Only the active tool surface is callable. Promote a smaller working set; if pinned schemas leave too little room, the operator must move capabilities to on demand.',
       },
     });
+  const demotedReminder = demotedToolsReminder(surface.demoted);
+  if (demotedReminder) contextBlocks.push(demotedReminder);
   const resolvedContext = rc['context'] as Record<string, unknown> | undefined;
   if (resolvedContext) {
     for (const [k, v] of Object.entries(resolvedContext)) {
@@ -1409,6 +1438,7 @@ export async function buildAgentTurnInput(
         severity?: 'warning' | 'final_warning';
         message?: string;
         instruction?: string;
+        recentToolsOffSurface?: { withinTurns: number; toolIds: string[] };
       } | null,
     );
     if (!loopWarning) return [];
@@ -1424,6 +1454,9 @@ export async function buildAgentTurnInput(
           ...(loopWarning.instruction ? { instruction: loopWarning.instruction } : {}),
           ...(loopWarning.repeatedActionSignature
             ? { repeatedActionSignature: loopWarning.repeatedActionSignature }
+            : {}),
+          ...(loopWarning.recentToolsOffSurface
+            ? { recentToolsOffSurface: loopWarning.recentToolsOffSurface }
             : {}),
         },
       },

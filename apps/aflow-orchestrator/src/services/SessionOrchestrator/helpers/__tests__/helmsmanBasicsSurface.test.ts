@@ -48,7 +48,8 @@ vi.mock('../pinnedConnectionTools.js', async (orig) => ({
   resolvePinnedConnectionToolSpecs: async () => [],
 }));
 
-const { buildAgentTurnInput } = await import('../agentTurn.js');
+const { buildAgentTurnInput, PROMOTED_TOOL_IDLE_TURNS, TOOL_SURFACE_VAR } =
+  await import('../agentTurn.js');
 const { CYBERNETIC_AGENTS, HELMSMAN_BASIC_OPERATIONS, HELMSMAN_DISCOVERY_PRESET } =
   await import('@aflow/platform-artifacts');
 const {
@@ -97,15 +98,17 @@ const INVOICING = {
 interface Turn {
   toolIds: string[];
   awareness: string;
+  contextBlocks: Array<{ key: string; content: unknown; cacheHint?: string }>;
 }
 
 async function assemble(
   directives: Record<string, unknown> = {},
   agent: AgentDefinition = helmsman,
+  variables: Record<string, unknown> = {},
 ): Promise<Turn> {
   const runtimeState: RuntimeState = {
     schemaVersion: 1,
-    variables: {},
+    variables: structuredClone(variables),
     version: 0,
     updatedAtMs: 0,
   };
@@ -127,10 +130,11 @@ async function assemble(
       : await payloadStore.retrieve(encoded)
   ) as {
     availableTools: Array<{ toolId: string }>;
-    contextBlocks?: Array<{ key: string; content: unknown }>;
+    contextBlocks?: Array<{ key: string; content: unknown; cacheHint?: string }>;
   };
   return {
     toolIds: decoded.availableTools.map((t) => t.toolId),
+    contextBlocks: decoded.contextBlocks ?? [],
     awareness: String(
       decoded.contextBlocks?.find((b) => b.key === 'DiscoverableTools')?.content ?? '',
     ),
@@ -224,6 +228,43 @@ describe('the awareness block lists every on-demand id by group (Plan 352 S4)', 
     for (const line of list) expect(line).toMatch(/^- [a-z0-9_.]+: [a-z0-9_]+(, [a-z0-9_]+)*$/);
     // A header, two lines of guidance and one closing line: no per-id prose.
     expect(lines.length - list.length).toBe(4);
+  });
+});
+
+describe('a demotion appends a reminder (Plan 352 S4 exit)', () => {
+  const inline = (value: unknown) => ({ ref: { kind: 'inline', value } });
+  const turnNumber = 40;
+  /** plan.node.get idle since turn 2, plan.node.list promoted on the last turn. */
+  const variables = (promoted: Record<string, unknown>) => ({
+    'ai.agent._virtualTools': inline(promoted),
+    [`ai.agent.turnNumber.${turnStep.stepId}`]: inline(turnNumber),
+    [`${TOOL_SURFACE_VAR}.${turnStep.stepId}`]: inline([
+      ...HELMSMAN_BASIC_OPERATIONS,
+      'plan.node.get',
+    ]),
+  });
+  const idle = { 'plan.node.get': { discoveredAtTurn: 1, lastUsedAtTurn: 2 } };
+
+  it('names each id it removed as one promotion away, in the volatile tier', async () => {
+    expect(turnNumber - 2).toBeGreaterThanOrEqual(PROMOTED_TOOL_IDLE_TURNS);
+    const turn = await assemble(
+      {},
+      helmsman,
+      variables({ ...idle, 'plan.node.list': { discoveredAtTurn: turnNumber - 1 } }),
+    );
+    expect(turn.toolIds).not.toContain('plan.node.get');
+    expect(turn.toolIds).toContain('plan.node.list');
+    const reminder = turn.contextBlocks.find((b) => b.key === 'DemotedTools');
+    expect(reminder?.cacheHint).toBe('volatile');
+    const content = reminder?.content as { removedToolIds: string[]; guidance: string };
+    expect(content.removedToolIds).toEqual(['plan.node.get']);
+    expect(content.guidance).toContain('one catalog.tool.promote call away');
+  });
+
+  it('appends none on a turn that demoted nothing', async () => {
+    const turn = await assemble({}, helmsman, variables(idle));
+    expect(turn.toolIds).toContain('plan.node.get');
+    expect(turn.contextBlocks.some((b) => b.key === 'DemotedTools')).toBe(false);
   });
 });
 
