@@ -6,7 +6,7 @@
 
 **Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6.
 
-**Leaves alone:** every file of code, every stored row, the Runner and the Coach surfaces, the model each space runs, and `sessions.total_tokens` and `sessions.total_cost_cents`.
+**Leaves alone:** all code outside the files the decision card names, every stored row, the Runner and the Coach surfaces, the model each space runs, and `sessions.total_tokens` and `sessions.total_cost_cents`.
 
 ## Decision card
 
@@ -44,6 +44,7 @@
 **Open questions**
 
 - Does S6 run at all? Recommended: decide after S2, from the cached share the Timeline then shows. History read from cache costs a fifth of its price today.
+- What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL setting, another model or another provider. That is the owner's choice, not a code change. Recommended: decide once the next read of S1's exit has tested expiry on the gap.
 
 **Not done on purpose**
 
@@ -77,7 +78,7 @@ One table, read from each conversation's own Timeline and Context tabs. The Time
 | Trading Joe, a fresh Helmsman conversation, `c5d479ab` | Medium       | 28,912, after 3 turns             | missing      | missing                    | 7,596       | 4,864        | 13,352: 30 active, 28 pinned, 1 promoted, 13,127 schema tokens, 119 discoverable                        | 3,100                  | Owner's read, Context tab 2026-12-14 21:20Z                                       |
 | A fresh conversation, a quiet space                    | Light        | missing                           | missing      | missing                    | missing     | missing      | missing                                                                                                 | missing                | Not read, see below                                                               |
 
-**The cache baseline.** One conversation, one evening, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read.
+**The cache baseline.** One conversation, the Full Circle Helmsman's own, run `ef589e68`, one evening, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read.
 
 The apt115 parts are given as recorded: System 7,600, Context 10,100, Tools 14,300 and History 67,000. They already sum to the 99,000 total. The same record also lists 7,600 tokens attributed to no part. That line cannot hold beside the total, so this document reads it as a discrepancy in the source record, not a fifth part. The next read of the Context tab settles which holds, once its route returns a body and not an error.
 
@@ -346,7 +347,7 @@ _Rejected for S2 — round relative times to coarser steps, such as "today":_ th
 
 ## 6. Slices
 
-Ordered by saving per risk. Each is one pull request and can be reverted alone. Each exit is one read of the Timeline and Context tabs over about ten turns after the merge. It reads the three conversations §1.1 identifies by id: Full Circle `ef589e68`, apt115 `ec0d0432` and Trading Joe `c5d479ab`. The other three rows carry no id, so no exit reads them. Where an exit names a long Helmsman conversation, it reads Full Circle `ef589e68`, whose turn reads 129,375 tokens.
+Ordered by saving per risk. Each is one pull request and can be reverted alone. Each exit is one read of the Timeline and Context tabs after the merge. S1's exit reads 80 turns of one conversation, Full Circle `ef589e68`, to match the 80 turns of the cache baseline in §1.1. Every other exit reads about ten turns of the conversations §1.1 identifies by id: Full Circle `ef589e68`, apt115 `ec0d0432` and Trading Joe `c5d479ab`. The other three rows carry no id, so no exit reads them. Where an exit names a long Helmsman conversation, it reads Full Circle `ef589e68`, whose turn reads 129,375 tokens.
 
 **Blocked: apt115's live Context read.** apt115's Context route answers with the error body §1.1 records, so no exit can read its Context tab today. Its Context baseline is the stored 2026-12-12 figures in §1.1: Tools 14,300, Context 10,100 and History 67,000. Its Timeline read stays in each exit. A condition that needs apt115's live Context read is blocked, not failed, and the slice passes on its other conditions. That condition counts again once the route returns a body with `tokenEstimate` and `toolSurface`.
 
@@ -354,7 +355,7 @@ The S2 exit also sends one plain message per conversation, and the S5 exit two. 
 
 | Slice | Change                                                                                                                                                                | Expected saving per turn                           | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| S1    | The Fireworks adapter sends a session-affinity key per conversation. It lands in a day.                                                                               | Up to about 50% of the price, or nothing           | The read is the next 80 turns after 23:00Z on 2026-12-14, against the 80 turns of §1.1. The owner takes the read himself. Pass: at least 50% of prompt tokens are read from cache. A turn with no `cacheReadTokens` counts as zero. Under 50% fails, and routing is not the only cause. The interim verdict below records the read so far.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| S1    | The Fireworks adapter sends a session-affinity key per conversation. It lands in a day.                                                                               | Up to about 50% of the price, or nothing           | The read is the next 80 turns of the Full Circle Helmsman's own conversation, run `ef589e68`, after 23:00Z on 2026-12-14. It reads against the 80 turns of that same conversation in §1.1. The owner takes the read himself. Pass: at least 50% of prompt tokens are read from cache. A turn with no `cacheReadTokens` counts as zero. Under 50% fails, and routing is not the only cause. The interim verdict below records the read so far.                                                                                                                                                                                                                                                                                                                                                                      |
 | S2    | The volatile tier is appended after the newest message as the appended reminder of §5.1, and no relative time sits in a prefix block.                                 | Up to history, on turns where that tier moved      | Pass: over ten turns of Full Circle `ef589e68`, the mean cached share on the Timeline is at least 50% on turns whose attention block changed, against 44% in §1.1. The Context tab shows each change as a `<helmsman_attention>` user-role message after the newest message, and no earlier copy edited. Then one message asks what is pending, and the reply names each pending item the attention block lists. Any miss fails.                                                                                                                                                                                                                                                                                                                                                                                   |
 | S3    | A call records its turn. A promoted tool unused for `PROMOTED_TOOL_IDLE_TURNS` turns, 16 to start, leaves on a turn whose surface changes anyway.                     | Up to the promoted set, about 9,000 in Full Circle | Pass: over ten turns of Full Circle `ef589e68`, on each turn whose tool surface changed, the Context tab lists no promoted tool that the Timeline shows uncalled for more than 16 turns. No tool is promoted twice in those ten turns. Either miss fails. The 16 is derived, not measured. The evidence that would move it is measured turn counts of discovery and eviction per conversation length. A tool promoted again soon after it was dropped, within the ten turns read, is one such count. It means the window is too short, and the constant rises.                                                                                                                                                                                                                                                     |
 | S4    | The every-turn set becomes the basics of §3.1, everything else is on demand by default, and the awareness block lists on-demand ids by group.                         | About 8,000 sent                                   | Pass: in each of the three conversations §1.1 identifies by id, the Context tab's Tools part reads at least 6,000 tokens below its §1.1 cell. So Full Circle `ef589e68` reads at most 16,696 and Trading Joe `c5d479ab` at most 7,352. apt115 `ec0d0432` reads at most 8,300, 6,000 below its stored 14,300 of 2026-12-12. That condition is blocked on its Context route's error until the route is fixed. Over the ten turns, the Timeline of each of the three shows at most two `catalog.tool.promote` calls. A smaller fall or a third promotion fails. A tool promoted early in all three is evidence for the owner's judgement in §3.2, not a failure.                                                                                                                                                      |
@@ -363,10 +364,10 @@ The S2 exit also sends one plain message per conversation, and the S5 exit two. 
 
 **S1's interim verdict.** With the affinity key live, 42 turns read 31% of prompt tokens from cache. 20 of them read nothing, and a turn cost $0.0122. So S1 fails its exit on the evidence so far. Routing is fixed by the key, and two causes remain standing (appendix):
 
-- Head change. The LRU sort is scoped to virtual tools, so it gives partial reads and cannot produce a zero read.
+- Head change. A change in the tool surface breaks the cache from the changed section onward. It gives a partial read, never a zero read. The LRU sort is scoped to virtual tools, so it moves only the promoted tools.
 - Expiry or eviction at the provider. The code sends no TTL, so the provider's short default applies.
 
-The next read separates the two. Nothing-cached turns should follow gaps longer than the TTL. Take consecutive turns with a short gap and a zero read. An equal tool surface on them convicts the provider. A changed surface convicts the head.
+A zero read means the cache broke at the very start of the prompt. Only the model identity or the provider breaks it there, so head change explains none of the 20 zero reads. The next read tests expiry on the gap alone. Nothing-cached turns that follow gaps longer than the provider's retention convict expiry. A zero read after a short gap, on an equal tool surface, leaves expiry standing.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -431,11 +432,10 @@ For S4 and S5, the cases that fail are their exits in §6. A Tools part that fal
 
 **A missing field reads as zero.** `extractUsage` in `packages/ai-client/src/providers/fireworks.ts` (about lines 232 to 254) writes `cacheReadTokens` only when the provider's `cached_tokens` is greater than 0. So a turn with no `cacheReadTokens` read nothing from cache.
 
-**Class (a), nothing cached.** The whole prefix misses.
+**Class (a), nothing cached.** The whole prefix misses, so the break sits at the very start of the prompt, in the model identity or at the provider.
 
 - Routing across replicas. #479's affinity key fixes it.
-- Head change, from model re-resolution on each turn. The LRU sort is scoped to virtual tools only, so it gives partial reads, not zero.
-- Expiry or eviction at the provider. The code sends Fireworks no TTL, so the provider's short default applies. Of the causes the code supports, it is the dominant one for zero reads.
+- Expiry or eviction at the provider. The code sends Fireworks no TTL, so the provider's short default applies. With routing fixed, it is the zero-read cause the code supports. No read has measured it yet, and the next read of S1's exit tests it on the gap (§6).
 
 **Class (b), the read stops at 28,000 to 36,000 tokens.**
 
@@ -449,7 +449,8 @@ For S4 and S5, the cases that fail are their exits in §6. A Tools part that fal
 - The hard-budget pass.
 - Dropping an interrupted turn.
 
-**Two more breakers.**
+**Three more breakers.**
 
+- Head change, from model re-resolution on each turn. A change in the tool surface breaks the cache from the changed section onward, so it gives a partial read, never zero. The LRU sort is scoped to virtual tools only.
 - `SpaceContext` carried each trigger's `nextFireAt` and `lastFiredAt` in the stable tier. #481 fixed it.
 - The `tool_loop` reasoning strip breaks the cache mid-history (`reasoningContinuity.ts`, about lines 121 to 131).
