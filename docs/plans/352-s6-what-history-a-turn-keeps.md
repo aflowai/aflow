@@ -44,6 +44,7 @@
 - No lower size floor, recency floor or inline limit, and no clearing of the current run. Each is a decision recorded elsewhere, named in Part 3's rejected alternatives.
 - No change to the working budget of 185,904.
 - No Anthropic server-side context editing. That provider belongs to the Anthropic slice.
+- No compaction point below S6b's, and no per-model or per-space threshold in S6. Claude Code's lower default of 2026-12-15 is about price, and Aflow already sits under it (Part 3, "Where compaction sits, and why").
 
 **Done when**
 
@@ -51,7 +52,7 @@
 
 ## Part 1. What providers and harnesses publish
 
-Each source below was read on 2026-12-15, at the address given. The two open-source harnesses were read at a fixed commit. Nothing in this part is recalled.
+Each source below was read on 2026-12-15, at the address given. The two open-source harnesses were read at a fixed commit. C2 is the one exception: the operator quoted it on 2026-12-15, and it is reproduced as quoted. Nothing in this part is recalled.
 
 | Id  | Source                                                                                                                                                                                                                  |
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -60,6 +61,7 @@ Each source below was read on 2026-12-15, at the address given. The two open-sou
 | A3  | Anthropic, Memory tool (platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)                                                                                                                              |
 | A4  | Anthropic Engineering, "Effective context engineering for AI agents", 29 September 2025 (anthropic.com/engineering/effective-context-engineering-for-ai-agents)                                                         |
 | C1  | Claude Code docs: Context window, How Claude Code works, Prompt caching, Manage costs, Model configuration, MCP and Tools reference (code.claude.com/docs/en/context-window and its siblings)                           |
+| C2  | Claude Code release note on autocompact, quoted by the operator on 2026-12-15. Its full text is under (b).                                                                                                              |
 | O1  | OpenAI, Compaction guide (developers.openai.com/api/docs/guides/compaction)                                                                                                                                             |
 | O2  | OpenAI Codex CLI, `codex-rs/core/src/compact.rs` and `codex-rs/prompts/templates/compact/` at commit `8c0af20c` (github.com/openai/codex), with its config reference and slash commands (developers.openai.com/codex)   |
 | GM  | Gemini CLI, `toolOutputMaskingService.ts` and `chatCompressionService.ts` in its core package's context directory, at commit `a637190d` (github.com/google-gemini/gemini-cli)                                           |
@@ -92,6 +94,29 @@ Each source below was read on 2026-12-15, at the address given. The two open-sou
 | J1     | LLM summary every 21 turns with a tail of 10. A hybrid masks first and summarises only on long trajectories.                                                                               | Automatic.                                                                                                                                                | An OpenHands-style summary.                                                                                                                                                               | The last 10 turns.                                                                                                                                                              |
 
 **The published form for (b).** Compaction is automatic at a threshold, and the threshold sits at or below the window (A2 150,000 by default, GM half the window). Every product except GM offers an on-demand form, and in each the application or the person calls it, never the model. A recent tail stays verbatim, and the durable context reloads from where it lives, not from the summary (C1, O2). Where a harness runs both, it folds results first and summarises once folding no longer bounds the context (GM, J1's hybrid, A4's "lightest touch").
+
+**A data point of 2026-12-15 (C2).** Claude Code's release note, as the operator quoted it on 2026-12-15:
+
+> "Autocompact now defaults to 400k tokens. Auto will now compact near 400k tokens instead of 1M. Quality should stay the same for most tasks at lower usage and cost, especially on long sessions. You can change your model's compaction threshold at any time with /autocompact."
+
+What the note states, and no more:
+
+- The default threshold on a 1M model has moved from the window to near 400,000. That is about 40 percent of a 1,000,000 window. C1's row above already reads "near 400,000 on 1M models".
+- Its stated gain is usage and cost. It says quality "should stay the same for most tasks". It gives no evidence for any threshold below 400,000.
+- The threshold is the operator's to change, per model, with `/autocompact`.
+
+The operator's reading, 2026-12-15: the note hints that a smaller context is possible without losing accuracy. But 400,000 is still far above Aflow's points, and he asked for the pattern behind it. Part 3 answers under "Where compaction sits, and why".
+
+**Aflow's points at a window of that size, read from the code at `3793fd35`.** `turnBudgets` takes the smaller of the model's hard budget and `RETENTION_POLICY.workingBudgetTokens` (`apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`, lines 53 and 101). That constant is `hardBudgetTokens(WORKING_BUDGET_REFERENCE_WINDOW_TOKENS)`, 200,000 less the 4,096 reserve and a 10,000 margin (lines 11 to 20). The reserve is `MIN_ANSWER_TOKENS` in `packages/ai-client/src/providers/ollamaPromptSize.ts`. So every model whose window is 200,000 or more gets the same working budget of 185,904. The catalog lists seven models at 1,048,576 tokens, the first at line 463 of `packages/ai-client/src/catalogModels.ts`.
+
+| Point, for a model with a window of 1,048,576 | Share of the working budget | Tokens        | Share of the window |
+| --------------------------------------------- | --------------------------- | ------------- | ------------------- |
+| Clearing starts, `clearHighWater`             | 55%                         | 102,247       | 9.8%                |
+| Compaction starts today, `compactHighWater`   | 70%                         | 130,133       | 12.4%               |
+| Compaction starts under S6b                   | 55%                         | 102,247       | 9.8%                |
+| C2's default, for a window of 1,000,000       | Not a share of a budget     | About 400,000 | About 40%           |
+
+Derived: C2's point is about 3.1 times today's compaction point and about 3.9 times S6b's. Aflow already compacts three to four times earlier than the harness that has just lowered its own.
 
 ### (c) Notes or memory outside the context
 
@@ -234,6 +259,43 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 
 An operator's "compact now" control, like `/compact`, is a later option and not a slice. Nothing measures its saving, and S6b already compacts where clearing cannot relieve the turn.
 
+### Where compaction sits, and why
+
+C2 lowers a published threshold, so it can read as a case for going lower than S6b. It is not one. The four points below weigh it. They change no slice.
+
+**1. S6b is not a step towards a lower point.** Three reasons in this document set S6b's 102,247, and C2 moves none of them.
+
+- It closes G5. Compaction starts where clearing starts, so no band is left where neither acts. A trigger below clearing's would summarise before the cheaper fold has run.
+- It is the lowest point free of per-turn churn. After a compaction the turn holds about 84,749 ("Why no per-turn churn", S6b). A trigger near or below that compacts again within a few turns, and each compaction breaks the cache (Part 1 (d)).
+- Plan 352 §6 records where a lower point leads. At a working budget of 80,000 the hysteresis collapses into the per-turn churn that `clearLowWater`'s comment exists to prevent.
+
+C2 claims unchanged quality at 400,000. It gives no evidence for a point four times lower, where Aflow already sits. S6b's exit rule is unchanged: it claims at least 25 percent and passes at that floor less five points.
+
+**2. The reason is price, not quality.** C2 names usage and cost as its gain. Aflow's point sits lower for the same reason, and each history token costs Aflow more.
+
+- That harness runs on Anthropic. In Aflow's catalog an Anthropic cached prompt token costs 2.5 to 10 percent of an uncached one (`packages/ai-client/src/catalogModels.ts`, lines 389 to 449). Claude Code reads its prefix from that cache while it is warm (C1, Part 1 (d)). So a long history is cheap for it on each warm turn.
+- Aflow's default model, `glm-flash` on Fireworks, prices a cached token at a fifth of an uncached one (line 925). Its cache is not dependable. 36 of 80 unkeyed turns and 20 of 42 keyed turns read nothing from it (Plan 352 §5 and §6, S1's interim verdict).
+- So about one turn in two pays every history token in full. Over the windows Plan 352 read, 56 to 77 percent of prompt tokens were paid in full, at cached shares of 44 down to 23 percent.
+- Derived: one history token carried for one turn costs Aflow 0.65 to 0.82 of its uncached price (1 − 0.8 × the cached share). On a warm Anthropic cache it costs 0.025 to 0.1. Relative to each model's own price, carrying history is about 6 to 30 times dearer for Aflow.
+
+The operator put the miss rate at two turns in three on 2026-12-15. The reads recorded in Plan 352 show about one in two, so this document cites those reads.
+
+**The pattern.** The compaction point is a function of the model's window and of how dependable its cache is. The window sets the ceiling. The cache sets what each token under that ceiling costs on every turn. A dependable cache makes history cheap and lets the point rise towards the window, as C2's 40 percent does. A cache that reads nothing one turn in two prices every carried token near full, and pulls the point down. C2 still lowered its point, because a cached history still costs something on a long session. It does not show that a lower point keeps quality.
+
+**3. The threshold belongs with the model's catalog data.** Today `WORKING_BUDGET_REFERENCE_WINDOW_TOKENS` gives every model of 200,000 tokens or more the same points (Part 1 (b)). The catalog entry already holds both inputs of the pattern: `contextWindow`, and `cachedPromptPer1M` beside `promptPer1M`. So the threshold should come from the model's catalog entry, not from one constant for every model. Today's points stay the default for a model whose cache has not been shown dependable.
+
+- An install on a provider with a dependable cache should compact later, nearer C2's 40 percent, and keep more of its history verbatim. That provider is the Anthropic slice's (Plan 352 §6).
+- That slice has to earn the later point first. Today no breakpoint sits at the end of stored history, so no Anthropic call reads history from the cache (Plan 352 §6, the gap the Anthropic slice closes). Its exit asks for a cached share of at least 50 percent over the warm window.
+- The Anthropic slice already makes "which models take breakpoints" catalog data. A per-model threshold sits beside it in the same entry.
+
+This document changes no slice for it. S6b keeps its 55 percent for the Helmsman on today's default model.
+
+**4. The threshold is the operator's to change.** C2's `/autocompact` lets the operator set the model's threshold. "Later options" below already lists an operator's "compact now" control. A per-space compaction threshold joins it there, as the same kind of later option.
+
+- Both are published. "Compact now" is C1's and O2's `/compact`, A2's compaction on demand and O1's `compaction_trigger`. A setting that overrides a default threshold is C2's `/autocompact` and O2's `model_auto_compact_token_limit`.
+- The pattern C2 adds supports the per-space threshold. It is a default the catalog would hold (point 3), which the operator overrides for a space whose model or cache differs.
+- "Compact now" stays a later option too. Its saving is still unmeasured, as stated above.
+
 ### Rejected alternatives
 
 _Rejected — lower the 2,000-token size floor, or clear mid-size results sooner:_ it is Plan 349's C, which Plan 352 §8 rejects. Each extra clear rewrites history and misses cache once.
@@ -259,6 +321,8 @@ _Rejected — Anthropic's server-side context editing:_ the default model runs o
 - Compaction at a cold turn (G6). The first turn after a gap longer than the provider's cache lifetime reads history uncached anyway, so a compaction there costs no extra break. C1 compacts a session left idle, which is the nearest published form. It waits on S1's verdict on expiry, which sets that lifetime.
 - One line pointing at the `/run/outputs/` listing in place of the restore's bare older paths. The listing names each result's operation, which a bare path does not. It reopens Plan 342 D7, which costs about 15 tokens a path on every turn.
 - An operator's "compact now" control.
+- A per-space compaction threshold, which overrides the default the model's catalog entry would hold. C2's `/autocompact` is its published form, and the pattern C2 adds supports it ("Where compaction sits, and why", point 4).
+- A compaction point read from the model's catalog entry, its window and its cache, in place of one constant for every model. An Anthropic install whose cache the Anthropic slice's exit shows dependable compacts later, nearer 40 percent (point 3).
 
 ### Claimed shares
 
