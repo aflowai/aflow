@@ -287,8 +287,6 @@ export const SpaceContextTriggersSectionSchema = z.object({
       kind: z.enum(['schedule', 'webhook']),
       /** Human-readable recurrence, not a cron string nobody reads aloud. */
       recurrence: z.string(),
-      nextFireAt: z.string().optional(),
-      lastFiredAt: z.string().optional(),
       /** What it starts, so the operator can tell a report from a repo job. */
       target: z.string(),
       /**
@@ -306,6 +304,22 @@ export const SpaceContextTriggersSectionSchema = z.object({
   truncated: z.boolean().optional(),
   guidance: z.string(),
 });
+
+/**
+ * When one trigger next fires and last fired, in ISO UTC.
+ *
+ * Kept out of the triggers section on purpose: the section renders in the
+ * stable tier, and these times move on every firing, so carrying them there
+ * breaks the provider's cached prefix (Plan 352 §4). The turn's current-time
+ * note at the tail carries them instead.
+ */
+export const TriggerTimeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  nextFireAt: z.string().optional(),
+  lastFiredAt: z.string().optional(),
+});
+export type TriggerTime = z.infer<typeof TriggerTimeSchema>;
 
 export const SpaceContextHostFoldersSectionSchema = z.object({
   items: z.array(
@@ -543,6 +557,8 @@ export const SpaceContextSchema = z.object({
   repositories: SpaceContextRepositoriesSectionSchema.optional(),
   hostFolders: SpaceContextHostFoldersSectionSchema.optional(),
   triggers: SpaceContextTriggersSectionSchema.optional(),
+  /** Never handed to the model in this block — see `TriggerTimeSchema`. */
+  triggerTimes: z.array(TriggerTimeSchema).optional(),
   compute: SpaceContextComputeSectionSchema.optional(),
   skills: SpaceContextSkillsSectionSchema.optional(),
   applets: SpaceContextAppletsSectionSchema.optional(),
@@ -590,6 +606,9 @@ const MODEL_FACING_DIRECTIVE_FIELDS = ['responsibility', 'priorities', 'style'] 
  * Transport is not injection: the cached object keeps every field, and this
  * projection runs at the point the block is handed to the model.
  *
+ * `triggerTimes` never survives it, for any role: the block sits in the stable
+ * tier and those times move on every firing (see `TriggerTimeSchema`).
+ *
  * The governance triple is role-dependent. `buildGovernanceSection` renders
  * `responsibility` / `priorities` / `style` into the Helmsman prompt, so for
  * that role the copy here is a duplicate. No other role's prompt carries it,
@@ -600,10 +619,11 @@ export function projectSpaceContextForModel(
   context: SpaceContext,
   role: SpaceContextConsumerRole,
 ): SpaceContext {
+  const { triggerTimes: _triggerTimes, ...stable } = context;
   const { directives, ...space } = context.space;
 
   if (role === 'helmsman' || directives == null || typeof directives !== 'object') {
-    return { ...context, space };
+    return { ...stable, space };
   }
 
   const source = directives as Record<string, unknown>;
@@ -612,6 +632,6 @@ export function projectSpaceContextForModel(
     if (source[field] !== undefined) governance[field] = source[field];
   }
 
-  if (Object.keys(governance).length === 0) return { ...context, space };
-  return { ...context, space: { ...space, directives: governance } };
+  if (Object.keys(governance).length === 0) return { ...stable, space };
+  return { ...stable, space: { ...space, directives: governance } };
 }
