@@ -321,7 +321,7 @@ _Rejected for S2 — keep the unstored tail:_ it differs from the published form
 
 ### What changes
 
-- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents, set to the conversation id. If routing is the cause, the conversation's prefix stays on one replica and is read from cache. Since this change the adapter also sends `prompt_cache_key` in the request body, set to the same conversation id.
+- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents, set to the conversation id. If routing is the cause, the conversation's prefix stays on one replica and is read from cache. The adapter also sends `prompt_cache_key` in the request body, set to the same conversation id, beside the header. The header alone lost. It was the earlier state and measured 7 full hits in 28 turns. Fireworks' guide names the body field beside the header for the highest hit rates, and the header alone fell short of that on this traffic.
 - **S2, Plan 349 A3 and A5, as the appended reminder of §5.1.** The volatile tier leaves the system messages before history. On each turn where it changed, it is appended after the newest message as a user-role message wrapped in `<helmsman_attention>` tags. It is stored in history like any other message and never edited. The first copy holds the whole block, and each later copy holds only the items added, changed or removed since the last one. After a compaction, the next copy holds the whole block again. A turn where nothing changed appends nothing. Relative times leave every prefix block. "Proposed 3m ago" becomes an absolute time, and the triggers' times move into their fold (§4). The current-time note at the tail carries the clock.
 
 The stable part is then tools, system prompt and the space's top level, in that order. It is the same for every conversation in one space, so a fresh conversation reads it from cache too.
@@ -411,6 +411,7 @@ Each item left out says why doing it lost.
 - The Runner, the Coach and the agent a linked session runs. Changing them lost, because §1.1 holds no baseline for them. A lighter linked agent is Plan 351's open question.
 - A model change. It lost because the model is the owner's choice per space.
 - A shorter system prompt. It lost because S1 or S2 puts it in the cached prefix, so shortening it saves little in price.
+- The `user` request field, which Fireworks' guide also names. It lost because it duplicates the purpose of the affinity value, and `prompt_cache_key` is the documented cache key.
 
 ## How it is proven
 
