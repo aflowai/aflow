@@ -113,6 +113,9 @@ describe('composeHelmsmanSurface', () => {
         'catalog.tool.promote',
         'catalog.tool.search',
         'memory.store.get',
+        'workflow.run.start',
+        'workflow.wait',
+        'workflow.run.detail',
       ].sort(),
     );
     expect(authored.coreOperations).toEqual([...HELMSMAN_BASIC_OPERATIONS]);
@@ -135,11 +138,8 @@ describe('composeHelmsmanSurface', () => {
       'memory.store.query',
       'memory.context.list',
       'workflow.manage.get',
-      'workflow.run.start',
       'workflow.run.resume',
       'workflow.run.cancel',
-      'workflow.run.detail',
-      'workflow.wait',
       'proposal.get',
       'human.chat.ask',
       'human.action_center.focus',

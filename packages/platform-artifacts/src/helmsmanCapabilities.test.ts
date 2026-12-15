@@ -16,7 +16,7 @@ describe('Helmsman capability resolution', () => {
     for (const id of [
       'host.harness.run',
       'workflow.manage.get',
-      'workflow.run.start',
+      'workflow.run.resume',
       'memory.store.query',
       'memory.store.put',
       'memory.context.remember',
@@ -98,10 +98,10 @@ describe('Helmsman capability resolution', () => {
   });
   it('keeps an operation the operator pins on the surface, outside the basics rule', () => {
     const pinned = resolveHelmsmanCapabilities(local, {
-      operationPlacements: { 'host.harness.run': 'always_on', 'workflow.run.start': 'always_on' },
+      operationPlacements: { 'host.harness.run': 'always_on', 'workflow.manage.get': 'always_on' },
     });
     expect(pinned.coreOperations).toContain('host.harness.run');
-    expect(pinned.coreOperations).toContain('workflow.run.start');
+    expect(pinned.coreOperations).toContain('workflow.manage.get');
     for (const id of HELMSMAN_BASIC_OPERATIONS) expect(pinned.coreOperations).toContain(id);
   });
   it('allows smaller operation choices while off at group level revokes every member', () => {

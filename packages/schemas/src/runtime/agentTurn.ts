@@ -462,6 +462,12 @@ export const AgentTurnInputSchema = z.object({
   toolSurfaceContext: ToolSurfaceContextSchema.optional().describe(
     'Orchestrator-resolved cap pressure + discoverable tier; the executor echoes it onto AgentTurnOutput.toolSurface (observability only).',
   ),
+  promotableOperationIds: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Platform operation ids catalog.tool.promote admits for this agent. The refusal of a call to a tool that is not loaded teaches promotion only for these.',
+    ),
   historyRef: z.string().describe('Reference to conversation history').optional(),
   contextRef: z.string().describe('Reference to context snapshot').optional(),
   lastToolResults: z

@@ -505,7 +505,6 @@ const PINNED_SURFACE: string[] = [
   'memory.store.query',
   'memory.store.put',
   'workflow.manage.get',
-  'workflow.run.start',
   'search.web.search',
 ];
 

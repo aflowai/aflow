@@ -22,6 +22,7 @@ export interface LoopTurnStateUpdate {
  * Runs both loop rules over one agent turn's calls and writes what they
  * leave for the next turn. Each rule owns its own warning variable, so a
  * turn that trips one rule leaves the other rule's warning cleared.
+ * `canPromote` says the turn's surface carries catalog.tool.promote.
  */
 export function applyLoopTurn(
   runtimeState: RuntimeState,
@@ -29,6 +30,7 @@ export function applyLoopTurn(
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation,
   meta: { nowMs: number; stepExecutionId: string },
+  canPromote = false,
 ): LoopTurnStateUpdate {
   const keys = loopVarKeys(stepId);
   const verdict = evaluateLoopTurn(
@@ -38,6 +40,7 @@ export function applyLoopTurn(
     },
     calls,
     resolveOperation,
+    canPromote,
   );
   const varMeta = { ...meta, stepId };
   const variables = { ...runtimeState.variables };
