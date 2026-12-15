@@ -474,16 +474,17 @@ _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic mo
 - Each turn prints a `cost` line: `promptUsd`, `completionUsd` and `totalUsd` summed over its calls, with `currency` and `unpricedCalls`, the calls on a model the catalog lacks.
 - Each call also prints `breakpoints`, where each `cache_control` breakpoint sat in its request: the system section, the tools section or a history cut. The session events record no breakpoint positions, so every call prints `breakpoints: "absent"`.
 - So the exit reads the positions from the request build's code path at the commit under test. `cacheStrategy` in `apps/aflow-executor-ai/src/handlers/ai/handlers/agentTurnModel.ts` sets them for each call. `applyCacheStrategy` in `packages/ai-client/src/providers/anthropic.ts` places them, four at most.
-- The split, the usage and the cost read from the seed's output. The breakpoint positions read from that code path. The first pass condition and the warm turn read both.
+- The split, the usage and the cost read from the seed's output. The breakpoint positions read from that code path. The per-call rule reads both, so the warm turn and both pass conditions read both.
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
 - The rule maps tokens to tiers by breakpoint position, not by model. A stable breakpoint is one that sat on the system or the tools section. A breakpoint at a history cut is not stable.
 - The stable prefix is the tools, the system prompt and the context tiers, in the request's order. Its length is the turn's tools, system and context sections in the printed split.
 - A breakpoint model is one the catalog marks as taking breakpoints. The reader looks up each call's printed `resolvedModel` in the catalog.
-- A call counts as a stable-tier write when its printed `cacheWriteTokens` exceed zero and its `resolvedModel` is a breakpoint model.
-- A call counts as a stable-tier read when its printed `cacheReadTokens` exceed zero on a later turn of the window than a stable-tier write.
-- The per-call rule reads only what the seed prints for that call. The code-path read is a separate check, and it fixes where a breakpoint model's marks sit.
+- A call counts as a stable-tier write when four things hold. Its printed `cacheWriteTokens` exceed zero. Its `resolvedModel` is a breakpoint model. The code-path read shows its marks at the three planned positions. Its printed `cacheReadTokens` fall short of the stable prefix under the five-percent reach rule below, so its write starts at or before a stable breakpoint.
+- A history-cut write is a separate class. It is a call whose `cacheWriteTokens` exceed zero while its `cacheReadTokens` already reach the stable prefix. Its write lies past the stable breakpoints, at the history cut. The reader counts it, but it is not a stable-tier write.
+- A call counts as a stable-tier read when its `resolvedModel` is a breakpoint model and its printed `cacheReadTokens` reach the stable prefix under the five-percent reach rule. A read that stops at the tool breakpoint, short of the stable prefix, is not a stable-tier read.
+- The per-call rule reads what the seed prints for that call and the stable prefix length from its turn's printed split. It takes the marks' positions from the code-path read, which fixes where a breakpoint model's marks sit.
 - The split is a character estimate, so a read reaches the stable prefix when it is within five percent of the prefix's length or above it.
-- The reader applies the rule to each call from its own printed `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
+- The reader applies the rule to each call from its own printed `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens` and its turn's stable prefix length, never from the turn's sums.
 - A turn shows a cache read on the stable tiers when one of its calls shows one.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 
