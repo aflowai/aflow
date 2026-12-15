@@ -261,6 +261,12 @@ The design below stands as written, for that case.
 
 **Risk.** Low. The restore grows by one line for each note the agent chose to write.
 
+**Exit.** Two reads after the merge, and both must pass.
+
+- The seed's after-read closes a share within five points of 0 percent, S6c's row in "Claimed shares".
+- The seed writes no note, so a second read shows G7 closed. In one Helmsman conversation the agent writes a memory document with `memory.store.put`. The conversation then runs until a compaction takes the turn that wrote it.
+- One read of that conversation's Context tab after the compaction shows the restore's "Notes written" line. It names the document's path and the first line its put receipt reported. A restore that omits the document fails the exit.
+
 **Switch-back.** Revert one pull request.
 
 ### The two questions
