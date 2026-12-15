@@ -372,6 +372,13 @@ No read in this plan separates model identity from provider behaviour. The gap t
 
 The next read tests the gap before each zero read, and that test has limits. Zero reads after gaps longer than the provider's retention convict expiry. Zero reads after short gaps leave both causes standing, so the turn read alone cannot separate them. A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the one exception to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs.
 
+**S1's exit on the body key.** The Fireworks adapter sends `prompt_cache_key` in every chat completion body, set to the conversation id (#483). Its exit marks:
+
+- Cached share is one number: the sum of `cacheReadTokens` over the sum of `promptTokens` across the agent turns in the window, a turn without the field counting zero.
+- Window after: the first 30 agent turns after the stack is restarted onto #483.
+- Window before: the 28 turns of 01:20Z to 01:40Z, 23 percent.
+- Pass: 50 percent or more. Fail: under 50, and the plan records that this provider's serverless cache did not respond to the header or the body key, with both numbers.
+
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
 _What the budget is today:_ `hardBudgetTokens(200_000)`, which is 200,000 less the 4,096 completion reserve and a 5% margin of 10,000 (lines 5 to 20, and 53). That gives 185,904.
