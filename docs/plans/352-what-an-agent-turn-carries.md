@@ -1,6 +1,6 @@
 # Plan 352 — What an agent turn carries
 
-**Status:** decided, S1 to S4 built. The owner's decisions of 2026-12-14 accept S1 to S5 (§6). The owner's decisions of 2026-12-15 make S6 a go as a sourced redesign and add an Anthropic slice after the token slices (§6, the next work). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live since #479. It is keyed to the conversation's run id and sent on each Fireworks request. S1's `prompt_cache_key` body key has merged as PR #483 (`a0881b21`). S1 fails its exit on the interim evidence of 2026-12-15 00:38Z (§6, S1's interim verdict). Once the stack runs #483, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). PR #480, which carries S2, has merged, and the stack has run it since the 01:20Z restart onto `fe395a1c` on 2026-12-15. S3 has merged as PR #485 (squash `5bd81bcb`, 2026-12-15). Its constant, `PROMOTED_TOOL_IDLE_TURNS`, landed with the code that reads it (§3.3). S4 has merged as PR #487 (squash of `ae81d934`, 2026-12-15 10:07Z). Its exit failed, and the S4 exit findings in §3.3 set out its fixes. S5, S6 and the Anthropic slice are not built.
+**Status:** decided, S1 to S4 built. The owner's decisions of 2026-12-14 accept S1 to S5 (§6). The owner's decisions of 2026-12-15 make S6 a go as a sourced redesign and add an Anthropic slice after the token slices (§6, the next work). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live since #479. It is keyed to the conversation's run id and sent on each Fireworks request. S1's `prompt_cache_key` body key has merged as PR #483 (`a0881b21`). S1 fails its exit on the interim evidence of 2026-12-15 00:38Z (§6, S1's interim verdict). Once the stack runs #483, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). PR #480, which carries S2, has merged, and the stack has run it since the 01:20Z restart onto `fe395a1c` on 2026-12-15. S3 has merged as PR #485 (squash `5bd81bcb`, 2026-12-15). Its constant, `PROMOTED_TOOL_IDLE_TURNS`, landed with the code that reads it (§3.3). S4 has merged as PR #487 (squash of `ae81d934`, 2026-12-15 10:07Z). Its exit failed, and the S4 exit findings in §3.3 set out its fixes. S6's design document is written, [352-s6-what-history-a-turn-keeps.md](352-s6-what-history-a-turn-keeps.md), and waits on the owner's read. S5, S6 and the Anthropic slice are not built.
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
@@ -24,8 +24,8 @@
 **What it affects**
 
 - `packages/ai-client`: the Fireworks adapter sends the `x-session-affinity` header and the `prompt_cache_key` body key (S1). The body key merged as PR #483 on 2026-12-14.
-- `apps/aflow-executor-ai`: the message order in `conversationStateStore.ts` (S2) and the Helmsman's working budget in `retentionPolicy.ts` (S6).
-- `apps/aflow-orchestrator`: the promoted-tool record, its demotion and the constant `PROMOTED_TOOL_IDLE_TURNS` in `agentTurn.ts`, `catalogToolPromote.ts` and `applyAgentDecision.ts` (S3). Also the awareness block (S4) and `spaceContext.ts` (S5).
+- `apps/aflow-executor-ai`: the message order in `conversationStateStore.ts` (S2). S6's design document proposes the cleared-result pointer in `exchangeClearing.ts` and `compaction.ts`, and a Helmsman retention profile in `retentionPolicy.ts`, `conversationStateStore.ts` and `agentTurn.ts` (S6). It leaves the working budget as it is.
+- `apps/aflow-orchestrator`: the promoted-tool record, its demotion and the constant `PROMOTED_TOOL_IDLE_TURNS` in `agentTurn.ts`, `catalogToolPromote.ts` and `applyAgentDecision.ts` (S3). Also the awareness block (S4) and `spaceContext.ts` (S5). S6's design document proposes that the Helmsman's turn send its retention profile (S6).
 - `packages/cybernetic-runtime`: the attention block, appended after history as a marked message (S2).
 - `packages/platform-artifacts`: the Helmsman's `coreOperations` and `LOCAL_PINNED_OPERATIONS` (S4).
 - `packages/schemas`: the top-level shape of `SpaceContext`, with an agent list it lacks today. Also one new operation, `space.context.open`, and its capability group (S5).
@@ -428,6 +428,8 @@ The design starts from the existing tool-result envelope and ref, not new machin
 
 The gaps are stated against this, and the slices reuse the envelope and the ref.
 
+The design document is [352-s6-what-history-a-turn-keeps.md](352-s6-what-history-a-turn-keeps.md).
+
 _Exit of the design document:_ the owner reads and approves three parts. They are the sourced section, the table of today against the published form with its gaps, and the slices ordered by saving per risk. The document answers both questions explicitly: the folding threshold with its basis, and whether a summarise-on-demand operation belongs on the agent's surface.
 
 _The gap the S6 slices close:_ history is 70 percent of a Full Circle turn's prompt tokens. The figure is measured on this conversation's own turn events. They are the per-turn prompt-token counts the provider reports, attributed to sections by the request build.
@@ -446,11 +448,11 @@ _Exit of each S6 slice:_ one read of the seed below, the same section-attributed
 
 Each S6 slice claims the share in this table. The design document may change a row, with its basis, before the read taken ahead of that slice. A brief restates the row and does not set it.
 
-| S6 slice | Subject of the design                     | Claimed share of the history-token gap | Basis, derived and not measured                                                                                          |
-| -------- | ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| S6a      | Folding or clearing old tool results, (a) | 44 percent                             | S6 as first designed sends about 39,000 fewer at the plateau. That is 44 percent of Full Circle's 88,626 history (§1.1). |
-| S6b      | Summarising or compacting history, (b)    | 0 percent                              | Compaction starts only above 70 percent of the working budget after a clear. The 40 turns are not expected to reach it.  |
-| S6c      | Notes or memory outside the context, (c)  | 0 percent                              | A note outside the context removes no history by itself. The claim is that it adds none.                                 |
+| S6 slice | Subject of the design                     | Claimed share of the history-token gap | Basis, derived and not measured                                                                                                                              |
+| -------- | ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S6a      | Folding or clearing old tool results, (a) | 0 percent                              | Set by S6's design document. S6a fixes the cleared-result pointer and sends no token. Where history stays, clearing has already taken every eligible result. |
+| S6b      | Summarising or compacting history, (b)    | 31 percent                             | Set by S6's design document. Compaction starts at 102,247 after a clear, so history reads at most 61,498 against Full Circle's 88,626 (§1.1).                |
+| S6c      | Notes or memory outside the context, (c)  | 0 percent                              | A note outside the context removes no history by itself. The claim is that it adds none.                                                                     |
 
 The read passes when the closed share is within five points of the slice's claimed share. A slice whose read misses by more than five points, either way, fails its exit.
 
