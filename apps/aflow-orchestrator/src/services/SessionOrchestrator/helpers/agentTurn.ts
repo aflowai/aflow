@@ -169,11 +169,128 @@ export interface AgentFlowContextDetails {
 /** Virtual tool entry stored in ai.agent._virtualTools state variable */
 export interface VirtualToolEntry {
   discoveredAtTurn: number;
+  /** The last turn that called the tool or promoted it again. */
   lastUsedAtTurn?: number;
 }
 
 /** Maximum number of *discovered* (agent-promoted) virtual tools per session. */
 export const MAX_VIRTUAL_TOOLS = 20;
+
+/**
+ * A promoted tool unused for this many turns leaves the surface (Plan 352
+ * §3.3). It is twice the executor's `RECENT_TURNS_FLOOR` of 8
+ * (`retentionPolicy.ts`), which this app does not import: a tool leaves only
+ * once its last call has been out of the verbatim history for 8 turns.
+ */
+export const PROMOTED_TOOL_IDLE_TURNS = 16;
+
+/** Turns since the tool was last called or promoted, as of `turnNumber`. */
+export function promotedToolIdleTurns(entry: VirtualToolEntry, turnNumber: number): number {
+  return turnNumber - (entry.lastUsedAtTurn ?? entry.discoveredAtTurn);
+}
+
+/** The promoted tools unused for `PROMOTED_TOOL_IDLE_TURNS` turns or more. */
+export function idlePromotedToolIds(
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined,
+  turnNumber: number,
+): string[] {
+  return Object.entries(virtualToolsState ?? {})
+    .filter(([, entry]) => promotedToolIdleTurns(entry, turnNumber) >= PROMOTED_TOOL_IDLE_TURNS)
+    .map(([vtId]) => vtId);
+}
+
+/**
+ * Whether a turn's tool ids differ from the previous turn's. The executor
+ * emits declarations sorted by tool id, so order is no change. A turn with no
+ * previous surface counts as a change.
+ */
+export function toolSurfaceChanges(
+  previous: readonly string[] | undefined,
+  next: readonly string[],
+): boolean {
+  if (!previous) return true;
+  const before = new Set(previous);
+  const after = new Set(next);
+  return before.size !== after.size || [...after].some((toolId) => !before.has(toolId));
+}
+
+/** The id a promoted tool carries on the surface, which differs for a discovered agent. */
+export function promotedToolSurfaceId(vtId: string): string {
+  if (isAgentLinkToolId(vtId) || !vtId.startsWith('agent:')) return vtId;
+  return discoveredAgentToolSpec(vtId.slice('agent:'.length)).toolId;
+}
+
+/**
+ * The promoted-tool record after a decision: each promoted tool the decision
+ * calls records the turn, and each idle tool the turn's surface left out is
+ * dropped. A tool leaves the surface only on a turn whose tool ids change
+ * anyway (`buildAgentTurnInput`), so dropping it from the record then costs
+ * no schema change of its own. Returns `undefined` when nothing changed.
+ */
+export function settlePromotedToolRecord(
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined,
+  params: {
+    turnNumber: number;
+    calledToolIds: readonly string[];
+    turnSurface: readonly string[] | undefined;
+  },
+): Record<string, VirtualToolEntry> | undefined {
+  if (!virtualToolsState) return undefined;
+  const called = new Set(params.calledToolIds);
+  const surface = params.turnSurface ? new Set(params.turnSurface) : undefined;
+  const idle = new Set(idlePromotedToolIds(virtualToolsState, params.turnNumber));
+  const next: Record<string, VirtualToolEntry> = {};
+  let changed = false;
+  for (const [vtId, entry] of Object.entries(virtualToolsState)) {
+    const surfaceId = promotedToolSurfaceId(vtId);
+    if (idle.has(vtId) && surface && !surface.has(surfaceId)) {
+      changed = true;
+      continue;
+    }
+    if (
+      called.has(surfaceId) &&
+      (entry.lastUsedAtTurn ?? entry.discoveredAtTurn) < params.turnNumber
+    ) {
+      next[vtId] = { ...entry, lastUsedAtTurn: params.turnNumber };
+      changed = true;
+      continue;
+    }
+    next[vtId] = entry;
+  }
+  return changed ? next : undefined;
+}
+
+/**
+ * Build a turn's tools, leaving out every idle promoted tool when the tool
+ * ids change anyway. The comparison runs on the surface built with the idle
+ * tools kept, so a demotion never turns an unchanged surface into a changed
+ * one, and the prompt cache misses no more often than it would without it.
+ */
+export function buildToolsDemotingIdle(params: {
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined;
+  turnNumber: number;
+  previousSurface: readonly string[] | undefined;
+  build: (virtualToolsState: Record<string, VirtualToolEntry> | undefined) => AgentToolSpec[];
+}): {
+  tools: AgentToolSpec[];
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined;
+  demoted: string[];
+} {
+  const tools = params.build(params.virtualToolsState);
+  const idle = idlePromotedToolIds(params.virtualToolsState, params.turnNumber);
+  if (
+    !params.virtualToolsState ||
+    idle.length === 0 ||
+    !toolSurfaceChanges(
+      params.previousSurface,
+      tools.map((tool) => tool.toolId),
+    )
+  )
+    return { tools, virtualToolsState: params.virtualToolsState, demoted: [] };
+  const kept = { ...params.virtualToolsState };
+  for (const vtId of idle) delete kept[vtId];
+  return { tools: params.build(kept), virtualToolsState: kept, demoted: idle };
+}
 
 /**
  * The spec a promoted `agent:{agentId}` carries. The surface has no cached
@@ -1091,23 +1208,45 @@ export async function buildAgentTurnInput(
     promotedToolIds: Object.keys(virtualToolsState ?? {}),
   });
 
-  const availableTools = buildAvailableTools(
-    agentDef,
-    stepDef.stepId,
-    catalogConfig,
+  // Turn tracking from runtime state
+  const turnVar = runtimeState.variables[`ai.agent.turnNumber.${stepDef.stepId}`] as
+    { ref?: { kind: string; value?: unknown } } | undefined;
+  const turnNumber =
+    turnVar?.ref?.kind === 'inline' && typeof turnVar.ref.value === 'number'
+      ? turnVar.ref.value
+      : 0;
+
+  const surface = buildToolsDemotingIdle({
     virtualToolsState,
-    coreAgentMetas,
-    mergedApiToolSpecs,
-    discoveredApiToolSpecs,
-    mergedMcpToolSpecs,
-    discoveredMcpToolSpecs,
-    appletToolSpecs,
-    { grant: grant ?? null },
-    connectionToolSpecs,
-    coreMcpToolIds,
-    onDemandOperationIds,
-    discoveredAgentLinkToolSpecs,
-  );
+    turnNumber,
+    previousSurface: readStoredToolSurface(runtimeState, stepDef.stepId),
+    build: (promotedState) =>
+      buildAvailableTools(
+        agentDef,
+        stepDef.stepId,
+        catalogConfig,
+        promotedState,
+        coreAgentMetas,
+        mergedApiToolSpecs,
+        discoveredApiToolSpecs,
+        mergedMcpToolSpecs,
+        discoveredMcpToolSpecs,
+        appletToolSpecs,
+        { grant: grant ?? null },
+        connectionToolSpecs,
+        coreMcpToolIds,
+        onDemandOperationIds,
+        discoveredAgentLinkToolSpecs,
+      ),
+  });
+  const availableTools = surface.tools;
+  // The decision that ends this turn drops the demoted tools from the stored
+  // record (`settlePromotedToolRecord`).
+  const promotedToolsState = surface.virtualToolsState;
+  if (promotedToolsState)
+    runtimeState.variables['ai.agent._virtualTools'] = {
+      ref: { kind: 'inline', value: promotedToolsState },
+    };
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
   // (applyAgentDecision) admits only toolIds recorded here — the model's
@@ -1121,14 +1260,6 @@ export async function buildAgentTurnInput(
     runtimeState.variables[SCHEMA_BUDGET_VAR] = {
       ref: { kind: 'inline', value: measureSchemaBudget(availableTools) },
     };
-
-  // Turn tracking from runtime state
-  const turnVar = runtimeState.variables[`ai.agent.turnNumber.${stepDef.stepId}`] as
-    { ref?: { kind: string; value?: unknown } } | undefined;
-  const turnNumber =
-    turnVar?.ref?.kind === 'inline' && typeof turnVar.ref.value === 'number'
-      ? turnVar.ref.value
-      : 0;
 
   // Prompt from config (for top-level metadata, not for user message)
   const prompt = ((rc['prompt'] ?? rc['goal'] ?? '') as string) || '';
@@ -1198,7 +1329,7 @@ export async function buildAgentTurnInput(
     cacheHint?: 'stable' | 'run_stable' | 'volatile';
   }> = [];
   const activeIds = new Set(availableTools.map((tool) => tool.toolId));
-  const unloaded = Object.keys(virtualToolsState ?? {}).filter((id) => !activeIds.has(id));
+  const unloaded = Object.keys(promotedToolsState ?? {}).filter((id) => !activeIds.has(id));
   if (unloaded.length)
     contextBlocks.push({
       key: 'ToolAvailability',
@@ -1836,6 +1967,17 @@ export const DISCOVERY_SCOPE_VAR = 'ai.agent._discoveryScope';
  * admits members only — the enforcement half of "declared = ceiling".
  */
 export const TOOL_SURFACE_VAR = 'ai.agent._toolSurface';
+
+/** The tool ids stored for an agent step's last built turn, if any. */
+export function readStoredToolSurface(
+  runtimeState: NonNullable<SessionHotState['runtimeState']>,
+  agentStepId: string,
+): string[] | undefined {
+  const entry = runtimeState.variables[`${TOOL_SURFACE_VAR}.${agentStepId}`] as
+    { ref?: { kind: string; value?: unknown } } | undefined;
+  if (entry?.ref?.kind !== 'inline' || !Array.isArray(entry.ref.value)) return undefined;
+  return (entry.ref.value as unknown[]).filter((t): t is string => typeof t === 'string');
+}
 
 export interface DiscoveryMcpScopeEntry {
   serverId: string;
