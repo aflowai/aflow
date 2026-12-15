@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { TASK_GOAL_MAX_CHARS, type StagedChangeOp, type Workflow } from '@aflow/schemas';
 import { applyOpsToSnapshot } from '@aflow/cybernetic-runtime';
+import { getSkillCatalogEntry } from '@aflow/platform-artifacts';
 import {
   convertWorkflowPatchToStagedOps,
   convertManifestPatchToStagedOps,
@@ -1077,6 +1078,117 @@ describe('a composed skill is rewired by one patch, validated by its outcome', (
       if (!ratified.ok) throw new Error(ratified.failureDetail);
       expect(ratified.candidateWorkflow?.tasks).toEqual(out.materializedTasks);
     }
+  });
+
+  describe('a run input the entry task declares and a later task reads', () => {
+    const branchEntry = {
+      kind: 'run_input' as const,
+      bindAs: 'branch',
+      path: 'branch',
+      schema: { type: 'string' },
+    };
+
+    function declaringCycle(): Workflow {
+      const base = composedCycle();
+      const [resolve, ingest, runDesk, decide] = base.tasks;
+      return {
+        ...base,
+        runInputs: [
+          { id: 'day', required: true },
+          { id: 'branch', required: true },
+        ],
+        tasks: [
+          {
+            ...resolve!,
+            inputContract: {
+              bindings: { ...resolve!.inputContract!.bindings, branch: branchEntry },
+            },
+          },
+          ingest!,
+          runDesk!,
+          {
+            ...decide!,
+            inputBindings: {
+              ...decide!.inputBindings,
+              branch: { kind: 'run_input', path: 'branch' },
+            },
+            inputContract: {
+              bindings: { ...decide!.inputContract!.bindings, branch: branchEntry },
+            },
+          },
+        ],
+      };
+    }
+
+    function unreachable(out: Outcome): string[] {
+      if (out.ok) return [];
+      return (out.diagnostics ?? [])
+        .filter((d) => d.code === 'run_input_unreachable')
+        .map((d) => d.detail);
+    }
+
+    it('stages a patch to the entry task with the declaration kept', () => {
+      const out = convertWorkflowPatchToStagedOps(
+        [{ op: 'replace', path: '/tasks/0/name', value: 'Resolve' }],
+        declaringCycle(),
+      );
+      expect(unreachable(out)).toEqual([]);
+      const task = onlyReplacedTask(out, 'resolve');
+      expect(task.inputContract?.bindings['branch']).toEqual(branchEntry);
+      expect(task.inputContract?.bindings['day']).toBeDefined();
+    });
+
+    it('stages a patch to a later task, leaving the entry task alone', () => {
+      const out = convertWorkflowPatchToStagedOps(
+        [{ op: 'replace', path: '/tasks/3/goal', value: 'Decide the day’s trades on the branch.' }],
+        declaringCycle(),
+      );
+      expect(unreachable(out)).toEqual([]);
+      expect(staged(out)).toEqual([
+        expect.objectContaining({ op: 'update_task_goal', taskId: 'decide' }),
+      ]);
+    });
+
+    it('stages a patch to publish-local-changes, whose entry task declares bindingId and branch', () => {
+      const entry = getSkillCatalogEntry('publish-local-changes');
+      if (!entry) throw new Error('publish-local-changes is not in the catalog');
+      const workflow = {
+        ...makeWorkflow(),
+        ...entry.bundle.workflow,
+        id: makeWorkflow().id,
+      } as Workflow;
+      const out = convertWorkflowPatchToStagedOps(
+        [{ op: 'replace', path: '/tasks/0/name', value: 'Choose the commit message source' }],
+        workflow,
+      );
+      expect(unreachable(out)).toEqual([]);
+      expect(out.ok).toBe(true);
+    });
+
+    it('stages the declaration the fixHint prescribes when the patch adds it', () => {
+      const withoutDeclaration = declaringCycle();
+      const entry = withoutDeclaration.tasks[0]!;
+      withoutDeclaration.tasks[0] = {
+        ...entry,
+        inputContract: { bindings: composedCycle().tasks[0]!.inputContract!.bindings },
+      };
+      const before = refused(
+        convertWorkflowPatchToStagedOps(
+          [{ op: 'replace', path: '/tasks/0/name', value: 'Resolve' }],
+          withoutDeclaration,
+        ),
+      );
+      expect(unreachable(before)).toHaveLength(1);
+
+      const task = onlyReplacedTask(
+        convertWorkflowPatchToStagedOps(
+          [{ op: 'add', path: '/tasks/0/inputContract/bindings/branch', value: branchEntry }],
+          withoutDeclaration,
+        ),
+        'resolve',
+      );
+      expect(task.inputContract?.bindings['branch']).toEqual(branchEntry);
+    });
   });
 
   it('stages several edits of one task as that task once', () => {
