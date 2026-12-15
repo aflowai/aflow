@@ -12,8 +12,43 @@ import { createTenantContext, withTenantSchema, eventLog } from '@aflow/database
 import type { Database } from '@aflow/database';
 import { readSessionEventEntries } from '@aflow/redis';
 import type { SessionEvent as RedisRunEvent } from '@aflow/redis';
+import type { AppContext } from './context.js';
 import { projectPostgresEventToApi, projectRedisEventToApi } from './eventProjection.js';
 import { readFlushWatermark } from './sessionTail.js';
+
+// ============================================================================
+// The session service's Timeline reads
+// ============================================================================
+
+/** What the session service answers for the Timeline beside its event pages. */
+export interface SessionTimelineReads {
+  /** The Timeline header's totals for the whole conversation, not one page of it. */
+  getSessionTimelineTotals(
+    tenantId: TenantId,
+    sessionId: SessionId,
+  ): Promise<SessionTimelineTotals>;
+  /** The named events with their payload bodies, which the events list leaves out. */
+  getSessionEventBodies(
+    tenantId: TenantId,
+    sessionId: SessionId,
+    eventIds: readonly string[],
+  ): Promise<ApiSessionEvent[]>;
+}
+
+/** The Timeline reads against the context's stores. Without a database they answer empty. */
+export function timelineReadsFor(ctx: Pick<AppContext, 'db' | 'redis'>): SessionTimelineReads {
+  const { db, redis } = ctx;
+  return {
+    async getSessionTimelineTotals(tenantId, sessionId) {
+      if (!db) return foldTimelineTotals([]);
+      return readTimelineTotals(db, redis, tenantId, sessionId);
+    },
+    async getSessionEventBodies(tenantId, sessionId, eventIds) {
+      if (!db || eventIds.length === 0) return [];
+      return readEventBodies(db, redis, tenantId, sessionId, eventIds);
+    },
+  };
+}
 
 // ============================================================================
 // The list's slim event
