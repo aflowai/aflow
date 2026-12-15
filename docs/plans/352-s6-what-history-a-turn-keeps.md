@@ -1,6 +1,6 @@
 # Plan 352 — S6 design: what history a turn keeps
 
-**Status:** written for the owner to read, nothing built. Plan 352's Done when asks for this read before any S6 slice is built (Plan 352 §6, the next work).
+**Status:** written for the owner to read. S6a is built. S6b is held by the owner, 2026-12-15. S6c is not built. Plan 352's Done when asks for this read before any S6 slice is built (Plan 352 §6, the next work).
 
 **Builds on:** Plan 352 §6, which sets this document's three parts and its two questions. Plan 342, which states the retention tiers the executor runs today. Plan 352 §5.1, whose form this document's sourced section follows.
 
@@ -40,6 +40,7 @@
 
 **Not done on purpose**
 
+- S6b, held by the owner on 2026-12-15. Part 3 records his words, the reasons and what would reopen it.
 - No summarise-on-demand operation on the agent's surface (the second question, answered in Part 3).
 - No lower size floor, recency floor or inline limit, and no clearing of the current run. Each is a decision recorded elsewhere, named in Part 3's rejected alternatives.
 - No change to the working budget of 185,904.
@@ -210,6 +211,26 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 **Switch-back.** Revert one pull request.
 
 ### S6b — compact when clearing cannot relieve the turn
+
+**Held by the owner, 2026-12-15.** S6b is not built. The owner held it in these words:
+
+> "you mean changing from 130 to 102? of real context … is it worth it? likely this will trigger more often and cost more in summarization .. and friction … i would keep it unless it is broken today .. and the fix is to shorten it"
+
+The reasons for the hold:
+
+- Nothing is broken at 130,133. A turn between 102,247 and 130,133 is dearer, not wrong.
+- S6b buys about 27,000 tokens a turn, and only on long conversations.
+- Its price is a summariser call per compaction and detail lost to a summary.
+- No evidence shows the work survives compaction that early.
+- S4 already took about 13,000 tokens off every turn.
+- The harness that compacts at 40 percent of its window (C2) is not Aflow. Aflow compacts at 12 percent of a 1M window.
+
+Two findings together would reopen S6b:
+
+- A measured case where long Helmsman conversations sit above 102,247 for long stretches after S6a and S4.
+- A rehearsal that shows the work survives the earlier compaction.
+
+The design below stands as written, for that case.
 
 **Change.** Two rules in the Helmsman's retention profile, in `retentionPolicy.ts` and `conversationStateStore.ts`. `agentTurn.ts` in the executor reads them.
 

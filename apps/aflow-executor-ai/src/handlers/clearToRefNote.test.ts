@@ -186,12 +186,33 @@ describe('buildClearedExchangeNote (§4.4)', () => {
     expect(estimateStringTokens(note)).toBeLessThanOrEqual(RETENTION_POLICY.noteMaxTokens);
   });
 
-  it('digest-only fallback survives ONLY for result-only exchanges whose producer is gone', () => {
+  it('a result-only exchange whose producer is gone keeps its read pointer', () => {
     const { ex, hydratedById } = exchangeOf(undefined, [
       resultAtom(0, {
         toolName: 'memory.store.query',
         operationId: 'memory.store.query',
-        outputRef: `output.${BASE}_0/content`,
+        outputPath: `/run/outputs/${BASE}_0`,
+        summary: 'found 3 docs',
+      }),
+    ]);
+    const note = buildClearedExchangeNote(ex, hydratedById, {
+      availableReadOpId: MEMORY_READ_OPERATION_ID,
+    });
+    expect(note).toContain(
+      '[Context note — 1 earlier tool result cleared to save space. Results remain readable — see below.]',
+    );
+    expect(note).toContain('• memory.store.query → succeeded — found 3 docs');
+    expect(note).toContain(
+      `read: memory.store.get { path: '/run/outputs/${BASE}_0', view: 'outline' }`,
+    );
+    expect(note).not.toContain('$ref');
+  });
+
+  it('a result-only exchange with no stored output names no read', () => {
+    const { ex, hydratedById } = exchangeOf(undefined, [
+      resultAtom(0, {
+        toolName: 'memory.store.query',
+        operationId: 'memory.store.query',
         summary: 'found 3 docs',
       }),
     ]);
@@ -199,8 +220,6 @@ describe('buildClearedExchangeNote (§4.4)', () => {
       availableReadOpId: MEMORY_READ_OPERATION_ID,
     });
     expect(note).toContain('[Context note — 1 earlier tool result cleared to save space.]');
-    // legacy digest line, including its $ref tail — no pointer, no outline
-    expect(note).toContain(`Full: $ref output.${BASE}_0/content`);
-    expect(note).not.toContain('read: memory.store.get');
+    expect(note).not.toContain('read:');
   });
 });

@@ -93,6 +93,7 @@ function resultAtom(
     summaryChars?: number;
     failed?: boolean;
     outputPath?: string;
+    outputFields?: string[];
   },
 ): AiMessageAtomV1 {
   const envelope: AiToolResultEnvelopeV1 = {
@@ -106,6 +107,7 @@ function resultAtom(
       : {
           outputRef: `output.${base}_${String(i)}/data`,
           ...(opts.outputPath ? { outputPath: opts.outputPath } : {}),
+          ...(opts.outputFields ? { outputFields: opts.outputFields } : {}),
           summary: 'r'.repeat(opts.summaryChars ?? 200),
         }),
   };
@@ -586,6 +588,7 @@ function agedExchanges(count: number, finishedRunCount = count): AiMessageAtomV1
         operationId: 'memory.store.query',
         summaryChars: 9_000,
         outputPath: `/run/outputs/${base}_0`,
+        outputFields: ['data'],
       }),
     );
   };
