@@ -30,6 +30,11 @@ function normalize(value: unknown): unknown {
  * wrote is replaced by the derived one. A task carries a derived contract when
  * it carried one before, or when the patch added it or changed its bindings.
  *
+ * A run_input entry with no binding of the same name is a declaration, not
+ * derived data: an entry task declares there every run input a caller may
+ * pass, including one only a later task reads. It stays as the patched task
+ * holds it, so the patch sees the surface the start check reads.
+ *
  * A binding whose shape the patch left alone carries its old contract entry
  * forward. It is still checked against the patched graph each time: its
  * producer must exist, and a producer that declares ports must declare its
@@ -57,7 +62,11 @@ export function deriveTaskContracts(before: Workflow, after: Workflow): DerivedC
     const prior = beforeById.get(task.taskId);
     const bindingsChanged =
       prior === undefined || !sameJson(prior.inputBindings ?? {}, task.inputBindings ?? {});
-    if (prior?.inputContract === undefined && !bindingsChanged) {
+    if (
+      prior?.inputContract === undefined &&
+      !bindingsChanged &&
+      Object.keys(declaredRunInputs(task, prior)).length === 0
+    ) {
       return withContract(task, undefined);
     }
     const derived = deriveOne(task, prior, afterById, changedPorts);
@@ -91,9 +100,12 @@ function deriveOne(
   changedPorts: ReadonlySet<string>,
 ): DeriveOneResult {
   const entries = Object.entries(task.inputBindings ?? {});
-  if (entries.length === 0) return { ok: true, contract: undefined };
+  const declared = declaredRunInputs(task, prior);
+  if (entries.length === 0 && Object.keys(declared).length === 0) {
+    return { ok: true, contract: undefined };
+  }
 
-  const bindings: Record<string, TaskInputContractBinding> = {};
+  const bindings: Record<string, TaskInputContractBinding> = { ...declared };
   const reasons: string[] = [];
   for (const [bindAs, binding] of entries) {
     const carried = prior?.inputContract?.bindings[bindAs];
@@ -134,6 +146,26 @@ function deriveOne(
     };
   }
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, contract: { bindings } };
+}
+
+/**
+ * The run_input entries of a task's contract that no input binding of the same
+ * name derives, before or after the patch. An entry whose binding the patch
+ * removed was derived from it, so it goes with the binding.
+ */
+function declaredRunInputs(
+  task: WorkflowTask,
+  prior: WorkflowTask | undefined,
+): Record<string, TaskInputContractBinding> {
+  const bound = new Set([
+    ...Object.keys(task.inputBindings ?? {}),
+    ...Object.keys(prior?.inputBindings ?? {}),
+  ]);
+  return Object.fromEntries(
+    Object.entries(task.inputContract?.bindings ?? {}).filter(
+      ([bindAs, entry]) => entry.kind === 'run_input' && !bound.has(bindAs),
+    ),
+  );
 }
 
 function resolveTaskOutputSchema(
