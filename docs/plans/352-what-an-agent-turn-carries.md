@@ -321,7 +321,7 @@ _Rejected for S2 — keep the unstored tail:_ it differs from the published form
 
 ### What changes
 
-- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents, set to the conversation id. If routing is the cause, the conversation's prefix stays on one replica and is read from cache.
+- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents, set to the conversation id. If routing is the cause, the conversation's prefix stays on one replica and is read from cache. Since this change the adapter also sends `prompt_cache_key` in the request body, set to the same conversation id.
 - **S2, Plan 349 A3 and A5, as the appended reminder of §5.1.** The volatile tier leaves the system messages before history. On each turn where it changed, it is appended after the newest message as a user-role message wrapped in `<helmsman_attention>` tags. It is stored in history like any other message and never edited. The first copy holds the whole block, and each later copy holds only the items added, changed or removed since the last one. After a compaction, the next copy holds the whole block again. A turn where nothing changed appends nothing. Relative times leave every prefix block. "Proposed 3m ago" becomes an absolute time, and the triggers' times move into their fold (§4). The current-time note at the tail carries the clock.
 
 The stable part is then tools, system prompt and the space's top level, in that order. It is the same for every conversation in one space, so a fresh conversation reads it from cache too.
