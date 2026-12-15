@@ -96,7 +96,12 @@ import {
 export { resolveCompletionSuccessor } from './completionResultContract.js';
 import { applyStepSucceeded } from './applyStepSucceeded.js';
 import { persistToolCallIdByStepExecutionMap } from '../helpers/resolveToolCallId.js';
-import { TOOL_SURFACE_VAR } from '../helpers/agentTurn.js';
+import {
+  readStoredToolSurface,
+  settlePromotedToolRecord,
+  TOOL_SURFACE_VAR,
+  type VirtualToolEntry,
+} from '../helpers/agentTurn.js';
 import { PINNED_CONNECTION_TOOLS_VAR } from '../helpers/pinnedConnectionTools.js';
 import { resolveMcpCallTarget } from '../helpers/mcpCallTarget.js';
 import { lowerIntegrationToolCall } from '../helpers/lowerIntegrationToolCall.js';
@@ -501,6 +506,28 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     ...varMeta,
     version: turnNumber,
   });
+
+  // A call records its turn, and a tool this turn's surface demoted leaves the
+  // record, so the next turn does not offer it again (Plan 352 §3.3).
+  const virtualToolsKey = 'ai.agent._virtualTools';
+  const promotedToolRecord = settlePromotedToolRecord(
+    readInlineVar<Record<string, VirtualToolEntry>>(currentRuntimeState, virtualToolsKey, {}),
+    {
+      turnNumber: agentOutput.turnNumber,
+      calledToolIds:
+        decision.action === 'invoke_step'
+          ? [decision.toolId]
+          : decision.action === 'invoke_steps'
+            ? decision.calls.map((call) => call.toolId)
+            : [],
+      turnSurface: readStoredToolSurface(currentRuntimeState, result.stepId),
+    },
+  );
+  if (promotedToolRecord)
+    writeInlineVar(newVariables, virtualToolsKey, promotedToolRecord, {
+      ...varMeta,
+      version: getVariableVersion(currentRuntimeState.variables[virtualToolsKey]) + 1,
+    });
 
   if (decision.message) {
     const msgVarKey = `chat.assistant_message`;
