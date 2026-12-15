@@ -395,7 +395,7 @@ export function buildPlanOverview(
     for (const step of steps) {
       const activity = step.inFlightRuns > 0 || served.has(step.nodeId) ? 'in_flight' : 'idle';
       const placement = planBoardColumn(
-        { kind: step.kind, status: step.status, activity, noteHead: step.noteHead },
+        { kind: step.kind, status: step.status, activity },
         { closedAncestor: step.closedAncestor !== undefined },
       );
       placements.set(step.nodeId, placement);

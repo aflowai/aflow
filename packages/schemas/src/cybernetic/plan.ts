@@ -345,40 +345,36 @@ const PULL_REQUEST_NUMBER_IN_URL = /\/pull\/(\d+)/;
 const PULL_REQUEST_NAMED_IN_NOTE = /(?:#|\/pull\/)(\d+)(?!\d)/g;
 
 /**
- * Whether a note's first line records a merge: it opens with "Merged" and
- * names a pull request, as "Merged as PR #451" or `mergeNoteHead`'s "Merged
- * <url> at <sha>". Given `pullRequestUrl`, the line must name that pull
- * request's number. A merge recorded there outranks the absence of a `merge`
- * link, which is all a stale "open" was ever read from.
+ * Whether a note's first line records the merge of `pullRequestUrl`: it opens
+ * with "Merged" and names that pull request's number, as "Merged as PR #451"
+ * or `mergeNoteHead`'s "Merged <url> at <sha>". A merge recorded there
+ * outranks the absence of a `merge` link, which is all a stale "open" was
+ * ever read from. It says whether the pull request merged, never whether the
+ * node waits on a person: the platform's own merge judgement writes this line
+ * on a node it then holds for a person.
  */
 export function planNoteRecordsMerge(
   note: string | null | undefined,
-  pullRequestUrl?: string,
+  pullRequestUrl: string,
 ): boolean {
   const head = (note ?? '').split('\n', 1)[0]?.trim() ?? '';
   if (!/^merged\b/i.test(head)) return false;
-  const named = [...head.matchAll(PULL_REQUEST_NAMED_IN_NOTE)].map((match) => match[1]);
-  if (pullRequestUrl === undefined) return named.length > 0;
   const number = PULL_REQUEST_NUMBER_IN_URL.exec(pullRequestUrl)?.[1];
-  return number !== undefined && named.includes(number);
+  if (number === undefined) return false;
+  return [...head.matchAll(PULL_REQUEST_NAMED_IN_NOTE)].some((match) => match[1] === number);
 }
 
 /**
  * Whether a node waits on a person, by the rule the Action Center lists by
- * (Plan 338 D1): open, not a `decide` node, its note not recording its merge
- * (`planNoteRecordsMerge`), and `blocked` or carrying the merge-wait line. A
- * `decide` node is raised by its own item. Whether every branch above it is
- * open is the walk's to say, which passes no closed node. The store's
- * summaries carry `mergeWait`, read from the whole note.
+ * (Plan 338 D1): open, not a `decide` node, and `blocked` or carrying the
+ * merge-wait line. A `decide` node is raised by its own item. Whether every
+ * branch above it is open is the walk's to say, which passes no closed node.
+ * The store's summaries carry `mergeWait`, read from the whole note.
  */
 export function isWaitingPlanNode(
-  node: Pick<PlanNodeSummary, 'kind' | 'status'> & {
-    mergeWait?: boolean | undefined;
-    noteHead?: string | undefined;
-  },
+  node: Pick<PlanNodeSummary, 'kind' | 'status'> & { mergeWait?: boolean | undefined },
 ): boolean {
   if (node.kind === 'decide' || isClosedPlanNodeStatus(node.status)) return false;
-  if (planNoteRecordsMerge(node.noteHead)) return false;
   return (
     node.status === 'blocked' ||
     ((node.status === 'active' || node.status === 'waiting') && node.mergeWait === true)
@@ -387,10 +383,7 @@ export function isWaitingPlanNode(
 
 /** Whether a waiting node waits on a person to judge a merge, as the Action Center titles it. */
 export function isMergeWaitPlanNode(
-  node: Pick<PlanNodeSummary, 'kind' | 'status'> & {
-    mergeWait?: boolean | undefined;
-    noteHead?: string | undefined;
-  },
+  node: Pick<PlanNodeSummary, 'kind' | 'status'> & { mergeWait?: boolean | undefined },
 ): boolean {
   return isWaitingPlanNode(node) && node.status !== 'blocked';
 }

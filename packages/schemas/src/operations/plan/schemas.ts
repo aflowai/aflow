@@ -29,7 +29,6 @@ import {
   PlanNodeUpdateFieldSchema,
   PlanNodeUpdateSchema,
   isClosedPlanNodeStatus,
-  planNoteRecordsMerge,
   type PlanNodeKind,
   type PlanNodeStatus,
   type PlanNodeSummary,
@@ -612,24 +611,18 @@ export type PlanBoardPlacement =
  * The board's one rule for a node's column (Plan 332 D4), read by the tallies
  * and the page alike; the first match decides. The node alone cannot know
  * whether a closed node lies above it, so the walk that reached it says. A
- * blocked node whose note records its merge (`planNoteRecordsMerge`) asks no
- * approval, as the Action Center lists it (`isWaitingPlanNode`).
+ * blocked node stays Needs you even where its note records a merge: the
+ * platform's merge judgement blocks a node on unmet criteria under that line.
  */
 export function planBoardColumn(
-  node: {
-    kind: PlanNodeKind;
-    status: PlanNodeStatus;
-    activity: PlanNodeActivity;
-    noteHead?: string | undefined;
-  },
+  node: { kind: PlanNodeKind; status: PlanNodeStatus; activity: PlanNodeActivity },
   under: { closedAncestor: boolean },
 ): PlanBoardPlacement {
   if (node.status === 'done') return { column: 'done' };
   if (node.status === 'dropped') return { column: 'dropped' };
   if (under.closedAncestor) return { column: 'needs_you', reason: 'stranded' };
   if (node.kind === 'decide') return { column: 'needs_you', reason: 'decide' };
-  if (node.status === 'blocked' && !planNoteRecordsMerge(node.noteHead))
-    return { column: 'needs_you', reason: 'blocked' };
+  if (node.status === 'blocked') return { column: 'needs_you', reason: 'blocked' };
   if (node.status === 'waiting' || node.activity === 'in_flight') return { column: 'in_flight' };
   return { column: 'up_next' };
 }

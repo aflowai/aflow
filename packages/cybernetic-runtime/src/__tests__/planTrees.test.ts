@@ -1245,7 +1245,7 @@ describe('readPlanOverview — the lanes across plans (Plan 332 D7)', () => {
     expect([lanes.needsYou.total, lanes.inFlight.total]).toEqual([tally.needsYou, tally.inFlight]);
   });
 
-  it('lists no blocked step whose note records its merge under Pending approval, on the lanes or the board', async () => {
+  it('keeps a blocked step whose note opens with its merge under Pending approval, its chip merged, and lists no merged step that waits on no one', async () => {
     const root = await node('Plan 320');
     const waits = store.seed(SPACE, {
       parentId: root.nodeId,
@@ -1253,25 +1253,38 @@ describe('readPlanOverview — the lanes across plans (Plan 332 D7)', () => {
       status: 'blocked',
       position: 0,
     });
-    const merged = store.seed(SPACE, {
+    const unmet = store.seed(SPACE, {
       parentId: root.nodeId,
-      title: 'finished work',
+      title: 'criteria unmet after the merge',
       status: 'blocked',
-      note: 'Merged as PR #181 (abc1234)\nApprove to close it.',
+      note: `Merged ${PR} at abc1234 — criteria unmet, next: fix the rail.`,
       position: 1,
     });
-    await linkPlanNode(ctx(), { nodeId: merged.nodeId, kind: 'pull_request', ref: PR });
+    const moving = store.seed(SPACE, {
+      parentId: root.nodeId,
+      title: 'merged and moving on',
+      status: 'active',
+      note: 'Merged as PR #181 (abc1234)',
+      position: 2,
+    });
+    for (const step of [unmet, moving]) {
+      await linkPlanNode(ctx(), { nodeId: step.nodeId, kind: 'pull_request', ref: PR });
+    }
 
     const { lanes, roots } = await rows();
     const { root: tree, tally } = await board(root.nodeId);
 
-    expect(ids(lanes.needsYou)).toEqual([waits.nodeId]);
-    expect(lanes.needsYou.total).toBe(1);
-    expect(tally.needsYou).toBe(1);
-    expect(roots[0]?.counts?.needsYou).toBe(1);
-    expect(find([tree], merged.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
-    expect(await findWaitingNode(ctx(), merged.nodeId)).toBeNull();
-    expect((await listWaitingNodes(ctx())).map((n) => n.nodeId)).toEqual([waits.nodeId]);
+    expect(ids(lanes.needsYou).sort()).toEqual([waits.nodeId, unmet.nodeId].sort());
+    expect(lanes.needsYou.total).toBe(2);
+    expect(tally.needsYou).toBe(2);
+    expect(roots[0]?.counts?.needsYou).toBe(2);
+    expect(find([tree], unmet.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
+    expect(find([tree], moving.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
+    expect((await findWaitingNode(ctx(), unmet.nodeId))?.nodeId).toBe(unmet.nodeId);
+    expect(await findWaitingNode(ctx(), moving.nodeId)).toBeNull();
+    expect((await listWaitingNodes(ctx())).map((n) => n.nodeId).sort()).toEqual(
+      [waits.nodeId, unmet.nodeId].sort(),
+    );
   });
 
   it('holds one Up next row per open plan: the step the stream walk takes, where it is active and idle', async () => {

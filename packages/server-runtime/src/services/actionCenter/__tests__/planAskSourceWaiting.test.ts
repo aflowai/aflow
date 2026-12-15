@@ -108,21 +108,38 @@ it('titles a merge wait Pending review and keeps Close done on its control', asy
   ]);
 });
 
-it('lists no item for a node whose note records its merge, so the bell counts only real waits', async () => {
-  const waits = await blocked('A real wait');
-  for (const note of ['Merged as PR #451', 'Merged https://github.com/o/r/pull/449 at abc1234']) {
-    const merged = await blocked(`Finished: ${note}`);
-    const written = await updatePlanNode(
-      { ...scope, redis, store },
-      { nodeId: merged.nodeId, expectedRevision: merged.revision, note },
-    );
+it('lists a wait whose note opens with its merge, and the bell counts only real waits', async () => {
+  const merged = 'Merged https://github.com/o/r/pull/449 at abc1234';
+  const plan = { ...scope, redis, store };
+  const note = async (title: string, status: 'blocked' | 'active', text: string) => {
+    const created = await createPlanNode(plan, {
+      kind: 'execute',
+      title,
+      goal: 'g',
+      criteria: 'c',
+      ...(status === 'blocked' ? { proposed: 'Worth doing' } : {}),
+    });
+    if (!created.ok) throw new Error(created.message);
+    const written = await updatePlanNode(plan, {
+      nodeId: created.node.nodeId,
+      expectedRevision: created.node.revision,
+      note: text,
+    });
     expect(written.ok).toBe(true);
-  }
+  };
+  await blocked('A real wait');
+  await note('Criteria unmet', 'blocked', `${merged} — criteria unmet, next: fix the rail.`);
+  await note('Judge it', 'active', `${merged}\n${PLAN_NODE_MERGE_WAIT_LINE}`);
+  await note('Moving on', 'active', 'Merged as PR #450 (def5678)');
 
   const items = await source().listOpen(scope);
-  expect(items.map((item) => item.origin)).toMatchObject([{ nodeId: waits.nodeId }]);
+  expect(items.map((item) => item.title).sort()).toEqual([
+    'Pending approval · A real wait',
+    'Pending approval · Criteria unmet',
+    'Pending review · Judge it',
+  ]);
   const asks = items.filter((item) => item.origin.type === 'plan_ask').length;
-  expect(pendingPlanStepCount({ asks, decisions: 0 }).label).toBe('1');
+  expect(pendingPlanStepCount({ asks, decisions: 0 }).label).toBe('3');
 });
 
 describe('the item summary', () => {

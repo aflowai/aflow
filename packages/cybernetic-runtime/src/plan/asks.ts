@@ -31,7 +31,6 @@ import {
 } from '@aflow/schemas';
 import { publishActionCenterWake } from '@aflow/redis';
 import { PLAN_TREE_WALK_BOUNDS, type PlanReadContext } from './operations.js';
-import { planNoteHead } from './store.js';
 
 /**
  * How long an ask stands without a write to its node. Past it the next wake
@@ -130,7 +129,6 @@ function waitingNode(node: PlanNode | null): node is PlanNode {
     isWaitingPlanNode({
       kind: node.kind,
       status: node.status,
-      noteHead: planNoteHead(node.note),
       ...(planNoteHoldsMergeWait(node.note) ? { mergeWait: true as const } : {}),
     })
   );
