@@ -10,7 +10,9 @@
  * made from the session's events. It prints JSON with one entry per turn: the
  * section split and the calls' prompt, cache-read and cache-write tokens. Each
  * call also prints the catalog model its id resolves to, the catalog prices
- * applied to it and its cost. Each turn prints its cost summed over its calls.
+ * applied to it and its cost. Beside that cost it prints the cost the platform
+ * recorded for the call in the event's usage. Each turn prints its cost summed
+ * over its calls.
  * The last turn's section split is printed again at the top as the read.
  *
  * The prices come from the model catalog of the built `@aflow/ai-client`, so
@@ -178,6 +180,16 @@ function callCost(resolvedModel, usage) {
   };
 }
 
+/** The cost the platform recorded for one call, as the event's usage carries it. */
+function recordedCost(usage) {
+  return {
+    promptUsd: usage.promptCostUsd,
+    completionUsd: usage.completionCostUsd,
+    totalUsd: usage.totalCostUsd,
+    costBasis: usage.costBasis ?? 'priced',
+  };
+}
+
 /**
  * The usage of each model call not yet seen, from the newest page of the
  * session's events. One operator turn writes far fewer events than a page.
@@ -209,6 +221,7 @@ async function readNewCalls(api, key, sessionId, sq, seen) {
       cacheReadTokens: usage.cacheReadTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
       cost: callCost(priced?.resolvedModel, usage) ?? null,
+      recordedCost: recordedCost(event.usage),
     });
   }
   calls.sort((a, b) => a.sequenceNumber - b.sequenceNumber);

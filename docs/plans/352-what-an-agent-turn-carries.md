@@ -470,16 +470,20 @@ _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic mo
 - For every turn in the window, the seed prints the section split: system, context, tools, history, the total and history's share.
 - Beside the split, each turn prints the usage read-back's `promptTokens`, `cacheReadTokens` and `cacheWriteTokens`, summed over the turn's model calls and listed per call.
 - Each call also prints `resolvedModel`, the catalog model its reported id resolves to, and `completionTokens`. It prints `price`, the catalog prices applied to it per million tokens: `promptPer1M`, `cacheReadPer1M`, `cacheWritePer1M`, `completionPer1M` and `currency`. It prints `cost`, its `promptUsd`, `completionUsd` and `totalUsd` under those prices.
+- Beside `cost`, each call prints `recordedCost`, the cost the platform recorded for that call. It is read from the event's usage: `promptCostUsd`, `completionCostUsd` and `totalCostUsd`, printed as `promptUsd`, `completionUsd` and `totalUsd`. It also prints `costBasis`, which is `unpriced` where the platform priced nothing.
 - Each turn prints a `cost` line: `promptUsd`, `completionUsd` and `totalUsd` summed over its calls, with `currency` and `unpricedCalls`, the calls on a model the catalog lacks.
 - So all three pass conditions and the warm turn read from this one output.
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
+- A call's cache write or cache read counts as on the stable tiers when the call's `resolvedModel` is a stable-tier model. A stable-tier model is an Anthropic model the catalog marks as taking explicit cache breakpoints.
+- The reader applies that rule to each call from its own `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
+- A turn shows a cache read on the stable tiers when one of its calls on a stable-tier model has `cacheReadTokens` above zero.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 
 The read passes on all three of these:
 
 - The usage read-back shows cache writes on the stable tiers and cache reads on the turns after them.
 - Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
-- Cache read tokens and cache write tokens are both priced as the catalog has them, so the read shows the saving, not only the share.
+- On every call, `recordedCost.totalUsd` is within one percent of `cost.totalUsd`, and `recordedCost.costBasis` is `priced`. So the platform records cache read and cache write tokens at the catalog's prices, and the read shows the saving, not only the share.
 
 _Rejected for the Anthropic slice — one breakpoint at the head in place of the three positions:_ it pins nothing on the stable tiers.
 
