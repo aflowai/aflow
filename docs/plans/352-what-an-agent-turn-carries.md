@@ -424,7 +424,9 @@ _Exit of each S6 slice:_ one read of the seed below, the same section-attributed
 - It starts one Helmsman conversation and sends 40 operator turns, one after each answer. The turns are fixed in the script and ask for reads only.
 - It then reads the last turn's estimate from `GET /v1/sessions/:id/chat-history` and prints four sections: system, context, tools and history.
 - System, context and tools are Full Circle's fixed parts as the stack builds them. The 40 operator turns are one sentence each, under 1,500 tokens of history together.
-- History must be at least 65 percent of the estimate, within five points of the gap's 70 percent. Below 65 the script exits 1, and the read does not count.
+- The seed is valid only if history is at least 65 percent of the estimate on the first read, taken before any S6 slice runs. That is within five points of the gap's 70 percent. Below 65 on that read, the seed is invalid and no slice is read against it.
+- The 65 percent gate is a precondition of the seed only. A slice's after-read has no floor of its own. A slice that closes its claimed share lowers history's share, and its after-read still counts.
+- A slice's after-read is compared to its before-read and to the slice's claimed share.
 - The history-token gap is the history section of the read before the slice. A slice's closed share is that section's fall after the slice, over its value before.
 
 Each S6 slice claims the share in this table. The design document may change a row, with its basis, before the read taken ahead of that slice. A brief restates the row and does not set it.
@@ -437,6 +439,14 @@ Each S6 slice claims the share in this table. The design document may change a r
 
 The read passes when the closed share is within five points of the slice's claimed share. A slice whose read misses by more than five points, either way, fails its exit.
 
+_Rejected for S6 — read the live Full Circle conversation in place of the seeded 40-turn one:_ the live conversation cannot be reproduced, so a before-read and an after-read would not read the same turns.
+
+_Rejected for S6 — no floor on the seed's history share:_ a seed that is mostly context would then pass, and a slice's share of its history would say little about a Full Circle turn.
+
+_Rejected for S6 — one shared mark for every slice in place of the claimed-share table:_ the slices close different shares of the gap, so one mark fits no slice.
+
+_Rejected for S6 — an exact match to the claimed share in place of the five-point band:_ the read is a character estimate, which cannot support an exact match.
+
 **The Anthropic slice.** Anthropic is fully enabled, as a slice inside this plan after the token slices. On an Anthropic model, the request carries the provider's explicit cache breakpoints at the places S2's order gives:
 
 - After tools, the system prompt and the stable context.
@@ -447,10 +457,16 @@ The slice respects the provider's documented limits and lifetimes. It reads usag
 
 _The gap the Anthropic slice closes:_ on an Anthropic model the request today carries no explicit cache breakpoints. The provider's automatic caching is the only caching. So the stable tiers are not pinned: tools, the system prompt and the stable context, and the run-stable tier.
 
-_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. The read passes on all three of these:
+_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. Three terms fix what is read:
+
+- The conversation is the one `scripts/seed-long-conversation.mjs` starts, the same seed as S6's exits, run on an Anthropic model.
+- The turn window is the 40 seeded turns. The read is taken on the last of them.
+- Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
+
+The read passes on all three of these:
 
 - The usage read-back shows cache writes on the stable tiers and cache reads on the turns after them.
-- Once the conversation is warm, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
+- Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
 - Cache read tokens and cache write tokens are both priced as the catalog has them, so the read shows the saving, not only the share.
 
 **S6 as first designed.** The owner's decision above replaces the design that follows. It stays as the record of the earlier one-number analysis.
