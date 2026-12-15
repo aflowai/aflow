@@ -9,13 +9,21 @@ import {
 /**
  * The Helmsman's every-turn set (Plan 352 §3.1): without these, an on-demand
  * tool, a cleared tool result or an installed skill cannot be reached at all.
- * A tool joins only when a need for it is confirmed from use (§3.2).
+ * A tool joins only when a need for it is confirmed from use (§3.2), and the
+ * S4 exit confirmed the four commented below.
  */
 export const HELMSMAN_BASIC_OPERATIONS: readonly string[] = [
   'catalog.tool.search',
+  // Confirmed from use: the Helmsman promoted on-demand tools.
   'catalog.tool.promote',
   'catalog.skill.search',
   'memory.store.get',
+  // Confirmed from use: the Helmsman started runs.
+  'workflow.run.start',
+  // Confirmed from use: the Helmsman waited on runs, its most frequent call.
+  'workflow.wait',
+  // Confirmed from use: the Helmsman verified runs.
+  'workflow.run.detail',
 ];
 
 /**
@@ -28,7 +36,7 @@ export const HELMSMAN_BASIC_OPERATIONS: readonly string[] = [
  * Discoverable, grouped by domain (each domain is also hinted next to its
  * SpaceContext inventory so Helmsman knows the exact op to promote):
  * - **Plan** — the plan node reads and writes (Plan 322).
- * - **Skills / workflows** — run, resume, cancel and wait on a skill run, plus
+ * - **Skills / workflows** — resume and cancel a skill run, plus
  *   direct inspect/patch of a skill (authoring normally runs through
  *   compose-skill), the run ledger, the list ops, archive/purge preview,
  *   campaign start and edits.
@@ -94,14 +102,10 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'workflow.campaign.get',
   'ui.artifact.render',
   'ui.surface.visualize',
-  // Run / route skills — the main job, promoted in the turn of the skill search.
+  // Route skills beside the pinned run tools (HELMSMAN_BASIC_OPERATIONS).
   'workflow.manage.get',
-  'workflow.run.start',
   'workflow.run.resume',
   'workflow.run.cancel',
-  'workflow.run.detail',
-  // Wait on an event instead of asking again on a schedule (Plan 339 D1).
-  'workflow.wait',
   // skills / workflows — inspect + patch a skill directly, deep run history,
   // the list ops (context carries the active list), archive/purge preview.
   'workflow.manage.list',

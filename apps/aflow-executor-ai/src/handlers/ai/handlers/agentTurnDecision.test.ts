@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTurnInput } from '../schema.js';
 import {
+  TOOL_NOT_LOADED_CODE,
   buildAgentDecisionRawJsonSchema,
   validateAgentDecisionForPersistence,
 } from './agentTurnDecision.js';
@@ -276,5 +277,71 @@ describe('validateAgentDecisionForPersistence — submit_output defers to handle
     );
     expect(result.kind).toBe('accepted');
     expect(submitOutputCallingValidateToolArgs).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================================
+
+function inputWithPromote(): AgentTurnInput {
+  const base = baseInput();
+  return baseInput({
+    availableTools: [
+      ...base.availableTools,
+      {
+        toolId: 'catalog.tool.promote',
+        operationId: 'catalog.tool.promote',
+        stepType: 'catalog',
+        name: 'Promote',
+        inputSchema: { type: 'object', properties: { toolIds: { type: 'array' } } },
+      },
+    ],
+  });
+}
+
+describe('validateAgentDecisionForPersistence — a call to an operation not loaded', () => {
+  const startRun: AgentTurnDecision = {
+    action: 'invoke_step',
+    toolId: 'workflow.run.start',
+    args: { slug: 'x' },
+  };
+
+  it('teaches the promotion with the exact id when the turn carries catalog.tool.promote', () => {
+    const result = validateAgentDecisionForPersistence(inputWithPromote(), noopDeps, startRun);
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe(TOOL_NOT_LOADED_CODE);
+    expect(result.reason).toContain('catalog.tool.promote({"toolIds": ["workflow.run.start"]})');
+    expect(result.reason).toContain('Do not call another tool in its place.');
+  });
+
+  it('names the operation id when the model sends its function name', () => {
+    const result = validateAgentDecisionForPersistence(inputWithPromote(), noopDeps, {
+      action: 'invoke_steps',
+      calls: [{ toolId: 'workflow_run_start', args: { slug: 'x' } }],
+    });
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe(TOOL_NOT_LOADED_CODE);
+    expect(result.reason).toContain('"workflow.run.start" in calls[0]');
+    expect(result.reason).toContain('["workflow.run.start"]');
+  });
+
+  it('keeps the unknown-tool refusal for a turn that cannot promote', () => {
+    const result = validateAgentDecisionForPersistence(baseInput(), noopDeps, startRun);
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe('unknown_step');
+    expect(result.reason).toContain('Available: memory.store.put');
+  });
+
+  it('keeps the unknown-tool refusal for a name that is no operation', () => {
+    const result = validateAgentDecisionForPersistence(inputWithPromote(), noopDeps, {
+      action: 'invoke_step',
+      toolId: 'integration_list',
+      args: {},
+    });
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe('unknown_step');
   });
 });

@@ -144,13 +144,16 @@ const onDemand = (): string[] =>
   HELMSMAN_DISCOVERY_PRESET.filter((id) => isOperationComposed(id, processEditionDescriptor()));
 
 describe('the Helmsman basics (Plan 352 §3.1)', () => {
-  it('pins exactly the four basics', async () => {
+  it('pins exactly the basics', async () => {
     expect([...HELMSMAN_BASIC_OPERATIONS].sort()).toEqual(
       [
         'catalog.skill.search',
         'catalog.tool.promote',
         'catalog.tool.search',
         'memory.store.get',
+        'workflow.run.start',
+        'workflow.wait',
+        'workflow.run.detail',
       ].sort(),
     );
     const turn = await assemble();
@@ -166,7 +169,7 @@ describe('the Helmsman basics (Plan 352 §3.1)', () => {
     withHandOff.steps.push({
       stepId: 'hand-off',
       stepType: 'workflow',
-      operation: 'workflow.run.start',
+      operation: 'workflow.run.resume',
       name: 'Hand off',
       config: {},
       onSuccess: { next: [{ stepId: turnStep.stepId }] },
@@ -175,24 +178,24 @@ describe('the Helmsman basics (Plan 352 §3.1)', () => {
     } as unknown as StepDefinition);
     const turn = await assemble({}, withHandOff);
     expect(turn.toolIds).toContain('hand-off');
-    expect(turn.toolIds).not.toContain('workflow.run.start');
+    expect(turn.toolIds).not.toContain('workflow.run.resume');
   });
 
   it('keeps an operator pin on the surface regardless of the basics rule', async () => {
     const turn = await assemble({
-      capabilityDiscovery: { operationPlacements: { 'workflow.run.start': 'always_on' } },
+      capabilityDiscovery: { operationPlacements: { 'workflow.manage.get': 'always_on' } },
     });
-    expect(turn.toolIds).toContain('workflow.run.start');
+    expect(turn.toolIds).toContain('workflow.manage.get');
     for (const id of HELMSMAN_BASIC_OPERATIONS) expect(turn.toolIds).toContain(id);
-    expect(idsListed(turn.awareness).get('workflow.run')).not.toContain('workflow.run.start');
+    expect(idsListed(turn.awareness).get('workflow.manage')).not.toContain('workflow.manage.get');
   });
 });
 
 describe('the awareness block lists every on-demand id by group (Plan 352 S4)', () => {
   it('names an unpinned non-basic operation under its group', async () => {
     const turn = await assemble();
-    expect(turn.toolIds).not.toContain('workflow.run.start');
-    expect(idsListed(turn.awareness).get('workflow.run')).toContain('workflow.run.start');
+    expect(turn.toolIds).not.toContain('workflow.manage.get');
+    expect(idsListed(turn.awareness).get('workflow.manage')).toContain('workflow.manage.get');
     expect(idsListed(turn.awareness).get('plan.node')).toContain('plan.node.get');
   });
 

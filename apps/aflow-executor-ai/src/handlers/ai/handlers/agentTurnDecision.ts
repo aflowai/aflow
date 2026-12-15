@@ -9,8 +9,11 @@ import {
   DECISION_MESSAGE_MAX,
   DECISION_REASONING_MAX,
   buildImplicitTextOnlyAgentDecision,
+  buildOperationId,
   findBlockedSignalTool,
+  getAllOperations,
   getAllowedAgentDecisionActions,
+  getOperation,
   normalizeDisallowedPauseDecision,
 } from '@aflow/schemas';
 import type {
@@ -25,6 +28,7 @@ import type { HandlerDeps } from './types.js';
 import { chatMessageToAiMessage } from './agentMessageConversion.js';
 import { coerceStringifiedToolArgs } from './coerceToolArgs.js';
 import { toolImageResolver } from './mediaSourceRef.js';
+import { toolIdToFnName } from './agentNativeFunctionCalling.js';
 
 function mergeJsonCallUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   const sumOptional = (x: number | undefined, y: number | undefined): number | undefined =>
@@ -262,6 +266,59 @@ export function buildAgentDecisionRawJsonSchema(params: AgentTurnInput): Record<
   };
 }
 
+const CATALOG_PROMOTE_OPERATION_ID = buildOperationId('catalog', 'tool', 'promote');
+
+/** The code of a refused call to an operation the turn did not load. */
+export const TOOL_NOT_LOADED_CODE = 'tool_not_loaded';
+
+/**
+ * The operation a tool name the turn does not carry names, in either spelling
+ * the model sends: the id itself, or its function name (`workflow_run_start`).
+ */
+function operationIdForToolName(toolName: string): string | undefined {
+  if (getOperation(toolName) !== undefined) return toolName;
+  for (const operationId of getAllOperations().keys()) {
+    if (toolIdToFnName(operationId) === toolName) return operationId;
+  }
+  return undefined;
+}
+
+/**
+ * The refusal of a call to a tool the turn does not carry. When the tool is a
+ * platform operation and the turn carries catalog.tool.promote, it teaches the
+ * promotion with the exact id. Without it, a model calls the nearest loaded
+ * tool in its place.
+ */
+function unknownToolRefusal(
+  toolName: string,
+  toolMap: ReadonlyMap<string, AgentToolSpec>,
+  where: string,
+): { kind: 'repairable_reject'; reason: string; code: string } {
+  const operationId = operationIdForToolName(toolName);
+  const canPromote = [...toolMap.values()].some(
+    (t) =>
+      t.toolId === CATALOG_PROMOTE_OPERATION_ID || t.operationId === CATALOG_PROMOTE_OPERATION_ID,
+  );
+  if (operationId !== undefined && canPromote) {
+    return {
+      kind: 'repairable_reject',
+      reason:
+        `"${operationId}"${where} is an operation, but it is not loaded on your tool list this turn. ` +
+        `Promote it with ${CATALOG_PROMOTE_OPERATION_ID}({"toolIds": ["${operationId}"]}). ` +
+        'It becomes callable on your next turn. ' +
+        'Do not call another tool in its place.',
+      code: TOOL_NOT_LOADED_CODE,
+    };
+  }
+  return {
+    kind: 'repairable_reject',
+    reason:
+      `Agent selected unknown tool "${toolName}"${where}. ` +
+      `Available: ${Array.from(toolMap.keys()).join(', ')}`,
+    code: 'unknown_step',
+  };
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -300,13 +357,7 @@ export function validateAgentDecisionForPersistence(
 
   if (decision.action === 'invoke_step') {
     if (!toolMap.has(decision.toolId)) {
-      return {
-        kind: 'repairable_reject',
-        reason:
-          `Agent selected unknown tool "${decision.toolId}". ` +
-          `Available: ${Array.from(toolMap.keys()).join(', ')}`,
-        code: 'unknown_step',
-      };
+      return unknownToolRefusal(decision.toolId, toolMap, '');
     }
     if (!isPlainObject(decision.args)) {
       return {
@@ -353,13 +404,7 @@ export function validateAgentDecisionForPersistence(
     }
     for (const [i, call] of decision.calls.entries()) {
       if (!toolMap.has(call.toolId)) {
-        return {
-          kind: 'repairable_reject',
-          reason:
-            `Agent selected unknown tool "${call.toolId}" in calls[${String(i)}]. ` +
-            `Available: ${Array.from(toolMap.keys()).join(', ')}`,
-          code: 'unknown_step',
-        };
+        return unknownToolRefusal(call.toolId, toolMap, ` in calls[${String(i)}]`);
       }
       if (!isPlainObject(call.args)) {
         return {

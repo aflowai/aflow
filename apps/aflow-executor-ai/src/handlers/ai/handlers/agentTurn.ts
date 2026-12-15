@@ -20,6 +20,7 @@ import {
   repairPersistableAgentDecision,
   InvalidAgentTurnDecisionError,
   mergeCostBreakdown,
+  TOOL_NOT_LOADED_CODE,
 } from './agentTurnDecision.js';
 import type { AgentModelExecutionResult } from './agentTurnModel.js';
 import { executeAgentModel } from './agentTurnModel.js';
@@ -125,6 +126,16 @@ export function buildToolRepairPrompt(
       'call again with FEWER items in it — one or two at a time — and continue in the calls ' +
       'after it. If you were reasoning at length first, keep it shorter so the call itself ' +
       'has room.'
+    );
+  }
+
+  // A tool that is not loaded needs a promotion, not the same call again, and
+  // not a different loaded tool in its place.
+  if (reject.code === TOOL_NOT_LOADED_CODE) {
+    return (
+      whichCall +
+      `Reason the call was not accepted: ${reject.reason}\n(code: ${reject.code})\n\n` +
+      'Call catalog.tool.promote with that id now. Make the call you intended on your next turn.'
     );
   }
 

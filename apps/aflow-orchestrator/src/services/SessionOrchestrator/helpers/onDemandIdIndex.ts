@@ -44,7 +44,7 @@ export function buildOnDemandIdIndex(
   const markdown = [
     '## On-demand operations',
     `${String(coreToolCount)} tools are loaded. The ${String(operations.length)} operations below are not, listed by group. An id is its group, a dot and a verb: plan.node with get is plan.node.get.`,
-    'Promote ids with catalog.tool.promote({toolIds: [...]}), with no search first. They become callable on your next turn, so promote in the same turn as the call that shows the need, such as workflow.run.start beside catalog.skill.search.',
+    'Promote ids with catalog.tool.promote({toolIds: [...]}), with no search first. They become callable on your next turn, so promote in the same turn as the call that shows the need, such as workflow.manage.get beside catalog.skill.search.',
     ...lines,
     'Bound API and MCP tools are not listed. Find them with catalog.tool.search({query: "your intent"}).',
   ].join('\n');

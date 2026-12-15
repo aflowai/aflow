@@ -1,5 +1,15 @@
 import { MEMORY_READ_BUDGET_CHARS } from '@aflow/memory-paths';
-import { getOperation } from '@aflow/schemas';
+import { buildOperationId, getOperation } from '@aflow/schemas';
+
+export const CATALOG_PROMOTE_OPERATION_ID = buildOperationId('catalog', 'tool', 'promote');
+
+/**
+ * A model whose intended tool is not loaded calls the nearest loaded one
+ * instead, and repeats it, rather than promoting the one it needs. The
+ * identical-call warning names promotion for that case.
+ */
+export const PROMOTE_INSTEAD_OF_REPEAT_LINE =
+  'If the tool you intend is not on your list, promote it with catalog.tool.promote.';
 
 /**
  * Arguments a tool requires to DIFFER on every call, so that a replay can be
@@ -353,11 +363,16 @@ function warningSeverity(verdict: RepeatVerdict): LoopWarning['severity'] | unde
   return verdict === 'warning' || verdict === 'final_warning' ? verdict : undefined;
 }
 
-/** The identical-call warning for this count, or undefined when the rule does not warn. */
+/**
+ * The identical-call warning for this count, or undefined when the rule does
+ * not warn. `suggestPromotion` adds the promotion line. A repeated read of a
+ * stored target never gets it: that model is reading what it intends.
+ */
 export function identicalCallLoopWarning(
   count: RepeatCount,
   callSignature: string,
   readsTarget: boolean,
+  suggestPromotion = false,
 ): LoopWarning | undefined {
   const severity = warningSeverity(count.verdict);
   if (severity === undefined) return undefined;
@@ -370,7 +385,8 @@ export function identicalCallLoopWarning(
     message: readsTarget
       ? repeatedReadWarning(count.consecutiveCount)
       : `You have invoked the exact same tool call ${String(count.consecutiveCount)} times in a row. ` +
-        'Do not repeat it again unless the input has materially changed.',
+        'Do not repeat it again unless the input has materially changed.' +
+        (suggestPromotion ? ` ${PROMOTE_INSTEAD_OF_REPEAT_LINE}` : ''),
     instruction:
       remainingBeforePause > 1
         ? `Choose a meaningfully different next action. ${String(remainingBeforePause)} more identical repeats will pause the run for user input.`
@@ -469,11 +485,16 @@ export interface LoopTurnVerdict {
  * Runs both loop rules over one turn's tool calls. Each rule writes its own
  * warning, so a turn that trips both carries two. A stop from either rule
  * pauses a conversation with a person and fails an unattended run.
+ *
+ * `canPromote` says the turn's surface carries catalog.tool.promote. Only
+ * then does the identical-call warning name it, and never for a repeated
+ * promotion.
  */
 export function evaluateLoopTurn(
   previous: LoopTurnState,
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation = toolIdIsOperation,
+  canPromote = false,
 ): LoopTurnVerdict {
   const callSignature = buildCallSignature(calls);
   const identical = countRepeatedCall(previous.recentSignatures, callSignature);
@@ -517,6 +538,7 @@ export function evaluateLoopTurn(
     identical,
     callSignature,
     readsStoredTarget(calls, resolveOperation),
+    canPromote && !calls.some((c) => resolveOperation(c.toolId) === CATALOG_PROMOTE_OPERATION_ID),
   );
   const sameTargetWarning = sameTargetLoopWarning(sameTarget);
   return {
