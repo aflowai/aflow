@@ -421,6 +421,7 @@ _The gap the S6 slices close:_ history is 70 percent of a Full Circle turn's pro
 _Exit of each S6 slice:_ one read of the seed below, the same section-attributed read before and after the slice. A slice's tests passing is necessary but not sufficient. The read is the exit.
 
 - The seed is `scripts/seed-long-conversation.mjs`. Run it as `AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <Full Circle's space id>`.
+- The first read, before any S6 slice runs, passes `--first-read`, the default. It exits 1 when history is under 65 percent. Every later read passes `--slice-read`, which has no floor and exits 0 whatever the share.
 - It starts one Helmsman conversation and sends 40 operator turns, one after each answer. The turns are fixed in the script and ask for reads only.
 - It then reads the last turn's estimate from `GET /v1/sessions/:id/chat-history` and prints four sections: system, context, tools and history.
 - System, context and tools are Full Circle's fixed parts as the stack builds them. The 40 operator turns are one sentence each, under 1,500 tokens of history together.
@@ -457,9 +458,15 @@ The slice respects the provider's documented limits and lifetimes. It reads usag
 
 _The gap the Anthropic slice closes:_ on an Anthropic model the request today carries no explicit cache breakpoints. The provider's automatic caching is the only caching. So the stable tiers are not pinned: tools, the system prompt and the stable context, and the run-stable tier.
 
-_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. Three terms fix what is read:
+_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. These terms fix what is read:
 
-- The conversation is the one `scripts/seed-long-conversation.mjs` starts, the same seed as S6's exits, run on an Anthropic model.
+- The space is a scratch space created for the exit run. The owner configures it with an Anthropic model. No space in use switches models.
+- The conversation is the one `scripts/seed-long-conversation.mjs` starts in that space, the same seed as S6's exits.
+- Run it as `AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <scratch space id> --model <Anthropic model id> --slice-read`.
+- `--space` names the scratch space. `--model` names the model the owner configured, and the seed exits 1 when any model call reports another model.
+- `--slice-read` drops the 65 percent floor, which is a precondition of S6's seed only.
+- For every turn in the window, the seed prints the section split: system, context, tools, history, the total and history's share.
+- Beside the split, each turn prints the usage read-back's `promptTokens`, `cacheReadTokens` and `cacheWriteTokens`, summed over the turn's model calls and listed per call.
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 

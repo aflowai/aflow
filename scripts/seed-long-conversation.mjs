@@ -1,18 +1,31 @@
 #!/usr/bin/env node
 /**
- * The seeded long conversation of Plan 352's S6 slices. It starts one Helmsman
- * conversation in a space and sends the same 40 operator turns, one at a time,
- * each after the previous turn has answered. Then it reads the last turn's
- * section-attributed prompt estimate from the Context tab's route and prints
- * it as JSON: system, context, tools, history, the total and history's share.
+ * The seeded long conversation of Plan 352's S6 slices and its Anthropic slice.
+ * It starts one Helmsman conversation in a space and sends the same 40
+ * operator turns, one at a time, each after the previous turn has answered.
+ * The turns ask for reads only, so the seed changes nothing in the space.
  *
- * Each S6 slice runs it once on the stack before the slice and once after, in
- * Full Circle's space. The turns ask for reads only, so the seed changes
- * nothing in the space. It exits 1 when history is under 65 percent of the
- * estimate, because such a seed does not hold the history gap the slice reads.
+ * After each turn it reads that turn's section-attributed prompt estimate from
+ * the Context tab's route. It also reads the usage of each model call the turn
+ * made from the session's events. It prints JSON with one entry per turn: the
+ * section split and the calls' prompt, cache-read and cache-write tokens. The
+ * last turn's section split is printed again at the top as the read.
+ *
+ * Modes:
+ *   --first-read  The default. The read taken before any S6 slice runs. It
+ *                 exits 1 when history is under 65 percent of the estimate,
+ *                 because such a seed does not hold the history gap.
+ *   --slice-read  Any later read: a slice's before-read or after-read, or the
+ *                 Anthropic slice's read. It prints the same output with no
+ *                 floor and exits 0 whatever history's share is. The reader
+ *                 compares the before-read and the after-read.
+ *
+ * --model <id> names the model the space runs. The seed does not set the
+ * model. It exits 1 when any model call reports another model.
  *
  * Run:
- *   AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <spaceId> [--api <url>]
+ *   AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <spaceId>
+ *     [--first-read | --slice-read] [--model <modelId>] [--api <url>]
  */
 
 const TURN_TIMEOUT_MS = 600_000;
@@ -43,15 +56,32 @@ const OPERATOR_TURNS = TOPICS.flatMap((topic) =>
 );
 
 function parseArgs(argv) {
-  const args = { space: undefined, api: process.env['AFLOW_API_URL'] ?? 'http://localhost:3000' };
-  for (let i = 0; i < argv.length; i += 2) {
+  /** @type {{ space?: string, model?: string, mode?: string, api: string }} */
+  const args = { api: process.env['AFLOW_API_URL'] ?? 'http://localhost:3000' };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === '--first-read' || flag === '--slice-read') {
+      const mode = flag.slice(2);
+      if (args.mode && args.mode !== mode) {
+        throw new Error('Pass --first-read or --slice-read, not both');
+      }
+      args.mode = mode;
+      continue;
+    }
     const value = argv[i + 1];
-    if (argv[i] === '--space' && value) args.space = value;
-    else if (argv[i] === '--api' && value) args.api = value;
-    else throw new Error(`Unexpected argument ${argv[i]}`);
+    if (flag === '--space' && value) args.space = value;
+    else if (flag === '--model' && value) args.model = value;
+    else if (flag === '--api' && value) args.api = value;
+    else throw new Error(`Unexpected argument ${flag}`);
+    i += 1;
   }
   if (!args.space) throw new Error('--space <spaceId> is required');
-  return { space: args.space, api: args.api.replace(/\/$/, '') };
+  return {
+    space: args.space,
+    model: args.model,
+    mode: args.mode ?? 'first-read',
+    api: args.api.replace(/\/$/, ''),
+  };
 }
 
 async function call(api, key, method, path, body) {
@@ -81,8 +111,61 @@ async function waitForInput(api, key, sessionId, sq, previousStepId) {
   throw new Error(`Session ${sessionId} did not answer a turn within ${TURN_TIMEOUT_MS / 1000}s`);
 }
 
+function sectionSplit(estimate) {
+  return {
+    system: estimate.system,
+    context: estimate.context,
+    tools: estimate.tools,
+    history: estimate.history,
+    total: estimate.total,
+    historyShare: estimate.total ? estimate.history / estimate.total : undefined,
+  };
+}
+
+const EVENTS_PAGE = 1000;
+
+/**
+ * The usage of each model call not yet seen, from the newest page of the
+ * session's events. One operator turn writes far fewer events than a page.
+ */
+async function readNewCalls(api, key, sessionId, sq, seen) {
+  const path = `/v1/sessions/${sessionId}/events?limit=${EVENTS_PAGE}&${sq}`;
+  const page = await call(api, key, 'GET', path);
+  const calls = [];
+  for (const event of page.events ?? []) {
+    if (!event.usage || seen.has(event.eventId)) continue;
+    if (event.eventType !== 'StepSucceeded' && event.eventType !== 'StepCompleted') continue;
+    seen.add(event.eventId);
+    calls.push({
+      sequenceNumber: event.sequenceNumber,
+      provider: event.usage.provider,
+      model: event.usage.model,
+      promptTokens: event.usage.promptTokens,
+      cacheReadTokens: event.usage.cacheReadTokens ?? 0,
+      cacheWriteTokens: event.usage.cacheWriteTokens ?? 0,
+    });
+  }
+  calls.sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  return calls.map(({ sequenceNumber: _sequenceNumber, ...rest }) => rest);
+}
+
+/** One turn's section split, beside the cache usage of the model calls it made. */
+async function readTurn(api, key, sessionId, sq, seen, turn) {
+  const history = await call(api, key, 'GET', `/v1/sessions/${sessionId}/chat-history?${sq}`);
+  const calls = await readNewCalls(api, key, sessionId, sq, seen);
+  const sum = (field) => calls.reduce((total, c) => total + (c[field] ?? 0), 0);
+  return {
+    turn,
+    ...sectionSplit(history.tokenEstimate ?? {}),
+    promptTokens: sum('promptTokens'),
+    cacheReadTokens: sum('cacheReadTokens'),
+    cacheWriteTokens: sum('cacheWriteTokens'),
+    calls,
+  };
+}
+
 async function main() {
-  const { space, api } = parseArgs(process.argv.slice(2));
+  const { space, model, mode, api } = parseArgs(process.argv.slice(2));
   const key = process.env['AFLOW_API_KEY'];
   if (!key) throw new Error('Set AFLOW_API_KEY to a key of a member of the space');
   const sq = `spaceId=${encodeURIComponent(space)}`;
@@ -94,7 +177,9 @@ async function main() {
     input: { input: first },
   });
   const sessionId = started.sessionId;
+  const seen = new Set();
   let stepId = await waitForInput(api, key, sessionId, sq, undefined);
+  const turns = [await readTurn(api, key, sessionId, sq, seen, 1)];
   for (const [index, message] of rest.entries()) {
     console.error(`turn ${index + 2} of ${OPERATOR_TURNS.length}`);
     await call(api, key, 'POST', `/v1/sessions/${sessionId}/resume?${sq}`, {
@@ -102,23 +187,23 @@ async function main() {
       input: { input: message },
     });
     stepId = await waitForInput(api, key, sessionId, sq, stepId);
+    turns.push(await readTurn(api, key, sessionId, sq, seen, index + 2));
   }
 
-  const history = await call(api, key, 'GET', `/v1/sessions/${sessionId}/chat-history?${sq}`);
-  const estimate = history.tokenEstimate ?? {};
-  const read = {
-    sessionId,
-    operatorTurns: OPERATOR_TURNS.length,
-    system: estimate.system,
-    context: estimate.context,
-    tools: estimate.tools,
-    history: estimate.history,
-    total: estimate.total,
-    historyShare: estimate.total ? estimate.history / estimate.total : undefined,
-    promptTokens: history.usage?.promptTokens,
-  };
+  const { turn: _turn, calls: _calls, ...last } = turns[turns.length - 1];
+  const read = { sessionId, mode, operatorTurns: OPERATOR_TURNS.length, ...last, turns };
   console.log(JSON.stringify(read, null, 2));
-  if (!(read.historyShare >= MIN_HISTORY_SHARE)) {
+
+  if (model) {
+    const others = turns.flatMap((t) => t.calls.filter((c) => c.model !== model));
+    if (others.length > 0) {
+      console.error(`${others.length} model calls ran on a model other than ${model}`);
+      process.exit(1);
+    }
+  }
+  // The gate is the seed's precondition, read once before any S6 slice runs.
+  // A later read has no floor: a slice that closes its share lowers history's.
+  if (mode === 'first-read' && !(read.historyShare >= MIN_HISTORY_SHARE)) {
     console.error(`History is under ${MIN_HISTORY_SHARE * 100} percent of the estimate`);
     process.exit(1);
   }
