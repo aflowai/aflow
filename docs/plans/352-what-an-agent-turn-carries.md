@@ -454,7 +454,7 @@ Each S6 slice claims the share in this table. The design document may change a r
 | S6b      | Summarising or compacting history, (b)    | At least 25 percent                    | Set by S6's design document. Compaction starts at 102,247 after a clear, so history reads at most 61,498 plus one turn's growth of about 5,000. That is 66,498 against Full Circle's 88,626 (§1.1). A read lower in the cycle closes more. |
 | S6c      | Notes or memory outside the context, (c)  | 0 percent                              | A note outside the context removes no history by itself. The claim is that it adds none.                                                                                                                                                   |
 
-The read passes when the closed share is within five points of the slice's claimed share. A slice whose read misses by more than five points, either way, fails its exit.
+A slice that claims an exact share passes when the closed share is within five points of it. A read that misses by more than five points, either way, fails its exit. A slice that claims a floor, such as S6b's "at least 25 percent", passes when the closed share is at least the floor less five points. Its read has no upper limit, because a read lower in S6b's sawtooth closes more.
 
 _Rejected for S6 — read the live Full Circle conversation in place of the seeded 40-turn one:_ the live conversation cannot be reproduced, so a before-read and an after-read would not read the same turns.
 
