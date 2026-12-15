@@ -418,7 +418,24 @@ _Exit of the design document:_ the owner reads and approves three parts. They ar
 
 _The gap the S6 slices close:_ history is 70 percent of a Full Circle turn's prompt tokens. The figure is measured on this conversation's own turn events. They are the per-turn prompt-token counts the provider reports, attributed to sections by the request build.
 
-_Exit of each S6 slice:_ one read on a seeded long conversation, the same section-attributed read before and after the slice. The read shows the slice's stated share of the history-token gap closed. Each slice's brief names the share it claims, and the read confirms or refutes it. A slice's tests passing is necessary but not sufficient. The read is the exit.
+_Exit of each S6 slice:_ one read of the seed below, the same section-attributed read before and after the slice. A slice's tests passing is necessary but not sufficient. The read is the exit.
+
+- The seed is `scripts/seed-long-conversation.mjs`. Run it as `AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <Full Circle's space id>`.
+- It starts one Helmsman conversation and sends 40 operator turns, one after each answer. The turns are fixed in the script and ask for reads only.
+- It then reads the last turn's estimate from `GET /v1/sessions/:id/chat-history` and prints four sections: system, context, tools and history.
+- System, context and tools are Full Circle's fixed parts as the stack builds them. The 40 operator turns are one sentence each, under 1,500 tokens of history together.
+- History must be at least 65 percent of the estimate, within five points of the gap's 70 percent. Below 65 the script exits 1, and the read does not count.
+- The history-token gap is the history section of the read before the slice. A slice's closed share is that section's fall after the slice, over its value before.
+
+Each S6 slice claims the share in this table. The design document may change a row, with its basis, before the read taken ahead of that slice. A brief restates the row and does not set it.
+
+| S6 slice | Subject of the design                     | Claimed share of the history-token gap | Basis, derived and not measured                                                                                          |
+| -------- | ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| S6a      | Folding or clearing old tool results, (a) | 44 percent                             | S6 as first designed sends about 39,000 fewer at the plateau. That is 44 percent of Full Circle's 88,626 history (§1.1). |
+| S6b      | Summarising or compacting history, (b)    | 0 percent                              | Compaction starts only above 70 percent of the working budget after a clear. The 40 turns are not expected to reach it.  |
+| S6c      | Notes or memory outside the context, (c)  | 0 percent                              | A note outside the context removes no history by itself. The claim is that it adds none.                                 |
+
+The read passes when the closed share is within five points of the slice's claimed share. A slice whose read misses by more than five points, either way, fails its exit.
 
 **The Anthropic slice.** Anthropic is fully enabled, as a slice inside this plan after the token slices. On an Anthropic model, the request carries the provider's explicit cache breakpoints at the places S2's order gives:
 
