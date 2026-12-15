@@ -57,6 +57,12 @@ describe('Fireworks session affinity (Plan 352 S1)', () => {
     return new Headers(init?.headers).get('x-session-affinity');
   }
 
+  function sentCacheKey(fetchMock: ReturnType<typeof stubFetch>): unknown {
+    const body = fetchMock.mock.calls[0]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('expected a JSON string body');
+    return (JSON.parse(body) as { prompt_cache_key?: unknown }).prompt_cache_key;
+  }
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -66,6 +72,7 @@ describe('Fireworks session affinity (Plan 352 S1)', () => {
     const adapter = createFireworksAdapter({ apiKey: 'not-a-real-key', maxRetries: 0 });
     await adapter.generateText(request);
     expect(sentAffinity(fetchMock)).toBe('conversation-ef589e68');
+    expect(sentCacheKey(fetchMock)).toBe(request.runId);
   });
 
   it('keys generateJson to the conversation', async () => {
@@ -73,6 +80,7 @@ describe('Fireworks session affinity (Plan 352 S1)', () => {
     const adapter = createFireworksAdapter({ apiKey: 'not-a-real-key', maxRetries: 0 });
     await adapter.generateJson({ ...request, schema: z.object({ ok: z.boolean() }) });
     expect(sentAffinity(fetchMock)).toBe('conversation-ef589e68');
+    expect(sentCacheKey(fetchMock)).toBe(request.runId);
   });
 
   it('keys a streamed turn to the conversation', async () => {
@@ -84,6 +92,7 @@ describe('Fireworks session affinity (Plan 352 S1)', () => {
     }
     await response;
     expect(sentAffinity(fetchMock)).toBe('conversation-ef589e68');
+    expect(sentCacheKey(fetchMock)).toBe(request.runId);
   });
 });
 
