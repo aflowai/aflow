@@ -1,10 +1,10 @@
 # Plan 352 — What an agent turn carries
 
-**Status:** decided in part, S1 built in part, S2 and S4 built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live. It is keyed to the conversation's run id and sent on each Fireworks request. Its interim read in §6 fell under 50% on the evidence so far. S1's `prompt_cache_key` body key is not built. PR #483, open and pending merge, carries it. Once #483 merges and the stack restarts onto it, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). S3's deliverable so far is this document alone. Its constant, `PROMOTED_TOOL_IDLE_TURNS`, lands in the demotion slice with the code that reads it (§3.3). PR #480, which carries S2, has merged, and the stack has run it since the 01:20Z restart onto `fe395a1c` on 2026-12-15. S4 merged as #487 and is live. Its exit failed, and the S4 exit findings in §3.3 set out its fixes. S3, S5 and S6 are not built.
+**Status:** decided, S1 to S4 built. The owner's decisions of 2026-12-14 accept S1 to S5 (§6). The owner's decisions of 2026-12-15 make S6 a go as a sourced redesign and add an Anthropic slice after the token slices (§6, the next work). S2 was accepted on the condition that §5.1 now meets. S1's `x-session-affinity` header is built and live since #479. It is keyed to the conversation's run id and sent on each Fireworks request. S1's `prompt_cache_key` body key has merged as PR #483 (`a0881b21`). S1 fails its exit on the interim evidence of 2026-12-15 00:38Z (§6, S1's interim verdict). Once the stack runs #483, the operator's marks of 2026-12-15 grade the header and the body key together (§6, S1's exit on the body key). PR #480, which carries S2, has merged, and the stack has run it since the 01:20Z restart onto `fe395a1c` on 2026-12-15. S3 has merged as PR #485 (squash `5bd81bcb`, 2026-12-15). Its constant, `PROMOTED_TOOL_IDLE_TURNS`, landed with the code that reads it (§3.3). S4 has merged as PR #487 (squash of `ae81d934`, 2026-12-15 10:07Z). Its exit failed, and the S4 exit findings in §3.3 set out its fixes. S5, S6 and the Anthropic slice are not built.
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
-**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6. The owner's exception of 2026-12-15, which allows the one probe of §6 (Not done on purpose).
+**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6. The owner's exception of 2026-12-15, which allows the 20-call probe of §6. The plan's second exception, `scripts/seed-long-conversation.mjs`, which S6's and the Anthropic slice's exits read (Not done on purpose).
 
 **Leaves alone:** all code outside the files the decision card names, every stored row, the Runner and the Coach surfaces, the model each space runs, and `sessions.total_tokens` and `sessions.total_cost_cents`.
 
@@ -23,7 +23,7 @@
 
 **What it affects**
 
-- `packages/ai-client`: the Fireworks adapter sends the `x-session-affinity` header and the `prompt_cache_key` body key (S1). The body key is in PR #483, open and pending merge.
+- `packages/ai-client`: the Fireworks adapter sends the `x-session-affinity` header and the `prompt_cache_key` body key (S1). The body key merged as PR #483 on 2026-12-14.
 - `apps/aflow-executor-ai`: the message order in `conversationStateStore.ts` (S2) and the Helmsman's working budget in `retentionPolicy.ts` (S6).
 - `apps/aflow-orchestrator`: the promoted-tool record, its demotion and the constant `PROMOTED_TOOL_IDLE_TURNS` in `agentTurn.ts`, `catalogToolPromote.ts` and `applyAgentDecision.ts` (S3). Also the awareness block (S4) and `spaceContext.ts` (S5).
 - `packages/cybernetic-runtime`: the attention block, appended after history as a marked message (S2).
@@ -31,6 +31,7 @@
 - `packages/schemas`: the top-level shape of `SpaceContext`, with an agent list it lacks today. Also one new operation, `space.context.open`, and its capability group (S5).
 - `packages/database`: a tenant migration that adds the `space.context` group to the system profiles (S5).
 - The help articles that describe the Helmsman's tools and the space context (S4, S5).
+- `scripts/seed-long-conversation.mjs`: the seeded 40-turn conversation that S6's exits and the Anthropic slice's exit read (§6). It prints each turn's section split and each model call's usage, resolved model and catalog price. It also prints each turn's cost. It reads the model catalog of `packages/ai-client` and changes nothing there.
 
 **Risks**
 
@@ -39,20 +40,21 @@
 - Moving the attention block after history may give its instructions less weight. Mitigation: S2's exit reads the conversations §1.1 identifies by id after it lands.
 - Appending the attention block to history adds tokens on each turn where it changed. Mitigation: after the first copy, only the changed items are appended (§5.1).
 - A Fireworks affinity key may concentrate load on one replica. It saves nothing if routing is not the cause.
-- A smaller history budget clears and compacts more often, and a long run may lose its working set. Mitigation: S6 comes last, after the cache slices have changed its economics.
+- A smaller history budget clears and compacts more often, and a long run may lose its working set. Mitigation: S6 is redesigned from the published form first, and its budget changes only as that design's consequence (§6, the next work).
 
 **Open questions**
 
-- Does S6 run at all? Recommended: decide after S2, from the cached share the Timeline then shows. History read from cache costs a fifth of its price today.
+- Does S6 run at all? Decided by the owner on 2026-12-15: it runs, redone from a sourced design and not as one lower number (§6, the next work).
 - What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL, another model or another provider. Whether to send a TTL is the owner's choice. Sending one is a code change in the Fireworks adapter, which sends no TTL today. Recommended: decide once the next read of S1's exit or the owner's probe of §6 has tested expiry.
 
 **Not done on purpose**
 
 - No durable usage record, no per-space roll-up, no cross-conversation analytics, and no new storage, tables, writers or views.
-- No benchmarks, sweeps or new instrumentation. Plan 349's A1, logging the block hashes, is instrumentation and is left out.
-- The owner's exception of 2026-12-15. The owner directed one bounded probe as the separator between routing failure and expiry. It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. It costs about half a dollar, and no new tooling is kept. It is excepted because the production turn read cannot separate those two causes (§6, S1's interim verdict). The no-benchmarks decision otherwise stands.
+- No benchmarks, sweeps or new instrumentation, with the two exceptions below. Plan 349's A1, logging the block hashes, is instrumentation and is left out.
+- The first exception, the owner's of 2026-12-15. The owner directed one bounded probe as the separator between routing failure and expiry. It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. It costs about half a dollar, and the probe keeps no tooling. It is excepted because the production turn read cannot separate those two causes (§6, S1's interim verdict).
+- The second exception, the seed script `scripts/seed-long-conversation.mjs`. It is kept in the repository, because S6's slices and the Anthropic slice read it before and after each change (§6). It is excepted because the live conversation cannot be reproduced. Its file is in the decision card's affected files. The no-benchmarks decision otherwise stands.
 - No fix to `sessions.total_tokens` or `total_cost_cents` (§1.3).
-- No Anthropic conversation breakpoint (Plan 349 A4). The default model runs on Fireworks.
+- No Anthropic conversation breakpoint (Plan 349 A4) in the token slices. The owner's decision of 2026-12-15 adds it as the Anthropic slice, after the token slices (§6, the next work).
 - No change to the Runner, the Coach or a linked session's agent surface.
 - No change to host context (Plan 348 §5.5). It keeps its unstored tail message, which is that plan's decision.
 - No model change. A cheaper model is the owner's choice per space and is outside this plan.
@@ -60,7 +62,7 @@
 
 **Done when**
 
-- The owner decides S6 after S2 lands.
+- The owner has read S6's design document, its own pull request, before any S6 slice is built.
 - The missing cells of the baseline in §1.1 have been read from the Timeline and Context tabs.
 - Each accepted slice meets its exit in §6.
 
@@ -79,7 +81,7 @@ One table, read from each conversation's own Timeline and Context tabs. The Time
 | Trading Joe, a fresh Helmsman conversation, `c5d479ab` | Medium       | 28,912, after 3 turns             | missing      | missing                    | 7,596       | 4,864        | 13,352: 30 active, 28 pinned, 1 promoted, 13,127 schema tokens, 119 discoverable                        | 3,100                  | Owner's read, Context tab 2026-12-14 21:20Z                                       |
 | A fresh conversation, a quiet space                    | Light        | missing                           | missing      | missing                    | missing     | missing      | missing                                                                                                 | missing                | Not read, see below                                                               |
 
-**The cache baseline.** One conversation, the Full Circle Helmsman's own, run `ef589e68`, one evening, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read. It is the unkeyed baseline: the cached share of these 80 turns, with no affinity key sent. It is not the before window of S1's exit. That window reads 23% over 28 turns of 2026-12-15 on `fe395a1c`, with the header and S2's appended volatile tier but no body key (§6).
+**The cache baseline.** One conversation, the Full Circle Helmsman's own, run `ef589e68`, one evening, 21:47Z to 23:00Z on 2026-12-14, 80 agent turns before #479 went live. 44% of prompt tokens were read from cache. 49 of the 80 turns read under 50%. 36 turns report no `cacheReadTokens` at all, and such a turn counts as zero (appendix). The 80 turns cost $0.756 in total, about $0.0095 a turn. Turns within five minutes of the previous one read 45% from cache. After a longer gap, they read 28%. This measured baseline replaces the 13% this document took from Plan 349's read. It is the unkeyed baseline: the cached share of these 80 turns, with no affinity key sent. It is not the before window of S1's exit. That window reads 23% over 28 turns of 2026-12-15 on `fe395a1c`, with the header and S2's appended volatile tier but no body key (§6).
 
 The apt115 parts are given as recorded: System 7,600, Context 10,100, Tools 14,300 and History 67,000. They already sum to the 99,000 total. The same record also lists 7,600 tokens attributed to no part. That line cannot hold beside the total, so this document reads it as a discrepancy in the source record, not a fifth part. The next read of the Context tab settles which holds, once its route returns a body and not an error.
 
@@ -337,14 +339,14 @@ _Rejected for S2 — keep the unstored tail:_ it differs from the published form
 
 ### What changes
 
-- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents in two places. The `x-session-affinity` header, set to the conversation's run id, is built and live since #479. The `prompt_cache_key` body key, set to the conversation id, is carried by PR #483, open and pending merge. If routing is the cause, the conversation's prefix stays on one replica and is read from cache. The operator's marks of 2026-12-15 grade the header and the body key together (§6).
+- **S1, Plan 349 A2.** The Fireworks adapter sends the session-affinity key Fireworks documents in two places. The `x-session-affinity` header, set to the conversation's run id, is built and live since #479. The `prompt_cache_key` body key, set to the conversation id, merged as PR #483 on 2026-12-14, and the adapter sends it. If routing is the cause, the conversation's prefix stays on one replica and is read from cache. S1's verdict is the recorded fail of 2026-12-15 00:38Z (§6). Once the stack runs #483, the operator's marks of 2026-12-15 grade the header and the body key together (§6).
 - **S2, Plan 349 A3 and A5, as the appended reminder of §5.1.** The volatile tier leaves the system messages before history. On each turn where it changed, it is appended after the newest message as a user-role message wrapped in `<helmsman_attention>` tags. It is stored in history like any other message and never edited. The first copy holds the whole block, and each later copy holds only the items added, changed or removed since the last one. After a compaction, the next copy holds the whole block again. A turn where nothing changed appends nothing. Relative times leave every prefix block. "Proposed 3m ago" becomes an absolute time. The current-time note at the tail carries the clock, and the triggers' times ride it there (#481). They do not move into the triggers fold of §4.
 
 The stable part is then tools, system prompt and the space's top level, in that order. It is the same for every conversation in one space, so a fresh conversation reads it from cache too.
 
 _Rejected for S1 — set the affinity key to the space id:_ every conversation of one space would share one replica, the load risk of S1 at a larger scale. Most of a long turn is the conversation's own history, which a shared key does not help.
 
-_Rejected for S1 — the Anthropic conversation breakpoint (Plan 349 A4):_ the default model runs on Fireworks, so the breakpoint does not reach the turns this plan measures.
+_Rejected for S1 — the Anthropic conversation breakpoint (Plan 349 A4):_ the default model runs on Fireworks, so the breakpoint does not reach the turns this plan measures. The owner's decision of 2026-12-15 takes it up as the Anthropic slice, after the token slices (§6).
 
 _Rejected for S2 — keep the volatile tier before history and change it less often:_ any change still makes the provider reread all of history uncached. The attention block changes whenever the operator or a run acts, so the misses stay.
 
@@ -364,27 +366,38 @@ Ordered by saving per risk. Each is one pull request and can be reverted alone. 
 
 **Blocked: apt115's live Context read.** apt115's Context route answers with the error body §1.1 records, so no exit can read its Context tab today. Its Context baseline is the stored 2026-12-12 figures in §1.1: Tools 14,300, Context 10,100 and History 67,000. Its Timeline read stays in each exit. A condition that needs apt115's live Context read is blocked, not failed, and the slice passes on its other conditions. That condition counts again once the route returns a body with `tokenEstimate` and `toolSurface`.
 
-The S2 exit also sends one plain message per conversation, and the S5 exit two. No exit needs a new tool.
+The S2 exit also sends one plain message per conversation, and the S5 exit two. No other exit needs a new tool. The S6 and Anthropic exits read `scripts/seed-long-conversation.mjs`, added by this plan as the second exception to §8, beside the 20-call probe. The decision card names its file among the affected files.
 
-| Slice | Change                                                                                                                                                                 | Expected saving per turn                           | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| S1    | The Fireworks adapter sends the `x-session-affinity` header, built in #479, and the `prompt_cache_key` body key, in PR #483, open and pending merge, per conversation. | Up to about 50% of the price, or nothing           | The operator's marks of 2026-12-15 decide S1, and no other rule does. They grade the header and the body key together. They sit below the table, under S1's exit on the body key. The interim verdict below records an earlier read and decides nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| S2    | The volatile tier is appended after the newest message as the appended reminder of §5.1, and no relative time sits in a prefix block.                                  | Up to history, on turns where that tier moved      | Pass: over ten turns of Full Circle `ef589e68`, the mean cached share on the Timeline is at least 50% on turns whose attention block changed, against the unkeyed 44% of §1.1's 80 turns. The Context tab shows each change as a `<helmsman_attention>` user-role message after the newest message, and no earlier copy edited. Then one message asks what is pending, and the reply names each pending item the attention block lists. Any miss fails.                                                                                                                                                                                                                                                                                                                                                            |
-| S3    | A call records its turn. A promoted tool unused for `PROMOTED_TOOL_IDLE_TURNS` turns, 16 to start, leaves on a turn whose surface changes anyway.                      | Up to the promoted set, about 9,000 in Full Circle | Pass: over ten turns of Full Circle `ef589e68`, on each turn whose tool surface changed, the Context tab lists no promoted tool that the Timeline shows uncalled for more than 16 turns. No tool is promoted twice in those ten turns. Either miss fails. The 16 is derived, not measured. The evidence that would move it is measured turn counts of discovery and eviction per conversation length. A tool promoted again soon after it was dropped, within the ten turns read, is one such count. It means the window is too short, and the constant rises.                                                                                                                                                                                                                                                     |
-| S4    | The every-turn set becomes the basics of §3.1, everything else is on demand by default, and the awareness block lists on-demand ids by group.                          | About 8,000 sent                                   | Pass: in each of the three conversations §1.1 identifies by id, the Context tab's Tools part reads at least 6,000 tokens below its §1.1 cell. So Full Circle `ef589e68` reads at most 16,696 and Trading Joe `c5d479ab` at most 7,352. apt115 `ec0d0432` reads at most 8,300, 6,000 below its stored 14,300 of 2026-12-12. That condition is blocked on its Context route's error until the route is fixed. Over the ten turns, the Timeline of each of the three shows at most two `catalog.tool.promote` calls. A smaller fall or a third promotion fails. A tool promoted early in all three is evidence for the owner's judgement in §3.2, not a failure.                                                                                                                                                      |
-| S5    | The space context becomes a top level that names every agent, skill, integration, active plan item and memory root, and `space.context.open` opens each one's detail.  | About 8,000 sent in Full Circle                    | Pass: Full Circle `ef589e68`'s Context part reads at least 7,000 tokens below its 10,457 in §1.1, so at most 3,457. Then one message asks "what agents and skills do you have and what is each for". The reply names each agent and skill Space Settings list, with what each is for, and the Timeline shows no `space.context.open` call. Then one message asks about a detail only a fold holds, such as a trigger's cron schedule. The reply gives the value Space Settings show, after a `space.context.open` call on the Timeline. A smaller fall, a wrong or missing name, a fold opened for the first question, or a wrong value fails.                                                                                                                                                                     |
-| S6    | The Helmsman's working budget falls from 185,904 to about 120,000 tokens, for the Helmsman only.                                                                       | Up to about 39,000 sent at the plateau             | Built only if the owner decides so after S2 (open question). Read ten turns of Full Circle `ef589e68`, whose turn of 129,375 tokens already passes 66,000. apt115's turn of about 99,000 passes it too, but its live Context read is blocked on its route's error. Pass: the Context tab's `tokenEstimate.workingBudget` reads about 120,000 on every turn, where today it reads 185,904. By the second turn, `tokenEstimate.history` falls by at least 10,000 from one turn to the next, the mark of a clear. After that fall, no two turns running read a `tokenEstimate.total` above 84,000, where compaction starts. The Timeline shows at most one `memory.store.get` re-read of a cleared tool result. A working budget of 185,904, no such fall, two turns running above 84,000, or a second re-read fails. |
+| Slice | Change                                                                                                                                                                | Expected saving per turn                           | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1    | The Fireworks adapter sends the `x-session-affinity` header, built in #479, and the `prompt_cache_key` body key, merged as PR #483 on 2026-12-14, per conversation.   | Up to about 50% of the price, or nothing           | S1's verdict is the recorded fail of 2026-12-15 00:38Z, the interim verdict below. Once the stack runs #483, the operator's marks of 2026-12-15 grade the header and the body key together. They sit below the table, under S1's exit on the body key.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| S2    | The volatile tier is appended after the newest message as the appended reminder of §5.1, and no relative time sits in a prefix block.                                 | Up to history, on turns where that tier moved      | Pass: over ten turns of Full Circle `ef589e68`, the mean cached share on the Timeline is at least 50% on turns whose attention block changed, against the unkeyed 44% of §1.1's 80 turns. The Context tab shows each change as a `<helmsman_attention>` user-role message after the newest message, and no earlier copy edited. Then one message asks what is pending, and the reply names each pending item the attention block lists. Any miss fails.                                                                                                                                                                                                       |
+| S3    | A call records its turn. A promoted tool unused for `PROMOTED_TOOL_IDLE_TURNS` turns, 16 to start, leaves on a turn whose surface changes anyway.                     | Up to the promoted set, about 9,000 in Full Circle | Pass: over ten turns of Full Circle `ef589e68`, on each turn whose tool surface changed, the Context tab lists no promoted tool that the Timeline shows uncalled for more than 16 turns. No tool is promoted twice in those ten turns. Either miss fails. The 16 is derived, not measured. The evidence that would move it is measured turn counts of discovery and eviction per conversation length. A tool promoted again soon after it was dropped, within the ten turns read, is one such count. It means the window is too short, and the constant rises.                                                                                                |
+| S4    | The every-turn set becomes the basics of §3.1, everything else is on demand by default, and the awareness block lists on-demand ids by group.                         | About 8,000 sent                                   | Pass: in each of the three conversations §1.1 identifies by id, the Context tab's Tools part reads at least 6,000 tokens below its §1.1 cell. So Full Circle `ef589e68` reads at most 16,696 and Trading Joe `c5d479ab` at most 7,352. apt115 `ec0d0432` reads at most 8,300, 6,000 below its stored 14,300 of 2026-12-12. That condition is blocked on its Context route's error until the route is fixed. Over the ten turns, the Timeline of each of the three shows at most two `catalog.tool.promote` calls. A smaller fall or a third promotion fails. A tool promoted early in all three is evidence for the owner's judgement in §3.2, not a failure. |
+| S5    | The space context becomes a top level that names every agent, skill, integration, active plan item and memory root, and `space.context.open` opens each one's detail. | About 8,000 sent in Full Circle                    | Pass: Full Circle `ef589e68`'s Context part reads at least 7,000 tokens below its 10,457 in §1.1, so at most 3,457. Then one message asks "what agents and skills do you have and what is each for". The reply names each agent and skill Space Settings list, with what each is for, and the Timeline shows no `space.context.open` call. Then one message asks about a detail only a fold holds, such as a trigger's cron schedule. The reply gives the value Space Settings show, after a `space.context.open` call on the Timeline. A smaller fall, a wrong or missing name, a fold opened for the first question, or a wrong value fails.                |
+| S6    | The Helmsman's working budget falls from 185,904 to about 120,000 tokens, for the Helmsman only.                                                                      | Up to about 39,000 sent at the plateau             | Replaced by the owner's decisions of 2026-12-15. The exits of S6's design document, S6's slices and the Anthropic slice sit beside each phase, below the table.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-**S1's interim verdict.** The interim read covers 42 agent turns of the Helmsman conversation `ef589e68`, from 23:00Z on 2026-12-14 to 00:37Z on 2026-12-15. They read the header alone, before the body key of #483. With the affinity key live, they read 31% of prompt tokens from cache. 20 of them read nothing, and a turn cost $0.0122. So the header alone fell under 50% on the evidence so far. A zero read means the cache broke at the very start of the prompt. Two causes of the 20 zero reads remain standing (appendix):
+**S1's interim verdict, 2026-12-15 00:38Z.** S1 fails its exit on the interim evidence. Routing is not shown to be the cause of the nothing-cached class. The baseline is the 80 unkeyed turns of §1.1, read 21:47Z to 23:00Z on 2026-12-14, before #479.
 
-- Model identity change. The head is re-resolved on each turn, and a change in the resolved model misses the whole prefix. A change in the tool surface alone breaks the cache from the changed section onward, so it gives a partial read, never a zero read.
-- Provider behaviour. The provider may not honour sticky routing on the affinity key. Or the cache may expire before reuse, because the code sends no TTL and the provider's short default applies.
+- The interim read covers 42 agent turns of the Helmsman conversation `ef589e68`, from 23:00Z on 2026-12-14 to 00:37Z on 2026-12-15, with the affinity key live. They read the header alone, before the body key of #483.
+- They read 31% of prompt tokens from cache. 20 turns read nothing, and 12 more read under 50%. A turn cost $0.0122, against about $0.0095 at the baseline.
+- The key did not raise the cached share, 31% against the unkeyed 44%. Nothing-cached turns are as frequent with it as without it, 20 of 42 against 36 of 80.
+- The read is short of the 80 turns the exit asks for, but it does not point at a pass.
 
-No read in this plan separates model identity from provider behaviour. The gap test leaves both standing after short gaps. The probe holds the model fixed, so it tests routing against expiry only. The model id is observed stable across the read's turns, the same `glm-flash` every turn. That is why model identity is ranked the less likely of the two standing causes.
+Two causes remain standing (appendix):
 
-The next read tests the gap before each zero read, and that test has limits. Zero reads after gaps longer than the provider's retention convict expiry. Zero reads after short gaps leave both causes standing, so the turn read alone cannot separate them. A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the one exception to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs.
+- A head change from tool order. The LRU sort is scoped to the virtual tools the session discovered, so a change there gives a partial read, not a zero one.
+- Expiry or eviction at the provider. The code sends Fireworks no TTL, so the provider's short default applies. The observed shape fits an entry that expires and is rebuilt: runs at 95 to 100%, then nothing, then runs again.
 
-**S1's exit on the body key.** PR #483 is open and pending merge. Once it lands, the Fireworks adapter sends `prompt_cache_key` in every chat completion body, set to the conversation id. The adapter sends no such field until then. The operator set these exit marks on 2026-12-15, and they alone decide S1:
+The next read looks for the observation that separates them:
+
+- A nothing-cached turn should follow a gap longer than the TTL.
+- Equal tool surfaces on two consecutive turns, a short gap between them and a zero read point at the provider.
+- A changed tool surface points at the head change.
+
+A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the first of two exceptions to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs. The second exception is the seed script that S6's and the Anthropic slice's exits read.
+
+**S1's exit on the body key.** PR #483 merged on 2026-12-14. The Fireworks adapter sends `prompt_cache_key` in every chat completion body, set to the conversation id. The operator set these exit marks on 2026-12-15. They grade S1 once the stack runs #483, and until then S1's verdict is the recorded fail of 00:38Z:
 
 - Cached share is one number: the sum of `cacheReadTokens` over the sum of `promptTokens` across the agent turns in the window, a turn without the field counting zero.
 - Window after: the first 30 agent turns of the Full Circle Helmsman conversation of the aflowai workspace, after the stack is restarted onto #483.
@@ -392,6 +405,114 @@ The next read tests the gap before each zero read, and that test has limits. Zer
 - Pass: 50 percent or more. Fail: under 50, and the plan records that this provider's serverless cache did not respond to the header or the body key, with both numbers.
 
 **Two measurements, not one baseline.** The before window's 23 percent is the cached share of 28 turns on 2026-12-15, on `fe395a1c`. That commit carries the `x-session-affinity` header and S2's appended volatile tier, with no body key. The 44% of §1.1 is the cached share of 80 turns of `ef589e68` before #479, with no affinity key sent. S1's exit compares against the 23 percent only. §1.1, S2's exit and the proof section compare against the unkeyed 44%.
+
+**The next work, decided by the owner on 2026-12-15.** History is about 70 percent of a Full Circle turn, so S6 goes ahead of S5. The Anthropic slice follows the token slices. The order is S6's design, S6's slices, S5 and then the Anthropic slice.
+
+**S6, the history budget.** S6 is a go, but not as "lower one number". It is redone the way S2 was. The design document comes first, as its own pull request for the owner to read. It holds three parts:
+
+1. A sourced section, like §5.1, on what the providers and widely used harnesses publish and do about long-conversation history. Its sources are read, not recalled. It covers four subjects:
+   - (a) Folding or clearing old tool results: which ones, by size threshold, age or exempt tool. It also covers what is left in their place, and how the agent gets a cleared result back.
+   - (b) Summarising or compacting history: when it triggers, whether it runs automatically or on demand, what the summary preserves and what stays verbatim.
+   - (c) Notes or memory outside the context as the durable record.
+   - (d) How each of (a) to (c) interacts with the prompt cache, since a history rewrite invalidates it.
+2. One table. For each subject it sets what Aflow does today against the published form, and names the gaps. Today's rows are clearing, with its 2,000-token floor and its last-8-turns rule, compaction, the working budget and active memory.
+3. The slices that close the gaps, each small and reversible, ordered by saving per risk.
+
+The design answers two questions explicitly. Where does folding pay, with its threshold and the basis for that threshold? Does a summarise-on-demand operation belong on the agent's surface? The working budget changes only as a consequence of that design, if at all.
+
+The design starts from the existing tool-result envelope and ref, not new machinery. A tool result reaches the agent as an envelope (`toolResultEnvelope.ts`): status, summary, `outputFields`, and `outputPath` `/run/outputs/<toolCallId>` when the result is stored by reference. A cleared exchange leaves a one-line note with a ref tail (`buildClearedToolLine`, and `formatResultStatus` with `withRefTail`, in `exchangeClearing.ts`). The table's "today" column states exactly what the agent sees for a large result:
+
+- At the moment the result arrives: how much is inline, what is behind the path, and how the agent opens the rest.
+- After clearing: what the note shows.
+- After clearing: whether the agent can get the result back through the ref today, or only by running the call again.
+
+The gaps are stated against this, and the slices reuse the envelope and the ref.
+
+_Exit of the design document:_ the owner reads and approves three parts. They are the sourced section, the table of today against the published form with its gaps, and the slices ordered by saving per risk. The document answers both questions explicitly: the folding threshold with its basis, and whether a summarise-on-demand operation belongs on the agent's surface.
+
+_The gap the S6 slices close:_ history is 70 percent of a Full Circle turn's prompt tokens. The figure is measured on this conversation's own turn events. They are the per-turn prompt-token counts the provider reports, attributed to sections by the request build.
+
+_Exit of each S6 slice:_ one read of the seed below, the same section-attributed read before and after the slice. A slice's tests passing is necessary but not sufficient. The read is the exit.
+
+- The seed is `scripts/seed-long-conversation.mjs`. Run it as `AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <Full Circle's space id>`.
+- The first read, before any S6 slice runs, passes `--first-read`, the default. It exits 1 when history is under 65 percent. Every later read passes `--slice-read`, which has no floor and exits 0 whatever the share.
+- It starts one Helmsman conversation and sends 40 operator turns, one after each answer. The turns are fixed in the script and ask for reads only.
+- It then reads the last turn's estimate from `GET /v1/sessions/:id/chat-history` and prints four sections: system, context, tools and history.
+- System, context and tools are Full Circle's fixed parts as the stack builds them. The 40 operator turns are one sentence each, under 1,500 tokens of history together.
+- The seed is valid only if history is at least 65 percent of the estimate on the first read, taken before any S6 slice runs. That is within five points of the gap's 70 percent. Below 65 on that read, the seed is invalid and no slice is read against it.
+- The 65 percent gate is a precondition of the seed only. A slice's after-read has no floor of its own. A slice that closes its claimed share lowers history's share, and its after-read still counts.
+- A slice's after-read is compared to its before-read and to the slice's claimed share.
+- The history-token gap is the history section of the read before the slice. A slice's closed share is that section's fall after the slice, over its value before.
+
+Each S6 slice claims the share in this table. The design document may change a row, with its basis, before the read taken ahead of that slice. A brief restates the row and does not set it.
+
+| S6 slice | Subject of the design                     | Claimed share of the history-token gap | Basis, derived and not measured                                                                                          |
+| -------- | ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| S6a      | Folding or clearing old tool results, (a) | 44 percent                             | S6 as first designed sends about 39,000 fewer at the plateau. That is 44 percent of Full Circle's 88,626 history (§1.1). |
+| S6b      | Summarising or compacting history, (b)    | 0 percent                              | Compaction starts only above 70 percent of the working budget after a clear. The 40 turns are not expected to reach it.  |
+| S6c      | Notes or memory outside the context, (c)  | 0 percent                              | A note outside the context removes no history by itself. The claim is that it adds none.                                 |
+
+The read passes when the closed share is within five points of the slice's claimed share. A slice whose read misses by more than five points, either way, fails its exit.
+
+_Rejected for S6 — read the live Full Circle conversation in place of the seeded 40-turn one:_ the live conversation cannot be reproduced, so a before-read and an after-read would not read the same turns.
+
+_Rejected for S6 — no floor on the seed's history share:_ a seed that is mostly context would then pass, and a slice's share of its history would say little about a Full Circle turn.
+
+_Rejected for S6 — one shared mark for every slice in place of the claimed-share table:_ the slices close different shares of the gap, so one mark fits no slice.
+
+_Rejected for S6 — an exact match to the claimed share in place of the five-point band:_ the read is a character estimate, which cannot support an exact match.
+
+**The Anthropic slice.** Anthropic is fully enabled, as a slice inside this plan after the token slices. On an Anthropic model, the request carries the provider's explicit cache breakpoints at the places S2's order gives:
+
+- After tools, the system prompt and the stable context.
+- After the run-stable tier.
+- At the end of stored history.
+
+The slice respects the provider's documented limits and lifetimes. It reads usage back, cache read and cache write both, priced as the catalog has them. It also does whatever else that cache needs to be dependable on Anthropic. That includes the attention reminder's role on models that take a mid-conversation system message, which §5.1's table already notes. Which models take breakpoints is catalog data, not a string match in the adapter. No space switches to an Anthropic model.
+
+_The gap the Anthropic slice closes:_ on an Anthropic model the request today already pins the stable tiers. `cacheStrategy` in `agentTurnModel.ts` marks the last tool and each system block: the system prompt, the stable tier and the run-stable tier. `applyCacheStrategy` in `anthropic.ts` places those marks, four at most. Three things stay open. No breakpoint sits at the end of stored history, so no call can read history from the cache. The tool mark and the three system marks spend all four, so no mark is left for a history cut. Which requests carry breakpoints follows a `provider === 'anthropic'` match in `agentTurnModel.ts`, not catalog data.
+
+_Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic model. The exit run is arranged with the owner when the slice is ready. These terms fix what is read:
+
+- The space is a scratch space created for the exit run. The owner configures it with an Anthropic model. No space in use switches models.
+- The conversation is the one `scripts/seed-long-conversation.mjs` starts in that space, the same seed as S6's exits.
+- Run it as `AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <scratch space id> --model <Anthropic model id> --slice-read`.
+- `--space` names the scratch space. `--model` names the model the owner configured, and the seed exits 1 when any model call reports another model.
+- `--slice-read` drops the 65 percent floor, which is a precondition of S6's seed only.
+- For every turn in the window, the seed prints the section split: system, context, tools, history, the total and history's share.
+- Beside the split, each turn prints the usage read-back's `promptTokens`, `cacheReadTokens` and `cacheWriteTokens`, summed over the turn's model calls and listed per call.
+- Each call also prints `resolvedModel`, the catalog model its reported id resolves to, and `completionTokens`. It prints `price`, the catalog prices applied to it per million tokens: `promptPer1M`, `cacheReadPer1M`, `cacheWritePer1M`, `completionPer1M` and `currency`. It prints `cost`, its `promptUsd`, `completionUsd` and `totalUsd` under those prices.
+- Beside `cost`, each call prints `recordedCost`, the cost the platform recorded for that call. It is read from the event's usage: `promptCostUsd`, `completionCostUsd` and `totalCostUsd`, printed as `promptUsd`, `completionUsd` and `totalUsd`. It also prints `costBasis`, which is `unpriced` where the platform priced nothing.
+- Each turn prints a `cost` line: `promptUsd`, `completionUsd` and `totalUsd` summed over its calls, with `currency` and `unpricedCalls`, the calls on a model the catalog lacks.
+- Each call also prints `breakpoints`, where each `cache_control` breakpoint sat in its request: the system section, the tools section or a history cut. The session events record no breakpoint positions, so every call prints `breakpoints: "absent"`.
+- So the exit reads the positions from the request build's code path at the commit under test. `cacheStrategy` in `apps/aflow-executor-ai/src/handlers/ai/handlers/agentTurnModel.ts` sets them for each call. `applyCacheStrategy` in `packages/ai-client/src/providers/anthropic.ts` places them, four at most.
+- The split, the usage and the cost read from the seed's output. The breakpoint positions read from that code path. The per-call rule reads both, so the warm turn and both pass conditions read both.
+- The turn window is the 40 seeded turns. The read is taken on the last of them.
+- The rule maps tokens to tiers by breakpoint position, not by model. A stable breakpoint is one that sat on the system or the tools section. A breakpoint at a history cut is not stable.
+- The stable prefix is the tools, the system prompt and the context tiers, in the request's order. Its length is the turn's tools, system and context sections in the printed split.
+- A breakpoint model is one the catalog marks as taking breakpoints. The reader looks up each call's printed `resolvedModel` in the catalog.
+- A call counts as a stable-tier write when four things hold. Its printed `cacheWriteTokens` exceed zero. Its `resolvedModel` is a breakpoint model. The code-path read shows its marks at the three planned positions. Its printed `cacheReadTokens` fall short of the stable prefix under the five-percent reach rule below, so its write starts at or before a stable breakpoint.
+- A history-cut write is a separate class. It is a call whose `cacheWriteTokens` exceed zero while its `cacheReadTokens` already reach the stable prefix. Its write lies past the stable breakpoints, at the history cut. The reader counts it, but it is not a stable-tier write.
+- A call counts as a stable-tier read when its `resolvedModel` is a breakpoint model and its printed `cacheReadTokens` reach the stable prefix under the five-percent reach rule. A read that stops at the tool breakpoint, short of the stable prefix, is not a stable-tier read.
+- The per-call rule reads what the seed prints for that call and the stable prefix length from its turn's printed split. It takes the marks' positions from the code-path read, which fixes where a breakpoint model's marks sit.
+- The split is a character estimate, so a read reaches the stable prefix when it is within five percent of the prefix's length or above it.
+- The reader applies the rule to each call from its own printed `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens` and its turn's stable prefix length, never from the turn's sums.
+- A turn shows a cache read on the stable tiers when one of its calls shows one.
+- Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
+
+The read passes on all three of these:
+
+- The code-path read at the commit under test shows exactly the three planned positions: after tools, the system prompt and the stable context, after the run-stable tier and at the end of stored history. The pre-slice code fails this, because it marks no history cut. The read also shows catalog data, not the `provider === 'anthropic'` match, deciding which models take breakpoints. On every turn after the warm turn, at least one call prints `cacheReadTokens` above the stable prefix by more than five percent of the prefix's length. No call can show that before the slice, because no breakpoint sits past the stable tiers.
+- Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
+- On every call, `recordedCost.totalUsd` is within one percent of `cost.totalUsd`, and `recordedCost.costBasis` is `priced`. So the platform records cache read and cache write tokens at the catalog's prices, and the read shows the saving, not only the share.
+
+_Rejected for the Anthropic slice — one breakpoint at the head in place of the three positions:_ it pins nothing on the stable tiers.
+
+_Rejected for the Anthropic slice — read the live production conversation in place of the seeded exit in a scratch space:_ the live conversation cannot be reproduced.
+
+_Rejected for the Anthropic slice — S1's bar restated per turn in place of the 50 percent bar over the warm window:_ no turn meets it on a cold start.
+
+**S6 as first designed.** The owner's decision above replaces the design that follows. It stays as the record of the earlier one-number analysis.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -423,7 +544,7 @@ _Rejected for S6 — lower the working budget for every agent:_ the baseline of 
 
 _Rejected for S6 — decide it now, before S2:_ once S2 lands, history may read from cache at a fifth of its price. Its saving and its risk can be weighed only from the cached share S2 shows.
 
-S1 is small: two keys in `packages/ai-client/src/providers/fireworks.ts`, each with a test that it is sent. The header landed with #479, and the body key lands with PR #483.
+S1 is small: two keys in `packages/ai-client/src/providers/fireworks.ts`, each with a test that it is sent. The header landed with #479, and the body key with PR #483.
 
 ## 7. Everything else the code shows
 
@@ -438,8 +559,8 @@ Each item left out says why doing it lost.
 
 - Any durable usage record, per-space roll-up, cross-conversation analytics, storage, table, writer or view. Building one lost, because the Timeline already shows per-turn spend for one conversation.
 - Later option, not a slice: persist each turn's usage, or a view of it over time, once the owner wants spend across conversations.
-- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement. The one exception is the probe the owner directed on 2026-12-15, recorded under Not done on purpose.
-- Plan 349's A4, the Anthropic breakpoint. It lost because the default model runs on Fireworks.
+- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement. There are two exceptions, both recorded under Not done on purpose. The first is the probe the owner directed on 2026-12-15. The second is `scripts/seed-long-conversation.mjs`, kept for S6's and the Anthropic slice's exits (§6).
+- Plan 349's A4, the Anthropic breakpoint, in the token slices. It lost there because the default model runs on Fireworks. The owner's decision of 2026-12-15 adds it as the Anthropic slice after them (§6).
 - Plan 349's C, clearing mid-size results sooner. It rewrites history more often and misses cache from each rewrite, the risk S6 already carries.
 - A fix to `sessions.total_tokens` and `total_cost_cents`. It lost because it cuts no token a turn sends.
 - The Runner, the Coach and the agent a linked session runs. Changing them lost, because §1.1 holds no baseline for them. A lighter linked agent is Plan 351's open question.
