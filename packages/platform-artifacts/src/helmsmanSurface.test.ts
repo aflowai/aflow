@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { ComposedLanes } from '@aflow/schemas';
 import { isOperationComposed } from '@aflow/schemas';
 import { composeHelmsmanSurface } from './helmsmanSurface.js';
-import { CYBERNETIC_AGENTS, HELMSMAN_DISCOVERY_PRESET } from './cyberneticAgents.js';
+import {
+  CYBERNETIC_AGENTS,
+  HELMSMAN_BASIC_OPERATIONS,
+  HELMSMAN_DISCOVERY_PRESET,
+} from './cyberneticAgents.js';
 
 function registryDefaults(): {
   coreOperations: readonly string[];
@@ -101,32 +105,66 @@ describe('composeHelmsmanSurface', () => {
     expect(authored.promotableOperations.some((op) => op.startsWith('code.'))).toBe(true);
   });
 
-  it('pins the machine reads, the harness, opening a page and the model runtime’s status on the local edition', () => {
+  it('pins exactly the basics in every edition (Plan 352 §3.1)', () => {
+    const authored = registryDefaults();
+    expect([...authored.coreOperations].sort()).toEqual(
+      [
+        'catalog.skill.search',
+        'catalog.tool.promote',
+        'catalog.tool.search',
+        'memory.store.get',
+      ].sort(),
+    );
+    expect(authored.coreOperations).toEqual([...HELMSMAN_BASIC_OPERATIONS]);
+    for (const lanes of [HOSTED, APPLIANCE, { ...APPLIANCE, hostLane: 'absent' as const }]) {
+      expect(composeHelmsmanSurface(authored, lanes).coreOperations).toEqual([
+        ...authored.coreOperations,
+      ]);
+    }
+  });
+
+  it('keeps every operation the basics left on demand promotable, none pinned', () => {
     const authored = registryDefaults();
     const composed = composeHelmsmanSurface(authored, APPLIANCE);
-
-    const added = composed.coreOperations.filter((op) => !authored.coreOperations.includes(op));
-    const removed = authored.coreOperations.filter((op) => !composed.coreOperations.includes(op));
-
-    expect(added).toEqual([
+    for (const op of [
+      'plan.node.create',
+      'plan.node.update',
+      'plan.node.get',
+      'plan.node.list',
+      'plan.node.link',
+      'memory.store.query',
+      'memory.context.list',
+      'workflow.manage.get',
+      'workflow.run.start',
+      'workflow.run.resume',
+      'workflow.run.cancel',
+      'workflow.run.detail',
+      'workflow.wait',
+      'proposal.get',
+      'human.chat.ask',
+      'human.action_center.focus',
+      'search.web.search',
+      'search.web.fetch',
+      'catalog.tool.list',
       'host.harness.run',
       'host.file.list',
       'host.file.get',
       'browser.page.open',
       'model.runtime.status',
-    ]);
-    expect(removed).toEqual([]);
-    // The three reads and the harness are paid for; opening a page and the runtime's status are not.
-    expect(composed.coreOperations.length).toBe(authored.coreOperations.length + 5);
+    ]) {
+      expect(composed.promotableOperations, op).toContain(op);
+      expect(composed.coreOperations, op).not.toContain(op);
+    }
   });
 
-  it('keeps every other browser operation promotable on the local edition, as one bundle', () => {
+  it('keeps every browser operation promotable on the local edition, as one bundle', () => {
     const composed = composeHelmsmanSurface(registryDefaults(), APPLIANCE);
     const browser = (ops: readonly string[]): string[] =>
       ops.filter((op) => op.startsWith('browser.')).sort();
-    expect(browser(composed.coreOperations)).toEqual(['browser.page.open']);
+    expect(browser(composed.coreOperations)).toEqual([]);
     expect(browser(composed.promotableOperations)).toEqual(
       [
+        'browser.page.open',
         'browser.page.act',
         'browser.page.close',
         'browser.page.handoff',
@@ -164,15 +202,7 @@ describe('composeHelmsmanSurface', () => {
 
     const uncomposed = authored.promotableOperations.filter((op) => op.startsWith('code.'));
     expect(uncomposed.length).toBeGreaterThan(0);
-    expect(removed.sort()).toEqual(
-      [
-        ...uncomposed,
-        'host.harness.run',
-        'host.file.list',
-        'host.file.get',
-        'model.runtime.status',
-      ].sort(),
-    );
+    expect(removed.sort()).toEqual([...uncomposed].sort());
     expect(added).toEqual([]);
   });
 

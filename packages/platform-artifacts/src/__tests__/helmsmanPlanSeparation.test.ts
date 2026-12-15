@@ -1,7 +1,6 @@
 /**
  * Plan 322 D3 — the plan is the Helmsman's: its operations, P0's four and P1's
- * link, are pinned on the Helmsman's every-turn surface, and no skill may reach
- * any of them. The
+ * link, are on the Helmsman's surface, and no skill may reach any of them. The
  * rule is a skill-validity rule, and this probes it with a violation, so the
  * test fails the moment the rule admits one.
  */
@@ -48,9 +47,11 @@ function skillWithRunnerTools(tools: string[]): WorkflowTask[] {
 }
 
 describe('the plan is the Helmsman’s, never a Runner’s (Plan 322 D3)', () => {
-  it('pins exactly the plan operations on the Helmsman, each a callable agent tool', () => {
+  it('offers the plan operations to the Helmsman on demand, each a callable agent tool', () => {
     const helmsman = catalogOf('cybernetic-helmsman');
-    expect(helmsman.coreOperations.filter(isPlanOperation).sort()).toEqual([...PLAN_OPS].sort());
+    // On demand since Plan 352 §3.2: the space context names the active plan items.
+    expect(helmsman.coreOperations.filter(isPlanOperation)).toEqual([]);
+    expect(helmsman.allowedOperationIds).toEqual(expect.arrayContaining(PLAN_OPS));
     for (const id of PLAN_OPS) {
       const op = getOperation(id);
       expect(op?.agentTool, id).toBe(true);

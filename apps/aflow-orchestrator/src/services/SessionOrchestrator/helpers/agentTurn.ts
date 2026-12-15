@@ -27,6 +27,7 @@ import {
   type RosterParticipant,
 } from './sessionRoster.js';
 import { resolveHelmsmanCapabilities } from './helmsmanCapabilities.js';
+import { buildOnDemandIdIndex } from './onDemandIdIndex.js';
 
 export { buildSessionParticipantsBlock, resolveSteeringAuthor } from './sessionRoster.js';
 import {
@@ -2333,11 +2334,11 @@ function buildPlatformCatalogForAgent(
   //  - No search tool (the Runner promotable tier: only catalog.tool.promote is
   //    auto-surfaced): the awareness block is the ONLY channel to learn the
   //    promotable ids, so list them (`promotable`). These sets are small.
-  //  - Has search (Helmsman-style discovery): keep the compact step-type
-  //    rollup + search guidance even when the op-level ceiling is LARGE — the
-  //    agent discovers within it via catalog.tool.search (op-level-clamped at
-  //    search + promote time), so a big pre-allowed ceiling never floods the
-  //    default prompt. Plan 233.
+  //  - Has search (Helmsman-style discovery): list the ids by group with no
+  //    descriptions (`compact`), so the agent promotes by id with no search
+  //    (Plan 352 S4). A ceiling whose index would pass the awareness budget
+  //    falls back to the step-type rollup + search guidance, so a big
+  //    pre-allowed ceiling never floods the default prompt. Plan 233.
   const canSearch = (catalogConfig.coreOperations ?? []).includes(CATALOG_SEARCH_OPERATION_ID);
   const format = opLevel
     ? filteredOps.length === 0
@@ -2397,9 +2398,12 @@ function buildPlatformCatalogForAgent(
   } else if (format === 'detailed') {
     markdown = buildDetailedCatalog(filteredOps);
   } else if (format === 'compact') {
-    // Ultra-compact step-type-level summary (~200 tokens)
+    // The id index by group (~700 tokens for the Helmsman's preset), or the
+    // step-type rollup when a widened ceiling would pass the awareness budget.
     const coreToolCount = coreToolIds.size;
-    markdown = buildCompactAwareness(filteredOps, coreToolCount, bundleForOperation);
+    markdown =
+      buildOnDemandIdIndex(filteredOps, coreToolCount) ??
+      buildCompactAwareness(filteredOps, coreToolCount, bundleForOperation);
   } else {
     // 'summary': Full operation one-liner listing
     markdown = buildSummaryCatalog(filteredOps);

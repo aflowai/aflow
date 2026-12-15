@@ -496,6 +496,19 @@ const HELMSMAN_CORE_OPERATIONS: string[] = (() => {
   return ops;
 })();
 
+/**
+ * The basics plus reads and writes an operator pinned in Space Settings, so a
+ * grant has both kinds on the surface to filter.
+ */
+const PINNED_SURFACE: string[] = [
+  ...HELMSMAN_CORE_OPERATIONS,
+  'memory.store.query',
+  'memory.store.put',
+  'workflow.manage.get',
+  'workflow.run.start',
+  'search.web.search',
+];
+
 function makeGrant(overrides: Partial<RunAccessGrant> = {}): RunAccessGrant {
   return {
     spaceId: '00000000-0000-0000-0000-000000000001',
@@ -549,7 +562,7 @@ function buildHelmsmanSurface(access?: Parameters<typeof buildAvailableTools>[10
   return buildAvailableTools(
     makeAgent(),
     'agent',
-    { coreOperations: HELMSMAN_CORE_OPERATIONS },
+    { coreOperations: PINNED_SURFACE },
     undefined,
     [{ agentId: 'cybernetic-coach', name: 'Coach', description: 'The Coach' }],
     [makeApiSpec()],
