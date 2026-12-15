@@ -11,6 +11,7 @@ import {
   PlanNodeLinkKindSchema,
   planBoardCards,
   planBoardColumn,
+  planNoteRecordsMerge,
   planRootWaits,
   planRunServes,
   planTreeRunsServing,
@@ -89,12 +90,18 @@ export function planDayReader(tz = 'UTC'): (iso: string) => string {
   };
 }
 
-/** A node's newest pull request as a card or a lane row shows it. */
-export function cardPullRequest(pullRequest: PlanNodeNewestPullRequest): PlanNodePullRequest {
+/**
+ * A node's newest pull request as a card or a lane row shows it: merged where
+ * a `merge` link names it or the node's note records its merge.
+ */
+export function cardPullRequest(
+  pullRequest: PlanNodeNewestPullRequest,
+  noteHead?: string,
+): PlanNodePullRequest {
   const mergeSha = mergeShaOf(pullRequest.merge?.label);
   return {
     url: pullRequest.ref,
-    merged: pullRequest.merge !== null,
+    merged: pullRequest.merge !== null || planNoteRecordsMerge(noteHead, pullRequest.ref),
     ...(mergeSha !== undefined ? { mergeSha } : {}),
   };
 }
@@ -120,7 +127,7 @@ function boardNode(node: PlanNodeSummary, reads: PlanBoardReads): PlanTreeNode {
     counts: { ...links, inFlightRuns },
     rounds,
     activity: inFlightRuns > 0 ? 'in_flight' : 'idle',
-    ...(pullRequest !== undefined ? { pullRequest: cardPullRequest(pullRequest) } : {}),
+    ...(pullRequest !== undefined ? { pullRequest: cardPullRequest(pullRequest, noteHead) } : {}),
     children: [],
   };
 }

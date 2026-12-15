@@ -1066,7 +1066,9 @@ export async function readPlanOverview(ctx: PlanReadContext): Promise<PlanOvervi
     const onIt = runs.get(item.nodeId);
     return {
       ...item,
-      ...(pullRequest !== undefined ? { pullRequest: cardPullRequest(pullRequest) } : {}),
+      ...(pullRequest !== undefined
+        ? { pullRequest: cardPullRequest(pullRequest, item.noteHead) }
+        : {}),
       ...(item.runs !== undefined && onIt !== undefined ? { runs: onIt } : {}),
     };
   };

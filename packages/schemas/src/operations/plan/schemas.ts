@@ -298,7 +298,11 @@ export type PlanNodeActivity = z.infer<typeof PlanNodeActivitySchema>;
 export const PlanNodePullRequestSchema = z
   .object({
     url: z.string(),
-    merged: z.boolean().describe('The node holds a `merge` link to this pull request.'),
+    merged: z
+      .boolean()
+      .describe(
+        'The node holds a `merge` link to this pull request, or its note’s first line records the merge.',
+      ),
     mergeSha: z.string().optional().describe('The merge commit, where the merge link names it.'),
   })
   .strict();
@@ -606,7 +610,9 @@ export type PlanBoardPlacement =
 /**
  * The board's one rule for a node's column (Plan 332 D4), read by the tallies
  * and the page alike; the first match decides. The node alone cannot know
- * whether a closed node lies above it, so the walk that reached it says.
+ * whether a closed node lies above it, so the walk that reached it says. A
+ * blocked node stays Needs you even where its note records a merge: the
+ * platform's merge judgement blocks a node on unmet criteria under that line.
  */
 export function planBoardColumn(
   node: { kind: PlanNodeKind; status: PlanNodeStatus; activity: PlanNodeActivity },

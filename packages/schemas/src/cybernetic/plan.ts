@@ -341,6 +341,29 @@ export function planNoteHoldsMergeWait(note: string | null | undefined): boolean
   return note?.includes(PLAN_NODE_MERGE_WAIT_LINE) === true;
 }
 
+const PULL_REQUEST_NUMBER_IN_URL = /\/pull\/(\d+)/;
+const PULL_REQUEST_NAMED_IN_NOTE = /(?:#|\/pull\/)(\d+)(?!\d)/g;
+
+/**
+ * Whether a note's first line records the merge of `pullRequestUrl`: it opens
+ * with "Merged" and names that pull request's number, as "Merged as PR #451"
+ * or `mergeNoteHead`'s "Merged <url> at <sha>". A merge recorded there
+ * outranks the absence of a `merge` link, which is all a stale "open" was
+ * ever read from. It says whether the pull request merged, never whether the
+ * node waits on a person: the platform's own merge judgement writes this line
+ * on a node it then holds for a person.
+ */
+export function planNoteRecordsMerge(
+  note: string | null | undefined,
+  pullRequestUrl: string,
+): boolean {
+  const head = (note ?? '').split('\n', 1)[0]?.trim() ?? '';
+  if (!/^merged\b/i.test(head)) return false;
+  const number = PULL_REQUEST_NUMBER_IN_URL.exec(pullRequestUrl)?.[1];
+  if (number === undefined) return false;
+  return [...head.matchAll(PULL_REQUEST_NAMED_IN_NOTE)].some((match) => match[1] === number);
+}
+
 /**
  * Whether a node waits on a person, by the rule the Action Center lists by
  * (Plan 338 D1): open, not a `decide` node, and `blocked` or carrying the

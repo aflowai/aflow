@@ -137,6 +137,24 @@ describe('listWaitingNodes', () => {
     ]);
     expect(ids(await listWaitingNodes(ctx()))).toEqual([merge.nodeId]);
   });
+
+  it('keeps a blocked node and a merge wait whose note opens with the merge, and lists no merged step that waits on no one', async () => {
+    const unmet = await blocked('Criteria unmet after the merge');
+    await write(unmet, {
+      note: 'Merged https://github.com/o/r/pull/451 at abc1234 — criteria unmet, next: fix the rail.',
+    });
+    const judged = await node('Merge to judge');
+    await write(judged, {
+      note: `Merged https://github.com/o/r/pull/449 at abc1234\n${PLAN_NODE_MERGE_WAIT_LINE}`,
+    });
+    const moving = await node('Merged and moving on');
+    await write(moving, { note: 'Merged as PR #450 (def5678)' });
+
+    expect(ids(await listWaitingNodes(ctx())).sort()).toEqual([unmet.nodeId, judged.nodeId].sort());
+    expect((await findWaitingNode(ctx(), unmet.nodeId))?.nodeId).toBe(unmet.nodeId);
+    expect((await findWaitingNode(ctx(), judged.nodeId))?.nodeId).toBe(judged.nodeId);
+    expect(await findWaitingNode(ctx(), moving.nodeId)).toBeNull();
+  });
 });
 
 describe('isWaitingPlanNode', () => {
