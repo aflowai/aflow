@@ -176,19 +176,6 @@ export interface VirtualToolEntry {
 export const MAX_VIRTUAL_TOOLS = 20;
 
 /**
- * Turns a promoted tool may go uncalled before it leaves the surface (Plan 352
- * S3). 16 is a derived starting value, not a measured one. It is twice the
- * executor's history floor, `RECENT_TURNS_FLOOR` (8) in `retentionPolicy.ts`,
- * which this package does not import. So a dropped tool's last call has sat
- * outside the kept history for 8 turns. Measured turn counts of discovery and
- * eviction per conversation length would move it. Nothing reads it yet: the
- * demotion that will read it is not built, and no call turn is recorded. The
- * slice that builds the demotion exports and reads it.
- */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- S3's demotion reads it once built
-const PROMOTED_TOOL_IDLE_TURNS = 16;
-
-/**
  * The spec a promoted `agent:{agentId}` carries. The surface has no cached
  * metadata for a discovered agent, so it offers a generic delegate.
  */

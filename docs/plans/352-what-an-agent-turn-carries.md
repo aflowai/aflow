@@ -1,10 +1,10 @@
 # Plan 352 — What an agent turn carries
 
-**Status:** decided in part, S1 built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1 sends the `x-session-affinity` header, keyed to the conversation's session id, on each Fireworks chat completion. Its exit in §6 has an interim read, and S1 fails it on the evidence so far. S3's constant, `PROMOTED_TOOL_IDLE_TURNS`, has landed, and its demotion is not built. S2 to S6 are not built otherwise.
+**Status:** decided in part, S1 built. The owner's decisions of 2026-12-14 accept S1 to S5 and leave S6 open (§6). S2 was accepted on the condition that §5.1 now meets. S1 sends the `x-session-affinity` header, keyed to the conversation's run id, on each Fireworks request. Its exit in §6 has an interim read, and S1 fails it on the evidence so far. S3's deliverable so far is this document alone. Its constant, `PROMOTED_TOOL_IDLE_TURNS`, lands in the demotion slice with the code that reads it (§3.3). S2 to S6 are not built.
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
-**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6.
+**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6. The owner's exception of 2026-12-15, which allows the one probe of §6 (Not done on purpose).
 
 **Leaves alone:** all code outside the files the decision card names, every stored row, the Runner and the Coach surfaces, the model each space runs, and `sessions.total_tokens` and `sessions.total_cost_cents`.
 
@@ -44,12 +44,13 @@
 **Open questions**
 
 - Does S6 run at all? Recommended: decide after S2, from the cached share the Timeline then shows. History read from cache costs a fifth of its price today.
-- What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL, another model or another provider. Whether to send a TTL is the owner's choice. Sending one is a code change in the Fireworks adapter, which sends no TTL today. Recommended: decide once the next read of S1's exit or the controlled probe of §6 has tested expiry.
+- What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL, another model or another provider. Whether to send a TTL is the owner's choice. Sending one is a code change in the Fireworks adapter, which sends no TTL today. Recommended: decide once the next read of S1's exit or the owner's probe of §6 has tested expiry.
 
 **Not done on purpose**
 
 - No durable usage record, no per-space roll-up, no cross-conversation analytics, and no new storage, tables, writers or views.
 - No benchmarks, sweeps or new instrumentation. Plan 349's A1, logging the block hashes, is instrumentation and is left out.
+- The owner's exception of 2026-12-15. The owner directed one bounded probe as the separator between routing failure and expiry. It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. It costs about half a dollar, and no new tooling is kept. It is excepted because the production turn read cannot separate those two causes (§6, S1's interim verdict). The no-benchmarks decision otherwise stands.
 - No fix to `sessions.total_tokens` or `total_cost_cents` (§1.3).
 - No Anthropic conversation breakpoint (Plan 349 A4). The default model runs on Fireworks.
 - No change to the Runner, the Coach or a linked session's agent surface.
@@ -189,7 +190,7 @@ Each of today's 28 pinned operations follows. For each row, the rejected alterna
 ### 3.3 What changes
 
 - **S3.** A call to a promoted tool records the turn it was called. A promoted tool not called in its last 16 turns leaves the surface. It leaves only on a turn whose tool schemas change anyway, or where retention already rewrites history. So demotion causes no cache miss of its own. The cap of 20 then evicts by use.
-- **The 16 is a derived starting value, not a measured one.** It is twice the history floor of 8 (`RECENT_TURNS_FLOOR` in `retentionPolicy.ts`), and nothing else sets it. It is one named constant, `PROMOTED_TOOL_IDLE_TURNS`, in `agentTurn.ts` beside `MAX_VIRTUAL_TOOLS`. The orchestrator does not import the executor's floor, so a comment on the constant says it is twice that floor. Measured turn counts of discovery and eviction per conversation length would move it (S3's exit in §6). A tool promoted again soon after it was dropped means the window is too short.
+- **The 16 is a derived starting value, not a measured one.** It is twice the history floor of 8 (`RECENT_TURNS_FLOOR` in `retentionPolicy.ts`), and nothing else sets it. It is one named constant, `PROMOTED_TOOL_IDLE_TURNS`, in `agentTurn.ts` beside `MAX_VIRTUAL_TOOLS`. The orchestrator does not import the executor's floor, so a comment on the constant says it is twice that floor. The demotion slice introduces the constant, together with the code that reads it and records the call turn. A constant lands with its reader, not before. Measured turn counts of discovery and eviction per conversation length would move it (S3's exit in §6). A tool promoted again soon after it was dropped means the window is too short.
 - **S4.** The every-turn set becomes the basics, and every other operation is on demand by default (§3.2). The awareness block lists every on-demand operation id by group, about 700 tokens, so the agent promotes by id with no search. That cuts the path to an on-demand tool from three turns to two. Integration endpoints stay behind search. Listing them too lost, because a space may bind hundreds.
 
 _Rejected for S3 — a threshold of 8 unused turns, the history floor itself:_ a tool could leave while its last call still sits in the 8 turns retention always keeps (`RECENT_TURNS_FLOOR`). The agent would then read its own recent use of a tool it no longer holds. At 16, that call has been outside the floor's window for 8 turns.
@@ -295,7 +296,7 @@ _Rejected — fold only the guidance strings:_ that saves a few hundred tokens a
 
 ### What a turn carries today
 
-`assembleRequest` sends tools, then the system prompt, the stable context tier, the run-stable tier, the volatile tier, history and an unstored tail. The volatile tier holds the attention block and any loop or interrupt notice. It sits before history, so any change in it makes the provider reread all of history uncached. Plan 349 found the cached read near 14,000 tokens a turn, about the size of the tool schemas. The Fireworks adapter sends no session-affinity key.
+`assembleRequest` sends tools, then the system prompt, the stable context tier, the run-stable tier, the volatile tier, history and an unstored tail. The volatile tier holds the attention block and any loop or interrupt notice. It sits before history, so any change in it makes the provider reread all of history uncached. Plan 349 found the cached read near 14,000 tokens a turn, about the size of the tool schemas. Since #479 the Fireworks adapter sends `x-session-affinity`, set to the conversation's run id, on every Fireworks request.
 
 **Why the cached share is 44 percent: known and supposed.** Known: 44% of prompt tokens were read from cache over the 80 turns of §1.1, and 36 of those turns read nothing. Turns after a gap longer than five minutes read 28%, against 45% after a short gap. Supposed before S1: that routing across Fireworks replicas causes the misses, because no affinity key was sent. S1's exit tests that supposition, and its interim read fails it (§6). The appendix sorts each cause the code supports into three classes.
 
@@ -367,7 +368,9 @@ The S2 exit also sends one plain message per conversation, and the S5 exit two. 
 - Model identity change. The head is re-resolved on each turn, and a change in the resolved model misses the whole prefix. A change in the tool surface alone breaks the cache from the changed section onward, so it gives a partial read, never a zero read.
 - Provider behaviour. The provider may not honour sticky routing on the affinity key. Or the cache may expire before reuse, because the code sends no TTL and the provider's short default applies.
 
-The next read tests the gap before each zero read, and that test has limits. Zero reads after gaps longer than the provider's retention convict expiry. Zero reads after short gaps leave both causes standing, so the turn read alone cannot separate them. A controlled probe separates a routing or key failure from expiry. It sends an identical prefix with and without the affinity header and counts `cached_tokens` on each. Its result lands in this plan when it runs.
+No read in this plan separates model identity from provider behaviour. The gap test leaves both standing after short gaps. The probe holds the model fixed, so it tests routing against expiry only. The model id is observed stable across the read's turns, the same `glm-flash` every turn. That is why model identity is ranked the less likely of the two standing causes.
+
+The next read tests the gap before each zero read, and that test has limits. Zero reads after gaps longer than the provider's retention convict expiry. Zero reads after short gaps leave both causes standing, so the turn read alone cannot separate them. A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the one exception to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -414,7 +417,7 @@ Each item left out says why doing it lost.
 
 - Any durable usage record, per-space roll-up, cross-conversation analytics, storage, table, writer or view. Building one lost, because the Timeline already shows per-turn spend for one conversation.
 - Later option, not a slice: persist each turn's usage, or a view of it over time, once the owner wants spend across conversations.
-- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement.
+- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement. The one exception is the probe the owner directed on 2026-12-15, recorded under Not done on purpose.
 - Plan 349's A4, the Anthropic breakpoint. It lost because the default model runs on Fireworks.
 - Plan 349's C, clearing mid-size results sooner. It rewrites history more often and misses cache from each rewrite, the risk S6 already carries.
 - A fix to `sessions.total_tokens` and `total_cost_cents`. It lost because it cuts no token a turn sends.
