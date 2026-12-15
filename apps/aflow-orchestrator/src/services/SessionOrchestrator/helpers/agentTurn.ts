@@ -1733,6 +1733,11 @@ export async function buildAgentTurnInput(
     turnNumber,
     totalToolCallsSoFar,
     turnTimestamp: await resolveTurnTimestamp(tenantId, runId),
+    // With the SpaceContext block, not in it: that block is stable and these
+    // move on every firing, so the tail note carries them (Plan 352 §4).
+    ...(spaceContext?.triggerTimes && contextProfile !== 'minimal'
+      ? { triggerTimes: spaceContext.triggerTimes }
+      : {}),
     ...(lastTurnCompletedAtMs !== undefined ? { lastTurnCompletedAtMs } : {}),
     ...(agentName ? { agentName } : {}),
     ...(agentDescription ? { agentDescription } : {}),

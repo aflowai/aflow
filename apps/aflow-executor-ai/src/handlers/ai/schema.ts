@@ -12,6 +12,7 @@ import {
   RoomSpeakerSchema,
   WorkflowRunWakeupEntrySchema,
   HostContextSchema,
+  TriggerTimeSchema,
 } from '@aflow/schemas';
 
 function nonEmptyPromptSchema() {
@@ -212,6 +213,8 @@ export const AgentTurnInputSchema = z.object({
   /** Whether voice mode is active — enables voiceMessage field on meta-functions */
   voiceMode: z.boolean().optional(),
   turnTimestamp: z.string().optional(),
+  /** The space's trigger times, rendered in the current-time note at the tail. */
+  triggerTimes: z.array(TriggerTimeSchema).optional(),
   lastTurnCompletedAtMs: z.number().optional(),
   contextWindowOverride: z.number().int().positive().optional(),
   /** The model compaction summarizes with, resolved from the space's Clerk. */

@@ -12,6 +12,7 @@ import {
   SPACE_AUTONOMY_MEANING,
   SPACE_STORE_UPDATES_MEANING,
   type SpaceContext,
+  type TriggerTime,
 } from '@aflow/schemas';
 import {
   type Database,
@@ -95,8 +96,96 @@ export const TRIGGERS_GUIDANCE =
   'what an interactive one reaches — same folders, same grants, same boundary — so the thing ' +
   'worth saying is that it exists and when it next fires, not that it is dangerous. Say so ' +
   'unprompted when the operator asks what happens here, and check this before offering to set ' +
-  'up something that already runs. `agent.schedule.get` reads one in full; ' +
+  'up something that already runs. The current-time note at the end of the turn says when ' +
+  'each one next fires and last fired. `agent.schedule.get` reads one in full; ' +
   '`agent.schedule.delete` stops a scheduled one; `api.webhook.delete` stops an event one.';
+
+export interface TriggerScheduleRow {
+  id: string;
+  name: string;
+  kind: string;
+  cronExpression: string | null;
+  timezone: string;
+  nextFireAt: Date | null;
+  lastFiredAt: Date | null;
+  status: string;
+  targetSystemRole: string | null;
+  targetAgentId: string | null;
+  createdBySessionId: string | null;
+}
+
+export interface TriggerWebhookRow {
+  id: string;
+  name: string;
+  status: string;
+  lastReceivedAt: Date | null;
+  targetSystemRole: string | null;
+  targetAgentId: string | null;
+}
+
+/**
+ * The triggers section and, apart from it, each trigger's times. The section
+ * renders in the stable tier, so it holds nothing a firing moves (Plan 352 §4).
+ */
+export function buildTriggersSection(
+  scheduleRows: readonly TriggerScheduleRow[],
+  hookRows: readonly TriggerWebhookRow[],
+): { triggers?: NonNullable<SpaceContext['triggers']>; triggerTimes?: TriggerTime[] } {
+  const triggerItems = [
+    ...scheduleRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: 'schedule' as const,
+      recurrence:
+        row.kind === 'cron' && row.cronExpression !== null
+          ? `${row.cronExpression} (${row.timezone})`
+          : 'once',
+      target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
+      createdByAgent: row.createdBySessionId !== null,
+      status: row.status,
+    })),
+    ...hookRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: 'webhook' as const,
+      recurrence: 'when called',
+      target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
+      // No session is recorded against an endpoint, so this cannot be
+      // claimed for one — and `false` would assert the operator created it,
+      // which is the same guess in the other direction. Omitted instead, so
+      // a reader sees provenance is unknown rather than being told wrongly.
+      status: row.status,
+    })),
+  ];
+  if (triggerItems.length === 0) return {};
+
+  const limit = SPACE_CONTEXT_LIMITS.repositories;
+  const truncated = triggerItems.length > limit;
+  const listed = new Set(triggerItems.slice(0, limit).map((item) => item.id));
+  const triggerTimes = [
+    ...scheduleRows.map((row): TriggerTime => ({
+      id: row.id,
+      name: row.name,
+      ...(row.nextFireAt ? { nextFireAt: row.nextFireAt.toISOString() } : {}),
+      ...(row.lastFiredAt ? { lastFiredAt: row.lastFiredAt.toISOString() } : {}),
+    })),
+    ...hookRows.map((row): TriggerTime => ({
+      id: row.id,
+      name: row.name,
+      ...(row.lastReceivedAt ? { lastFiredAt: row.lastReceivedAt.toISOString() } : {}),
+    })),
+  ].filter((time) => listed.has(time.id) && (time.nextFireAt ?? time.lastFiredAt) !== undefined);
+
+  return {
+    triggers: {
+      items: triggerItems.slice(0, limit),
+      total: triggerItems.length,
+      ...(truncated ? { truncated: true } : {}),
+      guidance: TRIGGERS_GUIDANCE,
+    },
+    ...(triggerTimes.length > 0 ? { triggerTimes } : {}),
+  };
+}
 
 export const HOST_FOLDERS_GUIDANCE =
   'Folders on the operator machine this space can reach, through the host lane. Read them ' +
@@ -591,46 +680,9 @@ export async function buildSpaceContext(
           .where(and(eq(webhookEndpoints.spaceId, spaceId), eq(webhookEndpoints.status, 'active'))),
       );
 
-      const triggerItems = [
-        ...scheduleRows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          kind: 'schedule' as const,
-          recurrence:
-            row.kind === 'cron' && row.cronExpression !== null
-              ? `${row.cronExpression} (${row.timezone})`
-              : 'once',
-          ...(row.nextFireAt ? { nextFireAt: row.nextFireAt.toISOString() } : {}),
-          ...(row.lastFiredAt ? { lastFiredAt: row.lastFiredAt.toISOString() } : {}),
-          target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
-          createdByAgent: row.createdBySessionId !== null,
-          status: row.status,
-        })),
-        ...hookRows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          kind: 'webhook' as const,
-          recurrence: 'when called',
-          ...(row.lastReceivedAt ? { lastFiredAt: row.lastReceivedAt.toISOString() } : {}),
-          target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
-          // No session is recorded against an endpoint, so this cannot be
-          // claimed for one — and `false` would assert the operator created it,
-          // which is the same guess in the other direction. Omitted instead, so
-          // a reader sees provenance is unknown rather than being told wrongly.
-          status: row.status,
-        })),
-      ];
-
-      if (triggerItems.length > 0) {
-        const limit = SPACE_CONTEXT_LIMITS.repositories;
-        const truncated = triggerItems.length > limit;
-        context.triggers = {
-          items: triggerItems.slice(0, limit),
-          total: triggerItems.length,
-          ...(truncated ? { truncated: true } : {}),
-          guidance: TRIGGERS_GUIDANCE,
-        };
-      }
+      const { triggers, triggerTimes } = buildTriggersSection(scheduleRows, hookRows);
+      if (triggers) context.triggers = triggers;
+      if (triggerTimes) context.triggerTimes = triggerTimes;
     } catch (err) {
       getOrchestratorLogger().warn(
         `[spaceContext] triggers section failed: ${err instanceof Error ? err.message : String(err)}`,

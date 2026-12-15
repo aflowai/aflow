@@ -50,6 +50,34 @@ export interface PreparedAgentRequest {
   };
 }
 
+function utcSeconds(iso: string): string {
+  return iso.slice(0, 19).replace('T', ' '); // "2026-04-07 13:42:56"
+}
+
+/**
+ * The tail note: the clock, then each trigger's next and last firing. The
+ * trigger times sit here, not in the space context, because that block is in
+ * the stable tier and these times move on every firing (Plan 352 §4).
+ */
+export function renderCurrentTimeNote(
+  turnTimestamp: string | undefined,
+  triggerTimes: AgentTurnInput['triggerTimes'],
+): string | undefined {
+  const lines: string[] = [];
+  if (turnTimestamp) lines.push(`[Current time: ${utcSeconds(turnTimestamp)} UTC]`);
+  const triggerLines = (triggerTimes ?? []).flatMap((trigger) => {
+    const times = [
+      ...(trigger.nextFireAt ? [`next ${utcSeconds(trigger.nextFireAt)}`] : []),
+      ...(trigger.lastFiredAt ? [`last ${utcSeconds(trigger.lastFiredAt)}`] : []),
+    ];
+    return times.length > 0 ? [`- ${trigger.name} (${trigger.id}): ${times.join(', ')}`] : [];
+  });
+  if (triggerLines.length > 0) {
+    lines.push(`[Trigger times, UTC:\n${triggerLines.join('\n')}]`);
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined;
+}
+
 export async function prepareAgentRequest(
   ctx: ExecutorContext,
   deps: HandlerDeps,
@@ -178,14 +206,11 @@ export async function prepareAgentRequest(
       : undefined;
 
     // On every turn, not only one with a new message: no block before history
-    // carries a relative time (Plan 352 §5.1), so this note is the turn's clock.
-    // Never stored, so it moves without breaking the prefix.
-    if (params.turnTimestamp) {
-      const ts = params.turnTimestamp.slice(0, 19).replace('T', ' '); // "2026-04-07 13:42:56"
-      messages.push({
-        role: 'user' as const,
-        content: `[Current time: ${ts} UTC]`,
-      });
+    // carries a time that moves (Plan 352 §5.1), so this note is the turn's
+    // clock. Never stored, so it moves without breaking the prefix.
+    const currentTimeNote = renderCurrentTimeNote(params.turnTimestamp, params.triggerTimes);
+    if (currentTimeNote) {
+      messages.push({ role: 'user' as const, content: currentTimeNote });
     }
 
     const deliveryMode = options.useNativeFC ? 'native_fc' : 'generate_json';

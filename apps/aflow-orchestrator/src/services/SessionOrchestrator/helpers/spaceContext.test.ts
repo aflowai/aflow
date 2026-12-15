@@ -2,10 +2,14 @@ import { describe, it, expect } from 'vitest';
 import {
   SpaceContextMemorySectionSchema,
   SpaceContextHostFoldersSectionSchema,
+  SpaceContextSchema,
+  projectSpaceContextForModel,
+  type SpaceContext,
 } from '@aflow/schemas';
 import type { MemoryDerivation } from '@aflow/database';
 import {
   buildIndexNoteSection,
+  buildTriggersSection,
   COMPUTE_GUIDANCE,
   hostFolderEntry,
   HOST_FOLDERS_GUIDANCE,
@@ -14,6 +18,8 @@ import {
   readCachedSpaceContext,
   stepTypeInvalidatesSpaceContext,
   type IndexNoteRow,
+  type TriggerScheduleRow,
+  type TriggerWebhookRow,
 } from './spaceContext.js';
 
 describe('stepTypeInvalidatesSpaceContext', () => {
@@ -281,6 +287,85 @@ describe('buildIndexNoteSection — reads the projection column, marks resolutio
     expect(buildIndexNoteSection(undefined, new Set())).toBeUndefined();
     expect(buildIndexNoteSection(row(null), new Set())).toBeUndefined();
     expect(buildIndexNoteSection(row(derivation([])), new Set())).toBeUndefined();
+  });
+});
+
+describe('buildTriggersSection — no firing time in the stable tier (Plan 352 §4)', () => {
+  const schedule = (fired: { next: string; last?: string }): TriggerScheduleRow => ({
+    id: 'sched-1',
+    name: 'Nightly report',
+    kind: 'cron',
+    cronExpression: '0 2 * * *',
+    timezone: 'UTC',
+    nextFireAt: new Date(fired.next),
+    lastFiredAt: fired.last ? new Date(fired.last) : null,
+    status: 'active',
+    targetSystemRole: 'runner',
+    targetAgentId: null,
+    createdBySessionId: null,
+  });
+  const hook = (lastReceivedAt: string | null): TriggerWebhookRow => ({
+    id: 'hook-1',
+    name: 'Inbound order',
+    status: 'active',
+    lastReceivedAt: lastReceivedAt ? new Date(lastReceivedAt) : null,
+    targetSystemRole: null,
+    targetAgentId: 'agent-1',
+  });
+  const contextFrom = (section: ReturnType<typeof buildTriggersSection>): SpaceContext =>
+    SpaceContextSchema.parse({
+      version: 1,
+      space: { id: '00000000-0000-4000-8000-000000000001', slug: 's', name: 'S' },
+      ...(section.triggers ? { triggers: section.triggers } : {}),
+      ...(section.triggerTimes ? { triggerTimes: section.triggerTimes } : {}),
+    });
+  // The executor renders an object block as this exact JSON in the stable tier.
+  const renderedBlock = (context: SpaceContext, role: 'helmsman' | 'runner') =>
+    JSON.stringify(projectSpaceContextForModel(context, role));
+
+  const beforeFiring = buildTriggersSection(
+    [schedule({ next: '2026-12-15T02:00:00Z' })],
+    [hook(null)],
+  );
+  const afterFiring = buildTriggersSection(
+    [schedule({ next: '2026-12-16T02:00:00Z', last: '2026-12-15T02:00:03Z' })],
+    [hook('2026-12-15T09:14:00Z')],
+  );
+
+  it('changes no byte of the rendered SpaceContext block when a trigger fires', () => {
+    for (const role of ['helmsman', 'runner'] as const) {
+      expect(renderedBlock(contextFrom(afterFiring), role)).toBe(
+        renderedBlock(contextFrom(beforeFiring), role),
+      );
+    }
+  });
+
+  it('keeps each trigger name, schedule and target in the block, and no time', () => {
+    const block = renderedBlock(contextFrom(afterFiring), 'helmsman');
+    expect(block).toContain('Nightly report');
+    expect(block).toContain('0 2 * * * (UTC)');
+    expect(block).toContain('"target":"runner"');
+    expect(block).toContain('Inbound order');
+    expect(block).not.toMatch(/nextFireAt|lastFiredAt|triggerTimes|2026-12-1/);
+  });
+
+  it('carries the times apart from the section, for the tail note', () => {
+    expect(afterFiring.triggerTimes).toEqual([
+      {
+        id: 'sched-1',
+        name: 'Nightly report',
+        nextFireAt: '2026-12-16T02:00:00.000Z',
+        lastFiredAt: '2026-12-15T02:00:03.000Z',
+      },
+      { id: 'hook-1', name: 'Inbound order', lastFiredAt: '2026-12-15T09:14:00.000Z' },
+    ]);
+    expect(beforeFiring.triggerTimes).toEqual([
+      { id: 'sched-1', name: 'Nightly report', nextFireAt: '2026-12-15T02:00:00.000Z' },
+    ]);
+  });
+
+  it('builds nothing for a space with no triggers', () => {
+    expect(buildTriggersSection([], [])).toEqual({});
   });
 });
 
