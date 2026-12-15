@@ -149,6 +149,58 @@ export function buildCallSignature(calls: readonly SignatureCall[]): string {
     .join('|');
 }
 
+/** The index just past the JSON object that opens at `start`, or -1. */
+function endOfJsonObject(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * The tool ids one call signature names. A tool id holds no `{`, and every
+ * part's arguments are one JSON object, so a `|` inside an argument is never
+ * read as a separator.
+ */
+export function callSignatureToolIds(callSignature: string): string[] {
+  const toolIds: string[] = [];
+  let at = 0;
+  while (at < callSignature.length) {
+    const argsAt = callSignature.indexOf(':{', at);
+    if (argsAt === -1) break;
+    toolIds.push(callSignature.slice(at, argsAt));
+    const end = endOfJsonObject(callSignature, argsAt + 1);
+    if (end === -1) break;
+    at = end + 1;
+  }
+  return toolIds;
+}
+
+/**
+ * The tools the agent called in the signature window that the turn's surface
+ * no longer carries, first-called first. A model whose tool has left the
+ * surface calls the nearest loaded one in its place.
+ */
+export function recentToolsOffSurface(
+  recentSignatures: readonly string[],
+  surface: readonly string[],
+): string[] {
+  const loaded = new Set(surface);
+  const offSurface = new Set<string>();
+  for (const signature of recentSignatures)
+    for (const toolId of callSignatureToolIds(signature))
+      if (!loaded.has(toolId)) offSurface.add(toolId);
+  return [...offSurface];
+}
+
 /**
  * The stored target one call reads, as its operation declares it in
  * `readTargetArgs`, keyed by operation. Undefined for a call that reads no
@@ -357,6 +409,11 @@ export interface LoopWarning {
   severity: 'warning' | 'final_warning';
   message: string;
   instruction: string;
+  /**
+   * The identical-call rule's first warning only: the tools called in the
+   * last `withinTurns` turns that the turn's surface no longer carries.
+   */
+  recentToolsOffSurface?: { withinTurns: number; toolIds: string[] };
 }
 
 function warningSeverity(verdict: RepeatVerdict): LoopWarning['severity'] | undefined {
@@ -392,6 +449,26 @@ export function identicalCallLoopWarning(
         ? `Choose a meaningfully different next action. ${String(remainingBeforePause)} more identical repeats will pause the run for user input.`
         : 'Choose a meaningfully different next action now. The next identical repeat will pause the run for user input.',
   };
+}
+
+/**
+ * The identical-call warning with the window's off-surface tools added, on
+ * the rule's first warning only and only when there are any.
+ */
+function withRecentToolsOffSurface(
+  warning: LoopWarning | undefined,
+  count: RepeatCount,
+  surface: readonly string[] | undefined,
+): LoopWarning | undefined {
+  if (
+    warning === undefined ||
+    surface === undefined ||
+    count.consecutiveCount !== SOFT_WARNING_IDENTICAL_CONSECUTIVE
+  )
+    return warning;
+  const toolIds = recentToolsOffSurface(count.recentSignatures, surface);
+  if (toolIds.length === 0) return warning;
+  return { ...warning, recentToolsOffSurface: { withinTurns: SIGNATURE_WINDOW, toolIds } };
 }
 
 /** The same-target warning for this count, or undefined when the rule does not warn. */
@@ -488,13 +565,15 @@ export interface LoopTurnVerdict {
  *
  * `canPromote` says the turn's surface carries catalog.tool.promote. Only
  * then does the identical-call warning name it, and never for a repeated
- * promotion.
+ * promotion. `surface` is the turn's tool ids. The first identical-call
+ * warning lists the window's tools missing from it.
  */
 export function evaluateLoopTurn(
   previous: LoopTurnState,
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation = toolIdIsOperation,
   canPromote = false,
+  surface?: readonly string[],
 ): LoopTurnVerdict {
   const callSignature = buildCallSignature(calls);
   const identical = countRepeatedCall(previous.recentSignatures, callSignature);
@@ -534,11 +613,15 @@ export function evaluateLoopTurn(
     };
   }
 
-  const identicalWarning = identicalCallLoopWarning(
+  const identicalWarning = withRecentToolsOffSurface(
+    identicalCallLoopWarning(
+      identical,
+      callSignature,
+      readsStoredTarget(calls, resolveOperation),
+      canPromote && !calls.some((c) => resolveOperation(c.toolId) === CATALOG_PROMOTE_OPERATION_ID),
+    ),
     identical,
-    callSignature,
-    readsStoredTarget(calls, resolveOperation),
-    canPromote && !calls.some((c) => resolveOperation(c.toolId) === CATALOG_PROMOTE_OPERATION_ID),
+    surface,
   );
   const sameTargetWarning = sameTargetLoopWarning(sameTarget);
   return {
