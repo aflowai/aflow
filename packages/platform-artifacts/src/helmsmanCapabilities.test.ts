@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type ComposedLanes, MAX_PINNED_TOOLS, getOperation } from '@aflow/schemas';
-import { HELMSMAN_DISCOVERY_PRESET } from './cyberneticAgents.js';
+import { HELMSMAN_BASIC_OPERATIONS, HELMSMAN_DISCOVERY_PRESET } from './cyberneticAgents.js';
 import { resolveHelmsmanCapabilities, estimateOperationTokens } from './helmsmanCapabilities.js';
 const local: ComposedLanes = {
   edition: 'community-local',
@@ -10,12 +10,14 @@ const local: ComposedLanes = {
 };
 
 describe('Helmsman capability resolution', () => {
-  it('prices the actual local defaults and keeps only the steering memory and skill reads pinned', () => {
+  it('prices the actual local defaults and pins only the basics', () => {
     const result = resolveHelmsmanCapabilities(local);
-    expect(result.coreOperations).toContain('host.harness.run');
-    expect(result.coreOperations).toContain('workflow.manage.get');
-    expect(result.coreOperations).toContain('catalog.skill.search');
+    expect([...result.coreOperations].sort()).toEqual([...HELMSMAN_BASIC_OPERATIONS].sort());
     for (const id of [
+      'host.harness.run',
+      'workflow.manage.get',
+      'workflow.run.start',
+      'memory.store.query',
       'memory.store.put',
       'memory.context.remember',
       'ui.artifact.render',
@@ -93,6 +95,14 @@ describe('Helmsman capability resolution', () => {
     expect(writes.every((o) => result.coreOperations.includes(o.operationId))).toBe(true);
     expect(result.coreOperations).not.toContain('memory.store.get');
     expect(result.coreOperations.some((id) => id.startsWith('memory.run_output.'))).toBe(true);
+  });
+  it('keeps an operation the operator pins on the surface, outside the basics rule', () => {
+    const pinned = resolveHelmsmanCapabilities(local, {
+      operationPlacements: { 'host.harness.run': 'always_on', 'workflow.run.start': 'always_on' },
+    });
+    expect(pinned.coreOperations).toContain('host.harness.run');
+    expect(pinned.coreOperations).toContain('workflow.run.start');
+    for (const id of HELMSMAN_BASIC_OPERATIONS) expect(pinned.coreOperations).toContain(id);
   });
   it('allows smaller operation choices while off at group level revokes every member', () => {
     const selected = resolveHelmsmanCapabilities(local, {

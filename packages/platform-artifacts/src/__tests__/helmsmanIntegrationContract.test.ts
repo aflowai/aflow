@@ -20,7 +20,8 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
       .config.catalog.coreOperations;
     expect(core).toContain('catalog.tool.promote');
     expect(core).toContain('catalog.tool.search');
-    expect(core).toContain('catalog.tool.list');
+    // The awareness block's id index replaces the browser (Plan 352 §3.2).
+    expect(core).not.toContain('catalog.tool.list');
   });
 
   it('integration.registry.lookup + list are discoverable, not pinned (context injects the inventory)', () => {
@@ -131,13 +132,20 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
     }
   });
 
-  it('ships the Plan 156 human.* HITL tools in coreOperations', () => {
+  it('reaches the Plan 156 human.* HITL tools on demand (Plan 352 §3.2)', () => {
     const helmsman = findHelmsman();
     const step = helmsman.steps.find((s) => s.operation === 'ai.agent.turn');
-    const core = (step as unknown as { config: { catalog: { coreOperations: string[] } } }).config
-      .catalog.coreOperations;
-    expect(core).toContain('human.chat.ask');
-    expect(core).toContain('human.action_center.focus');
+    const catalog = (
+      step as unknown as {
+        config: {
+          catalog: { coreOperations: string[]; discovery?: { allowedOperationIds?: string[] } };
+        };
+      }
+    ).config.catalog;
+    for (const op of ['human.chat.ask', 'human.action_center.focus']) {
+      expect(catalog.coreOperations).not.toContain(op);
+      expect(catalog.discovery?.allowedOperationIds).toContain(op);
+    }
   });
 });
 

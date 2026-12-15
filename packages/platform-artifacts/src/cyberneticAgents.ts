@@ -7,17 +7,31 @@ import {
 } from '@aflow/schemas';
 
 /**
- * Op-level discovery ceiling for the Helmsman — the "preallowed but many" set
- * it can find via `catalog.tool.search` and promote op-level at runtime. This
- * is ON TOP OF the lean pinned `coreOperations` below (the every-turn set).
- * The bar for THIS list is "occasionally useful in ad-hoc / specific-case
- * work"; the bar for pinned is "used on most turns".
+ * The Helmsman's every-turn set (Plan 352 §3.1): without these, an on-demand
+ * tool, a cleared tool result or an installed skill cannot be reached at all.
+ * A tool joins only when a need for it is confirmed from use (§3.2).
+ */
+export const HELMSMAN_BASIC_OPERATIONS: readonly string[] = [
+  'catalog.tool.search',
+  'catalog.tool.promote',
+  'catalog.skill.search',
+  'memory.store.get',
+];
+
+/**
+ * Op-level discovery ceiling for the Helmsman — every operation it may promote
+ * at runtime. This is ON TOP OF the basics in `coreOperations` below (the
+ * every-turn set, Plan 352 §3.1). Everything else is on demand by default, and
+ * the awareness block lists each id here by group, so the agent promotes by id
+ * without a search.
  *
  * Discoverable, grouped by domain (each domain is also hinted next to its
  * SpaceContext inventory so Helmsman knows the exact op to promote):
- * - **Skills / workflows (manage + deep read)** — direct inspect/patch of a
- *   skill (authoring normally runs through compose-skill), the run ledger, the
- *   list ops, archive/purge preview, campaign start and edits.
+ * - **Plan** — the plan node reads and writes (Plan 322).
+ * - **Skills / workflows** — run, resume, cancel and wait on a skill run, plus
+ *   direct inspect/patch of a skill (authoring normally runs through
+ *   compose-skill), the run ledger, the list ops, archive/purge preview,
+ *   campaign start and edits.
  * - **Integration management** — the full api/mcp definition & binding CRUD +
  *   webhooks + tool call/list; occasional setup, not every-turn.
  * - **Store** — listing discovery, install and update. Both writes follow the
@@ -25,7 +39,9 @@ import {
  *   `ratify` an install is a `store_install` proposal the operator ratifies.
  * - **Space autonomy** — `space.autonomy.update`, the space's own setting,
  *   written only for a session whose user is an admin of the space.
- * - **Memory** — the rarer edits (`delete`, `mkdir`; the working set is pinned).
+ * - **Memory** — query, the standing-note register and every edit.
+ * - **Web, HITL and the host lane** — web lookup, the structured ask, the
+ *   machine reads, the harness and the browser.
  * - **Compute** — `compute.sandbox.exec` for ad-hoc code (usually delegated).
  * - **AI + UI generation** — media generation and UI artifact gen/browse.
  * - **Proposal actions, user comms, scheduling, repo/space reads** — acted on
@@ -52,15 +68,24 @@ import {
  * - **Structural space CRUD** — `space.manage.create` / `update`.
  * - promotion ops — derived, never granted.
  *
- * The awareness block stays a compact rollup + search regardless of size, so a
- * large ceiling never floods the prompt.
+ * The awareness block lists these ids by group while the index fits its token
+ * budget, and falls back to a rollup + search past it, so a large ceiling never
+ * floods the prompt.
  */
 export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
+  // The space's plan (Plan 322): a round of work starts from its node.
+  'plan.node.create',
+  'plan.node.update',
+  'plan.node.get',
+  'plan.node.list',
+  'plan.node.link',
   // A stream's scheduled firing asks it first (Plan 322 P2b); no other turn does.
   'plan.node.next',
   // Occasional plan writes (Plan 322 P2): what a node taught, and what it waits on.
   'plan.node.learn',
   'plan.node.depend',
+  'memory.store.query',
+  'memory.context.list',
   'memory.store.put',
   'memory.store.patch',
   'memory.context.remember',
@@ -69,6 +94,14 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'workflow.campaign.get',
   'ui.artifact.render',
   'ui.surface.visualize',
+  // Run / route skills — the main job, promoted in the turn of the skill search.
+  'workflow.manage.get',
+  'workflow.run.start',
+  'workflow.run.resume',
+  'workflow.run.cancel',
+  'workflow.run.detail',
+  // Wait on an event instead of asking again on a schedule (Plan 339 D1).
+  'workflow.wait',
   // skills / workflows — inspect + patch a skill directly, deep run history,
   // the list ops (context carries the active list), archive/purge preview.
   'workflow.manage.list',
@@ -84,6 +117,8 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'workflow.campaign.refresh',
   'skill.manage.preview',
   'proposal.list',
+  // A proposal's detail (the pending list is in attention).
+  'proposal.get',
   // NOTE: proposal.ratify/reject/dismiss are deliberately EXCLUDED. Resolving a
   // proposal is operator authority (Plan 156 — the operator decides on the
   // Action Center); Helmsman only points there via human.action_center.focus.
@@ -148,8 +183,8 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'host.harness.run',
   'host.mcp.list_tools',
   'host.mcp.call',
-  // The browser bundle beside its pinned `browser.page.open` (local edition
-  // only, `helmsmanSurface.ts`), so one promotion brings the rest together.
+  // The browser bundle (local edition only, by its lane), promoted together.
+  'browser.page.open',
   'browser.page.navigate',
   'browser.page.act',
   'browser.page.snapshot',
@@ -159,9 +194,8 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'browser.page.screenshot',
   'browser.page.handoff',
   'browser.profile.list',
-  // The model runtime on this computer (local edition only, by its lane). The
-  // read is pinned there (`helmsmanSurface.ts`); a change is promoted when an
-  // issue names one, and runs only once the operator approves its card.
+  // The model runtime on this computer (local edition only, by its lane). A
+  // change runs only once the operator approves its card.
   'model.runtime.status',
   'model.runtime.change',
   // A message to the operator on the channel they linked (Plan 327), only where
@@ -180,6 +214,9 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'mcp.binding.delete',
   'mcp.tool.list',
   'mcp.tool.discover',
+  // The catalog browser. The awareness block's id index names every
+  // promotable id, so the agent rarely needs it.
+  'catalog.tool.list',
   // help — the platform's own answers about itself (Plan 325 D5): promoted
   // when the operator asks about the product, never pinned.
   'catalog.help.search',
@@ -193,7 +230,7 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   // The space's own autonomy setting (Plan 345 D), written on the operator's
   // word through the autonomy route's path, and only by a space admin's session.
   'space.autonomy.update',
-  // memory — rarer edits (working set is pinned).
+  // memory — rarer edits.
   'memory.store.delete',
   'memory.store.mkdir',
   // compute — ad-hoc code execution (usually delegated to a Runner).
@@ -245,7 +282,14 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'eval.batch.get',
   'eval.batch.compare',
   'eval.batch.list',
-  // user comms beyond the pinned human.* ops.
+  // HITL + operator-facing output. A plain reply reaches the operator, so the
+  // structured ask is occasional.
+  'human.chat.ask',
+  'human.action_center.focus',
+  // Web lookup for operator answers.
+  'search.web.search',
+  'search.web.fetch',
+  // user comms beyond the human.* ops.
   'user.notification.email',
   'user.notification.list_emails',
   'user.interaction.ask',
@@ -746,54 +790,10 @@ function buildCyberneticHelmsman(): CapabilityFlowDefinition {
             maxParallel: 5,
           },
           catalog: {
-            // The LEAN every-turn set (Plan 233 Part 3). The bar for a pinned
-            // tool is "Helmsman touches it on most turns" — everything
-            // occasional is discoverable (HELMSMAN_DISCOVERY_PRESET). Notably
-            // absent by design:
-            //  - LIST ops the context already injects: workflow.manage.list
-            //    (catalog.skill.search), proposal.list +
-            //    workflow.run.list_attention (the attention block's pending
-            //    proposals + active runs) — Helmsman reads them from context
-            //    and promotes the detail/action op when it drills in.
-            //  - The integration-management block (api/mcp definition & binding
-            //    CRUD) — occasional setup, not every-turn; discoverable, and
-            //    hinted next to the SpaceContext integrations inventory.
-            coreOperations: [
-              // The space's plan (Plan 322): a round of work starts from its node.
-              'plan.node.create',
-              'plan.node.update',
-              'plan.node.get',
-              'plan.node.list',
-              'plan.node.link',
-              // Memory working set (query/get/put/patch; delete/mkdir/run_output
-              // are rare or redundant → discoverable).
-              'memory.store.query',
-              'memory.store.get',
-              'memory.context.list',
-              // Run / route skills — the main job. `manage.get` fetches one
-              // skill's detail; `manage.list`/`put`/`patch` are discoverable
-              // (authoring runs through compose-skill).
-              'workflow.manage.get',
-              'workflow.run.start',
-              'workflow.run.resume',
-              'workflow.run.cancel',
-              'workflow.run.detail',
-              // Wait on an event instead of asking again on a schedule (Plan 339 D1).
-              'workflow.wait',
-              // Surface a proposal's detail (the pending list is in attention).
-              'proposal.get',
-              // HITL + operator-facing output.
-              'human.chat.ask',
-              'human.action_center.focus',
-              // Web lookup for operator answers (light schema).
-              'search.web.search',
-              'search.web.fetch',
-              // The discovery mechanism itself.
-              'catalog.tool.search',
-              'catalog.skill.search',
-              'catalog.tool.list',
-              'catalog.tool.promote',
-            ],
+            // The basics (Plan 352 §3.1). Every other operation is on demand
+            // (HELMSMAN_DISCOVERY_PRESET), and an operator pins one again per
+            // space in Space Settings.
+            coreOperations: [...HELMSMAN_BASIC_OPERATIONS],
             coreAgents: [],
             format: 'compact',
             // Op-level discovery ceiling (Plan 233 Part 3) — the curated
@@ -801,9 +801,9 @@ function buildCyberneticHelmsman(): CapabilityFlowDefinition {
             // auto-inclusion) and operator-tunable per space via
             // `directives.capabilityDiscovery.helmsmanOperations`, which the
             // orchestrator layers over this default at turn assembly. The
-            // awareness block stays a compact rollup + search regardless of
-            // list size. Bound integrations stay operator-configured, and
-            // so do agent links (Plan 351): a live link is reached on demand.
+            // awareness block lists its ids by group. Bound integrations stay
+            // operator-configured and behind search, and so do agent links
+            // (Plan 351): a live link is reached on demand.
             discovery: {
               allowedOperationIds: [...HELMSMAN_DISCOVERY_PRESET],
               integrations: {

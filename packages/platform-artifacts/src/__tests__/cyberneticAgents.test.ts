@@ -2,6 +2,13 @@ import { describe, it, expect } from 'vitest';
 import { AgentDefinitionSchema, buildCoreToolSpec } from '@aflow/schemas';
 import { CYBERNETIC_AGENTS, HELMSMAN_DISCOVERY_PRESET } from '../cyberneticAgents.js';
 
+function helmsmanCoreOperations(): string[] {
+  const helmsman = CYBERNETIC_AGENTS.find((a) => a.flowId === 'cybernetic-helmsman');
+  const steps = helmsman!.steps as Array<Record<string, unknown>>;
+  const config = steps.find((s) => s['stepId'] === 'agent')!['config'] as Record<string, unknown>;
+  return (config['catalog'] as Record<string, unknown>)['coreOperations'] as string[];
+}
+
 describe('platform-artifacts cybernetic ensemble — runtime source of truth', () => {
   it('Runner grants NO ambient tools — the base catalog is empty (Plan 233)', () => {
     // The Runner is a per-task worker: its tool surface must be exactly what
@@ -49,19 +56,18 @@ describe('platform-artifacts cybernetic ensemble — runtime source of truth', (
     expect(helmsman).toBeDefined();
     const steps = helmsman!.steps as Array<Record<string, unknown>>;
     // The redundant wrapper step is gone. workflow.run.start is a native
-    // coreOperation whose arg is `slug` (the wrapper's required `workflowSlug`
-    // arg — absent when Helmsman called it with only `slug` — was the footgun).
+    // operation, on demand since Plan 352, whose arg is `slug` (the wrapper's
+    // required `workflowSlug` arg — absent when Helmsman called it with only
+    // `slug` — was the footgun).
     expect(steps.find((s) => s['stepId'] === 'start-workflow')).toBeUndefined();
 
     const agentStep = steps.find((s) => s['stepId'] === 'agent');
-    const config = agentStep!['config'] as Record<string, unknown>;
-    const catalog = config['catalog'] as Record<string, unknown>;
-    const ops = catalog['coreOperations'] as unknown[];
-    expect(ops).toContain('workflow.run.start');
+    expect(HELMSMAN_DISCOVERY_PRESET).toContain('workflow.run.start');
 
     // An agent step's onSuccess edges double as its graph-tool surface; the
     // only remaining graph tool is run-coach (learner.review.request — the
-    // Helmsman's sole Coach path, which is NOT a coreOperation).
+    // Helmsman's sole Coach path, which is NOT a coreOperation). The basics
+    // rule leaves it alone (Plan 352 §3.1).
     const onSuccess = agentStep!['onSuccess'] as { next: Array<{ stepId: string }> };
     expect(onSuccess.next.map((e) => e.stepId)).toEqual(['run-coach']);
     const runCoach = steps.find((s) => s['stepId'] === 'run-coach');
@@ -99,39 +105,28 @@ describe('platform-artifacts cybernetic ensemble — runtime source of truth', (
     expect(result.success).toBe(true);
   });
 
-  it('Helmsman coreOperations does NOT add a separate retry op (Plan 149 §2 unified-op)', () => {
-    const helmsman = CYBERNETIC_AGENTS.find((a) => a.flowId === 'cybernetic-helmsman');
-    const steps = helmsman!.steps as Array<Record<string, unknown>>;
-    const helmsmanTurn = steps.find((s) => s['stepId'] === 'agent');
-    const config = helmsmanTurn!['config'] as Record<string, unknown>;
-    const catalog = config['catalog'] as Record<string, unknown>;
-    const ops = catalog['coreOperations'] as unknown[];
-    expect(ops).toContain('workflow.run.resume');
+  it('Helmsman does NOT reach a separate retry op (Plan 149 §2 unified-op)', () => {
+    expect(HELMSMAN_DISCOVERY_PRESET).toContain('workflow.run.resume');
     // No new retry op — retry rides on the existing resume surface.
-    expect(ops).not.toContain('workflow.run.retry_task');
-    expect(ops).not.toContain('workflow.run.retry_failed_task');
+    for (const ops of [helmsmanCoreOperations(), HELMSMAN_DISCOVERY_PRESET]) {
+      expect(ops).not.toContain('workflow.run.retry_task');
+      expect(ops).not.toContain('workflow.run.retry_failed_task');
+    }
   });
 
-  it('Helmsman coreOperations pins proposal.get, not the list or mutators (Plan 233 Part 3)', () => {
-    const helmsman = CYBERNETIC_AGENTS.find((a) => a.flowId === 'cybernetic-helmsman');
-    const steps = helmsman!.steps as Array<Record<string, unknown>>;
-    const helmsmanTurn = steps.find((s) => s['stepId'] === 'agent');
-    const config = helmsmanTurn!['config'] as Record<string, unknown>;
-    const catalog = config['catalog'] as Record<string, unknown>;
-    const ops = catalog['coreOperations'] as unknown[];
-
-    // proposal.get (one proposal's detail) is pinned; proposal.list is NOT —
-    // the attention block already surfaces pending proposals with summaries, so
-    // the list op is discoverable, not every-turn.
-    expect(ops).toContain('proposal.get');
-    expect(ops).not.toContain('proposal.list');
-    // The HITL pointer op stays — this is the resolution path.
-    expect(ops).toContain('human.action_center.focus');
-    // Mutators are not pinned (they're discoverable — Helmsman promotes them to
-    // act on the operator's explicit request).
-    expect(ops).not.toContain('proposal.ratify');
-    expect(ops).not.toContain('proposal.reject');
-    expect(ops).not.toContain('proposal.dismiss');
+  it('Helmsman reaches proposal.get on demand, and never the mutators (Plan 233 Part 3)', () => {
+    const ops = helmsmanCoreOperations();
+    // The attention block surfaces pending proposals with summaries, so the
+    // detail, the list and the HITL pointer are on demand (Plan 352 §3.2).
+    for (const id of ['proposal.get', 'proposal.list', 'human.action_center.focus']) {
+      expect(ops).not.toContain(id);
+      expect(HELMSMAN_DISCOVERY_PRESET).toContain(id);
+    }
+    // Resolving a proposal is operator authority (Plan 156).
+    for (const id of ['proposal.ratify', 'proposal.reject', 'proposal.dismiss']) {
+      expect(ops).not.toContain(id);
+      expect(HELMSMAN_DISCOVERY_PRESET).not.toContain(id);
+    }
   });
 
   it('Helmsman can discover render operations without carrying their schemas by default', () => {
