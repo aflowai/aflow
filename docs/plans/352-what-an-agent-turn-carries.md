@@ -233,6 +233,12 @@ Three gaps stood at that read. This change closes the first two:
 - The loop guard's first identical-call warning now lists, as data, the tools the agent called in the last 8 turns that the turn's surface no longer carries (`recentToolsOffSurface`). The catch sits on the loop guard, not on a text matcher, because the guard already holds the surface and the recent calls.
 - The basics should follow call counts. The seven pins stay until per-tool counts are read from the conversation history, as the three run tools' counts were. This change read no history, because its sandbox refused every connection to the stack. The authored basics pin no echo or learner tool, so such a tool on a live surface comes from the space's placements or its promoted set.
 
+_Rejected at the S4 exit — rely on the id index, which lists a demoted tool again:_ the index listed `workflow.run.start`, and the model still called `workflow.run.detail` in its place. A listing says a tool exists, not that the agent has lost one it was using.
+
+_Rejected at the S4 exit — rely on the refusal that now teaches promotion:_ the refusal fires only when the model names the demoted tool. A model that calls a loaded tool in its place gets no refusal, which is the substitution observed.
+
+_Rejected at the S4 exit — note the demotion in the stable context tier:_ that tier is the same for every conversation in one space, and a demotion belongs to one conversation. The note would break the prefix a fresh conversation reads from cache.
+
 ### Saving, risk and switch-back
 
 - **Saving.** S4 cuts the pinned set from 28 operations to the seven basics, 12,966 to 2,939 estimated schema tokens. It drops about 10,000 and adds about 700 for the id index, so about 9,300 a turn net. In apt115 that is about 9% of a long turn. S3 saves up to the promoted set: about 1,100 tokens in apt115 and about 9,000 in Full Circle. Its ceiling is the 24,000-token schema budget less the pinned tier, not the 8,000 margin. Tools are probably read from cache today, so S4 saves little in price until the cache work lands. The token count falls either way.
