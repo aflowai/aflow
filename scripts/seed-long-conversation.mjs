@@ -8,8 +8,13 @@
  * After each turn it reads that turn's section-attributed prompt estimate from
  * the Context tab's route. It also reads the usage of each model call the turn
  * made from the session's events. It prints JSON with one entry per turn: the
- * section split and the calls' prompt, cache-read and cache-write tokens. The
- * last turn's section split is printed again at the top as the read.
+ * section split and the calls' prompt, cache-read and cache-write tokens. Each
+ * call also prints the catalog model its id resolves to, the catalog prices
+ * applied to it and its cost. Each turn prints its cost summed over its calls.
+ * The last turn's section split is printed again at the top as the read.
+ *
+ * The prices come from the model catalog of the built `@aflow/ai-client`, so
+ * run `yarn build` after a change to the catalog.
  *
  * Modes:
  *   --first-read  The default. The read taken before any S6 slice runs. It
@@ -27,6 +32,8 @@
  *   AFLOW_API_KEY=<key> node scripts/seed-long-conversation.mjs --space <spaceId>
  *     [--first-read | --slice-read] [--model <modelId>] [--api <url>]
  */
+
+import { createDefaultModelCatalog, effectiveModelPricing } from '@aflow/ai-client';
 
 const TURN_TIMEOUT_MS = 600_000;
 const MIN_HISTORY_SHARE = 0.65;
@@ -124,6 +131,53 @@ function sectionSplit(estimate) {
 
 const EVENTS_PAGE = 1000;
 
+const catalog = createDefaultModelCatalog();
+
+/**
+ * The prices per million tokens the catalog applies to one model. The cache
+ * rates are read back from the catalog's own cost rule on a million tokens of
+ * each kind, because the catalog derives them where a model carries no rate.
+ */
+function catalogPrice(modelId) {
+  const model = catalog.getModel(modelId);
+  if (!model) return undefined;
+  const million = { promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 };
+  const pricing = effectiveModelPricing(model.pricing);
+  return {
+    resolvedModel: model.id,
+    price: {
+      promptPer1M: pricing.promptPer1M,
+      cacheReadPer1M: catalog.calculateCost(model.id, { ...million, cacheReadTokens: 1_000_000 })
+        ?.promptCost,
+      cacheWritePer1M: catalog.calculateCost(model.id, { ...million, cacheWriteTokens: 1_000_000 })
+        ?.promptCost,
+      completionPer1M: pricing.completionPer1M,
+      currency: pricing.currency,
+    },
+  };
+}
+
+/** One call's cost under the catalog's prices, or undefined for a model it lacks. */
+function callCost(resolvedModel, usage) {
+  if (!resolvedModel) return undefined;
+  const cost = catalog.calculateCost(resolvedModel, {
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    totalTokens: usage.promptTokens + usage.completionTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    ...(usage.uncachedPromptTokens === undefined
+      ? {}
+      : { uncachedPromptTokens: usage.uncachedPromptTokens }),
+  });
+  if (!cost) return undefined;
+  return {
+    promptUsd: cost.promptCost,
+    completionUsd: cost.completionCost,
+    totalUsd: cost.totalCost,
+  };
+}
+
 /**
  * The usage of each model call not yet seen, from the newest page of the
  * session's events. One operator turn writes far fewer events than a page.
@@ -136,20 +190,48 @@ async function readNewCalls(api, key, sessionId, sq, seen) {
     if (!event.usage || seen.has(event.eventId)) continue;
     if (event.eventType !== 'StepSucceeded' && event.eventType !== 'StepCompleted') continue;
     seen.add(event.eventId);
+    const usage = {
+      promptTokens: event.usage.promptTokens,
+      completionTokens: event.usage.completionTokens ?? 0,
+      cacheReadTokens: event.usage.cacheReadTokens ?? 0,
+      cacheWriteTokens: event.usage.cacheWriteTokens ?? 0,
+      uncachedPromptTokens: event.usage.uncachedPromptTokens,
+    };
+    const priced = catalogPrice(event.usage.model);
     calls.push({
       sequenceNumber: event.sequenceNumber,
       provider: event.usage.provider,
       model: event.usage.model,
-      promptTokens: event.usage.promptTokens,
-      cacheReadTokens: event.usage.cacheReadTokens ?? 0,
-      cacheWriteTokens: event.usage.cacheWriteTokens ?? 0,
+      resolvedModel: priced?.resolvedModel ?? null,
+      price: priced?.price ?? null,
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
+      cost: callCost(priced?.resolvedModel, usage) ?? null,
     });
   }
   calls.sort((a, b) => a.sequenceNumber - b.sequenceNumber);
   return calls.map(({ sequenceNumber: _sequenceNumber, ...rest }) => rest);
 }
 
-/** One turn's section split, beside the cache usage of the model calls it made. */
+/**
+ * One turn's cost, summed over its calls. A call on a model the catalog lacks
+ * adds nothing and is counted in `unpricedCalls`, so a partial sum is visible.
+ */
+function turnCost(calls) {
+  const priced = calls.filter((c) => c.cost);
+  const sum = (field) => priced.reduce((total, c) => total + c.cost[field], 0);
+  return {
+    promptUsd: sum('promptUsd'),
+    completionUsd: sum('completionUsd'),
+    totalUsd: sum('totalUsd'),
+    currency: priced[0]?.price.currency ?? null,
+    unpricedCalls: calls.length - priced.length,
+  };
+}
+
+/** One turn's section split, beside the cache usage and cost of the model calls it made. */
 async function readTurn(api, key, sessionId, sq, seen, turn) {
   const history = await call(api, key, 'GET', `/v1/sessions/${sessionId}/chat-history?${sq}`);
   const calls = await readNewCalls(api, key, sessionId, sq, seen);
@@ -160,6 +242,7 @@ async function readTurn(api, key, sessionId, sq, seen, turn) {
     promptTokens: sum('promptTokens'),
     cacheReadTokens: sum('cacheReadTokens'),
     cacheWriteTokens: sum('cacheWriteTokens'),
+    cost: turnCost(calls),
     calls,
   };
 }

@@ -4,7 +4,7 @@
 
 **Builds on:** Plan 349 (where Helmsman turn tokens go, options A1 to A5 and B to E), Plan 324 (tool placement, the schema budget and the promoted margin), Plan 351 (agent links, whose linked sessions start cold) and Plan 337 (the decision card).
 
-**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6. The owner's exception of 2026-12-15, which allows the one probe of §6 (Not done on purpose).
+**Reads with:** the owner's correction of 2026-12-14 18:26Z on measurement, which governs §1. The owner's decisions of 2026-12-14 on the slices, which govern §3 to §6. The owner's exception of 2026-12-15, which allows the 20-call probe of §6. The plan's second exception, `scripts/seed-long-conversation.mjs`, which S6's and the Anthropic slice's exits read (Not done on purpose).
 
 **Leaves alone:** all code outside the files the decision card names, every stored row, the Runner and the Coach surfaces, the model each space runs, and `sessions.total_tokens` and `sessions.total_cost_cents`.
 
@@ -31,6 +31,7 @@
 - `packages/schemas`: the top-level shape of `SpaceContext`, with an agent list it lacks today. Also one new operation, `space.context.open`, and its capability group (S5).
 - `packages/database`: a tenant migration that adds the `space.context` group to the system profiles (S5).
 - The help articles that describe the Helmsman's tools and the space context (S4, S5).
+- `scripts/seed-long-conversation.mjs`: the seeded 40-turn conversation that S6's exits and the Anthropic slice's exit read (§6). It prints each turn's section split and each model call's usage, resolved model and catalog price. It also prints each turn's cost. It reads the model catalog of `packages/ai-client` and changes nothing there.
 
 **Risks**
 
@@ -49,8 +50,9 @@
 **Not done on purpose**
 
 - No durable usage record, no per-space roll-up, no cross-conversation analytics, and no new storage, tables, writers or views.
-- No benchmarks, sweeps or new instrumentation. Plan 349's A1, logging the block hashes, is instrumentation and is left out.
-- The owner's exception of 2026-12-15. The owner directed one bounded probe as the separator between routing failure and expiry. It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. It costs about half a dollar, and no new tooling is kept. It is excepted because the production turn read cannot separate those two causes (§6, S1's interim verdict). The no-benchmarks decision otherwise stands.
+- No benchmarks, sweeps or new instrumentation, with the two exceptions below. Plan 349's A1, logging the block hashes, is instrumentation and is left out.
+- The first exception, the owner's of 2026-12-15. The owner directed one bounded probe as the separator between routing failure and expiry. It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. It costs about half a dollar, and the probe keeps no tooling. It is excepted because the production turn read cannot separate those two causes (§6, S1's interim verdict).
+- The second exception, the seed script `scripts/seed-long-conversation.mjs`. It is kept in the repository, because S6's slices and the Anthropic slice read it before and after each change (§6). It is excepted because the live conversation cannot be reproduced. Its file is in the decision card's affected files. The no-benchmarks decision otherwise stands.
 - No fix to `sessions.total_tokens` or `total_cost_cents` (§1.3).
 - No Anthropic conversation breakpoint (Plan 349 A4) in the token slices. The owner's decision of 2026-12-15 adds it as the Anthropic slice, after the token slices (§6, the next work).
 - No change to the Runner, the Coach or a linked session's agent surface.
@@ -352,7 +354,7 @@ Ordered by saving per risk. Each is one pull request and can be reverted alone. 
 
 **Blocked: apt115's live Context read.** apt115's Context route answers with the error body §1.1 records, so no exit can read its Context tab today. Its Context baseline is the stored 2026-12-12 figures in §1.1: Tools 14,300, Context 10,100 and History 67,000. Its Timeline read stays in each exit. A condition that needs apt115's live Context read is blocked, not failed, and the slice passes on its other conditions. That condition counts again once the route returns a body with `tokenEstimate` and `toolSurface`.
 
-The S2 exit also sends one plain message per conversation, and the S5 exit two. No exit needs a new tool. The S6 and Anthropic exits read `scripts/seed-long-conversation.mjs`, added by this plan as the second exception to §8, beside the 20-call probe. The files it touches are the decision card's files for it.
+The S2 exit also sends one plain message per conversation, and the S5 exit two. No other exit needs a new tool. The S6 and Anthropic exits read `scripts/seed-long-conversation.mjs`, added by this plan as the second exception to §8, beside the 20-call probe. The decision card names its file among the affected files.
 
 | Slice | Change                                                                                                                                                                | Expected saving per turn                           | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -381,7 +383,7 @@ The next read looks for the observation that separates them:
 - Equal tool surfaces on two consecutive turns, a short gap between them and a zero read point at the provider.
 - A changed tool surface points at the head change.
 
-A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the one exception to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs.
+A controlled probe separates a routing or key failure from expiry. The owner directed it on 2026-12-15, as the first of two exceptions to the no-benchmarks decision (Not done on purpose). It sends an identical prefix 20 times with the affinity header and 20 times without, and counts `cached_tokens` on each. Its result lands in this plan when it runs. The second exception is the seed script that S6's and the Anthropic slice's exits read.
 
 **S1's exit on the body key.** PR #483 merged on 2026-12-14. The Fireworks adapter sends `prompt_cache_key` in every chat completion body, set to the conversation id. The operator set these exit marks on 2026-12-15. They grade S1 once the stack runs #483, and until then S1's verdict is the recorded fail of 00:38Z:
 
@@ -467,6 +469,9 @@ _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic mo
 - `--slice-read` drops the 65 percent floor, which is a precondition of S6's seed only.
 - For every turn in the window, the seed prints the section split: system, context, tools, history, the total and history's share.
 - Beside the split, each turn prints the usage read-back's `promptTokens`, `cacheReadTokens` and `cacheWriteTokens`, summed over the turn's model calls and listed per call.
+- Each call also prints `resolvedModel`, the catalog model its reported id resolves to, and `completionTokens`. It prints `price`, the catalog prices applied to it per million tokens: `promptPer1M`, `cacheReadPer1M`, `cacheWritePer1M`, `completionPer1M` and `currency`. It prints `cost`, its `promptUsd`, `completionUsd` and `totalUsd` under those prices.
+- Each turn prints a `cost` line: `promptUsd`, `completionUsd` and `totalUsd` summed over its calls, with `currency` and `unpricedCalls`, the calls on a model the catalog lacks.
+- So all three pass conditions and the warm turn read from this one output.
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 
@@ -475,6 +480,12 @@ The read passes on all three of these:
 - The usage read-back shows cache writes on the stable tiers and cache reads on the turns after them.
 - Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
 - Cache read tokens and cache write tokens are both priced as the catalog has them, so the read shows the saving, not only the share.
+
+_Rejected for the Anthropic slice — one breakpoint at the head in place of the three positions:_ it pins nothing on the stable tiers.
+
+_Rejected for the Anthropic slice — read the live production conversation in place of the seeded exit in a scratch space:_ the live conversation cannot be reproduced.
+
+_Rejected for the Anthropic slice — S1's bar restated per turn in place of the 50 percent bar over the warm window:_ no turn meets it on a cold start.
 
 **S6 as first designed.** The owner's decision above replaces the design that follows. It stays as the record of the earlier one-number analysis.
 
@@ -523,7 +534,7 @@ Each item left out says why doing it lost.
 
 - Any durable usage record, per-space roll-up, cross-conversation analytics, storage, table, writer or view. Building one lost, because the Timeline already shows per-turn spend for one conversation.
 - Later option, not a slice: persist each turn's usage, or a view of it over time, once the owner wants spend across conversations.
-- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement. The one exception is the probe the owner directed on 2026-12-15, recorded under Not done on purpose.
+- Benchmarks, sweeps and new instrumentation, Plan 349's A1 included. They lost to reads of existing tabs, under the owner's correction on measurement. There are two exceptions, both recorded under Not done on purpose. The first is the probe the owner directed on 2026-12-15. The second is `scripts/seed-long-conversation.mjs`, kept for S6's and the Anthropic slice's exits (§6).
 - Plan 349's A4, the Anthropic breakpoint, in the token slices. It lost there because the default model runs on Fireworks. The owner's decision of 2026-12-15 adds it as the Anthropic slice after them (§6).
 - Plan 349's C, clearing mid-size results sooner. It rewrites history more often and misses cache from each rewrite, the risk S6 already carries.
 - A fix to `sessions.total_tokens` and `total_cost_cents`. It lost because it cuts no token a turn sends.
