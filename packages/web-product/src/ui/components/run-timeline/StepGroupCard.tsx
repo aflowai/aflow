@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, type CSSProperties } from 'react';
+import { useState, useCallback, useMemo, type CSSProperties } from 'react';
 import { fetchPayload } from '../../lib/fetch-payload.js';
 
 import { Text, Row, Column, Badge, JsonViewer, Divider, Icon, Spinner } from '@aflow/design-system';
@@ -32,6 +32,7 @@ import {
   stepStatusLabel,
 } from './displayHelpers';
 import type { StepGroup } from './types';
+import { groupWithBodies, useEventBodies } from './useEventBodies';
 
 // =============================================================================
 // Step group card (expandable)
@@ -39,6 +40,11 @@ import type { StepGroup } from './types';
 
 export function StepGroupCard({ group }: { group: StepGroup }) {
   const [expanded, setExpanded] = useState(false);
+  // A harness card shows its harness and result while closed, so it reads its
+  // bodies at once. Every other step reads them when it is opened.
+  const isHarness = group.operationId === HARNESS_RUN_OPERATION;
+  const events = useEventBodies(group.events, expanded || isHarness);
+  const whole = useMemo(() => groupWithBodies(group, events), [group, events]);
 
   const statusColor = stepStatusColor(group.status);
   const statusIcon = stepStatusIcon(group.status);
@@ -248,7 +254,7 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
       {/* A harness step says what it is doing while it does it, under the row
           and never inside the agent's message. It stays after the step ends —
           folded to its count, with the result beneath it. */}
-      {group.operationId === HARNESS_RUN_OPERATION && <HarnessStepActivity group={group} />}
+      {isHarness && <HarnessStepActivity group={whole} />}
       {COMMAND_OUTPUT_OPERATIONS.has(group.operationId) && (
         <CommandOutputStepCard
           stepExecutionId={group.stepExecutionId}
@@ -259,7 +265,7 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
       )}
 
       {/* Expanded details */}
-      {expanded && <StepGroupDetails group={group} />}
+      {expanded && <StepGroupDetails group={whole} />}
     </div>
   );
 }

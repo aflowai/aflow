@@ -187,3 +187,31 @@ describe('the turn fold', () => {
     expect(rows()).toEqual(['agent-1', 'search', 'read', 'agent-1']);
   });
 });
+
+describe('the header', () => {
+  it('shows the totals the server gives for the whole conversation over the loaded page', () => {
+    act(() => {
+      root.render(
+        createElement(RunTimeline, {
+          events,
+          withTabs: false,
+          totals: {
+            totalSteps: 82,
+            completedSteps: 77,
+            failedSteps: 3,
+            totalDurationMs: 3 * 3_600_000,
+            totalPromptTokens: 0,
+            totalCompletionTokens: 0,
+            totalTokens: 0,
+            totalCostUsd: 0,
+            totalCacheReadTokens: 0,
+            models: new Set<string>(),
+            ranLocally: false,
+          },
+        }),
+      );
+    });
+    expect(container.textContent).toContain('Steps77/82');
+    expect(container.textContent).toContain('Total Time180m 0s');
+  });
+});

@@ -511,7 +511,7 @@ async function durablePageWithRedisTail(
  * Written by the projection worker in the same transaction as the rows it
  * flushes, so it never names a position the durable log has not reached.
  */
-async function readFlushWatermark(
+export async function readFlushWatermark(
   db: Database,
   tenantId: TenantId,
   sessionId: SessionId,

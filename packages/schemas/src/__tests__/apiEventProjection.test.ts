@@ -6,6 +6,7 @@ describe('ApiSessionEventSchema (Plan 56)', () => {
     const keys = Object.keys(ApiSessionEventSchema.shape).sort();
     expect(keys).toMatchInlineSnapshot(`
       [
+        "bodiesOmitted",
         "data",
         "eventId",
         "eventType",

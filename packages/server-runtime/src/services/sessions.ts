@@ -81,6 +81,7 @@ import {
 import { recordAdmissionReject } from '@aflow/observability';
 import { dispatchResume, loadParkedStepWaitersForSession } from '@aflow/cybernetic-runtime';
 import { createSessionTailService } from './sessionTail.js';
+import { timelineReadsFor, type SessionTimelineReads } from './sessionTimeline.js';
 import { scanStepStatuses, STEP_STATUS_PAGE_SIZE } from './sessionDebugSteps.js';
 
 // ============================================================================
@@ -2054,9 +2055,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
  * Create a session service based on the application context.
  * Uses mock service when no database is available.
  */
-export function createSessionService(ctx: AppContext): SessionService {
-  if (ctx.isMock || !ctx.db) {
-    return createMockSessionService();
-  }
-  return createRealSessionService(ctx);
+export function createSessionService(ctx: AppContext): SessionService & SessionTimelineReads {
+  const base = ctx.isMock || !ctx.db ? createMockSessionService() : createRealSessionService(ctx);
+  return { ...base, ...timelineReadsFor(ctx) };
 }

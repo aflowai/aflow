@@ -11,6 +11,7 @@
  */
 import type { ReactNode } from 'react';
 import type { SessionEvent, UserFacingError } from '../../lib/types.js';
+import type { RunSummary } from './RunSummaryBar';
 
 /** A step "group" aggregated from related events */
 export interface StepGroup {
@@ -150,4 +151,9 @@ export interface RunTimelineProps {
    * keeps the flat list.
    */
   foldTurnTools?: boolean | undefined;
+  /**
+   * The header's totals for the whole conversation, from the server. Without
+   * them the header sums the loaded events, which a paged history leaves short.
+   */
+  totals?: RunSummary | undefined;
 }
