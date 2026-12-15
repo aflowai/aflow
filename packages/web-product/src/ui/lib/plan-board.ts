@@ -438,7 +438,7 @@ export function planDetailRailNode(detail: PlanNodeDetailOutput): {
   const { node } = detail;
   const line = (node.note ?? '').split('\n', 1)[0]?.trim() ?? '';
   const placement = planBoardColumn(
-    { kind: node.kind, status: node.status, activity: detail.activity },
+    { kind: node.kind, status: node.status, activity: detail.activity, noteHead: line },
     { closedAncestor: detail.closedAncestor !== undefined },
   );
   return {

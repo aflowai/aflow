@@ -107,6 +107,21 @@ describe('planCards', () => {
     ]);
   });
 
+  it('places no blocked step whose note records its merge under Pending approval, and its chip reads merged', () => {
+    const url = 'https://github.com/aflowai/aflow/pull/451';
+    const merged = node('merged', {
+      status: 'blocked',
+      noteHead: 'Merged as PR #451',
+      pullRequest: { url, merged: true },
+    });
+    const cards = planCards(node('root', { children: [merged] }), OPEN_STEPS);
+
+    expect(cards.map((c) => [c.node.nodeId, c.column, c.reason])).toEqual([
+      ['merged', 'up_next', undefined],
+    ]);
+    expect(pullRequestChipLabel(cards[0]!.node.pullRequest!)).toBe('PR #451 · merged');
+  });
+
   it('orders the columns by what they ask of the reader, Needs you first', () => {
     expect(PLAN_BOARD_COLUMNS.map((c) => [c.id, c.label])).toEqual([
       ['needs_you', 'Pending approval'],
@@ -653,6 +668,9 @@ describe('the overview’s lanes (Plan 332 D7)', () => {
       column: 'needs_you',
       reason: 'blocked',
     });
+    expect(
+      read(full({ status: 'blocked', note: 'Merged as PR #451\nApprove to close it.' })).placement,
+    ).toEqual({ column: 'up_next' });
     expect(read(full({}), true).placement).toEqual({ column: 'in_flight' });
     expect(read(full({})).placement).toEqual({ column: 'up_next' });
     expect(read(full({})).closedAncestor).toBeUndefined();

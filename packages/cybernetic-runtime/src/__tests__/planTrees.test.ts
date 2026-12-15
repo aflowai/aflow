@@ -448,6 +448,36 @@ describe('readPlanBoard — one plan as its board', () => {
     expect(find(roots, root.nodeId)).not.toHaveProperty('pullRequest');
   });
 
+  it('reads a pull request merged where the node’s note records its merge and no merge link does', async () => {
+    const root = await node('Plan 315');
+    const closedAt = '2026-12-01T10:00:00.000Z';
+    const done = (title: string, note: string, position: number) =>
+      store.seed(SPACE, {
+        parentId: root.nodeId,
+        title,
+        status: 'done',
+        outcome: 'Met.',
+        note,
+        position,
+        closedAt,
+      });
+    const byNumber = done('by number', 'Merged as PR #181 (abc1234)', 0);
+    const byUrl = done('by url', `Merged ${PR} at abc1234`, 1);
+    const other = done('another pull request', 'Merged as PR #18', 2);
+    const unsaid = done('no merge said', 'Landed without trouble', 3);
+    for (const step of [byNumber, byUrl, other, unsaid]) {
+      await linkPlanNode(ctx(), { nodeId: step.nodeId, kind: 'pull_request', ref: PR });
+    }
+
+    const { root: tree, tally } = await board(root.nodeId);
+
+    expect(find([tree], byNumber.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
+    expect(find([tree], byUrl.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
+    expect(find([tree], other.nodeId)?.pullRequest).toEqual({ url: PR, merged: false });
+    expect(find([tree], unsaid.nodeId)?.pullRequest).toEqual({ url: PR, merged: false });
+    expect(tally.done).toBe(4);
+  });
+
   it('gives a parent its progress from its children — done, of those not dropped — and a leaf none', async () => {
     const root = await node('root');
     const phase = await node('phase', { parentId: root.nodeId });
@@ -1213,6 +1243,35 @@ describe('readPlanOverview — the lanes across plans (Plan 332 D7)', () => {
     // The lanes hold exactly what the board's columns hold.
     const { tally } = await board(root.nodeId);
     expect([lanes.needsYou.total, lanes.inFlight.total]).toEqual([tally.needsYou, tally.inFlight]);
+  });
+
+  it('lists no blocked step whose note records its merge under Pending approval, on the lanes or the board', async () => {
+    const root = await node('Plan 320');
+    const waits = store.seed(SPACE, {
+      parentId: root.nodeId,
+      title: 'a real wait',
+      status: 'blocked',
+      position: 0,
+    });
+    const merged = store.seed(SPACE, {
+      parentId: root.nodeId,
+      title: 'finished work',
+      status: 'blocked',
+      note: 'Merged as PR #181 (abc1234)\nApprove to close it.',
+      position: 1,
+    });
+    await linkPlanNode(ctx(), { nodeId: merged.nodeId, kind: 'pull_request', ref: PR });
+
+    const { lanes, roots } = await rows();
+    const { root: tree, tally } = await board(root.nodeId);
+
+    expect(ids(lanes.needsYou)).toEqual([waits.nodeId]);
+    expect(lanes.needsYou.total).toBe(1);
+    expect(tally.needsYou).toBe(1);
+    expect(roots[0]?.counts?.needsYou).toBe(1);
+    expect(find([tree], merged.nodeId)?.pullRequest).toEqual({ url: PR, merged: true });
+    expect(await findWaitingNode(ctx(), merged.nodeId)).toBeNull();
+    expect((await listWaitingNodes(ctx())).map((n) => n.nodeId)).toEqual([waits.nodeId]);
   });
 
   it('holds one Up next row per open plan: the step the stream walk takes, where it is active and idle', async () => {

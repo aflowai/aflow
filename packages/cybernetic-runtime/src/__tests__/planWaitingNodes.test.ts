@@ -137,6 +137,20 @@ describe('listWaitingNodes', () => {
     ]);
     expect(ids(await listWaitingNodes(ctx()))).toEqual([merge.nodeId]);
   });
+
+  it('leaves out a blocked node and a merge wait whose note records the merge', async () => {
+    const waits = await blocked('A real wait');
+    const merged = await blocked('Merged already');
+    await write(merged, { note: 'Merged as PR #451 (abc1234)\nThe operator closes it.' });
+    const judged = await node('Merge recorded');
+    await write(judged, {
+      note: `Merged https://github.com/o/r/pull/449 at abc1234\n${PLAN_NODE_MERGE_WAIT_LINE}`,
+    });
+
+    expect(ids(await listWaitingNodes(ctx()))).toEqual([waits.nodeId]);
+    expect(await findWaitingNode(ctx(), merged.nodeId)).toBeNull();
+    expect(await findWaitingNode(ctx(), judged.nodeId)).toBeNull();
+  });
 });
 
 describe('isWaitingPlanNode', () => {
@@ -148,5 +162,23 @@ describe('isWaitingPlanNode', () => {
     expect(isWaitingPlanNode({ kind: 'decide', status: 'blocked' })).toBe(false);
     expect(isWaitingPlanNode({ kind: 'execute', status: 'done', mergeWait: true })).toBe(false);
     expect(isWaitingPlanNode({ kind: 'execute', status: 'dropped' })).toBe(false);
+  });
+
+  it('keeps no node whose note records its merge', () => {
+    const noteHead = 'Merged as PR #448';
+    expect(isWaitingPlanNode({ kind: 'execute', status: 'blocked', noteHead })).toBe(false);
+    expect(
+      isWaitingPlanNode({ kind: 'execute', status: 'active', mergeWait: true, noteHead }),
+    ).toBe(false);
+    expect(
+      isWaitingPlanNode({
+        kind: 'execute',
+        status: 'blocked',
+        noteHead: 'Merge PR #448 once green',
+      }),
+    ).toBe(true);
+    expect(
+      isWaitingPlanNode({ kind: 'execute', status: 'blocked', noteHead: 'Merged nothing yet' }),
+    ).toBe(true);
   });
 });

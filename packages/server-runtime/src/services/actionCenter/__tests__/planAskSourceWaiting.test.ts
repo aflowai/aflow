@@ -8,7 +8,12 @@ import { configureLogging } from '@aflow/observability';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
-import { PLAN_NODE_MERGE_WAIT_LINE, PLAN_STATE_LABELS, planItemSummary } from '@aflow/schemas';
+import {
+  PLAN_NODE_MERGE_WAIT_LINE,
+  PLAN_STATE_LABELS,
+  pendingPlanStepCount,
+  planItemSummary,
+} from '@aflow/schemas';
 import { InMemoryPlanNodeStore } from '../../../../../cybernetic-runtime/src/__tests__/planStoreFake.js';
 
 let store: InMemoryPlanNodeStore;
@@ -101,6 +106,23 @@ it('titles a merge wait Pending review and keeps Close done on its control', asy
   expect(await source().listOpen(scope)).toMatchObject([
     { title: 'Pending review · Merge', uiHints: { approveLabel: 'Close done' } },
   ]);
+});
+
+it('lists no item for a node whose note records its merge, so the bell counts only real waits', async () => {
+  const waits = await blocked('A real wait');
+  for (const note of ['Merged as PR #451', 'Merged https://github.com/o/r/pull/449 at abc1234']) {
+    const merged = await blocked(`Finished: ${note}`);
+    const written = await updatePlanNode(
+      { ...scope, redis, store },
+      { nodeId: merged.nodeId, expectedRevision: merged.revision, note },
+    );
+    expect(written.ok).toBe(true);
+  }
+
+  const items = await source().listOpen(scope);
+  expect(items.map((item) => item.origin)).toMatchObject([{ nodeId: waits.nodeId }]);
+  const asks = items.filter((item) => item.origin.type === 'plan_ask').length;
+  expect(pendingPlanStepCount({ asks, decisions: 0 }).label).toBe('1');
 });
 
 describe('the item summary', () => {
