@@ -20,6 +20,7 @@ import type {
   AiUserInputOrigin,
 } from '@aflow/schemas';
 import {
+  type AiAtomSourceKind,
   type AiClearingStateV1,
   type AiConversationStateV1,
   type AiMessageV1,
@@ -34,6 +35,11 @@ import {
   contentHash,
 } from '@aflow/schemas';
 import { RETENTION_POLICY, computePinnedAtomIds } from './retentionPolicy.js';
+import {
+  nextAttentionUpdate,
+  renderSystemContextTiers,
+  type ContextBlock,
+} from './contextTiers.js';
 
 /**
  * Put a name on what a person said.
@@ -117,22 +123,7 @@ export interface NewUserInput {
   origin?: AiUserInputOrigin | undefined;
 }
 
-/**
- * Cache tiers, longest-lived first — the order they ship in. `run_stable` is
- * fixed within a run but differs between runs, so keeping it out of `stable` is
- * what lets a space's context survive in the cache across runs.
- */
-export const CONTEXT_CACHE_TIERS = ['stable', 'run_stable', 'volatile'] as const;
-export type ContextCacheTier = (typeof CONTEXT_CACHE_TIERS)[number];
-
-export interface ContextBlock {
-  /** Context key (e.g., 'DiscoverableTools') */
-  key: string;
-  /** Resolved content (string or serializable object) */
-  content: unknown;
-  /** Defaults to `stable` — a block says so only when it is shorter-lived. */
-  cacheHint?: ContextCacheTier;
-}
+export { CONTEXT_CACHE_TIERS, type ContextCacheTier, type ContextBlock } from './contextTiers.js';
 
 export interface TokenBreakdown {
   system: number;
@@ -154,9 +145,8 @@ export interface AssembledRequest {
   activeMemoryInjected: boolean;
   /**
    * Leading system blocks worth a cache breakpoint: the prompt plus every
-   * non-volatile tier actually emitted. Derived, because only non-empty tiers
-   * ship — a fixed count would mark the volatile tail on a turn that emits
-   * fewer, paying a cache write every turn for a block that never repeats.
+   * context tier actually emitted. Derived, because only non-empty tiers ship,
+   * so a fixed count would mark a history message on a turn that emits fewer.
    */
   cacheableSystemBlockCount: number;
   /** Provider-native reasoning retained into this request (Plan 259). */
@@ -344,6 +334,8 @@ export class ConversationStateStore {
    */
   async updateContext(blocks: ContextBlock[]): Promise<void> {
     for (const block of blocks) {
+      // The volatile tier is stored in history, as the attention update.
+      if (block.cacheHint === 'volatile') continue;
       const serialized =
         typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
       const hash = contentHash(serialized);
@@ -416,6 +408,31 @@ export class ConversationStateStore {
     }
   }
 
+  /**
+   * Append this turn's volatile tier after the newest message, as a marked
+   * user-role atom stored with the turn and never edited (Plan 352 §5.1, see
+   * `nextAttentionUpdate`). Call it after every other append of the turn.
+   * Returns whether a copy was appended.
+   */
+  appendAttentionUpdate(blocks: readonly ContextBlock[]): boolean {
+    const sourceId = `attention:turn:${String(this.currentTurnNumber ?? this.state.turnNumber)}`;
+    if (this.state.seenSourceIds[sourceId]) return false;
+
+    const { text, copy } = nextAttentionUpdate(
+      blocks,
+      this.state.attentionCopy,
+      this.state.compaction?.count ?? 0,
+    );
+    if (copy) this.state.attentionCopy = copy;
+    else delete this.state.attentionCopy;
+    if (text === undefined) return false;
+
+    const message = textMessage('user', text);
+    this.pendingAtoms.push(this.createAtom('attention_update', sourceId, message));
+    this.state.seenSourceIds[sourceId] = true;
+    return true;
+  }
+
   // --------------------------------------------------------------------------
   // Assembly (deterministic, replayable)
   // --------------------------------------------------------------------------
@@ -436,38 +453,11 @@ export class ConversationStateStore {
     const systemHash = contentHash(systemPrompt);
     messages.push(textMessage('system', systemPrompt));
 
-    // Separate MESSAGES per tier, not regions of one: Anthropic marks
-    // `cache_control` per system block, so a block containing `runId` is
-    // invalidated in full and reordering inside it would buy nothing there.
-    // Prefix-caching providers gain from the ordering alone; splitting serves both.
-    const tierParts: Record<ContextCacheTier, string[]> = {
-      stable: [],
-      run_stable: [],
-      volatile: [],
-    };
-    for (const block of contextBlocks) {
-      let value: string;
-      if (typeof block.content === 'string') {
-        value = block.content;
-      } else {
-        // Compact: the only reader of this block is the model, and pretty
-        // printing a real SpaceContext costs ~1,281 chars of pure indentation.
-        value = '```json\n' + JSON.stringify(block.content) + '\n```';
-      }
-      tierParts[block.cacheHint ?? 'stable'].push(`### ${block.key}\n${value}`);
-    }
-
-    const tierTexts: string[] = [];
-    let cacheableSystemBlockCount = 1; // the system prompt itself
-    for (const tier of CONTEXT_CACHE_TIERS) {
-      const parts = tierParts[tier];
-      if (parts.length === 0) continue;
-      const heading = tierTexts.length === 0 ? '## Context' : '## Context (continued)';
-      const text = `${heading}\n${parts.join('\n')}`;
-      tierTexts.push(text);
-      messages.push(textMessage('system', text));
-      if (tier !== 'volatile') cacheableSystemBlockCount += 1;
-    }
+    // -- 2. Stable context tiers. History carries the volatile tier
+    // (`appendAttentionUpdate`).
+    const tierTexts = renderSystemContextTiers(contextBlocks);
+    for (const text of tierTexts) messages.push(textMessage('system', text));
+    const cacheableSystemBlockCount = 1 + tierTexts.length; // the prompt and each tier
     const contextHash_ = contentHash(tierTexts.join(''));
 
     // -- 3. History: hydrate atoms (every committed atom — no windowing here;
@@ -560,7 +550,9 @@ export class ConversationStateStore {
     // and after, so the provider's prefix cache breaks only at that message and
     // the messages before it are untouched. Nothing in the reduced form may
     // vary turn to turn: no count of later results, no time.
+    const attentionUpdates = new Set<AiMessageV1>();
     for (const atom of atomsAsSent(this.lastHydratedAtoms)) {
+      if (atom.sourceKind === 'attention_update') attentionUpdates.add(atom.message);
       if (
         retention &&
         atom.message.providerReasoning !== undefined &&
@@ -579,12 +571,13 @@ export class ConversationStateStore {
     // histories, never adjacent to a real assistant turn, never the final
     // message, and never splits an assistant toolCall from its tool results.
     // A request with no user message in history skips injection (fail-safe).
+    // An attention update is not what the pair anchors on, so it is passed over.
     let activeMemoryTokens = 0;
     let activeMemoryInjected = false;
     if (activeMemory) {
       let lastUserIdx = -1;
       for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i]!.role === 'user') {
+        if (messages[i]!.role === 'user' && !attentionUpdates.has(messages[i]!)) {
           lastUserIdx = i;
           break;
         }
@@ -1171,8 +1164,7 @@ export class ConversationStateStore {
   }
 
   private createAtom(
-    sourceKind:
-      'user_input' | 'assistant_turn' | 'tool_result' | 'cleared_summary' | 'compaction_restore',
+    sourceKind: AiAtomSourceKind,
     sourceId: string,
     message: AiMessageV1,
     inputOrigin?: AiUserInputOrigin,

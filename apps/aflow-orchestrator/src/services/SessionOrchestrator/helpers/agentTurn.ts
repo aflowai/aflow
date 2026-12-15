@@ -1583,7 +1583,7 @@ export async function buildAgentTurnInput(
   }
 
   if (cyberneticOverrides) {
-    finalContextBlocks.push(cyberneticOverrides.attentionContextBlock);
+    finalContextBlocks.push(...cyberneticOverrides.attentionContextBlocks);
     if (stepRecord && cyberneticOverrides.attentionItemIds.length > 0) {
       stepRecord.attentionItemIds = cyberneticOverrides.attentionItemIds;
     }

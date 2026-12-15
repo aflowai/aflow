@@ -317,7 +317,7 @@ export function applyCacheStrategy(
 
   // System breakpoint: mark stable system blocks for caching.
   // systemBreakpointCount marks the first N blocks (prompt + the longer-lived
-  // context tiers), leaving the volatile tail at the end uncached.
+  // context tiers), leaving any later system block uncached.
   const sysBp = strategy.systemBreakpoint ?? { type: 'ephemeral' as const };
   if (strategy.systemBreakpointCount != null && strategy.systemBreakpointCount > 0) {
     const count = Math.min(

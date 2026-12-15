@@ -31,15 +31,19 @@ import { emitPhaseIfChanged } from './interactionPhase.js';
 export interface CyberneticTurnOverrides {
   /** Assembled cybernetic system prompt (replaces default) */
   systemPrompt: string;
-  /** Volatile attention context block (injected per turn) */
-  attentionContextBlock: {
+  /**
+   * The attention block, one volatile context block per section. The AI
+   * executor appends after the newest message only the sections that changed
+   * since its last stored copy (Plan 352 §5.1), so a section is the unit of change.
+   */
+  attentionContextBlocks: Array<{
     key: string;
     content: string;
     cacheHint: 'volatile';
-  };
+  }>;
   /**
-   * The attention items the block shows. The block is never written to
-   * history, so they are consumed only once the turn that read them succeeds.
+   * The attention items the block shows. The copy in history is stored only
+   * when the turn succeeds, so they are consumed only then.
    */
   attentionItemIds: string[];
   /**
@@ -248,11 +252,11 @@ export async function buildCyberneticTurnOverrides(params: {
 
   return {
     systemPrompt,
-    attentionContextBlock: {
-      key: 'HelmsmanAttention',
-      content: attention.text,
+    attentionContextBlocks: attention.sections.map((section) => ({
+      key: `HelmsmanAttention: ${section.key}`,
+      content: section.text,
       cacheHint: 'volatile' as const,
-    },
+    })),
     attentionItemIds: attention.itemIds,
     ...(activeMemory ? { activeMemory } : {}),
   };
