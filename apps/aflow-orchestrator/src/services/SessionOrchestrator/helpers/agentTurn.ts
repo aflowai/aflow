@@ -181,9 +181,12 @@ export const MAX_VIRTUAL_TOOLS = 20;
  * executor's history floor, `RECENT_TURNS_FLOOR` (8) in `retentionPolicy.ts`,
  * which this package does not import. So a dropped tool's last call has sat
  * outside the kept history for 8 turns. Measured turn counts of discovery and
- * eviction per conversation length would move it.
+ * eviction per conversation length would move it. Nothing reads it yet: the
+ * demotion that will read it is not built, and no call turn is recorded. The
+ * slice that builds the demotion exports and reads it.
  */
-export const PROMOTED_TOOL_IDLE_TURNS = 16;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- S3's demotion reads it once built
+const PROMOTED_TOOL_IDLE_TURNS = 16;
 
 /**
  * The spec a promoted `agent:{agentId}` carries. The surface has no cached

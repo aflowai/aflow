@@ -44,7 +44,7 @@
 **Open questions**
 
 - Does S6 run at all? Recommended: decide after S2, from the cached share the Timeline then shows. History read from cache costs a fifth of its price today.
-- What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL setting, another model or another provider. That is the owner's choice, not a code change. Recommended: decide once the next read of S1's exit has tested expiry on the gap.
+- What does the plan do if expiry at the provider is the standing cause of zero reads (§6, S1's interim verdict)? No slice addresses expiry. The remedy is a dependable cache, through a TTL, another model or another provider. Whether to send a TTL is the owner's choice. Sending one is a code change in the Fireworks adapter, which sends no TTL today. Recommended: decide once the next read of S1's exit or the controlled probe of §6 has tested expiry.
 
 **Not done on purpose**
 
@@ -362,12 +362,12 @@ The S2 exit also sends one plain message per conversation, and the S5 exit two. 
 | S5    | The space context becomes a top level that names every agent, skill, integration, active plan item and memory root, and `space.context.open` opens each one's detail. | About 8,000 sent in Full Circle                    | Pass: Full Circle `ef589e68`'s Context part reads at least 7,000 tokens below its 10,457 in §1.1, so at most 3,457. Then one message asks "what agents and skills do you have and what is each for". The reply names each agent and skill Space Settings list, with what each is for, and the Timeline shows no `space.context.open` call. Then one message asks about a detail only a fold holds, such as a trigger's cron schedule. The reply gives the value Space Settings show, after a `space.context.open` call on the Timeline. A smaller fall, a wrong or missing name, a fold opened for the first question, or a wrong value fails.                                                                                                                                                                     |
 | S6    | The Helmsman's working budget falls from 185,904 to about 120,000 tokens, for the Helmsman only.                                                                      | Up to about 39,000 sent at the plateau             | Built only if the owner decides so after S2 (open question). Read ten turns of Full Circle `ef589e68`, whose turn of 129,375 tokens already passes 66,000. apt115's turn of about 99,000 passes it too, but its live Context read is blocked on its route's error. Pass: the Context tab's `tokenEstimate.workingBudget` reads about 120,000 on every turn, where today it reads 185,904. By the second turn, `tokenEstimate.history` falls by at least 10,000 from one turn to the next, the mark of a clear. After that fall, no two turns running read a `tokenEstimate.total` above 84,000, where compaction starts. The Timeline shows at most one `memory.store.get` re-read of a cleared tool result. A working budget of 185,904, no such fall, two turns running above 84,000, or a second re-read fails. |
 
-**S1's interim verdict.** With the affinity key live, 42 turns read 31% of prompt tokens from cache. 20 of them read nothing, and a turn cost $0.0122. So S1 fails its exit on the evidence so far. Routing is fixed by the key, and two causes remain standing (appendix):
+**S1's interim verdict.** The interim read covers 42 agent turns of the Helmsman conversation `ef589e68`, from 23:00Z on 2026-12-14 to 00:37Z on 2026-12-15. Those turns are a prefix of the exit's 80 turns, not the full read. With the affinity key live, they read 31% of prompt tokens from cache. 20 of them read nothing, and a turn cost $0.0122. So S1 fails its exit on the evidence so far. A zero read means the cache broke at the very start of the prompt. Two causes of the 20 zero reads remain standing (appendix):
 
-- Head change. A change in the tool surface breaks the cache from the changed section onward. It gives a partial read, never a zero read. The LRU sort is scoped to virtual tools, so it moves only the promoted tools.
-- Expiry or eviction at the provider. The code sends no TTL, so the provider's short default applies.
+- Model identity change. The head is re-resolved on each turn, and a change in the resolved model misses the whole prefix. A change in the tool surface alone breaks the cache from the changed section onward, so it gives a partial read, never a zero read.
+- Provider behaviour. The provider may not honour sticky routing on the affinity key. Or the cache may expire before reuse, because the code sends no TTL and the provider's short default applies.
 
-A zero read means the cache broke at the very start of the prompt. Only the model identity or the provider breaks it there, so head change explains none of the 20 zero reads. The next read tests expiry on the gap alone. Nothing-cached turns that follow gaps longer than the provider's retention convict expiry. A zero read after a short gap, on an equal tool surface, leaves expiry standing.
+The next read tests the gap before each zero read, and that test has limits. Zero reads after gaps longer than the provider's retention convict expiry. Zero reads after short gaps leave both causes standing, so the turn read alone cannot separate them. A controlled probe separates a routing or key failure from expiry. It sends an identical prefix with and without the affinity header and counts `cached_tokens` on each. Its result lands in this plan when it runs.
 
 S6 changes one number, `RETENTION_POLICY.workingBudgetTokens` in `apps/aflow-executor-ai/src/handlers/retentionPolicy.ts`. Each claim below can be read against that file and the callers it names.
 
@@ -434,8 +434,9 @@ For S4 and S5, the cases that fail are their exits in §6. A Tools part that fal
 
 **Class (a), nothing cached.** The whole prefix misses, so the break sits at the very start of the prompt, in the model identity or at the provider.
 
-- Routing across replicas. #479's affinity key fixes it.
-- Expiry or eviction at the provider. The code sends Fireworks no TTL, so the provider's short default applies. With routing fixed, it is the zero-read cause the code supports. No read has measured it yet, and the next read of S1's exit tests it on the gap (§6).
+- Model identity change. The head is re-resolved on each turn, and a change in the resolved model misses the whole prefix.
+- Routing across replicas. #479's affinity key addresses it only if the provider honours sticky routing on that key.
+- Expiry or eviction at the provider. The code sends Fireworks no TTL, so the provider's short default applies. No read has measured it yet. A zero read after a long gap convicts it, and the controlled probe of §6 separates it from a routing or key failure.
 
 **Class (b), the read stops at 28,000 to 36,000 tokens.**
 
@@ -451,6 +452,6 @@ For S4 and S5, the cases that fail are their exits in §6. A Tools part that fal
 
 **Three more breakers.**
 
-- Head change, from model re-resolution on each turn. A change in the tool surface breaks the cache from the changed section onward, so it gives a partial read, never zero. The LRU sort is scoped to virtual tools only.
+- Head change in the tool surface. A change there breaks the cache from the changed section onward, so it gives a partial read, never zero. The LRU sort is scoped to virtual tools only. A change in the re-resolved model sits in class (a).
 - `SpaceContext` carried each trigger's `nextFireAt` and `lastFiredAt` in the stable tier. #481 fixed it.
 - The `tool_loop` reasoning strip breaks the cache mid-history (`reasoningContinuity.ts`, about lines 121 to 131).
