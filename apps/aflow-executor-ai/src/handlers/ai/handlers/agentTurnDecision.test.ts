@@ -282,9 +282,12 @@ describe('validateAgentDecisionForPersistence — submit_output defers to handle
 
 // ============================================================================
 
-function inputWithPromote(): AgentTurnInput {
+function inputWithPromote(
+  promotableOperationIds: string[] = ['workflow.run.start'],
+): AgentTurnInput {
   const base = baseInput();
   return baseInput({
+    promotableOperationIds,
     availableTools: [
       ...base.availableTools,
       {
@@ -312,6 +315,25 @@ describe('validateAgentDecisionForPersistence — a call to an operation not loa
     expect(result.code).toBe(TOOL_NOT_LOADED_CODE);
     expect(result.reason).toContain('catalog.tool.promote({"toolIds": ["workflow.run.start"]})');
     expect(result.reason).toContain('Do not call another tool in its place.');
+    expect(result.reason).toContain('Available: memory.store.put, catalog.tool.promote');
+  });
+
+  it('keeps the unknown-tool refusal for an operation this agent may not promote', () => {
+    const result = validateAgentDecisionForPersistence(inputWithPromote([]), noopDeps, startRun);
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe('unknown_step');
+    expect(result.reason).not.toContain('catalog.tool.promote({');
+    expect(result.reason).toContain('Available: memory.store.put, catalog.tool.promote');
+  });
+
+  it('keeps the unknown-tool refusal when the orchestrator sent no promotable ids', () => {
+    const input = inputWithPromote();
+    delete input.promotableOperationIds;
+    const result = validateAgentDecisionForPersistence(input, noopDeps, startRun);
+    expect(result.kind).toBe('repairable_reject');
+    if (result.kind !== 'repairable_reject') return;
+    expect(result.code).toBe('unknown_step');
   });
 
   it('names the operation id when the model sends its function name', () => {

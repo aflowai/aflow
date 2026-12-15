@@ -133,6 +133,9 @@ export const AgentTurnInputSchema = z.object({
   // here too — this local schema parses the wire input, and Zod strips unknown
   // keys, so a shared-schema-only field would be silently dropped.
   toolSurfaceContext: ToolSurfaceContextSchema.optional(),
+  // The ids catalog.tool.promote admits for this agent. The not-loaded refusal
+  // teaches promotion only for these.
+  promotableOperationIds: z.array(z.string()).optional(),
   conversationStateRef: z.string().optional(),
   contextProfile: z.enum(['minimal', 'default', 'detailed', 'debug']).optional().default('default'),
   newUserInput: z

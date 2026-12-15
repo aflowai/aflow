@@ -285,36 +285,45 @@ function operationIdForToolName(toolName: string): string | undefined {
 
 /**
  * The refusal of a call to a tool the turn does not carry. When the tool is a
- * platform operation and the turn carries catalog.tool.promote, it teaches the
- * promotion with the exact id. Without it, a model calls the nearest loaded
- * tool in its place.
+ * platform operation this agent may promote, it teaches the promotion with the
+ * exact id. Without it, a model calls the nearest loaded tool in its place.
+ *
+ * The agent may promote an id when the turn carries catalog.tool.promote, as
+ * the orchestrator's loop guard derives it, and the orchestrator listed the id
+ * in `promotableOperationIds`. Any other id gets the unknown-tool refusal, so
+ * the model is never told to make a promotion that is then refused.
  */
 function unknownToolRefusal(
   toolName: string,
   toolMap: ReadonlyMap<string, AgentToolSpec>,
+  promotableOperationIds: readonly string[] | undefined,
   where: string,
 ): { kind: 'repairable_reject'; reason: string; code: string } {
+  const loaded = `Available: ${Array.from(toolMap.keys()).join(', ')}`;
   const operationId = operationIdForToolName(toolName);
-  const canPromote = [...toolMap.values()].some(
+  const carriesPromote = [...toolMap.values()].some(
     (t) =>
       t.toolId === CATALOG_PROMOTE_OPERATION_ID || t.operationId === CATALOG_PROMOTE_OPERATION_ID,
   );
-  if (operationId !== undefined && canPromote) {
+  const canPromote =
+    operationId !== undefined &&
+    carriesPromote &&
+    promotableOperationIds?.includes(operationId) === true;
+  if (canPromote) {
     return {
       kind: 'repairable_reject',
       reason:
         `"${operationId}"${where} is an operation, but it is not loaded on your tool list this turn. ` +
         `Promote it with ${CATALOG_PROMOTE_OPERATION_ID}({"toolIds": ["${operationId}"]}). ` +
         'It becomes callable on your next turn. ' +
-        'Do not call another tool in its place.',
+        'Do not call another tool in its place. ' +
+        loaded,
       code: TOOL_NOT_LOADED_CODE,
     };
   }
   return {
     kind: 'repairable_reject',
-    reason:
-      `Agent selected unknown tool "${toolName}"${where}. ` +
-      `Available: ${Array.from(toolMap.keys()).join(', ')}`,
+    reason: `Agent selected unknown tool "${toolName}"${where}. ${loaded}`,
     code: 'unknown_step',
   };
 }
@@ -357,7 +366,7 @@ export function validateAgentDecisionForPersistence(
 
   if (decision.action === 'invoke_step') {
     if (!toolMap.has(decision.toolId)) {
-      return unknownToolRefusal(decision.toolId, toolMap, '');
+      return unknownToolRefusal(decision.toolId, toolMap, params.promotableOperationIds, '');
     }
     if (!isPlainObject(decision.args)) {
       return {
@@ -404,7 +413,12 @@ export function validateAgentDecisionForPersistence(
     }
     for (const [i, call] of decision.calls.entries()) {
       if (!toolMap.has(call.toolId)) {
-        return unknownToolRefusal(call.toolId, toolMap, ` in calls[${String(i)}]`);
+        return unknownToolRefusal(
+          call.toolId,
+          toolMap,
+          params.promotableOperationIds,
+          ` in calls[${String(i)}]`,
+        );
       }
       if (!isPlainObject(call.args)) {
         return {

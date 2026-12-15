@@ -1314,7 +1314,11 @@ export async function buildAgentTurnInput(
   // Pass the MERGED catalog config (runner_tools + auto-granted promote +
   // read floor), not the raw authored one — the awareness block dedups
   // against the agent's real tool surface.
-  const { markdown: catalogMarkdown, summary: discoverableSummary } = buildCatalogForAgent(
+  const {
+    markdown: catalogMarkdown,
+    summary: discoverableSummary,
+    promotableOperationIds,
+  } = buildCatalogForAgent(
     catalogConfig,
     runtimeState,
     runId,
@@ -1819,6 +1823,7 @@ export async function buildAgentTurnInput(
     prompt,
     availableTools,
     toolSurfaceContext,
+    ...(promotableOperationIds.length > 0 ? { promotableOperationIds } : {}),
     conversationStateRef,
     ...(newUserInput ? { newUserInput } : {}),
     ...(flowContextDetails?.hostContext ? { hostContext: flowContextDetails.hostContext } : {}),
@@ -2217,6 +2222,8 @@ interface CatalogForAgent {
   markdown: string | undefined;
   /** Compact ids + counts for the inspector's discoverable tier. */
   summary: ToolSurfaceDiscoverable | undefined;
+  /** The platform operation ids catalog.tool.promote admits for this agent. */
+  promotableOperationIds: string[];
 }
 
 function buildCatalogForAgent(
@@ -2234,6 +2241,10 @@ function buildCatalogForAgent(
     resolvedScope,
     grant,
   );
+  // A promote that reaches only MCP bindings admits no platform operation.
+  if (resolvedScope?.mcpOnlyOperationIds?.includes(CATALOG_PROMOTE_OPERATION_ID) === true) {
+    platform.promotableOperationIds = [];
+  }
   // An agent that holds core MCP servers is counted by what it can promote:
   // its held servers are on the surface already.
   if (!resolvedScope?.heldMcpServerIds?.length) return platform;
@@ -2250,7 +2261,11 @@ function buildCatalogForAgent(
   const summary = { ...base, mcpServerCount: onDemandMcp.length };
   const empty =
     summary.operationCount === 0 && summary.apiBindingCount === 0 && summary.mcpServerCount === 0;
-  return { markdown, summary: empty ? undefined : summary };
+  return {
+    markdown,
+    summary: empty ? undefined : summary,
+    promotableOperationIds: platform.promotableOperationIds,
+  };
 }
 
 function buildPlatformCatalogForAgent(
@@ -2261,7 +2276,7 @@ function buildPlatformCatalogForAgent(
   grant: RunAccessGrant | null,
 ): CatalogForAgent {
   if (!catalogConfigRaw || typeof catalogConfigRaw !== 'object')
-    return { markdown: undefined, summary: undefined };
+    return { markdown: undefined, summary: undefined, promotableOperationIds: [] };
 
   const catalogConfig = catalogConfigRaw as CatalogConfig;
 
@@ -2272,7 +2287,8 @@ function buildPlatformCatalogForAgent(
   // scope when it has one (task promotable ops don't live on catalogConfig,
   // so re-resolving here would miss them).
   const discoveryScope = resolvedScope ?? resolveDiscoveryScope(catalogConfig);
-  if (!discoveryScope) return { markdown: undefined, summary: undefined };
+  if (!discoveryScope)
+    return { markdown: undefined, summary: undefined, promotableOperationIds: [] };
 
   // Op-level scope: the awareness block lists exactly the allowed operations
   // (this is how the agent learns what it can promote). Step types are
@@ -2328,6 +2344,12 @@ function buildPlatformCatalogForAgent(
     if (excludeGrpSet?.has(op.groupId)) return false;
     return true;
   });
+  // The ids promotion admits, as checkPlatformOpScope decides: the scoped
+  // remainder less every task-only operation. The not-loaded refusal teaches
+  // promotion only for these.
+  const promotableOperationIds = filteredOps
+    .map((op) => op.operationId)
+    .filter((id) => getOperation(id)?.opTaskOnly !== true);
 
   // Awareness verbosity for an op-level scope depends on whether the agent can
   // SEARCH — not on the scope's size. Two shapes:
@@ -2366,7 +2388,7 @@ function buildPlatformCatalogForAgent(
       : undefined;
 
   // Steps 5+6: 'none' = no awareness block (all relevant ops are core tools or zero remainder)
-  if (format === 'none') return { markdown: undefined, summary };
+  if (format === 'none') return { markdown: undefined, summary, promotableOperationIds };
 
   // Build a config hash to detect changes (${state.*} refs may resolve differently)
   const configHash = JSON.stringify({
@@ -2388,7 +2410,7 @@ function buildPlatformCatalogForAgent(
       getOrchestratorLogger().debug(
         `agentTurn: using cached catalog (hash=${configHash.slice(0, 40)}...)`,
       );
-      return { markdown: cached.markdown, summary };
+      return { markdown: cached.markdown, summary, promotableOperationIds };
     }
   }
 
@@ -2409,7 +2431,7 @@ function buildPlatformCatalogForAgent(
     markdown = buildSummaryCatalog(filteredOps);
   }
 
-  if (!markdown) return { markdown: undefined, summary };
+  if (!markdown) return { markdown: undefined, summary, promotableOperationIds };
 
   // Cache in runtime state for subsequent turns
   runtimeState.variables[CATALOG_CACHE_VAR] = {
@@ -2420,7 +2442,7 @@ function buildPlatformCatalogForAgent(
     `agentTurn: built catalog (format=${format}, ${String(filteredOps.length)} ops, ${String(markdown.length)} chars)`,
   );
 
-  return { markdown, summary };
+  return { markdown, summary, promotableOperationIds };
 }
 
 function appendTrailingContextBlocks(
