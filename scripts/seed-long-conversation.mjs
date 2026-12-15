@@ -13,6 +13,10 @@
  * applied to it and its cost. Beside that cost it prints the cost the platform
  * recorded for the call in the event's usage. Each turn prints its cost summed
  * over its calls.
+ * Each call prints `breakpoints`, where each cache_control breakpoint sat in
+ * its request. The session events record no breakpoint positions, so every call
+ * prints `breakpoints: "absent"`. The Anthropic slice's exit reads the positions
+ * from the request build's code path instead, as Plan 352 names it.
  * The last turn's section split is printed again at the top as the read.
  *
  * The prices come from the model catalog of the built `@aflow/ai-client`, so
@@ -222,6 +226,9 @@ async function readNewCalls(api, key, sessionId, sq, seen) {
       cacheWriteTokens: usage.cacheWriteTokens,
       cost: callCost(priced?.resolvedModel, usage) ?? null,
       recordedCost: recordedCost(event.usage),
+      // The event carries usage only, not the request it answered, so where
+      // each cache_control breakpoint sat cannot be read from it.
+      breakpoints: 'absent',
     });
   }
   calls.sort((a, b) => a.sequenceNumber - b.sequenceNumber);

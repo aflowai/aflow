@@ -472,16 +472,22 @@ _Exit of the Anthropic slice:_ one read of a conversation run on an Anthropic mo
 - Each call also prints `resolvedModel`, the catalog model its reported id resolves to, and `completionTokens`. It prints `price`, the catalog prices applied to it per million tokens: `promptPer1M`, `cacheReadPer1M`, `cacheWritePer1M`, `completionPer1M` and `currency`. It prints `cost`, its `promptUsd`, `completionUsd` and `totalUsd` under those prices.
 - Beside `cost`, each call prints `recordedCost`, the cost the platform recorded for that call. It is read from the event's usage: `promptCostUsd`, `completionCostUsd` and `totalCostUsd`, printed as `promptUsd`, `completionUsd` and `totalUsd`. It also prints `costBasis`, which is `unpriced` where the platform priced nothing.
 - Each turn prints a `cost` line: `promptUsd`, `completionUsd` and `totalUsd` summed over its calls, with `currency` and `unpricedCalls`, the calls on a model the catalog lacks.
-- So all three pass conditions and the warm turn read from this one output.
+- Each call also prints `breakpoints`, where each `cache_control` breakpoint sat in its request: the system section, the tools section or a history cut. The session events record no breakpoint positions, so every call prints `breakpoints: "absent"`.
+- So the exit reads the positions from the request build's code path at the commit under test. `cacheStrategy` in `apps/aflow-executor-ai/src/handlers/ai/handlers/agentTurnModel.ts` sets them for each call. `applyCacheStrategy` in `packages/ai-client/src/providers/anthropic.ts` places them, four at most.
+- The split, the usage and the cost read from the seed's output. The breakpoint positions read from that code path. The first pass condition and the warm turn read both.
 - The turn window is the 40 seeded turns. The read is taken on the last of them.
-- A call's cache write or cache read counts as on the stable tiers when the call's `resolvedModel` is a stable-tier model. A stable-tier model is an Anthropic model the catalog marks as taking explicit cache breakpoints.
-- The reader applies that rule to each call from its own `resolvedModel`, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
-- A turn shows a cache read on the stable tiers when one of its calls on a stable-tier model has `cacheReadTokens` above zero.
+- The rule maps tokens to tiers by breakpoint position, not by model. A stable breakpoint is one that sat on the system or the tools section. A breakpoint at a history cut is not stable.
+- The stable prefix is the tools, the system prompt and the context tiers, in the request's order. Its length is the turn's tools, system and context sections in the printed split.
+- A call's cache write falls on the stable tiers when its breakpoint sat on the system or the tools section. The reader finds it from the call's tokens: its request carried a stable breakpoint, and its `cacheReadTokens` fell short of the stable prefix.
+- A call's cache read falls on the stable tiers when a stable breakpoint on a prior turn covered the read's tokens. The reader finds it from the call's tokens: a prior turn carried a stable breakpoint, and the call's `cacheReadTokens` reach the stable prefix.
+- The split is a character estimate, so a read reaches the stable prefix when it is within five percent of the prefix's length or above it.
+- The reader applies the rule to each call from its own positions, `cacheReadTokens` and `cacheWriteTokens`, never from the turn's sums.
+- A turn shows a cache read on the stable tiers when one of its calls shows one.
 - Warm is the first turn of the window after which every later turn shows a cache read on the stable tiers.
 
 The read passes on all three of these:
 
-- The usage read-back shows cache writes on the stable tiers and cache reads on the turns after them.
+- The breakpoint positions show the three positions above: after tools, the system prompt and the stable context, after the run-stable tier and at the end of stored history. The usage read-back shows cache writes on the stable tiers and cache reads on the stable tiers on the turns after them.
 - Over the window's turns after the warm turn, the cached share of prompt tokens is at least 50 percent. That is the same bar S1's exit set.
 - On every call, `recordedCost.totalUsd` is within one percent of `cost.totalUsd`, and `recordedCost.costBasis` is `priced`. So the platform records cache read and cache write tokens at the catalog's prices, and the read shows the saving, not only the share.
 
