@@ -72,6 +72,7 @@ import type { SpaceContext, EntityDirectives, DirectiveCapabilityDiscovery } fro
 import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
+import { foldSpaceContextForTurn } from './spaceContextFold.js';
 import { readUnrunToolResults } from './unrunToolCalls.js';
 import { loopVarKeys, toolCallCounts } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
@@ -1803,12 +1804,16 @@ export async function buildAgentTurnInput(
     // no governance at all, so stripping it here would leave the turn with no
     // statement of the space's mandate anywhere.
     const governanceIsInThePrompt = role !== 'helmsman' || cyberneticOverrides !== undefined;
+    // The cached object keeps `space.directives` — the orchestrator reads it
+    // for Helmsman detection, the discovery override and model resolution.
+    // Only the copy handed to the model is projected, and then folded.
+    const projected = projectSpaceContextForModel(
+      spaceContext,
+      governanceIsInThePrompt ? role : 'other',
+    );
     finalContextBlocks.splice(afterLoopWarnings, 0, {
       key: 'SpaceContext',
-      // The cached object keeps `space.directives` — the orchestrator reads it
-      // for Helmsman detection, the discovery override and model resolution.
-      // Only the copy handed to the model is projected.
-      content: projectSpaceContextForModel(spaceContext, governanceIsInThePrompt ? role : 'other'),
+      content: await foldSpaceContextForTurn({ payloadStore, tenantId, runtimeState, projected }),
     });
   }
 

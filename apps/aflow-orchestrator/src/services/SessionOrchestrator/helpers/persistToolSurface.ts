@@ -3,6 +3,7 @@ import { getSessionState, updateSessionState, type SessionHotState } from '@aflo
 import { APPLET_TOOL_SPECS_VAR } from './appletToolMapper.js';
 import { DISCOVERY_SCOPE_VAR, TOOL_SURFACE_VAR } from './agentTurn.js';
 import { SCHEMA_BUDGET_VAR } from './schemaBudget.js';
+import { readSpaceContextFoldEntry, recordSpaceContextFold } from './spaceContextFold.js';
 
 /**
  * Persist the per-turn tool surface that `buildAgentTurnInput` computed into
@@ -48,11 +49,15 @@ export async function persistAgentTurnToolSurface(
   // Promotion measures itself against this surface's schema spend, so the
   // spend has to describe the surface stored beside it.
   const budgetVar = runtimeState?.variables[SCHEMA_BUDGET_VAR];
-  if (!surfaceVar && !appletSpecsVar) return;
+  // The space context's fold must open from this turn's first call, so its
+  // index entry is merged into the run's results rather than replacing them.
+  const foldEntry = readSpaceContextFoldEntry(runtimeState);
+  if (!surfaceVar && !appletSpecsVar && !foldEntry) return;
 
   const latest = await getSessionState(redis, tenantId, runId);
   const latestRt = latest?.runtimeState;
   if (!latestRt) return;
+  if (foldEntry) recordSpaceContextFold(latestRt, foldEntry, Date.now());
 
   await updateSessionState(redis, tenantId, runId, {
     runtimeState: {
