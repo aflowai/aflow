@@ -680,6 +680,39 @@ describe('executeStoreInstall', () => {
       claimed_by: 'bundle:test-two-skill-bundle',
     });
     expect(publishBundleInstallInvalidations).toHaveBeenCalledTimes(1);
+    // The Helmsman block names every skill, so the two new skills move the generation.
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('a bundle install that writes no skill and no agent leaves the space context generation alone', async () => {
+    installSkillBundle.mockResolvedValueOnce({
+      bundleId: 'test-two-skill-bundle',
+      installedSkillCatalogIds: [],
+      skippedSkillCatalogIds: ['_test-skill-a', '_test-skill-b'],
+      repairedProjectionSkillCatalogIds: [],
+      installedApiDefinitionIds: [],
+      skippedApiDefinitionIds: [],
+      installedBindingIds: [],
+      skippedBindingIds: [],
+      installedMcpDefinitionIds: [],
+      skippedMcpDefinitionIds: [],
+      installedMcpBindingIds: [],
+      skippedMcpBindingIds: [],
+      installedMemoryDocPaths: [],
+      skippedMemoryDocPaths: [],
+      installedArtifactBindings: [],
+      skippedArtifactBindings: [],
+      installedAgentSlugs: [],
+      skippedAgentSlugs: [],
+      postInstallManifest: [],
+      helmsmanHints: [],
+      warnings: [],
+      stateChanged: false,
+    });
+
+    const result = await install({ catalogId: 'test-two-skill-bundle' });
+    expect(result.ok).toBe(true);
     expect(bumpSpaceContextGen).not.toHaveBeenCalled();
   });
 

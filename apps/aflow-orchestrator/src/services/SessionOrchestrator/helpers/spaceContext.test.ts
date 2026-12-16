@@ -21,6 +21,7 @@ import {
   type TriggerScheduleRow,
   type TriggerWebhookRow,
 } from './spaceContext.js';
+import { spaceContextShape } from './spaceContextShape.js';
 
 describe('stepResultInvalidatesSpaceContext', () => {
   it('invalidates for every step type that mutates space-visible state', () => {
@@ -38,6 +39,20 @@ describe('stepResultInvalidatesSpaceContext', () => {
   it('invalidates for an agent create, update or archive, so the agents section stays whole', () => {
     for (const op of ['agent.manage.create', 'agent.manage.update', 'agent.manage.delete']) {
       expect(stepResultInvalidatesSpaceContext({ stepType: 'agent', operationId: op })).toBe(true);
+    }
+  });
+
+  it('invalidates for a skill install, update or archive an agent step makes, so the skills section stays whole', () => {
+    // A skill is a memory document under /workflows, so each step that writes
+    // one is a workflow or memory step. store.listing.install and
+    // store.listing.update move the generation inside the Store execution.
+    for (const [stepType, operationId] of [
+      ['workflow', 'workflow.manage.put'],
+      ['workflow', 'workflow.manage.patch'],
+      ['memory', 'memory.store.put'],
+      ['memory', 'memory.store.delete'],
+    ] as const) {
+      expect(stepResultInvalidatesSpaceContext({ stepType, operationId })).toBe(true);
     }
   });
 
@@ -390,11 +405,22 @@ describe('readCachedSpaceContext — generation freshness', () => {
       space: { id: '00000000-0000-4000-8000-000000000001', slug: 's', name: 'S' },
     }),
     spaceContextBuiltAt: Date.now(),
+    spaceContextShape: spaceContextShape(),
     ...(gen !== undefined ? { spaceContextGen: gen } : {}),
   });
 
   it('reuses the cache when the cached gen matches the current gen', () => {
     expect(readCachedSpaceContext(cached(3), 3)).toBeDefined();
+  });
+
+  it('rebuilds a cache built in another shape, though it parses and is fresh', () => {
+    // A context built before a deploy added a section parses as the current
+    // schema, because each section is optional. Only the shape tells them apart.
+    const before = { ...cached(3), spaceContextShape: 'shape-before-deploy' };
+    expect(SpaceContextSchema.safeParse(JSON.parse(before.spaceContextJson)).success).toBe(true);
+    expect(readCachedSpaceContext(before, 3)).toBeUndefined();
+    const { spaceContextShape: _shape, ...unstamped } = cached(3);
+    expect(readCachedSpaceContext(unstamped, 3)).toBeUndefined();
   });
 
   it('rebuilds a cached skill inventory that does not satisfy the current context schema', () => {

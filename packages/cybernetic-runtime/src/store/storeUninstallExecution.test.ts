@@ -522,10 +522,21 @@ describe('executeStoreUninstall — claims', () => {
     expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
   });
 
-  it('an uninstall that archives no agent leaves the space context generation alone', async () => {
+  it('an archived skill moves the space context generation after commit', async () => {
     seedDirectSkill();
     const result = await uninstall();
     expect(result.ok).toBe(true);
+    expect(archiveSkill).toHaveBeenCalledWith(expect.anything(), 'skill-a-wf-id');
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('an uninstall that archives no skill and no agent leaves the space context generation alone', async () => {
+    seedDirectSkill();
+    store.claims.push(claimRow('skill-a', 'bundle:bundle-b'));
+    const result = await uninstall();
+    expect(result.ok).toBe(true);
+    expect(archiveSkill).not.toHaveBeenCalled();
     expect(bumpSpaceContextGen).not.toHaveBeenCalled();
   });
 

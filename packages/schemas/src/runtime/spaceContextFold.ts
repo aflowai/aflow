@@ -6,6 +6,7 @@ import {
   SpaceContextSkillsSectionSchema,
   type SpaceContext,
 } from './spaceContext.js';
+import { installedSkillsGuidance, NAMED_SKILLS_GUIDANCE } from '../cybernetic/skillDiscovery.js';
 
 // ============================================================================
 // The folded SpaceContext (Plan 352 S5)
@@ -56,16 +57,16 @@ export const APPLETS_START_GUIDANCE =
   'Start one with ui.applet.instantiate {artifactId}. Its live instances and their actions ' +
   'surface automatically.';
 
-/** How many words of an agent's description its purpose line keeps. */
-export const AGENT_PURPOSE_WORDS = 12;
+/** How many words of an agent's or a skill's description its purpose line keeps. */
+export const PURPOSE_LINE_WORDS = 12;
 
 /**
- * An agent's purpose line: the first sentence of its stored description, cut
- * at {@link AGENT_PURPOSE_WORDS} words. Derived, never written, so the line
- * says what the operator wrote and nothing a model chose. A mark with no
- * letter or digit, such as a dash, is not counted as a word.
+ * An agent's or a skill's purpose line: the first sentence of its stored
+ * description, cut at {@link PURPOSE_LINE_WORDS} words. Derived, never
+ * written, so the line says what the record holds and nothing a model chose.
+ * A mark with no letter or digit, such as a dash, is not counted as a word.
  */
-export function agentPurposeLine(description: string | undefined): string | undefined {
+export function purposeLine(description: string | undefined): string | undefined {
   const text = description?.replace(/\s+/g, ' ').trim();
   if (!text) return undefined;
   const sentenceEnd = text.search(/[.!?](\s|$)/);
@@ -74,7 +75,7 @@ export function agentPurposeLine(description: string | undefined): string | unde
   let words = 0;
   for (let i = 0; i < tokens.length; i++) {
     if (/[\p{L}\p{N}]/u.test(tokens[i] ?? '')) words++;
-    if (words === AGENT_PURPOSE_WORDS && i < tokens.length - 1) {
+    if (words === PURPOSE_LINE_WORDS && i < tokens.length - 1) {
       return `${tokens
         .slice(0, i + 1)
         .join(' ')
@@ -85,6 +86,14 @@ export function agentPurposeLine(description: string | undefined): string | unde
 }
 
 const OpenPathSchema = z.string().startsWith(SPACE_CONTEXT_FOLD_PATH);
+
+/** One named line: an agent or a skill with its {@link purposeLine}. */
+const PurposeLineItemSchema = z.object({ name: z.string(), purpose: z.string().optional() });
+
+function namedLine(name: string, description: string | undefined) {
+  const purpose = purposeLine(description);
+  return { name, ...(purpose ? { purpose } : {}) };
+}
 
 export const SpaceContextViewSchema = z.object({
   version: z.literal(1),
@@ -174,12 +183,14 @@ export const SpaceContextViewSchema = z.object({
     .optional(),
   agents: z
     .object({
-      items: z.array(z.object({ name: z.string(), purpose: z.string().optional() })),
+      items: z.array(PurposeLineItemSchema),
       total: z.number().int().nonnegative(),
       open: OpenPathSchema,
     })
     .optional(),
-  skills: SpaceContextSkillsSectionSchema.optional(),
+  skills: SpaceContextSkillsSectionSchema.omit({ items: true })
+    .extend({ items: z.array(PurposeLineItemSchema), open: OpenPathSchema })
+    .optional(),
   applets: z
     .object({
       installed: z.array(z.object({ name: z.string(), artifactId: z.string() })),
@@ -218,10 +229,11 @@ export type SpaceContextView = z.infer<typeof SpaceContextViewSchema>;
 /**
  * The SpaceContext block an agent reads: names and the one-line state each
  * needs to route, with every other detail folded behind an `open` path into
- * the stored context. Space, rules, skills, autonomy and navigation stay whole
- * because they govern every turn. A guidance line stays where it says what is
- * callable or what waits on the operator. Each agent is named with its
- * purpose line, so the agent can say what each is for without opening a fold.
+ * the stored context. Space, rules, pinned skill summaries, autonomy and
+ * navigation stay whole because they govern every turn. A guidance line stays
+ * where it says what is callable or what waits on the operator. Each agent and
+ * each skill is named with its purpose line, so the agent can say what each is
+ * for without opening a fold.
  *
  * `context` is the model-facing projection, and the caller stores that same
  * object at {@link SPACE_CONTEXT_FOLD_PATH}, so every `open` path resolves.
@@ -326,16 +338,22 @@ export function foldSpaceContextForModel(context: SpaceContext): SpaceContextVie
   if (context.agents) {
     const agents = context.agents;
     view.agents = {
-      items: agents.items.map(({ name, description }) => {
-        const purpose = agentPurposeLine(description);
-        return { name, ...(purpose ? { purpose } : {}) };
-      }),
+      items: agents.items.map(({ name, description }) => namedLine(name, description)),
       total: agents.total,
       open: spaceContextFoldPath('agents'),
     };
   }
 
-  if (context.skills) view.skills = context.skills;
+  if (context.skills) {
+    // The pinned summaries stay whole beside the named lines, because they govern every turn.
+    const { items, ...skills } = context.skills;
+    view.skills = {
+      items: (items ?? []).map(({ name, description }) => namedLine(name, description)),
+      ...skills,
+      guidance: installedSkillsGuidance(skills.omittedPinnedCount ?? 0, NAMED_SKILLS_GUIDANCE),
+      open: spaceContextFoldPath('skills'),
+    };
+  }
 
   if (context.applets) {
     const applets = context.applets;

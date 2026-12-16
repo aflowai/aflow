@@ -53,6 +53,7 @@ import {
 } from '@aflow/redis';
 import { buildInstalledSkillAwareness } from '@aflow/cybernetic-runtime';
 import { buildSpaceContextStoreSection } from './spaceContextStore.js';
+import { spaceContextShape } from './spaceContextShape.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import { apiAndMcpDescriptors, readIntegrations } from './integrationReader.js';
 import { buildSpaceContextAppletsSection } from './spaceContextApplets.js';
@@ -815,8 +816,9 @@ export { readSpaceContextGen, bumpSpaceContextGen };
 
 /**
  * Read cached SpaceContext from SessionHotState.
- * Returns undefined if not cached, expired (TTL 1 hour), or built at a stale
- * generation (a space-visible mutation bumped the gen since the build).
+ * Returns undefined if not cached, expired (TTL 1 hour), built at a stale
+ * generation (a space-visible mutation bumped the gen since the build), or
+ * built in another shape (a deploy changed the SpaceContext schema).
  */
 export function readCachedSpaceContext(
   runState:
@@ -824,6 +826,7 @@ export function readCachedSpaceContext(
         spaceContextJson?: string | undefined;
         spaceContextBuiltAt?: number | undefined;
         spaceContextGen?: number | undefined;
+        spaceContextShape?: string | undefined;
       }
     | undefined,
   currentGen?: number,
@@ -832,6 +835,10 @@ export function readCachedSpaceContext(
 
   const age = Date.now() - runState.spaceContextBuiltAt;
   if (age > SPACE_CONTEXT_TTL_MS) return undefined;
+
+  // An older shape parses as the current one whenever the sections it lacks
+  // are optional, so the parse below cannot catch it.
+  if (runState.spaceContextShape !== spaceContextShape()) return undefined;
 
   // A mutation since the build bumped the space gen — the cache is stale. A
   // cached context with no recorded gen predates freshness tracking; treat its
@@ -864,6 +871,7 @@ export async function cacheSpaceContext(
     spaceContextJson: JSON.stringify(context),
     spaceContextBuiltAt: String(Date.now()),
     spaceContextGen: String(gen),
+    spaceContextShape: spaceContextShape(),
   });
 }
 
@@ -915,5 +923,11 @@ export async function clearSpaceContextCache(
   runId: string,
 ): Promise<void> {
   const key = StreamKeys.sessionStateKey(tenantId, runId);
-  await redis.hdel(key, 'spaceContextJson', 'spaceContextBuiltAt', 'spaceContextGen');
+  await redis.hdel(
+    key,
+    'spaceContextJson',
+    'spaceContextBuiltAt',
+    'spaceContextGen',
+    'spaceContextShape',
+  );
 }

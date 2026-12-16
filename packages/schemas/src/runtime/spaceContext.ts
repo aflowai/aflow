@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SkillAwarenessEntrySchema } from '../cybernetic/skillDiscovery.js';
+import { SkillAwarenessEntrySchema, SkillListEntrySchema } from '../cybernetic/skillDiscovery.js';
 import { InstalledAppletSummarySchema } from '../applet/installed.js';
 import { SpaceAutonomySchema, SpaceStoreUpdatesSchema } from '../models/spaceAutonomy.js';
 import { StoreFollowedUpdateSchema } from '../store/updateContracts.js';
@@ -432,6 +432,12 @@ export const SpaceContextAgentsSectionSchema = z.object({
 export type SpaceContextAgentsSection = z.infer<typeof SpaceContextAgentsSectionSchema>;
 
 export const SpaceContextSkillsSectionSchema = z.object({
+  /**
+   * Every skill counted in `total`, as its stored discovery record has it.
+   * Rendered for the Helmsman only (Plan 352 S5). Every other role's block
+   * leaves it out.
+   */
+  items: z.array(SkillListEntrySchema).optional(),
   pinned: z.array(SkillAwarenessEntrySchema),
   total: z.number().int().nonnegative(),
   onDemandCount: z.number().int().nonnegative(),

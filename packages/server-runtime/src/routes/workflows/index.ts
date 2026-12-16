@@ -13,6 +13,7 @@ import { registerWorkflowCampaignRoutes } from './campaigns.js';
 import { registerSkillCreateRoute } from './create.js';
 import { registerAuthoringSnapshotRoute } from './authoringSnapshot.js';
 import { registerAuthoringSaveRoute } from './authoringSave.js';
+import { invalidateSpaceContextOnSkillWrites } from '../../lib/skillWriteInvalidation.js';
 
 export { platformWorkflowUuid } from './shared.js';
 
@@ -20,6 +21,7 @@ export { platformWorkflowUuid } from './shared.js';
 export const workflowsRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
   app.addHook('preHandler', app.authenticate);
+  invalidateSpaceContextOnSkillWrites(fastify);
 
   registerListAndGetRoutes(fastify);
   registerEvalsAndCoachRoutes(fastify);

@@ -894,7 +894,7 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
     expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
   });
 
-  it('an update that writes no agent leaves the space context generation alone', async () => {
+  it('a skill the update writes moves the space context generation after commit', async () => {
     store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
     store.installs.push(installedRow('_test-skill-a', 1));
 
@@ -906,6 +906,32 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
           : getCatalogEntry(catalogId),
     });
     expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(
+      result.response.updatedArtifacts.filter((artifact) => artifact.artifactType === 'agent'),
+    ).toEqual([]);
+    expect(
+      result.response.updatedArtifacts.some((artifact) => artifact.artifactType === 'skill'),
+    ).toBe(true);
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('an update that writes no skill and no agent leaves the space context generation alone', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      mode: 'keep',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.updatedArtifacts).toEqual([]);
     expect(bumpSpaceContextGen).not.toHaveBeenCalled();
   });
 

@@ -402,7 +402,7 @@ describe('every space template installs into a fresh space', () => {
         expect(result.response.result.installedAgentSlugs).toHaveLength(template.agents.length);
       });
 
-      it('moves the new space’s context generation only when it writes an agent', async () => {
+      it('moves the new space’s context generation only when it writes an agent or a skill', async () => {
         bumpSpaceContextGen.mockClear();
         const spaceId = freshSpaceId();
         const redis = {
@@ -413,7 +413,11 @@ describe('every space template installs into a fresh space', () => {
         } as never;
         const result = await installTemplate(template, spaceId, redis);
         if (!result.ok) throw new Error(`install failed: ${JSON.stringify(result.body)}`);
-        if (template.agents.length > 0) {
+        if (result.response.result.kind !== 'space') throw new Error('expected a space result');
+        const skillsWritten = result.response.result.bundles.some(
+          (bundle) => bundle.result.installedSkillCatalogIds.length > 0,
+        );
+        if (template.agents.length > 0 || skillsWritten) {
           expect(bumpSpaceContextGen).toHaveBeenCalledWith(redis, TENANT_ID, spaceId);
         } else {
           expect(bumpSpaceContextGen).not.toHaveBeenCalled();

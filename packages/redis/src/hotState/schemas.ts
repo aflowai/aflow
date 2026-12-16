@@ -290,6 +290,7 @@ export const SessionHotStateSchema = z.object({
   spaceContextJson: z.string().optional(),
   spaceContextBuiltAt: z.number().optional(), // epoch ms
   spaceContextGen: z.number().optional(), // per-space generation at build time
+  spaceContextShape: z.string().optional(), // fingerprint of the SpaceContext schema it was built in
 
   coreAgentMetasJson: z.string().optional(),
 
