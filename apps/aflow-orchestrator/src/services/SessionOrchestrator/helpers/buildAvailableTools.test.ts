@@ -30,7 +30,7 @@ import {
   MAX_PINNED_SCHEMA_TOKENS,
   PROMOTED_SCHEMA_TOKEN_MARGIN,
 } from '@aflow/schemas';
-import { CYBERNETIC_AGENTS } from '@aflow/platform-artifacts';
+import { CYBERNETIC_AGENTS, withCountedPins } from '@aflow/platform-artifacts';
 import { classifyOrchestratorError } from '../../../lib/errorClassifier.js';
 import { effectiveOperationIdForSpec } from './toolAccess.js';
 import {
@@ -339,6 +339,60 @@ describe('buildAvailableTools — Helmsman schema budget', () => {
     );
     expect(tools.map((tool) => tool.toolId)).not.toContain(counted);
     expect(tools).toHaveLength(MAX_TOTAL_TOOLS);
+  });
+
+  it('keeps an operator pin the agent called ahead of counted pins on a full pinned tier', () => {
+    const { agent, stepId, catalog } = authoredAgent('cybernetic-helmsman');
+    const operatorPin = 'workflow.wait';
+    const counted = 'workflow.run.detail';
+    const directives = {
+      capabilityDiscovery: { operationPlacements: { [operatorPin]: 'always_on' } },
+    };
+    const composed = withCountedPins(
+      {
+        coreOperations: catalog.coreOperations,
+        promotableOperations: catalog.discovery?.allowedOperationIds ?? [],
+      },
+      new Map([
+        [operatorPin, 2],
+        [counted, 5],
+      ]),
+      directives.capabilityDiscovery,
+    );
+    expect(composed.countedOperations).toEqual([counted]);
+    const placed = applyCapabilitySettings(
+      { ...catalog, coreOperations: composed.coreOperations },
+      directives,
+    ).catalogConfig!;
+    expect(placed.discovery?.allowedOperationIds).not.toContain(operatorPin);
+    const withoutCount = buildAvailableTools(agent, stepId, {
+      ...placed,
+      coreOperations: (placed.coreOperations ?? []).filter((id) => id !== counted),
+    });
+    expect(withoutCount.map((tool) => tool.toolId)).toContain(operatorPin);
+    const fillers = Array.from({ length: MAX_TOTAL_TOOLS - withoutCount.length }, (_, i) =>
+      makeMcpSpec('srv', `filler${String(i)}`),
+    );
+    const ids = buildAvailableTools(
+      agent,
+      stepId,
+      placed,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fillers,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      new Set(composed.countedOperations),
+    ).map((tool) => tool.toolId);
+    expect(ids).toContain(operatorPin);
+    expect(ids).not.toContain(counted);
   });
 
   it('keeps the promotion margin for promoted tools when the pinned tier is full', () => {

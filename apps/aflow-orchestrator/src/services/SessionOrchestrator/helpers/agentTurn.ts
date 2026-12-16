@@ -1136,26 +1136,26 @@ export async function buildAgentTurnInput(
 
   let countedOperationIds: ReadonlySet<string> | undefined;
   if (catalogConfig && isHelmsmanDefinition(agentDef.metadata)) {
-    // The basics follow the conversation's call counts (Plan 352 §3.1). They
-    // are pinned before the operator's placements, so a placement still wins.
-    // The assembler admits a counted pin only while the pinned tier has room.
+    // The basics follow the conversation's call counts (Plan 352 §3.1). The
+    // count reads the operator's placements, so an operator pin is never a
+    // counted pin. An on_demand or off placement still applies after the
+    // count. The assembler admits a counted pin only while the pinned tier
+    // has room.
+    const operatorDiscovery = isHelmsman
+      ? (
+          spaceDirectivesForDiscovery as
+            { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
+        )?.capabilityDiscovery
+      : undefined;
     const composed = withCountedPins(
-      resolveHelmsmanBaseSurface(
-        processEditionDescriptor(),
-        isHelmsman
-          ? (
-              spaceDirectivesForDiscovery as
-                { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
-            )?.capabilityDiscovery
-          : undefined,
-        {
-          coreOperations: catalogConfig.coreOperations ?? [],
-          promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
-        },
-      ),
+      resolveHelmsmanBaseSurface(processEditionDescriptor(), operatorDiscovery, {
+        coreOperations: catalogConfig.coreOperations ?? [],
+        promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
+      }),
       toolCallCounts(
         readInlineVar(runtimeState, loopVarKeys(stepDef.stepId).recentSignatures, [] as string[]),
       ),
+      operatorDiscovery,
     );
     countedOperationIds = new Set(composed.countedOperations);
     catalogConfig = {

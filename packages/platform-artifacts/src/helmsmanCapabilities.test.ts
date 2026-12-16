@@ -159,6 +159,23 @@ describe('withCountedPins', () => {
     expect(pinned.countedOperations).toEqual([]);
   });
 
+  it('treats a tool the operator pinned as already pinned, ahead of counted pins', () => {
+    const pinned = withCountedPins(
+      surface,
+      new Map([
+        ['workflow.wait', HELMSMAN_COUNTED_PIN_MIN_CALLS],
+        ['workflow.run.detail', HELMSMAN_COUNTED_PIN_MIN_CALLS + 3],
+      ]),
+      { operationPlacements: { 'workflow.wait': 'always_on' } },
+    );
+    expect(pinned.coreOperations).toEqual([
+      ...HELMSMAN_PINNED_FLOOR,
+      'workflow.wait',
+      'workflow.run.detail',
+    ]);
+    expect(pinned.countedOperations).toEqual(['workflow.run.detail']);
+  });
+
   it('keeps the floor alone with no call history', () => {
     expect(withCountedPins(surface, new Map()).coreOperations).toEqual([...HELMSMAN_PINNED_FLOOR]);
   });
