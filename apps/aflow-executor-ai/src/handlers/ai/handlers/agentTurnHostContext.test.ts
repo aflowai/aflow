@@ -61,6 +61,7 @@ async function prepare(hostContext?: HostContext) {
     provider: 'anthropic',
     model: 'sonnet',
     acceptsAssistantPrefill: false,
+    cacheBreakpoints: false,
   });
 }
 

@@ -293,62 +293,187 @@ describe('AnthropicReasoningCapture — streaming block accumulation (Plan 259)'
   });
 });
 
-describe('applyCacheStrategy — breakpoint budget (Plan 292 §4.2a)', () => {
-  const blocks = (n: number) =>
-    Array.from({ length: n }, (_, i) => ({ type: 'text' as const, text: `block-${String(i)}` }));
-  const marked = (arr: Array<Record<string, unknown>>) =>
-    arr.filter((b) => b['cache_control'] !== undefined).length;
+describe('explicit cache breakpoints (Plan 352, the Anthropic slice)', () => {
+  type Block = Record<string, unknown>;
+  const cacheControlOf = (block: unknown) => (block as Block)['cache_control'];
+  const blocksOf = (message: unknown): Block[] => {
+    const content = (message as { content: unknown }).content;
+    return Array.isArray(content) ? (content as Block[]) : [];
+  };
+  const countMarks = (params: Record<string, unknown>): number => {
+    const system = (params['system'] as Block[] | undefined) ?? [];
+    const tools = (params['tools'] as Block[] | undefined) ?? [];
+    const messages = (params['messages'] as unknown[] | undefined) ?? [];
+    return [...system, ...tools, ...messages.flatMap(blocksOf)].filter(
+      (block) => cacheControlOf(block) !== undefined,
+    ).length;
+  };
 
-  it('marks the prompt and both long-lived context tiers, leaving the volatile tail uncached', () => {
-    const systemBlocks = blocks(4);
-    applyCacheStrategy(
-      {
-        toolBreakpoint: { type: 'ephemeral' },
-        systemBreakpoint: { type: 'ephemeral' },
-        systemBreakpointCount: 3,
-      },
-      [{ name: 't', input_schema: { type: 'object' } } as never],
-      systemBlocks,
-    );
-    expect(marked(systemBlocks as unknown as Array<Record<string, unknown>>)).toBe(3);
-    expect(
-      (systemBlocks[3] as unknown as Record<string, unknown>)['cache_control'],
-    ).toBeUndefined();
+  const strategy = {
+    breakpoint: { type: 'ephemeral' as const },
+    systemTierEnds: [2, 3],
+    historyBreakpoint: true,
+  };
+
+  /** Prompt, stable tier, run-stable tier, stored history, then this turn's tail. */
+  const turn: ChatMessage[] = [
+    { role: 'system', content: 'prompt' },
+    { role: 'system', content: '## Context\n### SpaceContext\n{}' },
+    { role: 'system', content: '## Context (continued)\n### FlowRunContext\n{}' },
+    { role: 'user', content: 'Ship it' },
+    {
+      role: 'assistant',
+      content: null,
+      toolCalls: [{ id: 'a_0', type: 'function', function: { name: 'q', arguments: '{}' } }],
+      cacheBreakpoint: true,
+    },
+    { role: 'tool', toolCallId: 'a_0', name: 'q', content: 'newest result' },
+    { role: 'user', content: '[Current time: 2026-12-16 10:00:00 UTC]' },
+  ];
+
+  async function send(messages: ChatMessage[], cacheStrategy?: typeof strategy) {
+    sdk.captured.length = 0;
+    const adapter = createAnthropicAdapter({ apiKey: 'k' });
+    await adapter.generateText({
+      model: 'claude-opus-5-5',
+      messages,
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'q', parameters: { type: 'object', properties: {} } },
+        },
+      ],
+      ...(cacheStrategy ? { cacheStrategy } : {}),
+    } as never);
+    return sdk.captured[0] ?? {};
+  }
+
+  it('marks the end of the stable context, the run-stable tier and stored history', async () => {
+    const params = await send(turn, strategy);
+    const system = params['system'] as Block[];
+    expect(cacheControlOf(system[0])).toBeUndefined();
+    expect(cacheControlOf(system[1])).toEqual({ type: 'ephemeral' });
+    expect(cacheControlOf(system[2])).toEqual({ type: 'ephemeral' });
+    // The tools precede the system blocks, so the first system mark covers them.
+    expect((params['tools'] as Block[]).every((t) => cacheControlOf(t) === undefined)).toBe(true);
+
+    const messages = params['messages'] as Array<{ role: string; content: unknown }>;
+    const historyEnd = blocksOf(messages[1]);
+    expect(historyEnd.at(-1)?.['type']).toBe('tool_use');
+    expect(cacheControlOf(historyEnd.at(-1))).toEqual({ type: 'ephemeral' });
+    expect(countMarks(params)).toBe(3);
   });
 
-  it('never exceeds the provider breakpoint budget, even when more are requested', () => {
-    const systemBlocks = blocks(8);
-    const tools = [{ name: 't', input_schema: { type: 'object' } } as never];
-    applyCacheStrategy(
-      {
-        toolBreakpoint: { type: 'ephemeral' },
-        systemBreakpoint: { type: 'ephemeral' },
-        systemBreakpointCount: 8,
-      },
-      tools,
-      systemBlocks,
-    );
-    // One is spent on tools; a request over the cap is rejected outright by the
-    // provider, so the shortest-lived tiers are dropped instead.
-    const total =
-      marked(systemBlocks as unknown as Array<Record<string, unknown>>) +
-      marked(tools as unknown as Array<Record<string, unknown>>);
-    expect(total).toBeLessThanOrEqual(4);
-    expect(marked(systemBlocks as unknown as Array<Record<string, unknown>>)).toBe(3);
+  it('leaves the moving tail after the last breakpoint', async () => {
+    const params = await send(turn, strategy);
+    const messages = params['messages'] as Array<{ role: string; content: unknown }>;
+    expect(messages[0]?.content).toBe('Ship it');
+    for (const message of messages.slice(2)) {
+      for (const block of blocksOf(message)) expect(cacheControlOf(block)).toBeUndefined();
+    }
   });
 
-  it('spends the whole budget on system blocks when no tools are sent', () => {
-    const systemBlocks = blocks(6);
+  it('turns a flagged text message into a block so it can carry the mark', async () => {
+    const params = await send(
+      [
+        { role: 'system', content: 'prompt' },
+        { role: 'user', content: 'earlier', cacheBreakpoint: true },
+        { role: 'user', content: 'newest' },
+      ],
+      { ...strategy, systemTierEnds: [1] },
+    );
+    const messages = params['messages'] as Array<{ role: string; content: unknown }>;
+    expect(messages[0]?.content).toEqual([
+      { type: 'text', text: 'earlier', cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(messages[1]?.content).toBe('newest');
+  });
+
+  it('marks the flagged tool result, not the results coalesced after it', () => {
+    const { messages, historyEndBlock } = toAnthropicMessages(
+      [
+        {
+          role: 'assistant',
+          content: null,
+          toolCalls: [
+            { id: 'a_0', type: 'function', function: { name: 'q', arguments: '{}' } },
+            { id: 'a_1', type: 'function', function: { name: 'q', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', toolCallId: 'a_0', name: 'q', content: 'r0', cacheBreakpoint: true },
+        { role: 'tool', toolCallId: 'a_1', name: 'q', content: 'r1' },
+      ],
+      { markHistoryEnd: true },
+    );
+    const results = blocksOf(messages.at(-1));
+    expect(results).toHaveLength(2);
+    expect(historyEndBlock).toBe(results[0]);
+    expect(cacheControlOf(results[1])).toBeUndefined();
+  });
+
+  it('places no mark on a turn of thinking alone', () => {
+    const { historyEndBlock } = toAnthropicMessages(
+      [
+        { role: 'user', content: 'q' },
+        {
+          role: 'assistant',
+          content: null,
+          providerReasoning: {
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
+          },
+          cacheBreakpoint: true,
+        },
+      ],
+      { replayReasoning: true, markHistoryEnd: true },
+    );
+    expect(historyEndBlock).toBeUndefined();
+  });
+
+  it('carries the TTL on every mark', async () => {
+    const params = await send(turn, { ...strategy, breakpoint: { type: 'ephemeral', ttl: '1h' } });
+    const system = params['system'] as Block[];
+    expect(cacheControlOf(system[1])).toEqual({ type: 'ephemeral', ttl: '1h' });
+    const messages = params['messages'] as unknown[];
+    expect(cacheControlOf(blocksOf(messages[1]).at(-1))).toEqual({ type: 'ephemeral', ttl: '1h' });
+  });
+
+  it('never exceeds four breakpoints, dropping the latest marks first', () => {
+    const systemBlocks = Array.from({ length: 6 }, (_, i) => ({
+      type: 'text' as const,
+      text: `block-${String(i)}`,
+    }));
+    const historyEnd = { type: 'text' as const, text: 'history' };
     applyCacheStrategy(
-      {
-        toolBreakpoint: { type: 'ephemeral' },
-        systemBreakpoint: { type: 'ephemeral' },
-        systemBreakpointCount: 6,
-      },
+      { breakpoint: { type: 'ephemeral' }, systemTierEnds: [1, 2, 3, 4], historyBreakpoint: true },
+      systemBlocks,
+      historyEnd,
+    );
+    const marked = systemBlocks.filter((b) => cacheControlOf(b) !== undefined);
+    expect(marked).toHaveLength(4);
+    expect(cacheControlOf(historyEnd)).toBeUndefined();
+  });
+
+  it('marks a tier end once, and ignores one past the system blocks', () => {
+    const systemBlocks = [
+      { type: 'text' as const, text: 'prompt' },
+      { type: 'text' as const, text: 'stable' },
+    ];
+    applyCacheStrategy(
+      { breakpoint: { type: 'ephemeral' }, systemTierEnds: [2, 2, 5], historyBreakpoint: false },
+      systemBlocks,
       undefined,
-      systemBlocks,
     );
-    expect(marked(systemBlocks as unknown as Array<Record<string, unknown>>)).toBe(4);
+    expect(cacheControlOf(systemBlocks[0])).toBeUndefined();
+    expect(cacheControlOf(systemBlocks[1])).toEqual({ type: 'ephemeral' });
+  });
+
+  it('sends a request with no strategy without any breakpoint', async () => {
+    const params = await send(turn);
+    expect(countMarks(params)).toBe(0);
+    const messages = params['messages'] as Array<{ role: string; content: unknown }>;
+    expect(messages[0]?.content).toBe('Ship it');
   });
 });
 

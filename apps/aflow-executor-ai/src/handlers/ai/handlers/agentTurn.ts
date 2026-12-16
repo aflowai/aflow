@@ -178,7 +178,7 @@ async function repairAgentDecisionViaNativeFC(
   model: string,
   sanitizedMessages: ChatMessage[],
   reject: { reason: string; code: string; decision: AgentTurnDecision },
-  cacheableSystemBlockCount: number,
+  cacheTierEnds: number[],
   truncatedToolArgs?: boolean,
 ): Promise<AgentModelExecutionResult> {
   const expectedShape = expectedArgumentShape(
@@ -191,16 +191,7 @@ async function repairAgentDecisionViaNativeFC(
     ...sanitizedMessages,
     { role: 'user', content: repairPrompt },
   ];
-  return executeAgentModel(
-    ctx,
-    params,
-    deps,
-    client,
-    model,
-    repairMessages,
-    true,
-    cacheableSystemBlockCount,
-  );
+  return executeAgentModel(ctx, params, deps, client, model, repairMessages, true, cacheTierEnds);
 }
 
 /** The tool a rejected decision tried to call, when a single one is identifiable. */
@@ -311,6 +302,7 @@ export async function handleAgentTurn(
       provider: provider ?? 'unknown',
       model,
       acceptsAssistantPrefill: modelDef?.capabilities.assistantPrefill === true,
+      cacheBreakpoints: modelDef?.capabilities.cacheBreakpoints === true,
       ...(continuityContext ? { continuity: continuityContext } : {}),
     });
 
@@ -324,7 +316,7 @@ export async function handleAgentTurn(
         model,
         prepared.sanitizedMessages,
         useNativeFC,
-        prepared.cacheableSystemBlockCount,
+        prepared.cacheTierEnds,
       );
     } catch (err) {
       if (err instanceof InvalidAgentTurnDecisionError) {
@@ -372,7 +364,7 @@ export async function handleAgentTurn(
               model,
               prepared.sanitizedMessages,
               { reason: validation.reason, code: validation.code, decision: modelResult.decision },
-              prepared.cacheableSystemBlockCount,
+              prepared.cacheTierEnds,
               modelResult.truncatedToolArgs,
             )
           : await repairPersistableAgentDecision(

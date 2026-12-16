@@ -18,7 +18,6 @@ import type {
   TokenUsage,
   FinishReason,
   CacheStrategy,
-  CacheBreakpoint,
   ReasoningConfig,
 } from '../types.js';
 import type { AIProviderAdapter } from '../adapter.js';
@@ -61,19 +60,24 @@ function toAnthropicContentPart(
 
 export function toAnthropicMessages(
   messages: ChatMessage[],
-  opts?: { replayReasoning?: boolean },
+  opts?: { replayReasoning?: boolean; markHistoryEnd?: boolean },
 ): {
   systemBlocks: Anthropic.TextBlockParam[];
   messages: AnthropicMessage[];
+  /** The content block that ends stored history, when `markHistoryEnd` found one. */
+  historyEndBlock?: AnthropicContent;
 } {
   // Replaying thinking blocks is only valid when thinking is enabled on this
   // request — Anthropic rejects thinking blocks in history otherwise. The caller
   // (generateText/stream) sets this from the resolved reasoning config.
   const replayReasoning = opts?.replayReasoning ?? false;
+  const markHistoryEnd = opts?.markHistoryEnd ?? false;
   const systemBlocks: Anthropic.TextBlockParam[] = [];
   const anthropicMessages: AnthropicMessage[] = [];
+  let historyEndBlock: AnthropicContent | undefined;
 
   for (const message of messages) {
+    const marksHistoryEnd = markHistoryEnd && message.role !== 'system' && message.cacheBreakpoint;
     switch (message.role) {
       case 'system':
         // Collect each system message as a separate block for independent caching
@@ -81,12 +85,18 @@ export function toAnthropicMessages(
         break;
 
       case 'user': {
-        if (typeof message.content === 'string') {
+        if (typeof message.content === 'string' && marksHistoryEnd) {
+          // A breakpoint sits on a content block, so the text becomes one.
+          const block: AnthropicContent = { type: 'text', text: message.content };
+          anthropicMessages.push({ role: 'user', content: [block] });
+          historyEndBlock = block;
+        } else if (typeof message.content === 'string') {
           anthropicMessages.push({ role: 'user', content: message.content });
         } else {
           // Multi-modal content
           const content: AnthropicContent[] = message.content.map(toAnthropicContentPart);
           anthropicMessages.push({ role: 'user', content });
+          if (marksHistoryEnd) historyEndBlock = content[content.length - 1];
         }
         break;
       }
@@ -123,6 +133,12 @@ export function toAnthropicMessages(
         if (content.length > 0) {
           anthropicMessages.push({ role: 'assistant', content });
         }
+        // Anthropic refuses a breakpoint on a thinking block, and thinking
+        // blocks precede text and tool_use, so a turn of thinking alone gets none.
+        const lastBlock = content[content.length - 1];
+        if (marksHistoryEnd && (lastBlock?.type === 'text' || lastBlock?.type === 'tool_use')) {
+          historyEndBlock = lastBlock;
+        }
         break;
       }
 
@@ -151,6 +167,7 @@ export function toAnthropicMessages(
         } else {
           anthropicMessages.push({ role: 'user', content: [toolResultBlock] });
         }
+        if (marksHistoryEnd) historyEndBlock = toolResultBlock;
         break;
       }
     }
@@ -162,7 +179,11 @@ export function toAnthropicMessages(
     anthropicMessages.unshift({ role: 'user', content: TRUNCATED_HISTORY_USER_BRIDGE_TEXT });
   }
 
-  return { systemBlocks, messages: anthropicMessages };
+  return {
+    systemBlocks,
+    messages: anthropicMessages,
+    ...(historyEndBlock ? { historyEndBlock } : {}),
+  };
 }
 
 /**
@@ -282,59 +303,38 @@ function normalizeAnthropicUsage(usage: {
 const MAX_CACHE_BREAKPOINTS = 4;
 
 /**
- * Apply cache_control breakpoints to tools and system blocks based on strategy.
- * Mutates the arrays in place for efficiency (they are fresh copies per request).
+ * Place the strategy's cache breakpoints: one on the system block that ends
+ * each cached tier, then one on the block that ends stored history. The
+ * prefix Anthropic caches runs tools, system, then messages, so the first
+ * system breakpoint covers the tools as well. Mutates the blocks in place
+ * (they are fresh copies per request).
  */
 export function applyCacheStrategy(
   strategy: CacheStrategy | undefined,
-  tools: Anthropic.ToolUnion[] | undefined,
   systemBlocks: Anthropic.TextBlockParam[],
+  historyEndBlock: AnthropicContent | undefined,
 ): void {
   if (!strategy) return;
 
-  // Build the cache_control object, including ttl when specified
-  const buildCacheControl = (bp: CacheBreakpoint): Record<string, unknown> => {
-    const cc: Record<string, unknown> = { type: bp.type };
-    if (bp.ttl) cc['ttl'] = bp.ttl;
-    return cc;
+  const cacheControl: Record<string, unknown> = { type: strategy.breakpoint.type };
+  if (strategy.breakpoint.ttl) cacheControl['ttl'] = strategy.breakpoint.ttl;
+  const mark = (block: object): void => {
+    (block as Record<string, unknown>)['cache_control'] = { ...cacheControl };
   };
 
-  // Anthropic rejects a request carrying more than this many cache_control
-  // markers. The budget is shared across tools and system blocks, so the tool
-  // breakpoint is spent first and the system tiers get whatever is left —
-  // over-requesting silently drops the shortest-lived tier instead of failing
-  // the whole turn.
-  let remainingBreakpoints = MAX_CACHE_BREAKPOINTS;
-
-  // Tool breakpoint: mark the last tool definition
-  if (strategy.toolBreakpoint && tools && tools.length > 0) {
-    const lastTool = tools[tools.length - 1]!;
-    (lastTool as unknown as Record<string, unknown>)['cache_control'] = buildCacheControl(
-      strategy.toolBreakpoint,
-    );
-    remainingBreakpoints -= 1;
+  // Anthropic rejects a request carrying more than this many breakpoints, so
+  // a strategy asking for more loses its latest marks instead of failing the turn.
+  let remaining = MAX_CACHE_BREAKPOINTS;
+  const tierEnds = [...new Set(strategy.systemTierEnds)]
+    .filter((end) => end >= 1 && end <= systemBlocks.length)
+    .sort((a, b) => a - b);
+  for (const end of tierEnds) {
+    if (remaining === 0) return;
+    mark(systemBlocks[end - 1]!);
+    remaining -= 1;
   }
-
-  // System breakpoint: mark stable system blocks for caching.
-  // systemBreakpointCount marks the first N blocks (prompt + the longer-lived
-  // context tiers), leaving any later system block uncached.
-  const sysBp = strategy.systemBreakpoint ?? { type: 'ephemeral' as const };
-  if (strategy.systemBreakpointCount != null && strategy.systemBreakpointCount > 0) {
-    const count = Math.min(
-      strategy.systemBreakpointCount,
-      systemBlocks.length,
-      remainingBreakpoints,
-    );
-    for (let i = 0; i < count; i++) {
-      (systemBlocks[i] as unknown as Record<string, unknown>)['cache_control'] =
-        buildCacheControl(sysBp);
-    }
-  } else if (strategy.systemBreakpoint && systemBlocks.length > 0) {
-    // Fallback: mark only the last system block
-    const lastBlock = systemBlocks[systemBlocks.length - 1]!;
-    (lastBlock as unknown as Record<string, unknown>)['cache_control'] = buildCacheControl(
-      strategy.systemBreakpoint,
-    );
+  if (strategy.historyBreakpoint && historyEndBlock && remaining > 0) {
+    mark(historyEndBlock);
   }
 }
 
@@ -449,8 +449,9 @@ export function createAnthropicAdapter(config: ProviderConfig): AIProviderAdapte
     async generateText(request: GenerateTextRequest): Promise<GenerateTextResponse> {
       try {
         const reasoningCfg = buildAnthropicReasoning(request.reasoning);
-        const { systemBlocks, messages } = toAnthropicMessages(request.messages, {
+        const { systemBlocks, messages, historyEndBlock } = toAnthropicMessages(request.messages, {
           replayReasoning: reasoningCfg.enabled,
+          markHistoryEnd: request.cacheStrategy?.historyBreakpoint === true,
         });
 
         const params: Anthropic.MessageCreateParamsNonStreaming = {
@@ -495,7 +496,7 @@ export function createAnthropicAdapter(config: ProviderConfig): AIProviderAdapte
           }
         }
 
-        applyCacheStrategy(request.cacheStrategy, params.tools, systemBlocks);
+        applyCacheStrategy(request.cacheStrategy, systemBlocks, historyEndBlock);
 
         const response = await client.messages.create(params, {
           ...(request.signal ? { signal: request.signal } : {}),
@@ -583,9 +584,13 @@ export function createAnthropicAdapter(config: ProviderConfig): AIProviderAdapte
         let _diagRequestId: string | undefined;
         try {
           const reasoningCfg = buildAnthropicReasoning(request.reasoning);
-          const { systemBlocks, messages } = toAnthropicMessages(request.messages, {
-            replayReasoning: reasoningCfg.enabled,
-          });
+          const { systemBlocks, messages, historyEndBlock } = toAnthropicMessages(
+            request.messages,
+            {
+              replayReasoning: reasoningCfg.enabled,
+              markHistoryEnd: request.cacheStrategy?.historyBreakpoint === true,
+            },
+          );
 
           const params: Anthropic.MessageCreateParamsStreaming = {
             model: request.model,
@@ -615,7 +620,7 @@ export function createAnthropicAdapter(config: ProviderConfig): AIProviderAdapte
             params.tools = request.tools.map(toAnthropicTool);
           }
 
-          applyCacheStrategy(request.cacheStrategy, params.tools, systemBlocks);
+          applyCacheStrategy(request.cacheStrategy, systemBlocks, historyEndBlock);
 
           const stream = client.messages.stream(params, {
             ...(request.signal ? { signal: request.signal } : {}),

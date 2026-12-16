@@ -20,6 +20,8 @@ import type { HandlerDeps } from './types.js';
 import {
   aiMessageToChatMessage,
   mergeConsecutiveMessages,
+  flagStoredHistoryEnd,
+  confineHistoryBreakpoint,
   chatMessageToAiMessage,
 } from './agentMessageConversion.js';
 import {
@@ -40,8 +42,8 @@ export interface PreparedAgentRequest {
   modelMessagesSnapshot: Array<ReturnType<typeof chatMessageToAiMessage>>;
   tokenBreakdown: TokenBreakdown;
   toolSurface: ToolSurface;
-  /** Leading system blocks worth a cache breakpoint — see `AssembledRequest`. */
-  cacheableSystemBlockCount: number;
+  /** The system block counts that end a cached tier — see `AssembledRequest`. */
+  cacheTierEnds: number[];
   /** Provider-native reasoning retained into this request (Plan 259), if any. */
   reasoningContinuityStats?: {
     stateBytes: number;
@@ -88,6 +90,8 @@ export async function prepareAgentRequest(
     model: string;
     /** The model's catalog `assistantPrefill` capability. */
     acceptsAssistantPrefill: boolean;
+    /** The model's catalog `cacheBreakpoints` capability: flag the end of stored history. */
+    cacheBreakpoints: boolean;
     continuity?: ReasoningContinuityContext;
   },
 ): Promise<PreparedAgentRequest> {
@@ -198,7 +202,10 @@ export async function prepareAgentRequest(
     // committed as an atom, so each turn of the cycle renders it afresh and
     // the next cycle carries none.
     const messages: ChatMessage[] = appendHostContextMessage(
-      assembledRequest.messages.map(aiMessageToChatMessage),
+      flagStoredHistoryEnd(
+        assembledRequest.messages.map(aiMessageToChatMessage),
+        options.cacheBreakpoints ? assembledRequest.storedHistoryEndIndex : undefined,
+      ),
       params.hostContext,
     );
     const hostContextBlock = params.hostContext
@@ -245,7 +252,7 @@ export async function prepareAgentRequest(
     const stats = emptySanitizationStats();
     const sanitized = convertOrphanToolMessages(merged, stats);
     const patched = endOnUserTurn(
-      enforceToolResultAdjacency(sanitized, stats),
+      confineHistoryBreakpoint(sanitized, enforceToolResultAdjacency(sanitized, stats)),
       options.acceptsAssistantPrefill,
     );
 
@@ -279,7 +286,7 @@ export async function prepareAgentRequest(
       modelMessagesSnapshot: patched.map(chatMessageToAiMessage),
       tokenBreakdown,
       toolSurface: surface,
-      cacheableSystemBlockCount: assembledRequest.cacheableSystemBlockCount,
+      cacheTierEnds: assembledRequest.cacheTierEnds,
       ...(assembledRequest.reasoningContinuity
         ? { reasoningContinuityStats: assembledRequest.reasoningContinuity }
         : {}),

@@ -74,6 +74,7 @@ async function prepare(triggerTimes: TriggerTime[]) {
     provider: 'anthropic',
     model: 'sonnet',
     acceptsAssistantPrefill: false,
+    cacheBreakpoints: false,
   });
 }
 

@@ -144,11 +144,17 @@ export interface AssembledRequest {
   tokenBreakdown: TokenBreakdown;
   activeMemoryInjected: boolean;
   /**
-   * Leading system blocks worth a cache breakpoint: the prompt plus every
-   * context tier actually emitted. Derived, because only non-empty tiers ship,
-   * so a fixed count would mark a history message on a turn that emits fewer.
+   * The counts of leading system blocks that end a cached tier: the prompt
+   * with the stable tier, then the run-stable tier, without repeats. Derived,
+   * because only non-empty tiers ship, so a fixed count would mark a history
+   * message on a turn that emits fewer.
    */
-  cacheableSystemBlockCount: number;
+  cacheTierEnds: number[];
+  /**
+   * Index in `messages` of the last message of stored history that no message
+   * of this turn precedes. Absent when no such message exists.
+   */
+  storedHistoryEndIndex?: number;
   /** Provider-native reasoning retained into this request (Plan 259). */
   reasoningContinuity?: {
     stateBytes: number;
@@ -455,9 +461,11 @@ export class ConversationStateStore {
 
     // -- 2. Stable context tiers. History carries the volatile tier
     // (`appendAttentionUpdate`).
-    const tierTexts = renderSystemContextTiers(contextBlocks);
+    const tiers = renderSystemContextTiers(contextBlocks);
+    const tierTexts = tiers.map((tier) => tier.text);
     for (const text of tierTexts) messages.push(textMessage('system', text));
-    const cacheableSystemBlockCount = 1 + tierTexts.length; // the prompt and each tier
+    const stableBlockCount = 1 + tiers.filter((tier) => tier.tier === 'stable').length;
+    const cacheTierEnds = [...new Set([stableBlockCount, 1 + tiers.length])];
     const contextHash_ = contentHash(tierTexts.join(''));
 
     // -- 3. History: hydrate atoms (every committed atom — no windowing here;
@@ -564,7 +572,18 @@ export class ConversationStateStore {
         historyMessages.push(atom.message);
       }
     }
+    const systemMessageCount = messages.length;
     messages.push(...historyMessages);
+    // `atomsAsSent` keeps one message per atom, so the committed atoms lead
+    // history. An interrupted attempt of this turn may have committed its
+    // inputs, and those belong to the moving tail.
+    const turn = this.currentTurnNumber;
+    let storedPrefixAtoms = 0;
+    for (const atom of hydratedFullAtoms) {
+      if (turn !== undefined && atom.turnNumber !== undefined && atom.turnNumber >= turn) break;
+      storedPrefixAtoms++;
+    }
+    let storedHistoryEnd = systemMessageCount + storedPrefixAtoms - 1;
 
     // Ephemeral active-memory pair (never committed as atoms): inserted before
     // the most recent user message so it is never first-non-system on resumed
@@ -590,6 +609,8 @@ export class ConversationStateStore {
         const anchor = textMessage('user', activeMemory.anchorText);
         const memory = textMessage('assistant', activeMemory.memoryText);
         messages.splice(insertIdx, 0, anchor, memory);
+        // The pair is this turn's, so stored history after it is not a stable prefix.
+        storedHistoryEnd = Math.min(storedHistoryEnd, insertIdx - 1);
         activeMemoryInjected = true;
         activeMemoryTokens =
           estimateStringTokens(activeMemory.anchorText) +
@@ -628,7 +649,10 @@ export class ConversationStateStore {
       historyHash,
       tokenBreakdown,
       activeMemoryInjected,
-      cacheableSystemBlockCount,
+      cacheTierEnds,
+      ...(storedHistoryEnd >= systemMessageCount
+        ? { storedHistoryEndIndex: storedHistoryEnd }
+        : {}),
       ...(retention
         ? {
             reasoningContinuity: {

@@ -4,10 +4,10 @@
 import { z } from 'zod';
 import type { ExecutorContext } from '@aflow/executor-runtime';
 import type { AgentTurnDecision } from '@aflow/schemas';
-import type { AIClient, ChatMessage, ProviderReasoning } from '@aflow/ai-client';
+import type { AIClient, AIRequestOptions, ChatMessage, ProviderReasoning } from '@aflow/ai-client';
 import type { AgentTurnInput } from '../schema.js';
 import type { HandlerDeps } from './types.js';
-import { chatMessageToAiMessage } from './agentMessageConversion.js';
+import { chatMessageToAiMessage, confineHistoryBreakpoint } from './agentMessageConversion.js';
 import { toolImageResolver } from './mediaSourceRef.js';
 import { reportRuntimePhases } from './runtimePhaseStatus.js';
 import {
@@ -156,7 +156,7 @@ export async function executeAgentModel(
   model: string,
   sanitizedMessages: ChatMessage[],
   useNativeFC: boolean,
-  cacheableSystemBlockCount: number,
+  cacheTierEnds: number[],
 ): Promise<AgentModelExecutionResult> {
   logWireBridgeIfFiring(
     ctx,
@@ -173,7 +173,7 @@ export async function executeAgentModel(
       client,
       model,
       sanitizedMessages,
-      cacheableSystemBlockCount,
+      cacheTierEnds,
     );
   }
   return await runGenerateJsonPath(ctx, params, deps, client, model, sanitizedMessages);
@@ -207,6 +207,31 @@ const TRUNCATION_RETRY_HINT =
   'You MUST call a tool function now. Keep any text brief — put detailed content ' +
   '(code, data, analysis) inside tool call arguments, not in the message text.';
 
+/**
+ * Where an agent turn on a model that takes explicit cache breakpoints marks
+ * its prompt (Plan 352, the Anthropic slice): after the tools, the system
+ * prompt and the stable context, after the run-stable tier, and at the end of
+ * stored history. The newest messages sit after the last mark. A model whose
+ * catalog entry takes no breakpoints gets no strategy, so its request is
+ * unchanged.
+ */
+export function agentTurnCacheStrategy(
+  takesBreakpoints: boolean,
+  cacheTierEnds: readonly number[],
+  lastTurnCompletedAtMs: number | undefined,
+): NonNullable<AIRequestOptions['cacheStrategy']> | undefined {
+  if (!takesBreakpoints) return undefined;
+  const ttl: '1h' | undefined =
+    lastTurnCompletedAtMs !== undefined && Date.now() - lastTurnCompletedAtMs < 10 * 60 * 1000
+      ? '1h'
+      : undefined; // the provider's default, five minutes
+  return {
+    breakpoint: { type: 'ephemeral', ...(ttl ? { ttl } : {}) },
+    systemTierEnds: cacheTierEnds,
+    historyBreakpoint: true,
+  };
+}
+
 async function runNativeFunctionCallingPath(
   ctx: ExecutorContext,
   params: AgentTurnInput,
@@ -214,7 +239,7 @@ async function runNativeFunctionCallingPath(
   client: AIClient,
   model: string,
   sanitized: ChatMessage[],
-  cacheableSystemBlockCount: number,
+  cacheTierEnds: number[],
 ): Promise<AgentModelExecutionResult> {
   const modelDef = client.getModel(model);
   const provider = modelDef?.provider ?? 'unknown';
@@ -254,7 +279,10 @@ async function runNativeFunctionCallingPath(
       provider,
       violations: adjacency.violations,
     });
-    requestMessages = enforceToolResultAdjacency(requestMessages);
+    requestMessages = confineHistoryBreakpoint(
+      requestMessages,
+      enforceToolResultAdjacency(requestMessages),
+    );
     const recheck = checkToolResultAdjacency(requestMessages);
     if (!recheck.ok) {
       const indices = recheck.violations.map((v) => v.assistantIndex).join(', ');
@@ -274,26 +302,11 @@ async function runNativeFunctionCallingPath(
   // value here so a non-Gemini provider in the same code path stays explicit.
   const temperature = params.temperature ?? (isGemini3 ? undefined : 0.1);
 
-  const cacheTtl: '5m' | '1h' | undefined =
-    provider === 'anthropic' && params.lastTurnCompletedAtMs
-      ? Date.now() - params.lastTurnCompletedAtMs < 10 * 60 * 1000
-        ? '1h'
-        : undefined // let Anthropic default to 5m
-      : undefined;
-  const cacheStrategy =
-    provider === 'anthropic'
-      ? {
-          toolBreakpoint: { type: 'ephemeral' as const, ...(cacheTtl ? { ttl: cacheTtl } : {}) },
-          systemBreakpoint: {
-            type: 'ephemeral' as const,
-            ...(cacheTtl ? { ttl: cacheTtl } : {}),
-          },
-          // Only the tiers actually emitted. `applyCacheStrategy` marks the
-          // FIRST N system blocks, and `assembleRequest` emits only non-empty
-          // tiers, so a fixed count could mark a block that is not there.
-          systemBreakpointCount: cacheableSystemBlockCount,
-        }
-      : undefined;
+  const cacheStrategy = agentTurnCacheStrategy(
+    modelDef?.capabilities.cacheBreakpoints === true,
+    cacheTierEnds,
+    params.lastTurnCompletedAtMs,
+  );
 
   const googleTimeout = provider === 'google' ? { timeoutMs: GOOGLE_AGENT_TURN_TIMEOUT_MS } : {};
 
