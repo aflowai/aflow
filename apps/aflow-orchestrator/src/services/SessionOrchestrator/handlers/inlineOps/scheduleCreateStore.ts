@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { type Database, agentSchedules, type NewAgentScheduleRow } from '@aflow/database';
+import type { ActiveTargetSchedule } from './scheduleCollision.js';
 
 /**
  * What names one schedule: its space, its creator, its target, its name, its
@@ -44,6 +45,8 @@ export interface ScheduleCreateStore {
   /** Deletes every active schedule of the identity and returns their ids. */
   retirePending(identity: ScheduleIdentity): Promise<string[]>;
   insert(row: NewAgentScheduleRow): Promise<CreatedScheduleRow | undefined>;
+  /** The active start_run schedules of the space that start the identity's target agent. */
+  activeForTarget(identity: ScheduleIdentity): Promise<ActiveTargetSchedule[]>;
 }
 
 function sameValue(column: AnyPgColumn, value: string | null): SQL {
@@ -96,6 +99,31 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
         )
         .returning({ id: agentSchedules.id });
       return rows.map((row) => row.id);
+    },
+    async activeForTarget(identity) {
+      return tx
+        .select({
+          id: agentSchedules.id,
+          name: agentSchedules.name,
+          kind: agentSchedules.kind,
+          creatorUserId: agentSchedules.creatorUserId,
+          targetSessionId: agentSchedules.targetSessionId,
+          cronExpression: agentSchedules.cronExpression,
+          timezone: agentSchedules.timezone,
+          nextFireAt: agentSchedules.nextFireAt,
+          expiresAt: agentSchedules.expiresAt,
+        })
+        .from(agentSchedules)
+        .where(
+          and(
+            eq(agentSchedules.spaceId, identity.spaceId),
+            eq(agentSchedules.status, 'active'),
+            eq(agentSchedules.action, 'start_run'),
+            sameValue(agentSchedules.targetKind, identity.targetKind),
+            sameValue(agentSchedules.targetSystemRole, identity.targetSystemRole),
+            sameValue(agentSchedules.targetAgentId, identity.targetAgentId),
+          ),
+        );
     },
     async insert(row) {
       const [inserted] = await tx.insert(agentSchedules).values(row).returning({
