@@ -10,7 +10,12 @@ import type {
   SummaryTemplate,
   CompactionArtifact,
 } from '@aflow/schemas';
-import { SummaryTemplateSchema, contentHash, textMessage } from '@aflow/schemas';
+import {
+  CanonicalOperationIds,
+  SummaryTemplateSchema,
+  contentHash,
+  textMessage,
+} from '@aflow/schemas';
 import type { AIClient } from '@aflow/ai-client';
 import {
   buildSummarizationPrompt,
@@ -199,6 +204,84 @@ function compactedResultPointers(rangeAtoms: AiMessageAtomV1[]): ActiveRef[] {
   return refs;
 }
 
+type NoteWritten = NonNullable<PinnedState['notesWritten']>[number];
+
+const MEMORY_HEADER = /^\[Memory (.+?) — /;
+const PREVIEW_HEADER = /^Preview \(first \d+ lines\):$/;
+
+function firstNonEmptyLine(text: string): string | undefined {
+  const line = text.split('\n').find((l) => l.trim() !== '');
+  return line === undefined ? undefined : truncateDescription(line.trim());
+}
+
+/**
+ * Reads a put receipt as its envelope's summary shows it: whole JSON when it
+ * fits inline, else the `[Memory <path> — …]` header buildMemorySummary writes,
+ * whose content preview follows a `Preview` line.
+ */
+function noteOfPutReceipt(summary: string): Omit<NoteWritten, 'fromTurn'> | undefined {
+  const lines = summary.split('\n');
+  const header = MEMORY_HEADER.exec(lines[0] ?? '');
+  if (header) {
+    const previewAt = lines.findIndex((l) => PREVIEW_HEADER.test(l));
+    const firstLine =
+      previewAt >= 0 ? firstNonEmptyLine(lines.slice(previewAt + 1).join('\n')) : undefined;
+    return { path: header[1]!, ...(firstLine ? { firstLine } : {}) };
+  }
+  let receipt: unknown;
+  try {
+    receipt = JSON.parse(summary);
+  } catch {
+    return undefined;
+  }
+  if (typeof receipt !== 'object' || receipt === null) return undefined;
+  const { path, data, copiedFrom } = receipt as Record<string, unknown>;
+  if (typeof path !== 'string') return undefined;
+  const copiedFirstLine =
+    typeof copiedFrom === 'object' && copiedFrom !== null
+      ? (copiedFrom as Record<string, unknown>)['firstLine']
+      : undefined;
+  const firstLine =
+    (typeof data === 'string' ? firstNonEmptyLine(data) : undefined) ??
+    (typeof copiedFirstLine === 'string' ? firstNonEmptyLine(copiedFirstLine) : undefined);
+  return { path, ...(firstLine ? { firstLine } : {}) };
+}
+
+/**
+ * G7: each memory document the agent wrote in the compacted range, so the
+ * restore names the agent's own notes after the turns that wrote them leave
+ * history. A later write to one path replaces the earlier entry.
+ */
+export function notesWrittenIn(rangeAtoms: AiMessageAtomV1[]): NoteWritten[] {
+  const notes: NoteWritten[] = [];
+  for (const atom of rangeAtoms) {
+    if (atom.sourceKind !== 'tool_result') continue;
+    const envelope = toolResultEnvelopeOfAtom(atom);
+    if (
+      envelope?.operationId !== CanonicalOperationIds.MEMORY_STORE_PUT ||
+      envelope.status !== 'SUCCEEDED' ||
+      envelope.summary === undefined
+    ) {
+      continue;
+    }
+    const note = noteOfPutReceipt(envelope.summary);
+    if (note) notes.push({ ...note, fromTurn: atom.turnNumber ?? 0 });
+  }
+  return notes;
+}
+
+/** Merge note groups by path, keeping each path's latest write. */
+function mergeNotesWritten(...groups: Array<readonly NoteWritten[] | undefined>): NoteWritten[] {
+  const byPath = new Map<string, NoteWritten>();
+  for (const group of groups) {
+    for (const note of group ?? []) {
+      const existing = byPath.get(note.path);
+      if (!existing || note.fromTurn >= existing.fromTurn) byPath.set(note.path, note);
+    }
+  }
+  return [...byPath.values()];
+}
+
 /** Truncate a description string to avoid bloating the restore atom. */
 function truncateDescription(text: string, maxLen = RETENTION_POLICY.noteDigestMaxChars): string {
   if (text.length <= maxLen) return text;
@@ -363,6 +446,12 @@ function createCompactionRestoreAtom(
       parts.push(`  - state.${v.variableKey}${v.summary ? ` → ${v.summary}` : ''}`);
     }
   }
+  if (pinnedState.notesWritten && pinnedState.notesWritten.length > 0) {
+    parts.push('- Notes written:');
+    for (const note of pinnedState.notesWritten) {
+      parts.push(`  - ${note.path}${note.firstLine ? ` → ${note.firstLine}` : ''}`);
+    }
+  }
 
   // Narrative summary
   parts.push('');
@@ -494,6 +583,11 @@ export async function triggerCompaction(
     compactedResultPointers(range.atoms),
   );
   if (mergedRefs.length > 0) pinnedState.activeRefs = mergedRefs;
+  const notesWritten = mergeNotesWritten(
+    previousArtifact?.pinnedState.notesWritten,
+    notesWrittenIn(range.atoms),
+  );
+  if (notesWritten.length > 0) pinnedState.notesWritten = notesWritten;
 
   // 5. Summary template — schema defaults fill omitted fields
   const template: SummaryTemplate = SummaryTemplateSchema.parse(summaryTemplate ?? {});

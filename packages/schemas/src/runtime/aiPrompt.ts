@@ -457,6 +457,16 @@ export const PinnedStateSchema = z.object({
       }),
     )
     .optional(),
+  /** Memory documents the agent wrote with memory.store.put in a compacted range — from the put receipt. */
+  notesWritten: z
+    .array(
+      z.object({
+        path: z.string(),
+        firstLine: z.string().optional(),
+        fromTurn: z.number().int(),
+      }),
+    )
+    .optional(),
 });
 export type PinnedState = z.infer<typeof PinnedStateSchema>;
 

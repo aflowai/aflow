@@ -1,6 +1,6 @@
 # Plan 352 — S6 design: what history a turn keeps
 
-**Status:** read and decided by the owner, 2026-12-15, on the operator's recommendation. He approved S6a and S6c. He held S6b, and Part 3's S6b section records his decision. S6a is built under that approval. S6c is not built.
+**Status:** read and decided by the owner, 2026-12-15, on the operator's recommendation. He approved S6a and S6c. He held S6b, and Part 3's S6b section records his decision. S6a and S6c are built under that approval.
 
 **Builds on:** Plan 352 §6, which sets this document's three parts and its two questions. Plan 342, which states the retention tiers the executor runs today. Plan 352 §5.1, whose form this document's sourced section follows.
 
@@ -24,7 +24,7 @@
 
 - `apps/aflow-executor-ai`: `exchangeClearing.ts` (S6a), `retentionPolicy.ts`, `conversationStateStore.ts` and `ai/handlers/agentTurn.ts` (S6b), and `compaction.ts` (S6a, S6c).
 - `apps/aflow-orchestrator`: the Helmsman's turn sends a retention profile with its other overrides (S6b, S6c).
-- No schema, no stored row, no tool and no help article changes.
+- `PinnedState` in `@aflow/schemas` gains one optional field, `notesWritten` (S6c). No stored row, no tool and no help article changes.
 
 **Risks**
 
@@ -190,7 +190,7 @@ Each row sets one of today's mechanisms against the published form of its subjec
 
 ## Part 3. The slices
 
-Ordered by saving per risk. Each is one pull request, reuses the envelope's `outputPath` and the `_tool_outputs` ref, and can be reverted alone. S6b and S6c apply to the Helmsman only. The Helmsman's turn already carries overrides from the orchestrator, and it adds one retention profile there. Every other agent keeps today's policy.
+Ordered by saving per risk. Each is one pull request, reuses the envelope's `outputPath` and the `_tool_outputs` ref, and can be reverted alone. S6b applies to the Helmsman only. The Helmsman's turn already carries overrides from the orchestrator, and S6b adds one retention profile there. Every other agent keeps today's policy. S6c reaches every agent, with no orchestrator change. The retention profile that would scope it to the Helmsman belongs to S6b, which is held.
 
 ### S6a — a cleared result comes back in one call
 
@@ -207,6 +207,8 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 **Cache.** Only notes written after the merge change. Every stored note keeps its bytes, so the slice causes no cache break.
 
 **Risk.** Very low. A note's text changes, and a pointer that resolved still resolves.
+
+**Exit.** Met. A cleared or compacted result opens again in one call through its existing `/run/outputs` path. The slice's new tests are the check.
 
 **Switch-back.** Revert one pull request.
 
@@ -249,6 +251,11 @@ The design below stands as written, for that case.
 
 **Risk.** High, as Plan 352 §2 rates history. A summary loses detail, and the agent may then read a result again or ask. The verbatim tail of 8 turns, the pins and S6a's one-call pointers bound the loss.
 
+**Exit.** S6b is held, so its exit is the reopen condition. Both findings must stand before it is built.
+
+- A measured case where long Helmsman conversations sit above 102,247 for long stretches after S6a and S4.
+- A rehearsal that shows the work survives the earlier compaction.
+
 **Switch-back.** Revert one pull request. The Helmsman's profile then falls back to the default policy.
 
 ### S6c — the restore names the agent's notes
@@ -256,6 +263,8 @@ The design below stands as written, for that case.
 **Change.** `extractPinnedState` in `compaction.ts` adds one verified-state line, "Notes written", listing each memory document the agent wrote with `memory.store.put` in the compacted range. Each line holds its path and the first line the put receipt reports. The paths come from the envelope's `summary` header, `[Memory <path> — …]`, which `buildMemorySummary` writes. That closes G7.
 
 **What it reuses.** The envelope's `operationId` and `summary`, and the restore's verified state. No new store and no new tool.
+
+**As built.** `notesWrittenIn` in `compaction.ts` reads each succeeded put in the compacted range. A receipt that fits inline is JSON, so its `path` and the first line of its `data` are read there. A folded receipt gives its path from the `[Memory <path> — …]` header and its first line from the preview. `PinnedState` gains an optional `notesWritten` field, so the compaction artifact carries each note into the next restore. A later write to one path replaces the earlier entry. The line reaches every agent, because the retention profile that would scope it to the Helmsman belongs to S6b, which is held. It adds a line only for an agent that wrote a note.
 
 **Saving.** None. It adds about 15 tokens for each document written. The seed asks for reads only, so it writes none and adds nothing there.
 
