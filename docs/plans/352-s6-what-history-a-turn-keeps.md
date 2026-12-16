@@ -1,6 +1,6 @@
 # Plan 352 — S6 design: what history a turn keeps
 
-**Status:** written for the owner to read. S6a is built. S6b is held by the owner, 2026-12-15. S6c is not built. Plan 352's Done when asks for this read before any S6 slice is built (Plan 352 §6, the next work).
+**Status:** read and decided by the owner, 2026-12-15, on the operator's recommendation. He approved S6a and S6c. He held S6b, and Part 3's S6b section records his decision. S6a is built under that approval. S6c is not built.
 
 **Builds on:** Plan 352 §6, which sets this document's three parts and its two questions. Plan 342, which states the retention tiers the executor runs today. Plan 352 §5.1, whose form this document's sourced section follows.
 
