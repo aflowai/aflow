@@ -1811,9 +1811,14 @@ export async function buildAgentTurnInput(
       spaceContext,
       governanceIsInThePrompt ? role : 'other',
     );
+    // Plan 352 S5 folds the Helmsman's block only. Every other role keeps the
+    // whole context until the plan measures and covers that role's turn.
     finalContextBlocks.splice(afterLoopWarnings, 0, {
       key: 'SpaceContext',
-      content: await foldSpaceContextForTurn({ payloadStore, tenantId, runtimeState, projected }),
+      content:
+        role === 'helmsman'
+          ? await foldSpaceContextForTurn({ payloadStore, tenantId, runtimeState, projected })
+          : projected,
     });
   }
 
