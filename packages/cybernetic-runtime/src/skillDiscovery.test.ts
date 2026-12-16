@@ -64,13 +64,10 @@ describe('bounded skill discovery', () => {
     expect(result.skills[0]?.usage).toEqual({ whenToUse: USAGE.whenToUse });
   });
   it('carries a pinned skill’s usage summary into the space context', async () => {
-    query.mockImplementation((_db, _tenant, _space, options: { onlySlugs?: string[] }) =>
-      Promise.resolve(
-        options.onlySlugs
-          ? { skills: [entry('pinned', 'Make a change', USAGE)], total: 1 }
-          : { skills: [], total: 3 },
-      ),
-    );
+    query.mockResolvedValue({
+      skills: [entry('other-a'), entry('pinned', 'Make a change', USAGE), entry('other-b')],
+      total: 3,
+    });
     const context = await buildInstalledSkillAwareness(ctx, directives.skillPlacements);
     expect(context.pinned[0]?.usage?.whenToUse).toEqual(USAGE.whenToUse);
     expect(context.pinned[0]?.usage?.next?.[0]?.skill).toBe('publish-local-changes');
@@ -106,27 +103,36 @@ describe('bounded skill discovery', () => {
     expect(result.skills[0]?.suggestedInspectCall.input.slug).toBe('pinned');
     expect(JSON.stringify(result).length).toBeLessThan(6300);
   });
-  it('loads only pinned summaries even when the installed catalog has thousands of entries', async () => {
-    query.mockImplementation((_db, _tenant, _space, options: { onlySlugs?: string[] }) =>
-      Promise.resolve(
-        options.onlySlugs ? { skills: [entry('pinned')], total: 1 } : { skills: [], total: 1005 },
-      ),
-    );
+  it('lists every skill not set Off and summarizes only the pinned ones', async () => {
+    const library = [
+      entry('pinned'),
+      ...Array.from({ length: 1004 }, (_, i) => entry(`skill-${String(i)}`)),
+    ];
+    query.mockResolvedValue({ skills: library, total: library.length });
     const context = await buildInstalledSkillAwareness(ctx, directives.skillPlacements);
+    expect(query).toHaveBeenLastCalledWith(ctx.db, ctx.tenantId, ctx.spaceId, {
+      limit: 'all',
+      excludedSlugs: ['off-skill'],
+    });
     expect(context.total).toBe(1005);
     expect(context.onDemandCount).toBe(1004);
+    expect(context.items?.map((s) => s.slug)).toEqual(library.map((s) => s.slug));
+    expect(context.items?.[0]).toEqual({
+      slug: 'pinned',
+      name: 'pinned',
+      description: 'Review changes',
+      mode: 'process',
+      status: 'approved',
+      origin: 'space',
+    });
     expect(context.pinned.map((s) => s.slug)).toEqual(['pinned']);
-    expect(JSON.stringify(context).length).toBeLessThan(1500);
     expect(context.pinned[0]).not.toHaveProperty('firstTaskInputContract');
   });
   it('reports a post-revision pinned overflow without losing the space context', async () => {
-    query.mockImplementation((_db, _tenant, _space, options: { onlySlugs?: string[] }) =>
-      Promise.resolve(
-        options.onlySlugs
-          ? { skills: [entry('pinned', 'x'.repeat(10000))], total: 1 }
-          : { skills: [], total: 1005 },
-      ),
-    );
+    query.mockResolvedValue({
+      skills: [entry('pinned', 'x'.repeat(10000)), entry('other')],
+      total: 2,
+    });
     const context = await buildInstalledSkillAwareness(ctx, directives.skillPlacements);
     expect(context.omittedPinnedCount).toBe(1);
     expect(context.truncated).toBe(true);

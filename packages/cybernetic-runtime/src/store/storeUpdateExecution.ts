@@ -75,10 +75,8 @@ import {
   publishMemorySeedEmbedJobs,
 } from '../stagedChange/bundleInstallContent.js';
 import { applyArtifactSeeds } from '../stagedChange/applyArtifactSeeds.js';
-import {
-  applyBundledAgents,
-  invalidateSpaceContextForAgentWrites,
-} from '../stagedChange/applyBundledAgents.js';
+import { applyBundledAgents } from '../stagedChange/applyBundledAgents.js';
+import { invalidateSpaceContextForStoreWrites } from '../stagedChange/spaceContextInvalidation.js';
 import { sql } from 'drizzle-orm';
 import { publishApiCatalogInvalidation, publishMcpCatalogInvalidation } from '@aflow/redis';
 import { mergeBindingAuth } from './bindingMerge.js';
@@ -1116,13 +1114,12 @@ export async function executeStoreUpdate(
   }
   if (redis) {
     await publishMemorySeedEmbedJobs(redis, outcome.pendingEmbedJobs);
-    await invalidateSpaceContextForAgentWrites(
-      redis,
-      tenantId,
-      spaceId,
-      outcome.response.updatedArtifacts.filter((artifact) => artifact.artifactType === 'agent')
-        .length,
-    );
+    const updatedOfType = (type: 'agent' | 'skill'): number =>
+      outcome.response.updatedArtifacts.filter((artifact) => artifact.artifactType === type).length;
+    await invalidateSpaceContextForStoreWrites(redis, tenantId, spaceId, {
+      agents: updatedOfType('agent'),
+      skills: updatedOfType('skill'),
+    });
   }
   if (redis) {
     await redis.set(

@@ -26,6 +26,7 @@ import type { DisclosedCallerBinding } from '@aflow/schemas';
 import { planResidentSessionMarker } from '../helpers/planResidentSession.js';
 import { resolveStepInput } from '../helpers/stepInputResolution.js';
 import { buildSpaceContext, readSpaceContextGen } from '../helpers/spaceContext.js';
+import { spaceContextShape } from '../helpers/spaceContextShape.js';
 import { initializeRuntimeState } from '../helpers/runtimeState.js';
 import { resolveConfigRecursive } from '../helpers/configResolution.js';
 import { resolveConfigRecursiveWithReport } from '../helpers/configResolution.js';
@@ -482,6 +483,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
             spaceContextJson: JSON.stringify(spaceContext),
             spaceContextBuiltAt: now,
             spaceContextGen,
+            spaceContextShape: spaceContextShape(),
           }
         : {}),
       lastUpdatedAt: now,

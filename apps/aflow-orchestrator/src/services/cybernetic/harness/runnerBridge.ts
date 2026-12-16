@@ -145,6 +145,9 @@ export async function spawnRunnerSession(
       ? {
           spaceContextJson: helmsmanState.spaceContextJson,
           spaceContextBuiltAt: helmsmanState.spaceContextBuiltAt ?? now,
+          ...(helmsmanState.spaceContextShape !== undefined
+            ? { spaceContextShape: helmsmanState.spaceContextShape }
+            : {}),
         }
       : {}),
     ...(args.delegationContextJson !== undefined

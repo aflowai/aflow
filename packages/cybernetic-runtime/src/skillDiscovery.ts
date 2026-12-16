@@ -15,6 +15,8 @@ import {
   skillPlacement,
   skillAwarenessEntry,
   skillAwarenessTokens,
+  skillListEntry,
+  installedSkillsGuidance,
   skillUsageSummary,
   estimateStringTokens,
   SKILL_AWARENESS_TOKEN_BUDGET,
@@ -201,36 +203,36 @@ export async function buildInstalledSkillAwareness(
   const excludedSlugs = Object.entries(placements)
     .filter(([, p]) => p === 'off')
     .map(([slug]) => slug);
-  const pinnedSlugs = Object.entries(placements)
-    .filter(([, p]) => p === 'always_on')
-    .map(([slug]) => slug);
-  const [library, pinned] = await Promise.all([
-    querySkillDiscovery(ctx.db, ctx.tenantId as TenantId, ctx.spaceId, { limit: 0, excludedSlugs }),
-    querySkillDiscovery(ctx.db, ctx.tenantId as TenantId, ctx.spaceId, {
-      onlySlugs: pinnedSlugs,
-      limit: pinnedSlugs.length,
-    }),
-  ]);
+  const pinnedSlugs = new Set(
+    Object.entries(placements)
+      .filter(([, p]) => p === 'always_on')
+      .map(([slug]) => slug),
+  );
+  // Every skill not set Off, uncapped: the Helmsman block names each one, and
+  // a cap would hide a skill from the question that list answers.
+  const library = await querySkillDiscovery(ctx.db, ctx.tenantId as TenantId, ctx.spaceId, {
+    limit: 'all',
+    excludedSlugs,
+  });
+  const pinned = library.skills.filter((entry) => pinnedSlugs.has(entry.slug));
   const active = [];
   let tokens = 0;
-  for (const entry of pinned.skills) {
+  for (const entry of pinned) {
     const summary = skillAwarenessEntry(entry);
     const cost = estimateStringTokens(JSON.stringify(summary));
     if (tokens + cost > SKILL_AWARENESS_TOKEN_BUDGET) continue;
     active.push(summary);
     tokens += cost;
   }
-  const omittedPinnedCount = pinned.skills.length - active.length;
+  const omittedPinnedCount = pinned.length - active.length;
   return {
+    items: library.skills.map(skillListEntry),
     pinned: active,
     pinnedTokens: tokens,
     total: library.total,
     ...(omittedPinnedCount ? { truncated: true, omittedPinnedCount } : {}),
-    onDemandCount: library.total - pinned.skills.length,
-    guidance:
-      (omittedPinnedCount
-        ? `${String(omittedPinnedCount)} pinned skill summaries exceed the context budget after revisions; find them through search and move some to on demand in settings. `
-        : '') + INSTALLED_SKILLS_GUIDANCE,
+    onDemandCount: library.total - pinned.length,
+    guidance: installedSkillsGuidance(omittedPinnedCount, INSTALLED_SKILLS_GUIDANCE),
   };
 }
 

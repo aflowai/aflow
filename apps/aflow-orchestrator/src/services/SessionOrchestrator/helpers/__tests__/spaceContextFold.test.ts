@@ -9,8 +9,13 @@ import {
   SpaceContextSchema,
   SpaceContextViewSchema,
   TRIGGERS_SURFACED_GUIDANCE,
-  agentPurposeLine,
+  INSTALLED_SKILLS_GUIDANCE,
+  NAMED_SKILLS_GUIDANCE,
+  foldSpaceContextForModel,
+  purposeLine,
   projectSpaceContextForModel,
+  skillAwarenessEntry,
+  skillListEntry,
   type SpaceContext,
   type SpaceContextView,
 } from '@aflow/schemas';
@@ -80,6 +85,46 @@ const CUSTOM_AGENTS = [
     description: null,
   },
 ];
+
+const NO_USAGE = { whenToUse: [], whenNotToUse: [], next: [], pitfalls: [] };
+
+function storedSkill(slug: string, name: string, description: string, usage = NO_USAGE) {
+  return {
+    slug,
+    name,
+    description,
+    usage,
+    mode: 'process' as const,
+    status: 'approved',
+    origin: 'space' as const,
+    revision: 1,
+  };
+}
+
+/** The installed skills of the space, as their `skill_discovery` rows store them. */
+const INSTALLED_SKILLS = [
+  storedSkill(
+    'commission-change',
+    'Commission Change',
+    'Commissions the coding agent on the connected checkout to make one change and return the patch. Use it for any code edit.',
+    {
+      whenToUse: ['Fixing a bug in the repository'],
+      whenNotToUse: ['Publishing the patch'],
+      next: [{ skill: 'publish-local-changes', when: 'Once the patch is back' }],
+      pitfalls: ['Never pass the patch text'],
+    },
+  ),
+  storedSkill(
+    'publish-local-changes',
+    'Publish Local Changes',
+    'Commits, scans and pushes the patch, then opens the pull request.',
+  ),
+  storedSkill('local-code-review', 'Local Code Review', 'Reads the range and reports findings.'),
+  storedSkill('pr-shepherd', 'PR Shepherd', 'Watches open pull requests until they merge'),
+  storedSkill('daily-digest', 'Daily Digest', 'Summarises the day.'),
+  storedSkill('plan-board', 'Plan Board', 'Keeps the plan board current. It files new items.'),
+];
+const PINNED_SKILL = 'publish-local-changes';
 
 function fullContext(): SpaceContext {
   const { triggers, triggerTimes } = buildTriggersSection(
@@ -198,11 +243,12 @@ function fullContext(): SpaceContext {
     },
     agents: composeAgentsSection(listPlatformRoles(), CUSTOM_AGENTS),
     skills: {
-      pinned: [],
-      total: 4,
-      onDemandCount: 4,
-      pinnedTokens: 0,
-      guidance: 'Use catalog.skill.search to find installed skills by purpose.',
+      items: INSTALLED_SKILLS.map(skillListEntry),
+      pinned: INSTALLED_SKILLS.filter((s) => s.slug === PINNED_SKILL).map(skillAwarenessEntry),
+      total: INSTALLED_SKILLS.length,
+      onDemandCount: INSTALLED_SKILLS.length - 1,
+      pinnedTokens: 120,
+      guidance: INSTALLED_SKILLS_GUIDANCE,
     },
     applets: composeAppletsSection([
       {
@@ -351,6 +397,10 @@ describe('the SpaceContext block surfaces names and folds detail — Plan 352 S5
       '00000000-0000-4000-8000-0000000000b1',
       'platform-role',
       AGENTS_GUIDANCE,
+      'Fixing a bug in the repository',
+      'Use it for any code edit',
+      'local-code-review',
+      INSTALLED_SKILLS_GUIDANCE,
     ]) {
       expect(rendered, folded).not.toContain(folded);
     }
@@ -362,6 +412,7 @@ describe('the SpaceContext block surfaces names and folds detail — Plan 352 S5
       'triggers',
       'compute',
       'agents',
+      'skills',
       'applets',
       'store',
     ] as const) {
@@ -404,7 +455,7 @@ describe('a folded detail opens in one call through /run/outputs — Plan 352 S5
     const { payloadStore, runtimeState, projected, view } = await foldForTurn();
     const read = readPathContext(payloadStore, () => indexOf(runtimeState));
     const paths = collectOpenPaths(view);
-    expect(paths.length).toBe(10);
+    expect(paths.length).toBe(11);
 
     for (const path of paths) {
       const pointer = path.slice(SPACE_CONTEXT_FOLD_PATH.length + 1).split('/');
@@ -516,7 +567,7 @@ describe('the block names every agent with its purpose line — Plan 352 S5 agen
     view.agents!.items.forEach((agent, i) => {
       const record = stored[i]!;
       expect(agent.name).toBe(record.name);
-      expect(agent.purpose).toBe(agentPurposeLine(record.description));
+      expect(agent.purpose).toBe(purposeLine(record.description));
       if (agent.purpose) {
         const words = agent.purpose.replace(/…$/, '');
         expect(record.description?.replace(/\s+/g, ' '), agent.name).toContain(words);
@@ -557,7 +608,7 @@ describe('the block names every agent with its purpose line — Plan 352 S5 agen
     expect(agents.guidance).toBe(AGENTS_GUIDANCE);
   });
 
-  it('leaves the agents out of every other role, whose whole block is unchanged', async () => {
+  it('leaves the agents and skill lines out of every other role, whose whole block is unchanged', async () => {
     const projected = projectSpaceContextForModel(fullContext(), 'runner');
     const runtimeState = emptyRuntimeState();
     const block = await spaceContextBlockForTurn({
@@ -567,9 +618,13 @@ describe('the block names every agent with its purpose line — Plan 352 S5 agen
       runtimeState: runtimeState as never,
       projected,
     });
-    const { agents: _agents, ...before } = projected;
-    expect(block).toEqual(before);
+    const { agents: _agents, skills, ...rest } = projected;
+    const { items: _items, ...pinnedOnly } = skills!;
+    expect(block).toEqual({ ...rest, skills: pinnedOnly });
     expect(block).not.toHaveProperty('agents');
+    expect(block).not.toHaveProperty('skills.items');
+    // The keys keep their order, so the prompt bytes before S5 stay as they were.
+    expect(Object.keys(block)).toEqual(Object.keys(projected).filter((key) => key !== 'agents'));
     expect(indexOf(runtimeState)).toBeNull();
   });
 
@@ -585,27 +640,107 @@ describe('the block names every agent with its purpose line — Plan 352 S5 agen
   });
 });
 
-describe('agentPurposeLine', () => {
-  it('keeps a short first sentence whole and drops the rest', () => {
-    expect(agentPurposeLine('Files the invoices. Then it emails them.')).toBe(
-      'Files the invoices.',
+describe('the block names every installed skill with its purpose line — Plan 352 S5 skill names', () => {
+  it('names every installed skill, one line each, whether or not it is pinned', async () => {
+    const { view } = await foldForTurn();
+    expect(view.skills?.items.map((skill) => skill.name)).toEqual(
+      INSTALLED_SKILLS.map((skill) => skill.name),
     );
+    expect(view.skills?.total).toBe(INSTALLED_SKILLS.length);
+    for (const line of view.skills!.items) {
+      expect(Object.keys(line).sort()).toEqual(['name', 'purpose']);
+    }
+  });
+
+  it('gives each skill the first sentence of its stored description, cut at 12 words', async () => {
+    const { view } = await foldForTurn();
+    const byName = new Map(view.skills?.items.map((skill) => [skill.name, skill.purpose]));
+
+    expect(byName.get('Commission Change')).toBe(
+      'Commissions the coding agent on the connected checkout to make one change…',
+    );
+    expect(byName.get('Plan Board')).toBe('Keeps the plan board current.');
+    expect(byName.get('PR Shepherd')).toBe('Watches open pull requests until they merge');
+    view.skills!.items.forEach((line, i) => {
+      const stored = INSTALLED_SKILLS[i]!;
+      expect(line.purpose).toBe(purposeLine(stored.description));
+      expect(stored.description).toContain(line.purpose!.replace(/…$/, ''));
+    });
+  });
+
+  it('keeps the pinned summaries whole beside the named lines', async () => {
+    const { view, projected } = await foldForTurn();
+    expect(view.skills?.pinned).toEqual(projected.skills?.pinned);
+    expect(view.skills?.pinned.map((skill) => skill.slug)).toEqual([PINNED_SKILL]);
+    expect(view.skills?.onDemandCount).toBe(INSTALLED_SKILLS.length - 1);
+    expect(view.skills?.guidance).toBe(NAMED_SKILLS_GUIDANCE);
+  });
+
+  it('keeps the pinned-overflow note ahead of the guidance', () => {
+    const context = projectSpaceContextForModel(fullContext(), 'helmsman');
+    context.skills = { ...context.skills!, truncated: true, omittedPinnedCount: 2 };
+    const view = foldSpaceContextForModel(context);
+    expect(view.skills?.guidance).toMatch(/^2 pinned skill summaries exceed the context budget/);
+    expect(view.skills?.guidance.endsWith(NAMED_SKILLS_GUIDANCE)).toBe(true);
+  });
+
+  it('opens each skill’s slug, description and usage in one call', async () => {
+    const { payloadStore, runtimeState, view } = await foldForTurn();
+    expect(view.skills?.open).toBe(`${SPACE_CONTEXT_FOLD_PATH}/skills`);
+    const read = readPathContext(payloadStore, () => indexOf(runtimeState));
+    const resolved = await resolveMemoryPath(view.skills!.open, read);
+    const skills = JSON.parse(resolved.content) as {
+      items: Array<{ slug: string; name: string; description: string; usage?: unknown }>;
+    };
+
+    expect(resolved.sourceOperation).toBe('space.context');
+    expect(skills.items.map((skill) => skill.slug)).toEqual(INSTALLED_SKILLS.map((s) => s.slug));
+    expect(skills.items[0]).toEqual({
+      slug: 'commission-change',
+      name: 'Commission Change',
+      description: INSTALLED_SKILLS[0]!.description,
+      usage: {
+        whenToUse: ['Fixing a bug in the repository'],
+        whenNotToUse: ['Publishing the patch'],
+        next: [{ skill: 'publish-local-changes', when: 'Once the patch is back' }],
+        pitfallCount: 1,
+      },
+      mode: 'process',
+      status: 'approved',
+      origin: 'space',
+    });
+  });
+
+  it('answers what agents and skills the space has, and what each is for, from the block alone', async () => {
+    const { view } = await foldForTurn();
+    const rendered = JSON.stringify(view);
+    for (const line of [...view.agents!.items, ...view.skills!.items]) {
+      expect(rendered).toContain(JSON.stringify(line.name));
+      if (line.purpose) expect(rendered).toContain(JSON.stringify(line.purpose).slice(1, -1));
+    }
+    expect(view.skills?.items.every((line) => line.purpose)).toBe(true);
+  });
+});
+
+describe('purposeLine', () => {
+  it('keeps a short first sentence whole and drops the rest', () => {
+    expect(purposeLine('Files the invoices. Then it emails them.')).toBe('Files the invoices.');
   });
 
   it('keeps a description with no sentence end, up to 12 words', () => {
-    expect(agentPurposeLine('  triages   inbound   mail ')).toBe('triages inbound mail');
+    expect(purposeLine('  triages   inbound   mail ')).toBe('triages inbound mail');
   });
 
   it('has no line for an empty description', () => {
-    expect(agentPurposeLine(undefined)).toBeUndefined();
-    expect(agentPurposeLine('   ')).toBeUndefined();
+    expect(purposeLine(undefined)).toBeUndefined();
+    expect(purposeLine('   ')).toBeUndefined();
   });
 
   it('marks a cut sentence and does not end it on a comma', () => {
     expect(
-      agentPurposeLine('one two three four five six seven eight nine ten eleven, twelve thirteen'),
+      purposeLine('one two three four five six seven eight nine ten eleven, twelve thirteen'),
     ).toBe('one two three four five six seven eight nine ten eleven, twelve…');
-    expect(agentPurposeLine('a b c d e f g h i j k l, m')).toBe('a b c d e f g h i j k l…');
+    expect(purposeLine('a b c d e f g h i j k l, m')).toBe('a b c d e f g h i j k l…');
   });
 });
 

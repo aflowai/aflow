@@ -9,11 +9,13 @@ import {
   SkillLifecycleError,
   type SkillLifecycleErrorCode,
 } from '@aflow/cybernetic-runtime';
+import { invalidateSpaceContextOnSkillWrites } from '../../lib/skillWriteInvalidation.js';
 
 // eslint-disable-next-line @typescript-eslint/require-await -- Fastify plugin
 export const skillLifecycleRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
   app.addHook('preHandler', app.authenticate);
+  invalidateSpaceContextOnSkillWrites(fastify);
 
   const db = fastify.appContext.db!;
 

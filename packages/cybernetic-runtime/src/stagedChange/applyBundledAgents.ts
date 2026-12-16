@@ -6,15 +6,12 @@ import {
   createTenantContext,
   hostBindings,
 } from '@aflow/database';
-import type { Redis } from 'ioredis';
 import { getSkillCatalogEntry } from '@aflow/platform-artifacts';
-import { bumpSpaceContextGen } from '@aflow/redis';
 import {
   type BundledSkillStarterAgent,
   skillStarterAgentDefinition,
   type TenantId,
 } from '@aflow/schemas';
-import { getCyberneticLogger } from '../logger.js';
 
 export interface BundledAgentsResult {
   /** Slugs of the agents written by this call. */
@@ -100,25 +97,4 @@ export async function applyBundledAgents(params: {
     result.installedAgentSlugs.push(slug);
   }
   return result;
-}
-
-/**
- * The Helmsman's SpaceContext names every agent of the space, so a Store write
- * that adds or archives agents moves the space's generation and each live run
- * rebuilds on its next turn. Call it only once the writing transaction has
- * committed, or a run could rebuild from rows it cannot see yet.
- */
-export async function invalidateSpaceContextForAgentWrites(
-  redis: Redis,
-  tenantId: string,
-  spaceId: string,
-  agentsWritten: number,
-): Promise<void> {
-  if (agentsWritten === 0) return;
-  if (!(await bumpSpaceContextGen(redis, tenantId, spaceId))) {
-    getCyberneticLogger().warn(
-      'Failed to invalidate cached SpaceContext; sessions will pick up the Store agent change after the 1h TTL',
-      { tenantId, spaceId },
-    );
-  }
 }

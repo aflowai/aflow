@@ -13,7 +13,7 @@ export async function querySkillDiscovery(
   options: {
     query?: string;
     offset?: number;
-    limit?: number;
+    limit?: number | 'all';
     excludedSlugs?: string[];
     onlySlugs?: string[];
   } = {},
@@ -77,7 +77,7 @@ export async function querySkillDiscovery(
     );
     const rows = await tx.execute(sql`${cte} SELECT * FROM library WHERE ${filter}
       ORDER BY CASE WHEN lower(slug) = ${exact} THEN 0 WHEN lower(name) = ${exact} THEN 1 ELSE 2 END, (${relevance}) DESC, slug
-      LIMIT ${options.limit ?? 20} OFFSET ${options.offset ?? 0}`);
+      LIMIT ${options.limit === 'all' ? sql`ALL` : (options.limit ?? 20)} OFFSET ${options.offset ?? 0}`);
     const count = countRows[0] as { total?: number } | undefined;
     return {
       skills: rows.map((row) => SkillDiscoveryEntrySchema.parse(row)),

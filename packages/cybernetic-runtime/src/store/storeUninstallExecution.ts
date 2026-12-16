@@ -30,7 +30,7 @@ import { archiveSkill, SkillLifecycleError } from '../skillLifecycle.js';
 import { invalidateArtifactBindingCache } from '../artifactBindingResolver.js';
 import { bumpAttentionGeneration } from '../attentionCache.js';
 import { tryAcquireStoreMutationLock } from '../stagedChange/storeMutationLock.js';
-import { invalidateSpaceContextForAgentWrites } from '../stagedChange/applyBundledAgents.js';
+import { invalidateSpaceContextForStoreWrites } from '../stagedChange/spaceContextInvalidation.js';
 import { removeAppletArtifact } from './appletInstall.js';
 import {
   deleteApiIntegration,
@@ -399,12 +399,10 @@ export async function executeStoreUninstall(
 
   if (redis) {
     publishUninstallInvalidations(redis, tenantId, spaceId, plan);
-    await invalidateSpaceContextForAgentWrites(
-      redis,
-      tenantId,
-      spaceId,
-      plan.agentsToArchive.length,
-    );
+    await invalidateSpaceContextForStoreWrites(redis, tenantId, spaceId, {
+      agents: plan.agentsToArchive.length,
+      skills: plan.skillsToArchive.length,
+    });
     for (const affectedSpaceId of new Set(archivedInstances.map((ref) => ref.spaceId))) {
       await bumpAttentionGeneration(redis, tenantId, affectedSpaceId);
     }
