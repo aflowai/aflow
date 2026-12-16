@@ -131,6 +131,7 @@ async function prepare(atoms: AiMessageAtomV1[], acceptsAssistantPrefill: boolea
     provider: 'anthropic',
     model: 'sonnet',
     acceptsAssistantPrefill,
+    cacheBreakpoints: false,
   });
   return { prepared, ctx };
 }

@@ -49,17 +49,19 @@ function renderContextBlockValue(content: unknown): string {
  * there. Prefix-caching providers gain from the ordering alone, and splitting
  * serves both. The volatile tier is never among them (`nextAttentionUpdate`).
  */
-export function renderSystemContextTiers(blocks: readonly ContextBlock[]): string[] {
-  const texts: string[] = [];
+export function renderSystemContextTiers(
+  blocks: readonly ContextBlock[],
+): Array<{ tier: (typeof SYSTEM_CONTEXT_TIERS)[number]; text: string }> {
+  const tiers: Array<{ tier: (typeof SYSTEM_CONTEXT_TIERS)[number]; text: string }> = [];
   for (const tier of SYSTEM_CONTEXT_TIERS) {
     const parts = blocks
       .filter((block) => (block.cacheHint ?? 'stable') === tier)
       .map((block) => `### ${block.key}\n${renderContextBlockValue(block.content)}`);
     if (parts.length === 0) continue;
-    const heading = texts.length === 0 ? '## Context' : '## Context (continued)';
-    texts.push(`${heading}\n${parts.join('\n')}`);
+    const heading = tiers.length === 0 ? '## Context' : '## Context (continued)';
+    tiers.push({ tier, text: `${heading}\n${parts.join('\n')}` });
   }
-  return texts;
+  return tiers;
 }
 
 /**

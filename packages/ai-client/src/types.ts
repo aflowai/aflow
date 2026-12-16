@@ -108,6 +108,15 @@ export const ToolResultSchema = z.object({
 export type ToolResult = z.infer<typeof ToolResultSchema>;
 
 /**
+ * Marks the message that ends the stored history of an agent turn. An adapter
+ * whose request carries `cacheStrategy.historyBreakpoint` places a cache
+ * breakpoint on the message's last content block. The caller sets it only for
+ * a model whose catalog entry takes breakpoints, so no other provider's
+ * request carries it.
+ */
+const CacheBreakpointFlagSchema = z.literal(true).optional();
+
+/**
  * A message in the conversation history.
  */
 export const ChatMessageSchema = z.discriminatedUnion('role', [
@@ -120,12 +129,14 @@ export const ChatMessageSchema = z.discriminatedUnion('role', [
   z.object({
     role: z.literal('user'),
     content: z.union([z.string(), z.array(ContentPartSchema)]),
+    cacheBreakpoint: CacheBreakpointFlagSchema,
   }),
   // Assistant message (may include tool calls)
   z.object({
     role: z.literal('assistant'),
     content: z.string().nullable(),
     toolCalls: z.array(ToolCallSchema).optional(),
+    cacheBreakpoint: CacheBreakpointFlagSchema,
     /**
      * Provider-native reasoning for this turn, replayed by the owning adapter
      * within an active tool-use exchange (Plan 259). Ignored by adapters other
@@ -139,6 +150,7 @@ export const ChatMessageSchema = z.discriminatedUnion('role', [
     toolCallId: z.string(),
     name: z.string().optional(),
     content: z.union([z.string(), z.array(ToolContentPartSchema)]),
+    cacheBreakpoint: CacheBreakpointFlagSchema,
   }),
 ]);
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
@@ -173,22 +185,30 @@ export interface CacheBreakpoint {
 }
 
 /**
- * Provider-aware prompt caching strategy.
- * When set on a request, the provider adapter applies cache_control markers
- * to stabilize the prompt prefix across turns.
- *
- * - `toolBreakpoint`: marks the last tool definition as a cache boundary
- * - `systemBreakpoint`: marks the last stable system block as a cache boundary
- * - `automatic`: enables request-level automatic caching for the growing tail
+ * Provider-aware prompt caching strategy. When set on a request, the provider
+ * adapter places explicit cache breakpoints at the end of each stable tier of
+ * the prompt, so the moving tail sits after the last one. Tools precede the
+ * system blocks in the cached prefix, so a breakpoint on a system block covers
+ * the tools too.
  */
 export interface CacheStrategy {
   /** Enable automatic caching at request level (Anthropic beta header) */
   automatic?: CacheBreakpoint | undefined;
-  /** Cache breakpoint on the last tool definition */
-  toolBreakpoint?: CacheBreakpoint | undefined;
-  /** Cache breakpoint on the last system block (instructions or stable context) */
-  systemBreakpoint?: CacheBreakpoint | undefined;
-  systemBreakpointCount?: number | undefined;
+  /** The marker each system tier breakpoint carries. */
+  breakpoint: CacheBreakpoint;
+  /**
+   * The marker the history breakpoint carries. Absent, it carries
+   * `breakpoint`. Anthropic requires a longer TTL to precede a shorter one,
+   * and history follows the system blocks, so history may take the shorter.
+   */
+  historyMark?: CacheBreakpoint | undefined;
+  /**
+   * Each entry counts the leading system blocks that end one cached tier, so
+   * `[2, 3]` marks the second and the third system block.
+   */
+  systemTierEnds: readonly number[];
+  /** Mark the message flagged `cacheBreakpoint`, the end of stored history. */
+  historyBreakpoint: boolean;
 }
 
 // ============================================================================
@@ -869,6 +889,13 @@ export interface ModelCapabilities {
    * assistant message must end it on a user message for any other model.
    */
   assistantPrefill?: boolean | undefined;
+  /**
+   * `true` when the provider caches a prompt prefix only where the request
+   * marks it with explicit breakpoints (Anthropic's `cache_control`). An agent
+   * turn on such a model marks its stable tiers and the end of its stored
+   * history. Absent means the provider caches without marks, or not at all.
+   */
+  cacheBreakpoints?: boolean | undefined;
   /** Tools can be used within chain-of-thought (o3/o4-mini) */
   toolInCoT?: boolean | undefined;
   /** Native structured outputs with JSON schema */

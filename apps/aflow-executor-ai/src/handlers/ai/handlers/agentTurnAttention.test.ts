@@ -62,6 +62,7 @@ async function turn(
     provider: 'anthropic',
     model: 'sonnet',
     acceptsAssistantPrefill: false,
+    cacheBreakpoints: false,
   });
 }
 

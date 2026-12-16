@@ -38,31 +38,36 @@ describe('ConversationStateStore.assembleRequest', () => {
     };
   }
 
-  it('counts every context tier it emitted, and the volatile tier is never one', async () => {
+  it('ends a cached tier after the stable context and after the run-stable tier, never on the volatile one', async () => {
     const store = new ConversationStateStore({ ...baseConfig }, makeState());
 
-    // Prompt + stable + run_stable = 3 cacheable.
+    // [prompt, stable, run_stable]: the stable prefix ends at 2, the run-stable tier at 3.
     const all = await store.assembleRequest('system text', [
       { key: 'SpaceContext', content: { slug: 'desk' } },
       { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
       { key: 'Attention', content: 'x', cacheHint: 'volatile' },
     ]);
-    expect(all.cacheableSystemBlockCount).toBe(3);
+    expect(all.cacheTierEnds).toEqual([2, 3]);
 
     // A run with no space context ships [prompt, run_stable].
     const noSpace = await store.assembleRequest('system text', [
       { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
       { key: 'LoopWarning', content: 'careful', cacheHint: 'volatile' },
     ]);
-    expect(noSpace.cacheableSystemBlockCount).toBe(2);
+    expect(noSpace.cacheTierEnds).toEqual([1, 2]);
+
+    const stableOnly = await store.assembleRequest('system text', [
+      { key: 'SpaceContext', content: { slug: 'desk' } },
+    ]);
+    expect(stableOnly.cacheTierEnds).toEqual([2]);
 
     const volatileOnly = await store.assembleRequest('system text', [
       { key: 'Attention', content: 'x', cacheHint: 'volatile' },
     ]);
-    expect(volatileOnly.cacheableSystemBlockCount).toBe(1);
+    expect(volatileOnly.cacheTierEnds).toEqual([1]);
 
     const bare = await store.assembleRequest('system text', []);
-    expect(bare.cacheableSystemBlockCount).toBe(1);
+    expect(bare.cacheTierEnds).toEqual([1]);
   });
 
   it('ships the stable tiers as separate system messages, longest-lived first, and no volatile block before history', async () => {
