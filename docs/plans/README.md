@@ -1,6 +1,6 @@
 # Plans
 
-**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 352 is the newest entry in the index.
+**Status:** in use. A plan written since Plan 337 opens with the decision card below, and Plan 353 is the newest entry in the index.
 
 **Leaves alone:** the plans it indexes, which each keep their own status, the node card `plan.node.create` stores, the writing rules of Plan 333 D2 and the unpublished archive.
 
@@ -144,6 +144,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [350](350-every-agent-is-reachable-from-one-slack-app.md)                                   | Every agent is reachable from one Slack app (a design note, nothing built)                              |
 | [351](351-an-agent-asks-an-agent-in-another-space.md)                                       | An agent asks an agent in another space (accepted, nothing built)                                       |
 | [352](352-what-an-agent-turn-carries.md) ([S6 design](352-s6-what-history-a-turn-keeps.md)) | What an agent turn carries (S1 to S5 accepted 2026-12-14, S6 and Anthropic 2026-12-15, S1 to S4 merged) |
+| [353](353-a-run-knows-what-is-scheduled-for-it.md)                                          | A run knows what is scheduled for it (a design, nothing built)                                          |
 
 ## What a plan is not
 
