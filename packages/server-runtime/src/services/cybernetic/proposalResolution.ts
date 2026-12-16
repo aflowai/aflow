@@ -34,6 +34,7 @@ import {
   type StagedChange,
   type TenantId,
 } from '@aflow/schemas';
+import { invalidateSpaceContextOnRatifiedSkillWrite } from '../../lib/skillWriteInvalidation.js';
 
 // ============================================================================
 // Public surface
@@ -313,6 +314,10 @@ export async function ratifyProposal(
       });
     }
     return { ok: false, code: 'STALE', stale: applyResult.stale };
+  }
+
+  if (deps.redis) {
+    await invalidateSpaceContextOnRatifiedSkillWrite(deps.redis, ctx.tenantId, ctx.spaceId, sc);
   }
 
   // Emit ratified event + binding event + causal hook BEFORE persisting
