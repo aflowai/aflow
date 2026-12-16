@@ -45,6 +45,7 @@ Ask the Helmsman to connect a service. It drafts the API integration and propose
 - **Needs setup**: authentication or a required value is missing.
 - **Needs secret**: a secret has not been entered.
 - **Not connected**: no connection yet, or an account sign-in has not happened.
+- **Unreachable**: an MCP server the last call could not reach. The card names the cause, such as a refused connection or a connection that timed out. A call that outlives its timeout on a server that answered does not mark it. The next call that succeeds clears it, and **Refresh tools** makes one.
 
 A connection that signs in with an account shows its sign-in instead of a status. After sign-in it reads **Connected as** the account, the time of the sign-in and the number of scopes the connection asks for. A service that does not report the account shows **Connected** with the time.
 

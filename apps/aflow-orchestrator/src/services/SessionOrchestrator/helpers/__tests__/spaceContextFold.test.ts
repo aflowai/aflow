@@ -373,6 +373,38 @@ describe('the SpaceContext block surfaces names and folds detail — Plan 352 S5
     expect(view.compute).toMatchObject({ sandbox: 'available', networkEgress: 'blocked' });
   });
 
+  it('names an unreachable MCP server with its cause', async () => {
+    const context = fullContext();
+    context.integrations!.items.push({
+      sourceKind: 'mcp',
+      integrationId: 'planner',
+      bindingId: 'planner-default',
+      name: 'Planner',
+      status: 'unreachable',
+      toolCount: 4,
+      credentialStatus: 'ready',
+      unreachable: {
+        cause: 'connection_refused',
+        detail: 'fetch failed: connect ECONNREFUSED 127.0.0.1:4100',
+        at: '2026-12-16T08:00:00.000Z',
+      },
+    });
+    const block = await foldSpaceContextForTurn({
+      payloadStore: createMemoryPayloadStore(),
+      tenantId: TENANT,
+      runtimeState: emptyRuntimeState() as never,
+      projected: projectSpaceContextForModel(context, 'helmsman'),
+    });
+    const view = SpaceContextViewSchema.parse(block);
+
+    expect(view.integrations?.items).toContainEqual({
+      name: 'Planner',
+      sourceKind: 'mcp',
+      status: 'unreachable',
+      cause: 'connection refused',
+    });
+  });
+
   it('keeps every detail out of the block and behind an open path', async () => {
     const { view } = await foldForTurn();
     const rendered = JSON.stringify(view);

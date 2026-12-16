@@ -138,14 +138,16 @@ export async function deleteApiIntegration(
 /**
  * `actor` is who deleted the definition. A definition that held a private
  * network acknowledgment leaves a `cleared` audit row naming them, because
- * the deletion withdrew that access as surely as clearing it would.
+ * the deletion withdrew that access as surely as clearing it would. Returns
+ * the ids of the bindings it deleted, whose reachability marks the caller
+ * drops once the transaction commits.
  */
 export async function deleteMcpIntegration(
   tx: Database,
   spaceId: string,
   serverId: string,
   actor: PrivateNetworkAuditActor,
-): Promise<void> {
+): Promise<{ bindingIds: string[] }> {
   const doomedBindings = (await tx.execute(sql`
     SELECT auth_json FROM mcp_server_bindings
     WHERE server_id = ${serverId} AND space_id = ${spaceId}::uuid
@@ -168,9 +170,9 @@ export async function deleteMcpIntegration(
       AND resource_key = ${serverId}
       AND space_id = ${spaceId}::uuid
   `);
-  await tx.execute(
-    sql`DELETE FROM mcp_server_bindings WHERE server_id = ${serverId} AND space_id = ${spaceId}::uuid`,
-  );
+  const deletedBindings = (await tx.execute(
+    sql`DELETE FROM mcp_server_bindings WHERE server_id = ${serverId} AND space_id = ${spaceId}::uuid RETURNING binding_id`,
+  )) as unknown as Array<{ binding_id: string }>;
   await deleteUnreferencedCredentials(tx, spaceId, candidateKeys);
   const deleted = (await tx.execute(sql`
     DELETE FROM mcp_server_definitions WHERE server_id = ${serverId} AND space_id = ${spaceId}::uuid
@@ -189,4 +191,5 @@ export async function deleteMcpIntegration(
       cause: 'definition_deleted',
     });
   }
+  return { bindingIds: deletedBindings.map((row) => row.binding_id) };
 }

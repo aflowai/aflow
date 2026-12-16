@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import type { IconRef, McpPrivateNetworkAcknowledgment } from '@aflow/schemas';
+import type { IconRef, McpPrivateNetworkAcknowledgment, McpUnreachable } from '@aflow/schemas';
 import type { IntegrationCredentialMeta } from '../../hooks/use-integrations.js';
 export type { IntegrationCredentialMeta };
 import { useApi } from '../providers.js';
@@ -57,6 +57,8 @@ export interface McpServerBindingSummary {
   cachedToolNames: string[] | null;
   sessionMetadata: Record<string, unknown> | null;
   enabled: boolean;
+  /** The last call could not reach the server, and none has succeeded since. */
+  unreachable: McpUnreachable | null;
   createdAt: string;
   updatedAt: string;
 }

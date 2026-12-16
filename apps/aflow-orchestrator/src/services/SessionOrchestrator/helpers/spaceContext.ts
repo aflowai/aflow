@@ -1,6 +1,7 @@
 import { eq, sql, and, isNull, inArray } from 'drizzle-orm';
 import type {
   AgentId,
+  McpUnreachable,
   SpaceContextAgentsSection,
   SpaceContextIndexNote,
   SystemRole,
@@ -50,6 +51,7 @@ import {
   type HostInventory,
   type PublishingFolder,
   getRedisConnection,
+  readMcpUnreachable,
 } from '@aflow/redis';
 import { buildInstalledSkillAwareness } from '@aflow/cybernetic-runtime';
 import { buildSpaceContextStoreSection } from './spaceContextStore.js';
@@ -389,6 +391,29 @@ export function buildIndexNoteSection(
   };
 }
 
+/**
+ * The unreachable marks the MCP executor left on the space's bindings. Read
+ * only when a bound MCP server is listed. A failed read lists none.
+ */
+async function readUnreachableMarks(
+  redis: Redis | undefined,
+  tenantId: string,
+  spaceId: string,
+  visible: ReadonlyArray<{ sourceKind: string; status: string }>,
+): Promise<Map<string, McpUnreachable>> {
+  if (!redis || !visible.some((d) => d.sourceKind === 'mcp' && d.status === 'bound')) {
+    return new Map();
+  }
+  try {
+    return await readMcpUnreachable(redis, tenantId, spaceId);
+  } catch (err) {
+    getOrchestratorLogger().warn(
+      `[spaceContext] MCP reachability read failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return new Map();
+  }
+}
+
 // ============================================================================
 // Builder
 // ============================================================================
@@ -582,16 +607,26 @@ export async function buildSpaceContext(
       );
       if (visible.length > 0 || definitionOnlyCount > 0) {
         const truncated = visible.length > SPACE_CONTEXT_LIMITS.integrations;
-        const items = visible.slice(0, SPACE_CONTEXT_LIMITS.integrations).map((d) => ({
-          sourceKind: d.sourceKind,
-          integrationId: d.integrationId,
-          ...(d.bindingId ? { bindingId: d.bindingId } : {}),
-          name: d.name,
-          ...(d.description ? { description: d.description } : {}),
-          status: d.status as 'bound' | 'needs_credentials' | 'disabled',
-          toolCount: d.toolCount,
-          ...(d.credentialStatus ? { credentialStatus: d.credentialStatus } : {}),
-        }));
+        const unreachable = await readUnreachableMarks(redis, tenantId, spaceId, visible);
+        const items = visible.slice(0, SPACE_CONTEXT_LIMITS.integrations).map((d) => {
+          const mark =
+            d.sourceKind === 'mcp' && d.status === 'bound' && d.bindingId
+              ? unreachable.get(d.bindingId)
+              : undefined;
+          return {
+            sourceKind: d.sourceKind,
+            integrationId: d.integrationId,
+            ...(d.bindingId ? { bindingId: d.bindingId } : {}),
+            name: d.name,
+            ...(d.description ? { description: d.description } : {}),
+            status: mark
+              ? ('unreachable' as const)
+              : (d.status as 'bound' | 'needs_credentials' | 'disabled'),
+            toolCount: d.toolCount,
+            ...(d.credentialStatus ? { credentialStatus: d.credentialStatus } : {}),
+            ...(mark ? { unreachable: mark } : {}),
+          };
+        });
         const total = visible.length;
         const guidance = truncated
           ? `${INTEGRATIONS_GUIDANCE} ${total - SPACE_CONTEXT_LIMITS.integrations} more not shown — promote integration.registry.list to see all.`

@@ -131,17 +131,21 @@ export function useSpaceIntegrations(spaceId: string) {
         readiness:
           readiness === 'connected'
             ? 'ready'
-            : readiness === 'needs_secret' || readiness === 'not_connected'
-              ? 'attention'
-              : 'idle',
+            : readiness === 'unreachable'
+              ? 'error'
+              : readiness === 'needs_secret' || readiness === 'not_connected'
+                ? 'attention'
+                : 'idle',
         detail:
           readiness === 'connected'
             ? 'Connected'
-            : readiness === 'needs_secret'
-              ? 'Needs secret'
-              : readiness === 'paused'
-                ? 'Paused'
-                : 'Not connected',
+            : readiness === 'unreachable'
+              ? 'Unreachable'
+              : readiness === 'needs_secret'
+                ? 'Needs secret'
+                : readiness === 'paused'
+                  ? 'Paused'
+                  : 'Not connected',
       });
     }
 

@@ -8,7 +8,8 @@ import {
   mcpServerBindings,
   type McpServerBindingRow,
 } from '@aflow/database';
-import { McpServerBindingSchema } from '@aflow/schemas';
+import { McpServerBindingSchema, type McpUnreachable } from '@aflow/schemas';
+import { readMcpUnreachable } from '@aflow/redis';
 import {
   deleteMcpServerBinding,
   extractMcpCredentialKeys,
@@ -27,6 +28,24 @@ import {
   composeStoredBindingScope,
   statedBindingScope,
 } from './bindingScope.js';
+
+/**
+ * The marks the MCP executor left on bindings whose server a call could not
+ * reach. Without Redis, or when the read fails, the list shows none.
+ */
+async function readUnreachableMarks(
+  fastify: FastifyInstance,
+  tenantId: string,
+  spaceId: string,
+): Promise<Map<string, McpUnreachable>> {
+  const redis = getRedis(fastify);
+  if (!redis) return new Map();
+  try {
+    return await readMcpUnreachable(redis, tenantId, spaceId);
+  } catch {
+    return new Map();
+  }
+}
 
 export function registerMcpBindingRoutes(fastify: FastifyInstance): void {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -76,11 +95,13 @@ export function registerMcpBindingRoutes(fastify: FastifyInstance): void {
           .where(eq(mcpServerBindings.spaceId, space.spaceId));
       })) as McpServerBindingRow[];
 
+      const unreachable = await readUnreachableMarks(fastify, tenant.tenantId, space.spaceId);
       const bindings = rows.map((row) => {
         const authJson = (row.authJson ?? {}) as Record<string, unknown>;
         return mapMcpBindingRow(
           row as Parameters<typeof mapMcpBindingRow>[0],
           extractMcpCredentialKeys(authJson),
+          unreachable.get(row.bindingId) ?? null,
         );
       });
 
@@ -134,9 +155,11 @@ export function registerMcpBindingRoutes(fastify: FastifyInstance): void {
 
       const row = rows[0]!;
       const authJson = (row.authJson ?? {}) as Record<string, unknown>;
+      const unreachable = await readUnreachableMarks(fastify, tenant.tenantId, space.spaceId);
       const binding = mapMcpBindingRow(
         row as Parameters<typeof mapMcpBindingRow>[0],
         extractMcpCredentialKeys(authJson),
+        unreachable.get(row.bindingId) ?? null,
       );
       reply.send({ binding });
     },
