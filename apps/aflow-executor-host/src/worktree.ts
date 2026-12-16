@@ -42,6 +42,7 @@ import { promisify } from 'node:util';
 import { HOST_DIFF_CEILING_BYTES } from '@aflow/schemas';
 
 import { dependencyDirs, isRealDirectory, copyDependencies } from './checkoutDependencies.js';
+import { discardTree } from './fileTrees.js';
 import { LineCutter } from './lineCutter.js';
 import { appendAlternateStores } from './objectAlternates.js';
 
@@ -1159,14 +1160,17 @@ export async function collectChanges(checkout: Checkout): Promise<WorktreeChange
  * Each of the two is removed only as a real directory: a link standing in
  * either place is not this lane's checkout, and is left for whoever discards
  * the scratch around it, which takes the link and nothing it leads to.
+ *
+ * Each is renamed away and deleted in the background (`discardTree`), so the
+ * path is free on return while the installation's files are still going.
  */
 export async function removeWorktree(worktreePath: string): Promise<void> {
   if (await isRealDirectory(worktreePath)) {
-    await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+    await discardTree(worktreePath);
   }
   const gitDir = checkoutGitDir(worktreePath);
   if (await isRealDirectory(gitDir)) {
-    await rm(gitDir, { recursive: true, force: true }).catch(() => {});
+    await discardTree(gitDir);
   }
 }
 
