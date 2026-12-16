@@ -1,5 +1,11 @@
 import { eq, sql, and, isNull, inArray } from 'drizzle-orm';
-import type { TenantId, SpaceContextIndexNote } from '@aflow/schemas';
+import type {
+  AgentId,
+  SpaceContextAgentsSection,
+  SpaceContextIndexNote,
+  SystemRole,
+  TenantId,
+} from '@aflow/schemas';
 import {
   SPACE_CONTEXT_LIMITS,
   SpaceContextSchema,
@@ -29,8 +35,11 @@ import {
   hostBindings,
   agentSchedules,
   webhookEndpoints,
+  listCustomAgentsInSpace,
+  listPlatformRoles,
   type MemoryDerivation,
 } from '@aflow/database';
+import type { PlatformAgentEntry } from '@aflow/platform-artifacts';
 import type { Redis } from 'ioredis';
 import { StreamKeys } from '@aflow/schemas';
 import {
@@ -296,9 +305,53 @@ export const COMPUTE_GUIDANCE =
   'No network access — download data via api.http.call first, save to memory, then declare it in workspace.inputs. ' +
   '(Legacy escape hatch, avoid for data work: inputPaths → /tmp/input, /tmp/output → outputFiles.)';
 
+export const AGENTS_GUIDANCE =
+  'Every agent of this space: the platform roles and the agents the operator made. Each ' +
+  'name and description is the agent record. agent.control.delegate takes the `target` ' +
+  'given here, and agent.manage.get reads the definition: its prompt, tools and model.';
+
 // ============================================================================
 // Pure helpers (extracted for unit testing)
 // ============================================================================
+
+/** An agent the operator made, as its `agents` row stores it. */
+export interface CustomAgentRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+}
+
+/**
+ * Every agent of the space, the platform roles first, as the space's agent
+ * list shows them. Each name and description is read from the stored record.
+ */
+export function composeAgentsSection(
+  platformRoles: readonly PlatformAgentEntry[],
+  customRows: readonly CustomAgentRow[],
+): SpaceContextAgentsSection | undefined {
+  const items: SpaceContextAgentsSection['items'] = [
+    ...platformRoles.map((entry) => {
+      const meta = (entry.definition['metadata'] ?? {}) as Record<string, unknown>;
+      const name = typeof meta['name'] === 'string' ? meta['name'] : entry.systemRole;
+      const description = typeof meta['description'] === 'string' ? meta['description'] : undefined;
+      return {
+        name,
+        slug: entry.systemRole,
+        ...(description ? { description } : {}),
+        target: { kind: 'platform-role' as const, systemRole: entry.systemRole as SystemRole },
+      };
+    }),
+    ...customRows.map((row) => ({
+      name: row.name,
+      slug: row.slug,
+      ...(row.description ? { description: row.description } : {}),
+      target: { kind: 'custom-agent' as const, agentId: row.id as AgentId },
+    })),
+  ];
+  if (items.length === 0) return undefined;
+  return { items, total: items.length, guidance: AGENTS_GUIDANCE };
+}
 
 /** The persisted `/index.md` projection: the derivation column + freshness. */
 export interface IndexNoteRow {
@@ -699,6 +752,16 @@ export async function buildSpaceContext(
           guidance: COMPUTE_GUIDANCE,
         };
       }
+    }
+
+    try {
+      const customRows = await listCustomAgentsInSpace(db, tenantId as TenantId, spaceId);
+      const agentsSection = composeAgentsSection(listPlatformRoles(), customRows);
+      if (agentsSection) context.agents = agentsSection;
+    } catch (err) {
+      getOrchestratorLogger().warn(
+        `[spaceContext] agents section failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
 
     const skillPlacements = (
