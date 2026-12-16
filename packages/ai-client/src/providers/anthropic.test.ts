@@ -25,7 +25,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
     };
   },
 }));
-import type { ChatMessage } from '../types.js';
+import type { CacheStrategy, ChatMessage } from '../types.js';
 import {
   createAnthropicAdapter,
   toAnthropicMessages,
@@ -331,7 +331,7 @@ describe('explicit cache breakpoints (Plan 352, the Anthropic slice)', () => {
     { role: 'user', content: '[Current time: 2026-12-16 10:00:00 UTC]' },
   ];
 
-  async function send(messages: ChatMessage[], cacheStrategy?: typeof strategy) {
+  async function send(messages: ChatMessage[], cacheStrategy?: CacheStrategy) {
     sdk.captured.length = 0;
     const adapter = createAnthropicAdapter({ apiKey: 'k' });
     await adapter.generateText({
@@ -437,6 +437,19 @@ describe('explicit cache breakpoints (Plan 352, the Anthropic slice)', () => {
     expect(cacheControlOf(system[1])).toEqual({ type: 'ephemeral', ttl: '1h' });
     const messages = params['messages'] as unknown[];
     expect(cacheControlOf(blocksOf(messages[1]).at(-1))).toEqual({ type: 'ephemeral', ttl: '1h' });
+  });
+
+  it('gives the history mark its own marker when the strategy names one', async () => {
+    const params = await send(turn, {
+      ...strategy,
+      breakpoint: { type: 'ephemeral', ttl: '1h' },
+      historyMark: { type: 'ephemeral' },
+    });
+    const system = params['system'] as Block[];
+    expect(cacheControlOf(system[1])).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(cacheControlOf(system[2])).toEqual({ type: 'ephemeral', ttl: '1h' });
+    const messages = params['messages'] as unknown[];
+    expect(cacheControlOf(blocksOf(messages[1]).at(-1))).toEqual({ type: 'ephemeral' });
   });
 
   it('never exceeds four breakpoints, dropping the latest marks first', () => {

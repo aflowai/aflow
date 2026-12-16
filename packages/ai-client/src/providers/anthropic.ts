@@ -17,6 +17,7 @@ import type {
   TextStreamChunk,
   TokenUsage,
   FinishReason,
+  CacheBreakpoint,
   CacheStrategy,
   ReasoningConfig,
 } from '../types.js';
@@ -316,10 +317,11 @@ export function applyCacheStrategy(
 ): void {
   if (!strategy) return;
 
-  const cacheControl: Record<string, unknown> = { type: strategy.breakpoint.type };
-  if (strategy.breakpoint.ttl) cacheControl['ttl'] = strategy.breakpoint.ttl;
-  const mark = (block: object): void => {
-    (block as Record<string, unknown>)['cache_control'] = { ...cacheControl };
+  const mark = (block: object, marker: CacheBreakpoint): void => {
+    (block as Record<string, unknown>)['cache_control'] = {
+      type: marker.type,
+      ...(marker.ttl ? { ttl: marker.ttl } : {}),
+    };
   };
 
   // Anthropic rejects a request carrying more than this many breakpoints, so
@@ -330,11 +332,11 @@ export function applyCacheStrategy(
     .sort((a, b) => a - b);
   for (const end of tierEnds) {
     if (remaining === 0) return;
-    mark(systemBlocks[end - 1]!);
+    mark(systemBlocks[end - 1]!, strategy.breakpoint);
     remaining -= 1;
   }
   if (strategy.historyBreakpoint && historyEndBlock && remaining > 0) {
-    mark(historyEndBlock);
+    mark(historyEndBlock, strategy.historyMark ?? strategy.breakpoint);
   }
 }
 

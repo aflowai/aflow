@@ -194,8 +194,14 @@ export interface CacheBreakpoint {
 export interface CacheStrategy {
   /** Enable automatic caching at request level (Anthropic beta header) */
   automatic?: CacheBreakpoint | undefined;
-  /** The marker every breakpoint of the request carries. */
+  /** The marker each system tier breakpoint carries. */
   breakpoint: CacheBreakpoint;
+  /**
+   * The marker the history breakpoint carries. Absent, it carries
+   * `breakpoint`. Anthropic requires a longer TTL to precede a shorter one,
+   * and history follows the system blocks, so history may take the shorter.
+   */
+  historyMark?: CacheBreakpoint | undefined;
   /**
    * Each entry counts the leading system blocks that end one cached tier, so
    * `[2, 3]` marks the second and the third system block.

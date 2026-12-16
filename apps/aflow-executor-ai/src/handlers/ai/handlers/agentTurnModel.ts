@@ -214,6 +214,12 @@ const TRUNCATION_RETRY_HINT =
  * stored history. The newest messages sit after the last mark. A model whose
  * catalog entry takes no breakpoints gets no strategy, so its request is
  * unchanged.
+ *
+ * Anthropic bills a 1h cache write at 2x the base input price and a
+ * five-minute write at 1.25x. The end-of-history mark moves every turn, so
+ * it always takes the five-minute default. That covers the back-to-back
+ * turns of a tool loop at the cheaper write. Only the system tier marks may
+ * take the 1h TTL.
  */
 export function agentTurnCacheStrategy(
   takesBreakpoints: boolean,
@@ -229,6 +235,7 @@ export function agentTurnCacheStrategy(
     breakpoint: { type: 'ephemeral', ...(ttl ? { ttl } : {}) },
     systemTierEnds: cacheTierEnds,
     historyBreakpoint: true,
+    historyMark: { type: 'ephemeral' },
   };
 }
 

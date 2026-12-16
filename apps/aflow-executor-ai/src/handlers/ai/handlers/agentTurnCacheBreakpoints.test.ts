@@ -257,6 +257,16 @@ describe('the strategy an agent turn sends', () => {
       breakpoint: { type: 'ephemeral' },
       systemTierEnds: [2, 3],
       historyBreakpoint: true,
+      historyMark: { type: 'ephemeral' },
+    });
+  });
+
+  it('keeps the history mark on the five-minute default when the tier marks take 1h', () => {
+    expect(agentTurnCacheStrategy(true, [2, 3], Date.now())).toEqual({
+      breakpoint: { type: 'ephemeral', ttl: '1h' },
+      systemTierEnds: [2, 3],
+      historyBreakpoint: true,
+      historyMark: { type: 'ephemeral' },
     });
   });
 
@@ -328,6 +338,7 @@ describe('the strategy an agent turn sends', () => {
       breakpoint: { type: 'ephemeral' },
       systemTierEnds: [2, 3],
       historyBreakpoint: true,
+      historyMark: { type: 'ephemeral' },
     });
     expect(flagged(request.messages)).toEqual([
       { role: 'assistant', content: 'Shipped.', cacheBreakpoint: true },
