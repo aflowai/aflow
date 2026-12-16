@@ -6,6 +6,7 @@ import {
   withTenantSchema,
   createTenantContext,
   agentSchedules,
+  type NewAgentScheduleRow,
 } from '@aflow/database';
 import {
   validateCronExpression,
@@ -16,6 +17,7 @@ import {
   EVENT_SCHEDULE_MAX_FIRINGS,
   eventScheduleCeilingRefusal,
   ONE_SHOT_MAX_HORIZON_DAYS,
+  ONE_SHOT_COLLISION_WINDOW_MINUTES,
   MIN_CRON_INTERVAL_SECONDS,
   errorContext,
   agentTargetKey,
@@ -40,7 +42,12 @@ import { getCronMinIntervalSeconds } from './scheduleCron.js';
 import { handleUpdate } from './scheduleUpdateHandler.js';
 import { handleWakeArm, handleWakeCancel } from './scheduleWake.js';
 import { tenantScheduleRecordStore, type ScheduleRecordStore } from './scheduleRecordStore.js';
-import { createScheduleReplacing, tenantScheduleCreateStore } from './scheduleCreateStore.js';
+import {
+  createScheduleReplacing,
+  tenantScheduleCreateStore,
+  type ScheduleIdentity,
+} from './scheduleCreateStore.js';
+import { findFireTimeCollision, fireTimeCollisionRefusal } from './scheduleCollision.js';
 import {
   claimScheduleCreate,
   MAX_SCHEDULE_CREATES_PER_RUN,
@@ -499,41 +506,76 @@ async function handleCreate(
     : { targetKind: null, targetSystemRole: null, targetAgentId: null };
   const sourceCols = sourceTarget ? (targetToColumns(sourceTarget) as ScheduleTargetCols) : null;
 
-  const created = await withTenantSchema(db, tenantCtx, (tx) =>
-    createScheduleReplacing(tenantScheduleCreateStore(tx), {
-      spaceId,
-      name: input['name'] as string,
-      description: (input['description'] as string | undefined) ?? null,
-      action,
-      targetKind: targetCols.targetKind,
-      targetSystemRole: targetCols.targetSystemRole,
-      targetAgentId: targetCols.targetAgentId,
-      agentVersion,
-      targetSessionId: targetRunId ?? null,
-      targetStepExecutionId: null,
-      kind,
-      cronExpression: cronExpression ?? null,
-      timezone,
-      scheduledAt,
-      sourceKind: sourceCols?.targetKind ?? null,
-      sourceSystemRole: sourceCols?.targetSystemRole ?? null,
-      sourceAgentId: sourceCols?.targetAgentId ?? null,
-      sourceStatus: sourceStatus ?? null,
-      inputTemplate: scheduleInput,
-      status: 'active',
-      maxFirings: maxFirings ?? null,
-      firingCount: 0,
-      nextFireAt,
-      expiresAt,
-      lastError: null,
-      createdBy: definitionCreatedBy(context),
-      createdBySessionId: authority.sessionId,
-      metadata: input['metadata'] ?? {},
-      creatorUserId: grant.grantedToUserId,
-      creatorTenantRole: grant.tenantRole,
-      creatorSpaceRole: grant.spaceRole,
-    }),
-  );
+  const newRow: NewAgentScheduleRow & ScheduleIdentity = {
+    spaceId,
+    name: input['name'] as string,
+    description: (input['description'] as string | undefined) ?? null,
+    action,
+    targetKind: targetCols.targetKind,
+    targetSystemRole: targetCols.targetSystemRole,
+    targetAgentId: targetCols.targetAgentId,
+    agentVersion,
+    targetSessionId: targetRunId ?? null,
+    targetStepExecutionId: null,
+    kind,
+    cronExpression: cronExpression ?? null,
+    timezone,
+    scheduledAt,
+    sourceKind: sourceCols?.targetKind ?? null,
+    sourceSystemRole: sourceCols?.targetSystemRole ?? null,
+    sourceAgentId: sourceCols?.targetAgentId ?? null,
+    sourceStatus: sourceStatus ?? null,
+    inputTemplate: scheduleInput,
+    status: 'active',
+    maxFirings: maxFirings ?? null,
+    firingCount: 0,
+    nextFireAt,
+    expiresAt,
+    lastError: null,
+    createdBy: definitionCreatedBy(context),
+    createdBySessionId: authority.sessionId,
+    metadata: input['metadata'] ?? {},
+    creatorUserId: grant.grantedToUserId,
+    creatorTenantRole: grant.tenantRole,
+    creatorSpaceRole: grant.spaceRole,
+  };
+  const refuseNearFireTimes = rawTarget === 'self' && kind === 'one_shot' && action === 'start_run';
+
+  const created = await withTenantSchema(db, tenantCtx, async (tx) => {
+    const store = tenantScheduleCreateStore(tx);
+    if (refuseNearFireTimes && nextFireAt) {
+      const collision = findFireTimeCollision(
+        await store.activeForTarget(newRow),
+        newRow,
+        nextFireAt,
+      );
+      if (collision) return { collision };
+    }
+    return createScheduleReplacing(store, newRow);
+  });
+
+  if ('collision' in created) {
+    const { collision } = created;
+    await emitStepError(
+      args,
+      'SCHEDULE_FIRE_TIME_COLLISION',
+      fireTimeCollisionRefusal(collision),
+      startTime,
+      'validation',
+      false,
+      {
+        collidesWith: {
+          scheduleId: collision.scheduleId,
+          name: collision.name,
+          kind: collision.kind,
+          firesAt: collision.firesAt.toISOString(),
+        },
+        requestedAt: collision.requestedAt.toISOString(),
+        windowMinutes: ONE_SHOT_COLLISION_WINDOW_MINUTES,
+      },
+    );
+    return;
+  }
 
   const { row, replacedScheduleIds } = created;
   if (!row) {
