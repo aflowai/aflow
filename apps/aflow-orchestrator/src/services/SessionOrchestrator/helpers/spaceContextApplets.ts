@@ -1,5 +1,9 @@
 import type { InstalledAppletSummary, SpaceContextAppletsSection, TenantId } from '@aflow/schemas';
-import { deriveInstalledAppletEntries, SPACE_CONTEXT_LIMITS } from '@aflow/schemas';
+import {
+  APPLETS_START_GUIDANCE,
+  deriveInstalledAppletEntries,
+  SPACE_CONTEXT_LIMITS,
+} from '@aflow/schemas';
 import {
   type Database,
   createTenantContext,
@@ -9,8 +13,8 @@ import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 
 export const APPLETS_GUIDANCE =
   'Applets are durable shared work items (boards, games, trackers) people and agents operate ' +
-  'together through declared actions. Start one with ui.applet.instantiate {artifactId}; live ' +
-  'instances and their actions surface automatically. ui.applet.list browses live instances; ' +
+  `together through declared actions. ${APPLETS_START_GUIDANCE} ` +
+  'ui.applet.list browses live instances; ' +
   'ui.applet.get reads one — its result carries the current board, analysis, and recent actions, ' +
   'so when nudged or asked to act, read first. The board renders inline in chat ' +
   'automatically when you instantiate, read, or act on an instance — never re-describe it in ' +

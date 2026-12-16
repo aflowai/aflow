@@ -11,6 +11,10 @@ import {
   resolveSpaceAutonomyPolicy,
   SPACE_AUTONOMY_MEANING,
   SPACE_STORE_UPDATES_MEANING,
+  INTEGRATIONS_CALLABLE_GUIDANCE,
+  HOST_FOLDERS_REACH_GUIDANCE,
+  TRIGGERS_SURFACED_GUIDANCE,
+  COMPUTE_CALLABLE_GUIDANCE,
   type SpaceContext,
   type TriggerTime,
 } from '@aflow/schemas';
@@ -74,8 +78,7 @@ export const MEMORY_GUIDANCE =
  */
 export const INTEGRATIONS_GUIDANCE =
   'These external services (APIs + MCP servers) are configured in this space. ' +
-  'Only items with status="bound" are callable today — items with status="needs_credentials" ' +
-  'or "disabled" need the operator to enter a credential or turn them on. ' +
+  `${INTEGRATIONS_CALLABLE_GUIDANCE} ` +
   'To inspect or edit an integration ITSELF (its definition, bindings, or webhooks — e.g. ' +
   'api.definition.patch, api.binding.upsert, mcp.server.upsert), promote the api.* / mcp.* ' +
   'management op via catalog.tool.promote if it is not already in your toolbox. ' +
@@ -91,14 +94,9 @@ export const REPOSITORIES_GUIDANCE =
   '(github-default is for api.http.call only).';
 
 export const TRIGGERS_GUIDANCE =
-  'Everything armed to start work in this space without anybody asking — a clock, or an ' +
-  'inbound call somebody else makes. A scheduled run reaches exactly ' +
+  `${TRIGGERS_SURFACED_GUIDANCE} A scheduled run reaches exactly ` +
   'what an interactive one reaches — same folders, same grants, same boundary — so the thing ' +
-  'worth saying is that it exists and when it next fires, not that it is dangerous. Say so ' +
-  'unprompted when the operator asks what happens here, and check this before offering to set ' +
-  'up something that already runs. The current-time note at the end of the turn says when ' +
-  'each one next fires and last fired. `agent.schedule.get` reads one in full; ' +
-  '`agent.schedule.delete` stops a scheduled one; `api.webhook.delete` stops an event one.';
+  'worth saying is that it exists and when it next fires, not that it is dangerous.';
 
 export interface TriggerScheduleRow {
   id: string;
@@ -190,8 +188,8 @@ export function buildTriggersSection(
 export const HOST_FOLDERS_GUIDANCE =
   'Folders on the operator machine this space can reach, through the host lane. Read them ' +
   'with host.file.list and host.file.get; write with host.file.put where access is ' +
-  'read_write. These are live files on their computer, not Memory documents. A folder not ' +
-  'listed here is not reachable — asking for one is refused rather than resolved. ' +
+  'read_write. These are live files on their computer, not Memory documents. ' +
+  `${HOST_FOLDERS_REACH_GUIDANCE} ` +
   'Where a folder lists mcpServers, those run on their machine inside that folder: ask one ' +
   'what it offers with host.mcp.list_tools, then call it with host.mcp.call.';
 
@@ -286,9 +284,8 @@ export function mergeHostHarnesses(
 export const SKILLS_GUIDANCE = INSTALLED_SKILLS_GUIDANCE;
 
 export const COMPUTE_GUIDANCE =
-  'To execute code use compute.sandbox.exec (promote it via catalog.tool.promote if it is not ' +
-  'already in your toolbox — a planner usually delegates code work to a Runner skill instead) ' +
-  'with runtime (python3, python3-ml, nodejs, bash, deno) and code string. ' +
+  `${COMPUTE_CALLABLE_GUIDANCE} ` +
+  'Call it with runtime (python3, python3-ml, nodejs, bash, deno) and code string. ' +
   'For file I/O over Memory data, use the workspace field — the canonical model: ' +
   'workspace: {inputs: ["/data/project/"], outputs: ["/data/project/submission.csv"]}. ' +
   'Memory mounts as a real filesystem at /workspace/; read /workspace/<path> and write /workspace/<path>. ' +

@@ -45,6 +45,7 @@ export * from './grantMaterialization.js';
 export * from './capabilityProfile.js';
 export * from './errorReport.js';
 export * from './spaceContext.js';
+export * from './spaceContextFold.js';
 export * from './entityEvents.js';
 export * from './waits.js';
 export * from './entityMetrics.js';
