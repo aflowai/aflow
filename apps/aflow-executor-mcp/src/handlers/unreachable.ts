@@ -23,7 +23,11 @@ import type { Redis } from 'ioredis';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-/** Node's and undici's codes for a server that cannot be reached. */
+/**
+ * Node's and undici's codes for a server that cannot be reached. A timeout
+ * counts only while connecting. A server that accepted the connection and is
+ * slow to answer is up, so undici's header and body timeouts are left out.
+ */
 const SYSTEM_CODE_CAUSES: Readonly<Record<string, McpUnreachableCause>> = {
   ECONNREFUSED: 'connection_refused',
   ENOTFOUND: 'dns',
@@ -31,8 +35,6 @@ const SYSTEM_CODE_CAUSES: Readonly<Record<string, McpUnreachableCause>> = {
   EAI_NONAME: 'dns',
   ETIMEDOUT: 'timeout',
   UND_ERR_CONNECT_TIMEOUT: 'timeout',
-  UND_ERR_HEADERS_TIMEOUT: 'timeout',
-  UND_ERR_BODY_TIMEOUT: 'timeout',
   ECONNRESET: 'connection_closed',
   EPIPE: 'connection_closed',
   UND_ERR_SOCKET: 'connection_closed',
@@ -43,14 +45,16 @@ const SYSTEM_CODE_CAUSES: Readonly<Record<string, McpUnreachableCause>> = {
   ENETDOWN: 'network_unreachable',
 };
 
-/** The SDK's own codes for a request that timed out and a connection that closed under it. */
+/**
+ * The SDK's code for a connection that closed under a request. Its
+ * `RequestTimeout` is absent on purpose: it fires when a call outlives its
+ * per-request timeout on a server that completed the handshake, so the server
+ * is slow, not unreachable, and the call fails without marking the binding.
+ */
 const MCP_ERROR_CODE_CAUSES: ReadonlyMap<number, McpUnreachableCause> = new Map<
   number,
   McpUnreachableCause
->([
-  [ErrorCode.RequestTimeout, 'timeout'],
-  [ErrorCode.ConnectionClosed, 'connection_closed'],
-]);
+>([[ErrorCode.ConnectionClosed, 'connection_closed']]);
 
 /** A gateway answering for a server process that is not there. */
 const UNAVAILABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
@@ -73,9 +77,8 @@ function causeOfNode(err: unknown): McpUnreachableCause | null {
       : null;
   }
   if (!err || typeof err !== 'object') return null;
-  const { code, name } = err as { code?: unknown; name?: unknown };
+  const { code } = err as { code?: unknown };
   if (typeof code === 'string' && code in SYSTEM_CODE_CAUSES) return SYSTEM_CODE_CAUSES[code]!;
-  if (name === 'TimeoutError') return 'timeout';
   return null;
 }
 

@@ -355,6 +355,7 @@ export {
 export {
   markMcpBindingUnreachable,
   clearMcpBindingUnreachable,
+  forgetMcpBindingsUnreachable,
   readMcpUnreachable,
 } from './mcpReachability.js';
 

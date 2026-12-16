@@ -62,8 +62,9 @@ function applyExecute(query: SQL): unknown[] {
   }
   if (text.includes('DELETE FROM mcp_server_bindings')) {
     const [serverId] = params as [string];
+    const deleted = store.mcpBindings.filter((row) => row.server_id === serverId);
     store.mcpBindings = store.mcpBindings.filter((row) => row.server_id !== serverId);
-    return [];
+    return deleted.map((row) => ({ binding_id: row.binding_id }));
   }
   if (text.includes('DELETE FROM api_credentials')) {
     const [credentialKey] = params as [string];
@@ -167,7 +168,9 @@ describe('deleteMcpIntegration', () => {
       auth_json: { type: 'bearer', credentialKey: 'kaggle-default-token' },
     });
 
-    await deleteMcpIntegration(fakeTx, SPACE_ID, 'kaggle', ACTOR);
+    expect(await deleteMcpIntegration(fakeTx, SPACE_ID, 'kaggle', ACTOR)).toEqual({
+      bindingIds: ['kaggle-default'],
+    });
 
     expect(store.oauthTokenDeletes).toEqual([
       { integrationKind: 'mcp', resourceKey: 'kaggle', ownerId: SPACE_ID },

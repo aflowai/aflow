@@ -91,7 +91,7 @@ describe('classifyUnreachable', () => {
     expect(classifyUnreachable(err)?.cause).toBe('network_unreachable');
   });
 
-  it('reads DNS, timeout, closed and gateway failures', () => {
+  it('reads DNS, connect timeout, closed and gateway failures', () => {
     expect(classifyUnreachable(new DnsBlockedError('no such host', 'planner.test'))?.cause).toBe(
       'dns',
     );
@@ -99,8 +99,11 @@ describe('classifyUnreachable', () => {
       code: 'ENOTFOUND',
     });
     expect(classifyUnreachable(new TypeError('fetch failed', { cause: dns }))?.cause).toBe('dns');
+    const connectTimeout = Object.assign(new Error('Connect Timeout Error'), {
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    });
     expect(
-      classifyUnreachable(new McpError(ErrorCode.RequestTimeout, 'Request timed out'))?.cause,
+      classifyUnreachable(new TypeError('fetch failed', { cause: connectTimeout }))?.cause,
     ).toBe('timeout');
     expect(
       classifyUnreachable(new McpError(ErrorCode.ConnectionClosed, 'Connection closed'))?.cause,
@@ -108,6 +111,16 @@ describe('classifyUnreachable', () => {
     expect(classifyUnreachable(new StreamableHTTPError(502, 'Bad Gateway'))?.cause).toBe(
       'server_unavailable',
     );
+  });
+
+  it('reads a server that is slow to answer as reached', () => {
+    expect(
+      classifyUnreachable(new McpError(ErrorCode.RequestTimeout, 'Request timed out')),
+    ).toBeNull();
+    const headers = Object.assign(new Error('Headers Timeout Error'), {
+      code: 'UND_ERR_HEADERS_TIMEOUT',
+    });
+    expect(classifyUnreachable(new TypeError('fetch failed', { cause: headers }))).toBeNull();
   });
 
   it('leaves a failure the server answered as its own', () => {
@@ -145,8 +158,8 @@ describe('mcpUnreachableError', () => {
       serverName: 'Planner',
       serverId: 'planner',
       phase: 'call',
-      cause: 'timeout',
-      detail: 'Request timed out',
+      cause: 'connection_closed',
+      detail: 'Connection closed',
     });
     expect(error.message).toContain('may have run');
   });
@@ -260,6 +273,54 @@ describe('a managed call to an unreachable server', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(redis.hashes.get(marksKey)?.has('planner-default')).toBe(false);
     expect(redis.counters.get(genKey)).toBe(2);
+  });
+
+  it('leaves reachability untouched when callTool outlives its timeout', async () => {
+    acquire.mockImplementation(async () => ({
+      client: {
+        callTool: async () => {
+          throw new McpError(ErrorCode.RequestTimeout, 'Request timed out');
+        },
+      },
+      transport: {},
+      lastUsedMs: Date.now(),
+    }));
+    const error = failure(await handler.execute(context()));
+    expect(error.message).not.toContain('unreachable');
+    expect(redis.hashes.get(marksKey)).toBeUndefined();
+    expect(redis.counters.get(genKey)).toBeUndefined();
+
+    const earlier = JSON.stringify({
+      cause: 'connection_refused',
+      detail: 'fetch failed: connect ECONNREFUSED 10.1.2.3:443',
+      at: '2026-12-16T09:00:00.000Z',
+    });
+    redis.hashes.set(marksKey, new Map([['planner-default', earlier]]));
+    failure(await handler.execute(context()));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(redis.hashes.get(marksKey)?.get('planner-default'), 'an earlier mark stays').toBe(
+      earlier,
+    );
+    expect(redis.counters.get(genKey)).toBeUndefined();
+  });
+
+  it('keeps the egress refusal and its remedy for a host that does not resolve', async () => {
+    acquire.mockImplementation(async () => {
+      throw new DnsBlockedError('DNS lookup failed for planner.test', 'planner.test');
+    });
+    const error = failure(await handler.execute(context()));
+    expect(error.classification).toBe('validation');
+    expect(error.message).toContain('The VPN or its DNS may not reach the service from here.');
+    expect(error.details).toMatchObject({ kind: 'unresolvable', target: 'planner.test' });
+
+    const mark = JSON.parse(redis.hashes.get(marksKey)?.get('planner-default') ?? 'null') as {
+      cause: string;
+    } | null;
+    expect(mark?.cause).toBe('dns');
+    expect(warn).toHaveBeenCalledWith(
+      'MCP server unreachable',
+      expect.objectContaining({ cause: 'dns', phase: 'connect' }),
+    );
   });
 
   it('leaves a failure the server answered unmarked', async () => {

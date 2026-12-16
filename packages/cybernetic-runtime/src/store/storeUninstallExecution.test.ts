@@ -225,7 +225,7 @@ vi.mock('../skillLifecycle.js', async (importOriginal) => {
 
 const countActiveRepoDependents = vi.hoisted(() => vi.fn(async () => 0));
 const deleteApiIntegration = vi.hoisted(() => vi.fn(async () => undefined));
-const deleteMcpIntegration = vi.hoisted(() => vi.fn(async () => undefined));
+const deleteMcpIntegration = vi.hoisted(() => vi.fn(async () => ({ bindingIds: [] as string[] })));
 const disableApiBinding = vi.hoisted(() => vi.fn(async () => undefined));
 const disableMcpBinding = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('./connectorUninstall.js', async (importOriginal) => {

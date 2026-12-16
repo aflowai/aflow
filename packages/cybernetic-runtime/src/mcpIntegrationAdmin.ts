@@ -17,7 +17,7 @@ import {
   withTenantSchema,
   type McpServerDefinitionRow,
 } from '@aflow/database';
-import { publishMcpCatalogInvalidation } from '@aflow/redis';
+import { forgetMcpBindingsUnreachable, publishMcpCatalogInvalidation } from '@aflow/redis';
 import {
   collectMcpBindingHosts,
   collectMcpServerHosts,
@@ -334,23 +334,31 @@ export async function deleteMcpServerDefinition(
   opts: McpIntegrationAdminScope & { serverId: string; actor: PrivateNetworkAuditActor },
 ): Promise<{ deleted: boolean }> {
   const { db, tenantId, spaceId, serverId, actor } = opts;
-  const deleted = await withTenantSchema(db, tenantContextOf(tenantId), async (tx) => {
-    const existing = await tx
-      .select({ serverId: mcpServerDefinitions.serverId })
-      .from(mcpServerDefinitions)
-      .where(
-        and(eq(mcpServerDefinitions.serverId, serverId), eq(mcpServerDefinitions.spaceId, spaceId)),
-      )
-      .limit(1);
-    await deleteMcpIntegration(tx, spaceId, serverId, actor);
-    return existing.length > 0;
-  });
+  const { deleted, bindingIds } = await withTenantSchema(
+    db,
+    tenantContextOf(tenantId),
+    async (tx) => {
+      const existing = await tx
+        .select({ serverId: mcpServerDefinitions.serverId })
+        .from(mcpServerDefinitions)
+        .where(
+          and(
+            eq(mcpServerDefinitions.serverId, serverId),
+            eq(mcpServerDefinitions.spaceId, spaceId),
+          ),
+        )
+        .limit(1);
+      const removed = await deleteMcpIntegration(tx, spaceId, serverId, actor);
+      return { deleted: existing.length > 0, bindingIds: removed.bindingIds };
+    },
+  );
 
   if (opts.redis) {
     publishMcpCatalogInvalidation(opts.redis, tenantId, spaceId, {
       kind: 'definition',
       serverId,
     });
+    await forgetUnreachableMarks(opts.redis, tenantId, spaceId, bindingIds);
   }
   return { deleted };
 }
@@ -523,6 +531,25 @@ export async function deleteMcpServerBinding(
       serverId,
       bindingId,
     });
+    await forgetUnreachableMarks(opts.redis, tenantId, spaceId, [bindingId]);
   }
   return { serverId };
+}
+
+/**
+ * Drop the reachability marks of deleted bindings, so a binding created again
+ * under one of their ids does not read as unreachable. The rows are already
+ * gone, so a failed drop leaves the deletion standing.
+ */
+export async function forgetUnreachableMarks(
+  redis: Redis,
+  tenantId: string,
+  spaceId: string,
+  bindingIds: readonly string[],
+): Promise<void> {
+  try {
+    await forgetMcpBindingsUnreachable(redis, tenantId, spaceId, bindingIds);
+  } catch {
+    // The mark stays until a call to a binding of that id succeeds.
+  }
 }

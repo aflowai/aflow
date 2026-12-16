@@ -29,7 +29,7 @@ export type McpUnreachable = z.infer<typeof McpUnreachableSchema>;
 
 export const MCP_UNREACHABLE_CAUSE_LABELS: Record<McpUnreachableCause, string> = {
   connection_refused: 'connection refused',
-  timeout: 'timed out',
+  timeout: 'connection timed out',
   dns: 'host name did not resolve',
   connection_closed: 'connection closed',
   network_unreachable: 'network unreachable',

@@ -374,13 +374,8 @@ export class McpHandler implements StepHandler {
     try {
       entry = await this.acquireManaged(key, definition.serverUrl, headers, guard);
     } catch (err) {
-      const unreachable = classifyUnreachable(err);
-      if (unreachable) {
-        return failUnreachable(ctx, this.deps.redis, target, 'connect', unreachable);
-      }
-      if (err instanceof SsrfBlockedError || err instanceof DnsBlockedError) {
-        return failureWithError(ctx, egressRefusalError(err, definition.name, this.stores, guard));
-      }
+      const refused = await this.failManagedConnect(ctx, err, target, guard);
+      if (refused) return refused;
       return failureWithError(
         ctx,
         internalError(
@@ -750,17 +745,8 @@ export class McpHandler implements StepHandler {
     try {
       entry = await this.acquireManaged(key, definition.serverUrl, headersResult.headers, guard);
     } catch (err) {
-      const unreachable = classifyUnreachable(err);
-      // The card reads a refused egress from this error's details, so an
-      // unresolvable host keeps that error and is recorded beside it.
-      if (err instanceof SsrfBlockedError || err instanceof DnsBlockedError) {
-        if (unreachable)
-          await recordUnreachable(ctx, this.deps.redis, target, 'connect', unreachable);
-        return failureWithError(ctx, egressRefusalError(err, definition.name, this.stores, guard));
-      }
-      if (unreachable) {
-        return failUnreachable(ctx, this.deps.redis, target, 'connect', unreachable);
-      }
+      const refused = await this.failManagedConnect(ctx, err, target, guard);
+      if (refused) return refused;
       return failureWithError(
         ctx,
         internalError(
@@ -1192,6 +1178,34 @@ export class McpHandler implements StepHandler {
    * D3) the checks and the transport run under. The tenant guard runs first,
    * and no policy lifts it.
    */
+  /**
+   * The failure for a managed connect that was refused or could not reach its
+   * server, or null for any other failure. A refused egress keeps its
+   * validation error, whose message carries the remedy and whose details the
+   * card reads, and an unresolvable host is marked unreachable beside it.
+   */
+  private async failManagedConnect(
+    ctx: ExecutorContext,
+    err: unknown,
+    target: UnreachableTarget,
+    guard: McpTenantGuardRef,
+  ): Promise<StepResult | null> {
+    const unreachable = classifyUnreachable(err);
+    if (err instanceof SsrfBlockedError || err instanceof DnsBlockedError) {
+      if (unreachable) {
+        await recordUnreachable(ctx, this.deps.redis, target, 'connect', unreachable);
+      }
+      return failureWithError(
+        ctx,
+        egressRefusalError(err, target.definition.name, this.stores, guard),
+      );
+    }
+    if (unreachable) {
+      return failUnreachable(ctx, this.deps.redis, target, 'connect', unreachable);
+    }
+    return null;
+  }
+
   private async acquireManaged(
     key: string,
     serverUrl: string,

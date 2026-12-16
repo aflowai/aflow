@@ -29,10 +29,25 @@ export async function clearMcpBindingUnreachable(
   spaceId: string,
   bindingId: string,
 ): Promise<boolean> {
-  const removed = await redis.hdel(StreamKeys.mcpUnreachableKey(tenantId, spaceId), bindingId);
-  if (removed === 0) return false;
-  await bumpSpaceContextGen(redis, tenantId, spaceId);
-  return true;
+  return (await forgetMcpBindingsUnreachable(redis, tenantId, spaceId, [bindingId])) > 0;
+}
+
+/**
+ * Drop the marks of deleted bindings. The hash carries no TTL, so every path
+ * that deletes a binding calls this: a binding created again under a former
+ * id would otherwise read as unreachable before any call to it. Returns how
+ * many marks it removed.
+ */
+export async function forgetMcpBindingsUnreachable(
+  redis: Redis,
+  tenantId: string,
+  spaceId: string,
+  bindingIds: readonly string[],
+): Promise<number> {
+  if (bindingIds.length === 0) return 0;
+  const removed = await redis.hdel(StreamKeys.mcpUnreachableKey(tenantId, spaceId), ...bindingIds);
+  if (removed > 0) await bumpSpaceContextGen(redis, tenantId, spaceId);
+  return removed;
 }
 
 /** Every marked binding of a space, keyed by bindingId. A field that does not parse is skipped. */
