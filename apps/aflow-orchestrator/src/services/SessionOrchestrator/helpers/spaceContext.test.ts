@@ -16,13 +16,13 @@ import {
   MEMORY_GUIDANCE,
   mergeHostHarnesses,
   readCachedSpaceContext,
-  stepTypeInvalidatesSpaceContext,
+  stepResultInvalidatesSpaceContext,
   type IndexNoteRow,
   type TriggerScheduleRow,
   type TriggerWebhookRow,
 } from './spaceContext.js';
 
-describe('stepTypeInvalidatesSpaceContext', () => {
+describe('stepResultInvalidatesSpaceContext', () => {
   it('invalidates for every step type that mutates space-visible state', () => {
     // A memory/api/workflow step writes docs/integrations/skills; a compute
     // workspace flush writes memory docs (possibly /index.md) yet completes as
@@ -31,13 +31,27 @@ describe('stepTypeInvalidatesSpaceContext', () => {
     // instantiate/act) changes the applets section's installed set and
     // live-instance counts, so it invalidates as well.
     for (const st of ['memory', 'api', 'workflow', 'compute', 'ui']) {
-      expect(stepTypeInvalidatesSpaceContext(st)).toBe(true);
+      expect(stepResultInvalidatesSpaceContext({ stepType: st, operationId: 'x.y.z' })).toBe(true);
     }
   });
 
-  it('does not invalidate for step types that never mutate space-visible state', () => {
+  it('invalidates for an agent create, update or archive, so the agents section stays whole', () => {
+    for (const op of ['agent.manage.create', 'agent.manage.update', 'agent.manage.delete']) {
+      expect(stepResultInvalidatesSpaceContext({ stepType: 'agent', operationId: op })).toBe(true);
+    }
+  });
+
+  it('does not invalidate for results that never mutate space-visible state', () => {
     for (const st of ['agent', 'user', 'code', 'unknown']) {
-      expect(stepTypeInvalidatesSpaceContext(st)).toBe(false);
+      expect(stepResultInvalidatesSpaceContext({ stepType: st, operationId: 'x.y.z' })).toBe(false);
+    }
+    for (const op of [
+      'agent.manage.get',
+      'agent.manage.list',
+      'agent.manage.validate',
+      'agent.control.delegate',
+    ]) {
+      expect(stepResultInvalidatesSpaceContext({ stepType: 'agent', operationId: op })).toBe(false);
     }
   });
 });

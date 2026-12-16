@@ -28,7 +28,7 @@ import { removeBarrierWatchdogOnClear } from './barrierWatchdogCleanup.js';
 import {
   clearSpaceContextCache,
   bumpSpaceContextGen,
-  stepTypeInvalidatesSpaceContext,
+  stepResultInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
 import {
   RefStateRoutingError,
@@ -251,7 +251,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
       errorRef: result.errorRef ?? undefined,
     };
 
-    if (stepTypeInvalidatesSpaceContext(result.stepType)) {
+    if (stepResultInvalidatesSpaceContext(result)) {
       await clearSpaceContextCache(redis, result.tenantId, result.sessionId).catch(() => {});
       // Bump the per-space generation so OTHER live runs rebuild their cached
       // context on the next turn (this run already cleared its own above).

@@ -883,8 +883,26 @@ const SPACE_CONTEXT_INVALIDATING_STEP_TYPES: ReadonlySet<string> = new Set([
   'ui',
 ]);
 
-export function stepTypeInvalidatesSpaceContext(stepType: string): boolean {
-  return SPACE_CONTEXT_INVALIDATING_STEP_TYPES.has(stepType);
+/**
+ * Operations whose step type does not invalidate but whose write changes a
+ * section. An agent create, update or archive changes the agents section,
+ * which says it names every agent of the space, yet `agent` steps also cover
+ * delegation and control, which change nothing the block shows.
+ */
+const SPACE_CONTEXT_INVALIDATING_OPERATIONS: ReadonlySet<string> = new Set([
+  'agent.manage.create',
+  'agent.manage.update',
+  'agent.manage.delete',
+]);
+
+export function stepResultInvalidatesSpaceContext(result: {
+  stepType: string;
+  operationId: string;
+}): boolean {
+  return (
+    SPACE_CONTEXT_INVALIDATING_STEP_TYPES.has(result.stepType) ||
+    SPACE_CONTEXT_INVALIDATING_OPERATIONS.has(result.operationId)
+  );
 }
 
 /**
