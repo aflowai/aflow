@@ -1,6 +1,6 @@
 # Plan 353 — A run knows what is scheduled for it
 
-**Status:** design, nothing built. The owner reads this document before any build. S1 is not started, and no exit has been read (§6).
+**Status:** design, nothing built. The owner reads this document before any build. No slice is started, and no exit has been read (§6).
 
 **Builds on:** the trading desk's report of 2026-12-16 15:45Z and the owner's direction given with it. The direction is the smallest general form. A run reads this agent's upcoming firings from the schedules table at its start, as a value a flow step passes into its inputs.
 
@@ -8,7 +8,7 @@
 
 **Leaves alone:** the Helmsman's SpaceContext block, which already names triggers. The schedules table, every schedule operation, the evaluator and the `start_run` control message also stay as they are.
 
-**Sources.** Every claim about today's code was read in this checkout at `658c58ea`, the head of `main`. PR #504 was read at its commit `7dc71e1e`, on branch `aflow/schedule-collision-refusal`. That commit is not in `658c58ea`, so its lines are cited at `7dc71e1e`. The trading desk's definition is space data, not a file of this repository. What this document says of the desk comes from the desk's report.
+**Sources.** Every claim about today's code was read in this checkout at `658c58ea`, the head of `main`. PR #504 was read at its commit `7dc71e1e`, on branch `aflow/schedule-collision-refusal`. That commit is not in `658c58ea`, so its lines are cited at `7dc71e1e`. This branch's head, `b2dc97be`, changes no source file since `658c58ea`, so every line cited at `658c58ea` holds at the head. The trading desk's definition is space data, not a file of this repository. What this document says of the desk comes from the desk's report.
 
 ## Decision card
 
@@ -27,7 +27,8 @@
 
 - `apps/aflow-orchestrator`: `startRun` writes one state variable, and a new helper reads the schedules table (S1).
 - The automation help article gains one line naming `${state.run.scheduled}` (S1).
-- The trading desk's harness step gains one input line, `scheduled`. That is an edit of space data, not of this repository (S2).
+- `packages/schemas`: the flow validator accepts `${state.run.scheduled}` without a declaration (S2). Today it flags that reference as an error, and the flow editor refuses to publish a flow with one.
+- The trading desk's harness step gains one input line, `scheduled`. That is an edit of space data, not of this repository (S3).
 
 **Risks**
 
@@ -52,7 +53,7 @@
 **Done when**
 
 - The owner has read and approved D1 to D4.
-- S1 has merged with the tests §6 names, and S2's read in §6 passes.
+- S1 and S2 have merged with the tests §6 names, and S3's read in §6 passes.
 
 ## 1. The problem
 
@@ -172,6 +173,10 @@ The value is the state variable `run.scheduled`. `startRun` writes it into the r
 
 The name cannot collide with a variable a flow declares. A declared id must match `^[a-zA-Z][a-zA-Z0-9_]*$` (`packages/schemas/src/artifact/stateVariable.ts`, lines 16 to 20), which has no dot. The variable is always written, even on a failed read, because an unwritten one would pause the run (D2).
 
+**The flow validator refuses the reference today, so S2 changes it.** The rule is in `validateExpression` (`packages/schemas/src/artifact/flowValidation.ts`, lines 669 to 683). It takes the first segment after `state.` (line 670). It raises `UNKNOWN_VARIABLE_REF` as an error unless a declared variable has that id (line 674). For `${state.run.scheduled}` the segment is `run`, which no flow declares as this value. `validateConfigRefs` walks nested config objects (lines 605 to 634), so the desk's `inputs.scheduled` meets the rule. The editor disables Publish while the result holds an error (`packages/web-product/src/ui/components/agent-editor/EditorToolbar.tsx`, lines 188 and 196, and `FlowEditor.tsx`, line 73).
+
+In S2 the schema package exports the name `run.scheduled` as the one variable the platform writes for every run. `validateExpression` accepts a reference to exactly that name before the declared-id test at line 674. `startRun` writes the variable under the same export, so the writer and the validator cannot drift apart. Every other undeclared `state.` reference stays an error, `${state.run}` and `${state.run.other}` included. The editor and `agent.manage.validate` call the same validator (`apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/agentCrud.ts`, lines 270 and 271), so both accept the reference.
+
 It appears on the run's surface at `GET /v1/sessions/:id/state` (`packages/server-runtime/src/routes/runs.ts`, line 669). That route lists each runtime variable with a summary of its first 100 characters (`packages/server-runtime/src/services/sessions.ts`, lines 1964 to 1988).
 
 The desk adopts it with one line in its harness step's `inputs`:
@@ -187,6 +192,7 @@ Rejected:
 - **A new reference root, `${run.scheduled}`.** The roots are `state` and `steps` (`packages/schemas/src/catalog/validation.ts`, line 45), and the resolver knows `input` and `state` (`configResolution.ts`, lines 53 to 69). A new root changes the parser, the validator and every graph check for one value.
 - **A field of the run input, `${input.scheduled}`.** The raw input passes into the start step's operation input by default (`stepInputResolution.ts`, lines 118 to 123). A start step that does not bind it would receive a `scheduled` key its operation schema may refuse.
 - **A context block injected into every flow agent.** It costs tokens for agents that never read it. The owner's direction rules it out for this step.
+- **A name the validator accepts today, kept with no validator change.** No undeclared name passes line 674, with or without a dot. A flow could pass only by declaring a variable under the platform's name, and the platform would then overwrite a declared variable. Every adopting flow would also need that declaration written by hand, which is the per-agent copy the owner's direction removes.
 
 ### D4 — The exit a reader can check
 
@@ -204,19 +210,21 @@ Rejected:
 - `apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/`: a new `upcomingFirings.ts` holds the read and the value's type. It shares the target predicate with `scheduleCreateStore.ts`.
 - `lifecycle/startRun.ts`: one call after line 177 writes `run.scheduled`.
 - `packages/platform-artifacts/src/helpCenter/articles/automation.ts`: one line says a flow step can pass `${state.run.scheduled}`.
-- No schema, operation, migration, stored row or message contract changes.
+- `packages/schemas/src/artifact/flowValidation.ts`: `validateExpression` accepts `state.run.scheduled` before its declared-id test at line 674 (S2). The schema package exports the name, and `startRun` writes the variable under that export.
+- No operation, migration, stored row or message contract changes. The validator rule and the exported name are the only changes in the schema package.
 
 ## 6. Slices
 
-| Slice | Change                                                                                                                                                                      | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S1    | `startRun` reads this agent's upcoming firings once and writes `run.scheduled`, as D1 to D3 set out.                                                                        | Pass on the tests below, then on S2's read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| S2    | The desk's harness step passes `${state.run.scheduled}` as `scheduled`, and the prose times leave its brief. This edits the desk in the trading space, not this repository. | Pass: on the desk's next run that a schedule starts, `GET /v1/sessions/:id/state` lists `run.scheduled`. Its `firings` and `total` equal D2's read run by hand on `agent_schedules` for the desk, in D1's order and cap (D4). The harness's task carries the same object under `scheduled`. A missing, extra or misordered firing fails. A desk schedule fired or edited after `readAt` voids the read, which then waits on the next scheduled run. A firing sets `lastFiredAt` (`scheduleAdvance.ts`, line 88). |
+| Slice | Change                                                                                                                                                                                                                  | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1    | `startRun` reads this agent's upcoming firings once and writes `run.scheduled`, as D1 to D3 set out.                                                                                                                    | Pass on the tests below, then on S3's read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| S2    | The flow validator accepts `${state.run.scheduled}` with no declaration, as D3 sets out. The schema package exports the name, and S1 writes the variable under it. Whichever of S1 and S2 merges first adds the export. | Pass on the tests below. In the flow editor, a step whose config holds `${state.run.scheduled}` shows no error and Publish stays enabled.                                                                                                                                                                                                                                                                                                                                                                        |
+| S3    | The desk's harness step passes `${state.run.scheduled}` as `scheduled`, and the prose times leave its brief. This edits the desk in the trading space, not this repository.                                             | Pass: on the desk's next run that a schedule starts, `GET /v1/sessions/:id/state` lists `run.scheduled`. Its `firings` and `total` equal D2's read run by hand on `agent_schedules` for the desk, in D1's order and cap (D4). The harness's task carries the same object under `scheduled`. A missing, extra or misordered firing fails. A desk schedule fired or edited after `readAt` voids the read, which then waits on the next scheduled run. A firing sets `lastFiredAt` (`scheduleAdvance.ts`, line 88). |
 
-- **Tests.** `helpers/__tests__/upcomingFirings.test.ts` holds the reader's checks. It lists an active cron and an active one-shot of the agent, soonest first, with `total`. It leaves out another agent's schedule, an `on_completion` schedule, a `resume_run` schedule, a paused one and one with a null `nextFireAt`. It leaves out a cron whose `nextFireAt` equals or passes its `expiresAt`, and keeps one whose `nextFireAt` is earlier. It caps at 20 and counts 21. A failed query gives `unreadable` and no `firings`. A SQL test beside the `activeForTarget` one in `scheduleCreateReplace.test.ts` pins the predicate the read runs. `__tests__/flowStepScheduledInput.test.ts` runs a `host.harness.run` start step through `startRun`, as `flowStepHarnessBridge.test.ts` does. Its `inputs.scheduled` holds the value, and the run does not pause. A failed read starts the run with the `unreadable` form. An inline-agent run holds an empty `firings`.
+- **Tests.** `helpers/__tests__/upcomingFirings.test.ts` holds the reader's checks. It lists an active cron and an active one-shot of the agent, soonest first, with `total`. It leaves out another agent's schedule, an `on_completion` schedule, a `resume_run` schedule, a paused one and one with a null `nextFireAt`. It leaves out a cron whose `nextFireAt` equals or passes its `expiresAt`, and keeps one whose `nextFireAt` is earlier. It caps at 20 and counts 21. A failed query gives `unreadable` and no `firings`. A SQL test beside the `activeForTarget` one in `scheduleCreateReplace.test.ts` pins the predicate the read runs. `__tests__/flowStepScheduledInput.test.ts` runs a `host.harness.run` start step through `startRun`, as `flowStepHarnessBridge.test.ts` does. Its `inputs.scheduled` holds the value, and the run does not pause. A failed read starts the run with the `unreadable` form. An inline-agent run holds an empty `firings`. `packages/schemas/src/__tests__/flowValidation.test.ts` holds S2's checks. A step config with `${state.run.scheduled}`, nested under `inputs`, gives no issue. `${state.run}`, `${state.run.other}` and `${state.runScheduled}` each still give `UNKNOWN_VARIABLE_REF`.
 
-Once S1 merges, the status line reads: "S1 is built and merged as #N. S2's read waits on the desk's next run that a schedule starts."
+Once S1 and S2 merge, the status line reads: "S1 is built and merged as #N, and S2 as #M. S3's read waits on the desk's next run that a schedule starts."
 
 ## 7. How it is proven
 
-The case that fails if the change is wrong is S2's read. The desk's next scheduled run shows its other schedules in its state and in its harness's task, and they match D2's read run by hand on the table for the desk. It fails on a firing past its schedule's `expiresAt` that appears, or on a schedule of the desk that does not.
+The case that fails if the change is wrong is S3's read. The desk's next scheduled run shows its other schedules in its state and in its harness's task, and they match D2's read run by hand on the table for the desk. It fails on a firing past its schedule's `expiresAt` that appears, or on a schedule of the desk that does not.
