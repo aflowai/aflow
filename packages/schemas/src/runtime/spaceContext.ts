@@ -4,6 +4,7 @@ import { InstalledAppletSummarySchema } from '../applet/installed.js';
 import { SpaceAutonomySchema, SpaceStoreUpdatesSchema } from '../models/spaceAutonomy.js';
 import { StoreFollowedUpdateSchema } from '../store/updateContracts.js';
 import { PersistentAgentTargetSchema } from './agentTarget.js';
+import { McpUnreachableSchema } from '../integrations/mcpReachability.js';
 import {
   HostMergePostureSchema,
   HostPublishedChecksSchema,
@@ -236,9 +237,15 @@ export const SpaceContextIntegrationsSectionSchema = z.object({
       bindingId: z.string().optional(),
       name: z.string(),
       description: z.string().optional(),
-      status: z.enum(['bound', 'needs_credentials', 'disabled']),
+      /**
+       * `unreachable` is a bound MCP server whose last call could not reach it
+       * (`McpUnreachableSchema`). Its tools stay listed and callable, and the
+       * next call that succeeds reads it as `bound` again.
+       */
+      status: z.enum(['bound', 'unreachable', 'needs_credentials', 'disabled']),
       toolCount: z.number().int().min(0),
       credentialStatus: z.enum(['ready', 'missing', 'unpinned', 'expired']).optional(),
+      unreachable: McpUnreachableSchema.optional(),
     }),
   ),
   total: z.number().int().nonnegative(),

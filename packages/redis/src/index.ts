@@ -353,6 +353,12 @@ export {
 } from './mcpCatalogCache.js';
 
 export {
+  markMcpBindingUnreachable,
+  clearMcpBindingUnreachable,
+  readMcpUnreachable,
+} from './mcpReachability.js';
+
+export {
   type ProviderCredentialInvalidation,
   type ProviderCredentialInvalidationCallback,
   publishProviderCredentialInvalidation,

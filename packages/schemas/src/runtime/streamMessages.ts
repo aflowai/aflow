@@ -172,6 +172,15 @@ export const StreamKeys = {
     `aflow:space:${tenantId}:${spaceId}:ctxgen` as const,
 
   /**
+   * MCP bindings of a space whose server a call could not reach, as a hash of
+   * bindingId → `McpUnreachable` JSON. The MCP executor writes a field when a
+   * call fails to reach the server and deletes it when one succeeds. No TTL: a
+   * mark stands until a call proves the server back.
+   */
+  mcpUnreachableKey: (tenantId: string, spaceId: string) =>
+    `aflow:space:${tenantId}:${spaceId}:mcp-unreachable` as const,
+
+  /**
    * Schedules created so far by a run — a direct session, or every task of a
    * workflow run — against `MAX_SCHEDULE_CREATES_PER_RUN`. Shared by every
    * orchestrator process, deleted where the run ends, with a TTL as backstop.

@@ -21,6 +21,7 @@ import {
   MAX_PINNED_SCHEMA_TOKENS,
   MAX_PINNED_TOOLS,
   MCP_SET_PRIVATE_NETWORK_LABEL,
+  MCP_UNREACHABLE_CAUSE_LABELS,
 } from '@aflow/schemas';
 import { ChipList, DetailRow, DetailsSection, formatJson } from '../integrations-api/helpers.js';
 import { getMcpReadiness } from './mcpReadiness.js';
@@ -59,6 +60,12 @@ function ReadinessBadge({ status }: { status: McpReadiness }) {
       return (
         <Badge variant="success">
           <Icon name="check-circle" size="xs" /> Connected
+        </Badge>
+      );
+    case 'unreachable':
+      return (
+        <Badge variant="danger">
+          <Icon name="warning-circle" size="xs" /> Unreachable
         </Badge>
       );
     case 'needs_secret':
@@ -242,21 +249,23 @@ export function McpIntegrationCard({
                   </Badge>
                 </Tooltip>
               )}
-              {!readOnly && binding && readiness === 'connected' && (
-                <Tooltip content="Re-fetch the server's tool list">
-                  <IconButton
-                    icon={
-                      refreshing ? (
-                        <Icon name="spinner" size="sm" />
-                      ) : (
-                        <Icon name="refresh" size="sm" />
-                      )
-                    }
-                    aria-label="Refresh tools"
-                    onClick={() => void runRefresh()}
-                  />
-                </Tooltip>
-              )}
+              {!readOnly &&
+                binding &&
+                (readiness === 'connected' || readiness === 'unreachable') && (
+                  <Tooltip content="Re-fetch the server's tool list">
+                    <IconButton
+                      icon={
+                        refreshing ? (
+                          <Icon name="spinner" size="sm" />
+                        ) : (
+                          <Icon name="refresh" size="sm" />
+                        )
+                      }
+                      aria-label="Refresh tools"
+                      onClick={() => void runRefresh()}
+                    />
+                  </Tooltip>
+                )}
               {!readOnly && !definition.privateNetwork && (
                 // Standing, whatever the binding's state: a refused connect's
                 // message names this action on this card.
@@ -397,6 +406,14 @@ export function McpIntegrationCard({
           {!readOnly && readiness === 'not_connected' && (
             <Text size="xs" color="muted">
               Edit this integration and save again to retry the handshake.
+            </Text>
+          )}
+          {readiness === 'unreachable' && binding?.unreachable && (
+            <Text size="xs" tone="danger">
+              The last call could not reach this server:{' '}
+              {MCP_UNREACHABLE_CAUSE_LABELS[binding.unreachable.cause]} (
+              {binding.unreachable.detail}). The next call that succeeds clears this.
+              {readOnly ? '' : ' Refresh tools once the server is back.'}
             </Text>
           )}
 

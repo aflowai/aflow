@@ -12,7 +12,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ExecutorContext } from '@aflow/executor-runtime';
 import type { PayloadRef } from '@aflow/schemas';
-import { mapToolResult, routeToolResult } from './mcpHandler.js';
+import { mapToolResult, routeToolResult } from './toolResult.js';
 
 function fakeCtx(): ExecutorContext {
   const writePayload = vi.fn(

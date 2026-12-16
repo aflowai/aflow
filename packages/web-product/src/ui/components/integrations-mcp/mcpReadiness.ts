@@ -1,13 +1,15 @@
 import type { IntegrationCredentialMeta, McpServerBindingSummary } from './use-mcp-integrations.js';
 
 export type McpReadiness =
-  'connected' | 'needs_secret' | 'not_connected' | 'paused' | 'no_connection';
+  'connected' | 'unreachable' | 'needs_secret' | 'not_connected' | 'paused' | 'no_connection';
 
 /**
  * Whether the agent can actually reach this MCP server right now. Recomputed
  * from live connection + credential state rather than read off a stored flag:
  * the secret a connection resolves through can be deleted, and the pinned origin
- * is only established once a handshake has succeeded.
+ * is only established once a handshake has succeeded. `unreachable` is the one
+ * observation it reads: a call that could not reach the server marks it, and
+ * the next call that succeeds clears it.
  */
 export function getMcpReadiness(
   binding: McpServerBindingSummary | undefined,
@@ -24,5 +26,6 @@ export function getMcpReadiness(
     if (!binding.pinnedOrigin) return 'not_connected';
   }
   if (!binding.enabled) return 'paused';
+  if (binding.unreachable) return 'unreachable';
   return 'connected';
 }

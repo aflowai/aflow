@@ -33,6 +33,7 @@ export type IntegrationStatus = z.infer<typeof IntegrationStatusSchema>;
 import { IntegrationCredentialStatusSchema } from './credentialStatus.js';
 
 export * from './credentialStatus.js';
+export * from './mcpReachability.js';
 
 /**
  * Summary-level integration entry. One per (definition, binding) tuple.

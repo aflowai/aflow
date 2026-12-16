@@ -7,6 +7,7 @@ import {
   type SpaceContext,
 } from './spaceContext.js';
 import { installedSkillsGuidance, NAMED_SKILLS_GUIDANCE } from '../cybernetic/skillDiscovery.js';
+import { MCP_UNREACHABLE_CAUSE_LABELS } from '../integrations/mcpReachability.js';
 
 // ============================================================================
 // The folded SpaceContext (Plan 352 S5)
@@ -36,7 +37,8 @@ export const SPACE_CONTEXT_OPEN_GUIDANCE =
 
 export const INTEGRATIONS_CALLABLE_GUIDANCE =
   'Only items with status="bound" are callable today — items with status="needs_credentials" ' +
-  'or "disabled" need the operator to enter a credential or turn them on.';
+  'or "disabled" need the operator to enter a credential or turn them on. ' +
+  '"unreachable": its last call failed, for the cause given.';
 
 export const HOST_FOLDERS_REACH_GUIDANCE =
   'A folder not listed here is not reachable — asking for one is refused rather than resolved.';
@@ -123,7 +125,9 @@ export const SpaceContextViewSchema = z.object({
         z.object({
           name: z.string(),
           sourceKind: z.enum(['api', 'mcp']),
-          status: z.enum(['bound', 'needs_credentials', 'disabled']),
+          status: z.enum(['bound', 'unreachable', 'needs_credentials', 'disabled']),
+          /** The cause, in words, of an `unreachable` item. */
+          cause: z.string().optional(),
         }),
       ),
       total: z.number().int().nonnegative(),
@@ -268,10 +272,13 @@ export function foldSpaceContextForModel(context: SpaceContext): SpaceContextVie
   if (context.integrations) {
     const integrations = context.integrations;
     view.integrations = {
-      items: integrations.items.map(({ name, sourceKind, status }) => ({
+      items: integrations.items.map(({ name, sourceKind, status, unreachable }) => ({
         name,
         sourceKind,
         status,
+        ...(status === 'unreachable' && unreachable
+          ? { cause: MCP_UNREACHABLE_CAUSE_LABELS[unreachable.cause] }
+          : {}),
       })),
       total: integrations.total,
       definitionOnlyCount: integrations.definitionOnlyCount,
