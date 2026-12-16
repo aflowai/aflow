@@ -33,6 +33,14 @@ export function eventScheduleCeilingRefusal(maxFirings: number): string {
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
 
+/**
+ * How near an active schedule of the same agent a one-shot for target self may
+ * fire. Two sessions of one agent starting inside it share one folder, so the
+ * create is refused and the caller retimes it. It is never folded into the
+ * existing schedule, which would change what the caller asked for.
+ */
+export const ONE_SHOT_COLLISION_WINDOW_MINUTES = 5;
+
 /** Minimum cron interval in seconds (60s = 1/min) */
 export const MIN_CRON_INTERVAL_SECONDS = 60;
 
@@ -633,6 +641,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
         'A cron schedule has no firing ceiling unless maxFirings names one. It ends at its expiresAt, 30 days unless set. One given a ceiling is renewed with renews, which keeps its expiresAt',
         "A run that renews the schedule which started it needs that schedule's id: put { $schedule: 'id' } in the schedule's input",
         'A create with the target, name, kind and source of an active schedule of the same creator replaces it. Arming the next wake under the same name leaves one wake, not two. Another creator keeps their schedule of that name. A cron schedule and an on_completion schedule of one name coexist, and so do on_completion schedules of different source agents. A schedule that must run beside another of the same target and kind needs its own name',
+        `A one-shot with target "self" is refused within ${String(ONE_SHOT_COLLISION_WINDOW_MINUTES)} minutes either side of an active schedule that starts the same agent. The refusal names that schedule and its fire time. Pick a scheduledAt outside the window`,
       ],
       minimalExampleInput: {
         name: 'Check tax reports',

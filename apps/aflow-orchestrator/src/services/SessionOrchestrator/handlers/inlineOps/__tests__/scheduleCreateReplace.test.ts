@@ -6,6 +6,8 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { Database, NewAgentScheduleRow } from '@aflow/database';
 import {
+  getNextCronFireTime,
+  ONE_SHOT_COLLISION_WINDOW_MINUTES,
   StepResultMessageSchema,
   type IdempotencyKey,
   type SessionId,
@@ -15,7 +17,7 @@ import {
   type TenantId,
   type TraceId,
 } from '@aflow/schemas';
-import { setRunAccessGrant } from '@aflow/redis';
+import { setRunAccessGrant, setSessionState, type SessionHotState } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import type { InlineHandlerArgs } from '../types.js';
 import type { FlowExecutionContext } from '../../../types.js';
@@ -65,6 +67,31 @@ const memoryStore: ScheduleCreateStore = {
       }
     }
     return Promise.resolve(retired);
+  },
+  activeForTarget(identity) {
+    return Promise.resolve(
+      table.rows
+        .filter(
+          (row) =>
+            row.status === 'active' &&
+            row.action === 'start_run' &&
+            row.spaceId === identity.spaceId &&
+            row.targetKind === identity.targetKind &&
+            row.targetSystemRole === identity.targetSystemRole &&
+            row.targetAgentId === identity.targetAgentId,
+        )
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          kind: row.kind,
+          creatorUserId: row.creatorUserId,
+          targetSessionId: row.targetSessionId,
+          cronExpression: row.cronExpression ?? null,
+          timezone: row.timezone ?? 'UTC',
+          nextFireAt: row.nextFireAt ?? null,
+          expiresAt: row.expiresAt ?? null,
+        })),
+    );
   },
   insert(values) {
     const stored = { ...values, id: randomUUID() } as StoredSchedule;
@@ -137,9 +164,21 @@ beforeEach(async () => {
   await runAs(CREATOR);
 });
 
-/** Later creates come from a new run granted to `userId`. */
-async function runAs(userId: string): Promise<void> {
+/** Later creates come from a new run granted to `userId`, a session of `self` when one is named. */
+async function runAs(userId: string, self?: SessionHotState['target']): Promise<void> {
   runId = randomUUID() as SessionId;
+  if (self) {
+    await setSessionState(redis, {
+      sessionId: runId,
+      tenantId: TENANT,
+      target: self,
+      agentVersion: 'latest',
+      status: 'RUNNING',
+      createdAt: Date.now(),
+      lastUpdatedAt: Date.now(),
+      spaceId: SPACE,
+    });
+  }
   await setRunAccessGrant(redis, TENANT, runId, {
     spaceId: SPACE,
     accessLevel: 'write',
@@ -334,6 +373,99 @@ describe('agent.schedule.create — a schedule is named by its creator, target, 
   });
 });
 
+describe('agent.schedule.create — a one-shot for target self near a schedule of the same agent', () => {
+  const daily = '0 14 * * *';
+  const nextDaily = () =>
+    new Date(getNextCronFireTime(daily, 'UTC', new Date(Date.now() + 600_000))!);
+  const minutesFrom = (at: Date, minutes: number) => new Date(at.getTime() + minutes * 60_000);
+
+  async function standingDaily(target: unknown): Promise<string> {
+    const created = await outputOf(
+      await create(wake({ name: 'desk-daily', target, scheduledAt: undefined, cron: daily })),
+    );
+    await runAs(CREATOR, desk);
+    return created['scheduleId'] as string;
+  }
+
+  it('is refused within the window, and the refusal names the schedule and its time', async () => {
+    const dailyId = await standingDaily(desk);
+    const firesAt = nextDaily();
+    const requested = minutesFrom(firesAt, 2);
+
+    const result = await create(wake({ target: 'self', scheduledAt: requested.toISOString() }));
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.code).toBe('SCHEDULE_FIRE_TIME_COLLISION');
+    expect(result.error?.message).toContain('"desk-daily"');
+    expect(result.error?.message).toContain(firesAt.toISOString());
+    expect(result.error?.message).toContain(
+      `${String(ONE_SHOT_COLLISION_WINDOW_MINUTES)} minutes either side`,
+    );
+    expect(result.error?.details).toEqual({
+      collidesWith: {
+        scheduleId: dailyId,
+        name: 'desk-daily',
+        kind: 'cron',
+        firesAt: firesAt.toISOString(),
+      },
+      requestedAt: requested.toISOString(),
+      windowMinutes: ONE_SHOT_COLLISION_WINDOW_MINUTES,
+    });
+    expect(pending().map((row) => row.name)).toEqual(['desk-daily']);
+  });
+
+  it('is refused within the window of another pending one-shot of the same agent', async () => {
+    const at = minutesFrom(new Date(), 120);
+    await create(wake({ name: 'operator-wake', scheduledAt: at.toISOString() }));
+    await runAs(CREATOR, desk);
+
+    const result = await create(
+      wake({ target: 'self', scheduledAt: minutesFrom(at, -4).toISOString() }),
+    );
+
+    expect(result.error?.code).toBe('SCHEDULE_FIRE_TIME_COLLISION');
+    expect(result.error?.message).toContain('"operator-wake"');
+    expect(result.error?.message).toContain(at.toISOString());
+  });
+
+  it('succeeds outside the window for the same agent', async () => {
+    await standingDaily(desk);
+
+    const later = await outputOf(
+      await create(
+        wake({ target: 'self', scheduledAt: minutesFrom(nextDaily(), 6).toISOString() }),
+      ),
+    );
+
+    expect(pending().map((row) => row.id)).toContain(later['scheduleId']);
+  });
+
+  it('succeeds within the window of a schedule of a different agent', async () => {
+    await standingDaily({ kind: 'custom-agent', agentId: OTHER_AGENT });
+
+    const same = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: nextDaily().toISOString() })),
+    );
+
+    expect(pending().map((row) => row.id)).toContain(same['scheduleId']);
+  });
+
+  it('re-arming its own pending one-shot under the same name replaces it, not refuses it', async () => {
+    await runAs(CREATOR, desk);
+    const at = minutesFrom(new Date(), 120);
+    const first = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: at.toISOString() })),
+    );
+    await runAs(CREATOR, desk);
+
+    const rearmed = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: minutesFrom(at, 1).toISOString() })),
+    );
+
+    expect(rearmed['replacedScheduleIds']).toEqual([first['scheduleId']]);
+  });
+});
+
 describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
   function recordingTx() {
     const recorded = { executed: [] as SQL[], where: [] as SQL[], set: [] as unknown[] };
@@ -404,6 +536,28 @@ describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
       'platform-role',
       'cybernetic-helmsman',
     ]);
+  });
+
+  it('reads the active start_run schedules of the same space and target, whatever their creator or name', async () => {
+    const where: SQL[] = [];
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: (condition: SQL) => {
+            where.push(condition);
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    await tenantScheduleCreateStore(tx).activeForTarget(identity);
+
+    const query = render(where[0]!);
+    expect(query.sql).not.toContain('"creator_user_id"');
+    expect(query.sql).not.toContain('"name"');
+    expect(query.sql).toContain('"target_system_role" is null');
+    expect(query.params).toEqual([SPACE, 'active', 'start_run', 'custom-agent', DESK_AGENT]);
   });
 
   // scheduleCreateReplace.pg.test.ts runs two creates at once against Postgres.
