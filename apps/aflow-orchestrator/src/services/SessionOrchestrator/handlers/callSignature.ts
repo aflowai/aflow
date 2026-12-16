@@ -184,6 +184,15 @@ export function callSignatureToolIds(callSignature: string): string[] {
   return toolIds;
 }
 
+/** How many times the agent called each tool in the signature window. */
+export function toolCallCounts(recentSignatures: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const signature of recentSignatures)
+    for (const toolId of callSignatureToolIds(signature))
+      counts.set(toolId, (counts.get(toolId) ?? 0) + 1);
+  return counts;
+}
+
 /**
  * The tools the agent called in the signature window that the turn's surface
  * no longer carries, first-called first. A model whose tool has left the

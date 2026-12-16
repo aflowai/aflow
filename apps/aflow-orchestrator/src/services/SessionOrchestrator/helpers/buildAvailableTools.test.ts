@@ -30,7 +30,7 @@ import {
   MAX_PINNED_SCHEMA_TOKENS,
   PROMOTED_SCHEMA_TOKEN_MARGIN,
 } from '@aflow/schemas';
-import { CYBERNETIC_AGENTS } from '@aflow/platform-artifacts';
+import { CYBERNETIC_AGENTS, withCountedPins } from '@aflow/platform-artifacts';
 import { classifyOrchestratorError } from '../../../lib/errorClassifier.js';
 import { effectiveOperationIdForSpec } from './toolAccess.js';
 import {
@@ -239,6 +239,160 @@ describe('buildAvailableTools — Helmsman schema budget', () => {
         overflow,
       ]),
     ).toThrow('Pinned tool schemas exceed the token budget');
+  });
+
+  it('trims counted pins past the pinned ceiling instead of throwing, and keeps the floor', () => {
+    const { agent, stepId, catalog } = authoredAgent('cybernetic-helmsman');
+    const pinnedTokens = buildAvailableTools(agent, stepId, catalog).reduce(
+      (sum, tool) => sum + estimateToolSchemaTokens(tool),
+      0,
+    );
+    const counted = 'workflow.wait';
+    const countedTokens = estimateToolSchemaTokens(
+      buildAvailableTools(agent, stepId, { ...catalog, coreOperations: [counted] }).find(
+        (tool) => tool.toolId === counted,
+      )!,
+    );
+    // The filler leaves less room than the counted pin needs.
+    const filler = mcpSpecOfTokens('pinned', MAX_PINNED_SCHEMA_TOKENS - pinnedTokens - 5);
+    expect(countedTokens).toBeGreaterThan(5);
+    const withCount = { ...catalog, coreOperations: [...catalog.coreOperations, counted] };
+    const build = (promoted?: Record<string, VirtualToolEntry>) =>
+      buildAvailableTools(
+        agent,
+        stepId,
+        withCount,
+        promoted,
+        undefined,
+        undefined,
+        undefined,
+        [filler],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        new Set([counted]),
+      );
+    const ids = build().map((tool) => tool.toolId);
+    expect(ids).not.toContain(counted);
+    for (const id of catalog.coreOperations.filter((op) => getOperation(op)?.agentTool))
+      expect(ids).toContain(id);
+    // A trimmed counted pin the agent promoted still loads as a promoted tool.
+    expect(build({ [counted]: { discoveredAtTurn: 1 } }).map((tool) => tool.toolId)).toContain(
+      counted,
+    );
+  });
+
+  it('pins a counted operation that fits beside the pinned tier', () => {
+    const { agent, stepId, catalog } = authoredAgent('cybernetic-helmsman');
+    const counted = 'workflow.wait';
+    const tools = buildAvailableTools(
+      agent,
+      stepId,
+      { ...catalog, coreOperations: [...catalog.coreOperations, counted] },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      new Set([counted]),
+    );
+    const spec = tools.find((tool) => tool.toolId === counted);
+    expect(spec).toBeDefined();
+    expect(spec?.discoveredAtTurn).toBeUndefined();
+  });
+
+  it('trims counted pins past MAX_TOTAL_TOOLS instead of throwing', () => {
+    const { agent, stepId, catalog } = authoredAgent('cybernetic-helmsman');
+    const pinnedCount = buildAvailableTools(agent, stepId, catalog).length;
+    const fillers = Array.from({ length: MAX_TOTAL_TOOLS - pinnedCount }, (_, i) =>
+      makeMcpSpec('srv', `filler${String(i)}`),
+    );
+    const counted = 'workflow.wait';
+    const tools = buildAvailableTools(
+      agent,
+      stepId,
+      { ...catalog, coreOperations: [...catalog.coreOperations, counted] },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fillers,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      new Set([counted]),
+    );
+    expect(tools.map((tool) => tool.toolId)).not.toContain(counted);
+    expect(tools).toHaveLength(MAX_TOTAL_TOOLS);
+  });
+
+  it('keeps an operator pin the agent called ahead of counted pins on a full pinned tier', () => {
+    const { agent, stepId, catalog } = authoredAgent('cybernetic-helmsman');
+    const operatorPin = 'workflow.wait';
+    const counted = 'workflow.run.detail';
+    const directives = {
+      capabilityDiscovery: { operationPlacements: { [operatorPin]: 'always_on' } },
+    };
+    const composed = withCountedPins(
+      {
+        coreOperations: catalog.coreOperations,
+        promotableOperations: catalog.discovery?.allowedOperationIds ?? [],
+      },
+      new Map([
+        [operatorPin, 2],
+        [counted, 5],
+      ]),
+      directives.capabilityDiscovery,
+    );
+    expect(composed.countedOperations).toEqual([counted]);
+    const placed = applyCapabilitySettings(
+      { ...catalog, coreOperations: composed.coreOperations },
+      directives,
+    ).catalogConfig!;
+    expect(placed.discovery?.allowedOperationIds).not.toContain(operatorPin);
+    const withoutCount = buildAvailableTools(agent, stepId, {
+      ...placed,
+      coreOperations: (placed.coreOperations ?? []).filter((id) => id !== counted),
+    });
+    expect(withoutCount.map((tool) => tool.toolId)).toContain(operatorPin);
+    const fillers = Array.from({ length: MAX_TOTAL_TOOLS - withoutCount.length }, (_, i) =>
+      makeMcpSpec('srv', `filler${String(i)}`),
+    );
+    const ids = buildAvailableTools(
+      agent,
+      stepId,
+      placed,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fillers,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      new Set(composed.countedOperations),
+    ).map((tool) => tool.toolId);
+    expect(ids).toContain(operatorPin);
+    expect(ids).not.toContain(counted);
   });
 
   it('keeps the promotion margin for promoted tools when the pinned tier is full', () => {

@@ -39,7 +39,7 @@ export { CAPABILITY_FLOWS, ML_PREDICTION_AGENT } from './capabilityAgents.js';
 export {
   CYBERNETIC_AGENTS,
   CYBERNETIC_SYSTEM_ROLES,
-  HELMSMAN_BASIC_OPERATIONS,
+  HELMSMAN_PINNED_FLOOR,
   HELMSMAN_DISCOVERY_PRESET,
   RUNNER_PROMPT_TEMPLATE,
   SHARED_EVIDENCE_DIRECTIVE,
@@ -156,6 +156,8 @@ export {
   resolveHelmsmanBaseSurface,
   resolveHelmsmanCapabilities,
   estimateOperationTokens,
+  withCountedPins,
+  HELMSMAN_COUNTED_PIN_MIN_CALLS,
 } from './helmsmanCapabilities.js';
 
 export {

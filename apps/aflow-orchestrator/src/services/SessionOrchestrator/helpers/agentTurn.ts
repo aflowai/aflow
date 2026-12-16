@@ -73,11 +73,12 @@ import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
 import { readUnrunToolResults } from './unrunToolCalls.js';
-import { loopVarKeys } from '../handlers/callSignature.js';
+import { loopVarKeys, toolCallCounts } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import {
   assertCoreMcpSchemaBudget,
+  fitCountedPins,
   fitToolsToSchemaBudget,
   measureSchemaBudget,
   SCHEMA_BUDGET_VAR,
@@ -105,7 +106,7 @@ import {
   resolveRoleModel,
   resolveRoleReasoning,
 } from '@aflow/schemas';
-import { resolveHelmsmanBaseSurface } from '@aflow/platform-artifacts';
+import { resolveHelmsmanBaseSurface, withCountedPins } from '@aflow/platform-artifacts';
 
 function formatDelegationFieldForPrompt(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -393,6 +394,7 @@ export function buildAvailableTools(
   coreMcpToolIds?: ReadonlySet<string>,
   onDemandOperationIds?: ReadonlySet<string>,
   discoveredAgentLinkToolSpecs?: AgentToolSpec[],
+  countedOperationIds?: ReadonlySet<string>,
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -441,11 +443,16 @@ export function buildAvailableTools(
     );
   }
 
-  // 2. Core virtual tools (from catalog.coreOperations)
+  // 2. Core virtual tools (from catalog.coreOperations). A pin added by a call
+  // count waits until the rest of the pinned tier is known, then takes only
+  // the room left (Plan 352 §3.1).
+  const countedSpecs: Array<{ opId: string; spec: AgentToolSpec }> = [];
   if (catalogConfig?.coreOperations) {
     for (const opId of catalogConfig.coreOperations) {
       const spec = buildCoreToolSpec(opId);
-      if (spec) tools.push(spec);
+      if (!spec) continue;
+      if (countedOperationIds?.has(opId)) countedSpecs.push({ opId, spec });
+      else tools.push(spec);
     }
   }
 
@@ -531,8 +538,7 @@ export function buildAvailableTools(
   );
   for (const spec of admittedConnections) tools.push(spec);
 
-  const pinnedCount = tools.length;
-  const cappedCount = pinnedCount - uncappedCount;
+  const cappedCount = tools.length - uncappedCount;
   if (cappedCount > MAX_TOTAL_TOOLS) {
     // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
     // message, so the operator-facing refusal names them. The breakdown stays
@@ -541,7 +547,8 @@ export function buildAvailableTools(
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
-    const coreOpsCount = (catalogConfig?.coreOperations?.length ?? 0) - onDemandOpCount;
+    const coreOpsCount =
+      (catalogConfig?.coreOperations?.length ?? 0) - onDemandOpCount - countedSpecs.length;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
       cappedCount -
@@ -566,10 +573,26 @@ export function buildAvailableTools(
   }
   if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(coreMcpToolSpecs);
 
+  const admittedCounted = new Set(
+    fitCountedPins(
+      tools,
+      countedSpecs.map((c) => c.spec),
+      MAX_TOTAL_TOOLS - cappedCount,
+    ),
+  );
+  for (const spec of admittedCounted) tools.push(spec);
+  const pinnedCount = tools.length;
+
   // 5. Session-discovered virtual tools (from ai.agent._virtualTools state var)
   if (virtualToolsState) {
-    // Collect core operation IDs and agent IDs to avoid double-promoting
-    const coreOpIds = new Set(catalogConfig?.coreOperations ?? []);
+    // Collect core operation IDs and agent IDs to avoid double-promoting. A
+    // counted pin left off the pinned tier may still load as a promoted tool.
+    const trimmedCounted = new Set(
+      countedSpecs.filter((c) => !admittedCounted.has(c.spec)).map((c) => c.opId),
+    );
+    const coreOpIds = new Set(
+      (catalogConfig?.coreOperations ?? []).filter((id) => !trimmedCounted.has(id)),
+    );
     const coreAgentIds = new Set((catalogConfig?.coreAgents ?? []).map((id) => `agent:${id}`));
 
     // Sort discovered tools by lastUsedAtTurn (most recently used first) for LRU
@@ -1111,20 +1134,30 @@ export async function buildAgentTurnInput(
   )?.space?.directives;
   const isHelmsman = isCyberneticHelmsman(agentDef.metadata, spaceDirectivesForDiscovery);
 
+  let countedOperationIds: ReadonlySet<string> | undefined;
   if (catalogConfig && isHelmsmanDefinition(agentDef.metadata)) {
-    const composed = resolveHelmsmanBaseSurface(
-      processEditionDescriptor(),
-      isHelmsman
-        ? (
-            spaceDirectivesForDiscovery as
-              { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
-          )?.capabilityDiscovery
-        : undefined,
-      {
+    // The basics follow the conversation's call counts (Plan 352 §3.1). The
+    // count reads the operator's placements, so an operator pin is never a
+    // counted pin. An on_demand or off placement still applies after the
+    // count. The assembler admits a counted pin only while the pinned tier
+    // has room.
+    const operatorDiscovery = isHelmsman
+      ? (
+          spaceDirectivesForDiscovery as
+            { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
+        )?.capabilityDiscovery
+      : undefined;
+    const composed = withCountedPins(
+      resolveHelmsmanBaseSurface(processEditionDescriptor(), operatorDiscovery, {
         coreOperations: catalogConfig.coreOperations ?? [],
         promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
-      },
+      }),
+      toolCallCounts(
+        readInlineVar(runtimeState, loopVarKeys(stepDef.stepId).recentSignatures, [] as string[]),
+      ),
+      operatorDiscovery,
     );
+    countedOperationIds = new Set(composed.countedOperations);
     catalogConfig = {
       ...catalogConfig,
       coreOperations: composed.coreOperations,
@@ -1265,6 +1298,7 @@ export async function buildAgentTurnInput(
         coreMcpToolIds,
         onDemandOperationIds,
         discoveredAgentLinkToolSpecs,
+        countedOperationIds,
       ),
   });
   const availableTools = surface.tools;
