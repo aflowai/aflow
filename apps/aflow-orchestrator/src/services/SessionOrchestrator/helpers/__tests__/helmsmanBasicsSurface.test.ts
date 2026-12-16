@@ -50,7 +50,7 @@ vi.mock('../pinnedConnectionTools.js', async (orig) => ({
 
 const { buildAgentTurnInput, PROMOTED_TOOL_IDLE_TURNS, TOOL_SURFACE_VAR } =
   await import('../agentTurn.js');
-const { CYBERNETIC_AGENTS, HELMSMAN_BASIC_OPERATIONS, HELMSMAN_DISCOVERY_PRESET } =
+const { CYBERNETIC_AGENTS, HELMSMAN_PINNED_FLOOR, HELMSMAN_DISCOVERY_PRESET } =
   await import('@aflow/platform-artifacts');
 const {
   CAPABILITY_AWARENESS_TOKEN_BUDGET,
@@ -61,6 +61,7 @@ const {
 } = await import('@aflow/schemas');
 const { createMemoryPayloadStore } = await import('@aflow/payload-store');
 const { buildOnDemandIdIndex } = await import('../onDemandIdIndex.js');
+const { buildCallSignature, loopVarKeys } = await import('../../handlers/callSignature.js');
 
 /** The ids the index names, read back from its `- group: verb, verb` lines. */
 function idsListed(markdown: string): Map<string, string[]> {
@@ -147,21 +148,72 @@ const platformTools = (toolIds: string[]): string[] =>
 const onDemand = (): string[] =>
   HELMSMAN_DISCOVERY_PRESET.filter((id) => isOperationComposed(id, processEditionDescriptor()));
 
+describe('the basics follow call counts (Plan 352 §3.1)', () => {
+  /** The signature window a run of turns leaves, one turn's calls per entry. */
+  const history = (...turns: string[][]) => ({
+    [loopVarKeys(turnStep.stepId).recentSignatures]: {
+      ref: {
+        kind: 'inline',
+        value: turns.map((ids) => buildCallSignature(ids.map((toolId) => ({ toolId, args: {} })))),
+      },
+    },
+  });
+
+  it('pins the floor alone on a fresh conversation with no history', async () => {
+    const turn = await assemble();
+    expect(platformTools(turn.toolIds).sort()).toEqual([...HELMSMAN_PINNED_FLOOR].sort());
+  });
+
+  it('pins a tool called often in recent history, and lists it no longer as on demand', async () => {
+    const turn = await assemble(
+      {},
+      helmsman,
+      history(['workflow.run.start'], ['workflow.wait'], ['workflow.wait', 'workflow.run.detail']),
+    );
+    expect(turn.toolIds).toContain('workflow.wait');
+    for (const id of HELMSMAN_PINNED_FLOOR) expect(turn.toolIds).toContain(id);
+    expect([...idsListed(turn.awareness).values()].flat()).not.toContain('workflow.wait');
+  });
+
+  it('leaves a tool never called, or called once, on demand', async () => {
+    const turn = await assemble(
+      {},
+      helmsman,
+      history(['workflow.run.start'], ['workflow.wait'], ['workflow.wait']),
+    );
+    expect(turn.toolIds).not.toContain('plan.node.update');
+    expect(turn.toolIds).not.toContain('workflow.run.start');
+    expect(idsListed(turn.awareness).get('plan.node')).toContain('plan.node.update');
+  });
+
+  it('never pins by count an operation outside the promotable ceiling', async () => {
+    const outside = 'agent.control.delegate';
+    expect(getOperation(outside)).toBeDefined();
+    expect(HELMSMAN_DISCOVERY_PRESET).not.toContain(outside);
+    const turn = await assemble({}, helmsman, history([outside], [outside]));
+    expect(turn.toolIds).not.toContain(outside);
+  });
+
+  it('lets an operator placement override a count', async () => {
+    const turn = await assemble(
+      { capabilityDiscovery: { operationPlacements: { 'workflow.wait': 'off' } } },
+      helmsman,
+      history(['workflow.wait'], ['workflow.wait']),
+    );
+    expect(turn.toolIds).not.toContain('workflow.wait');
+  });
+});
+
 describe('the Helmsman basics (Plan 352 §3.1)', () => {
-  it('pins exactly the basics', async () => {
-    expect([...HELMSMAN_BASIC_OPERATIONS].sort()).toEqual(
+  it('names the four reach operations as the floor', () => {
+    expect([...HELMSMAN_PINNED_FLOOR].sort()).toEqual(
       [
         'catalog.skill.search',
         'catalog.tool.promote',
         'catalog.tool.search',
         'memory.store.get',
-        'workflow.run.start',
-        'workflow.wait',
-        'workflow.run.detail',
       ].sort(),
     );
-    const turn = await assemble();
-    expect(platformTools(turn.toolIds).sort()).toEqual([...HELMSMAN_BASIC_OPERATIONS].sort());
   });
 
   it('keeps a graph tool on the surface regardless of the basics rule', async () => {
@@ -190,7 +242,7 @@ describe('the Helmsman basics (Plan 352 §3.1)', () => {
       capabilityDiscovery: { operationPlacements: { 'workflow.manage.get': 'always_on' } },
     });
     expect(turn.toolIds).toContain('workflow.manage.get');
-    for (const id of HELMSMAN_BASIC_OPERATIONS) expect(turn.toolIds).toContain(id);
+    for (const id of HELMSMAN_PINNED_FLOOR) expect(turn.toolIds).toContain(id);
     expect(idsListed(turn.awareness).get('workflow.manage')).not.toContain('workflow.manage.get');
   });
 });
@@ -207,7 +259,7 @@ describe('the awareness block lists every on-demand id by group (Plan 352 S4)', 
     const turn = await assemble();
     const listed = [...idsListed(turn.awareness).values()].flat();
     expect(listed.sort()).toEqual([...new Set(onDemand())].sort());
-    for (const id of HELMSMAN_BASIC_OPERATIONS) expect(listed).not.toContain(id);
+    for (const id of HELMSMAN_PINNED_FLOOR) expect(listed).not.toContain(id);
   });
 
   it('leaves a bound integration behind search', async () => {
@@ -238,10 +290,7 @@ describe('a demotion appends a reminder (Plan 352 S4 exit)', () => {
   const variables = (promoted: Record<string, unknown>) => ({
     'ai.agent._virtualTools': inline(promoted),
     [`ai.agent.turnNumber.${turnStep.stepId}`]: inline(turnNumber),
-    [`${TOOL_SURFACE_VAR}.${turnStep.stepId}`]: inline([
-      ...HELMSMAN_BASIC_OPERATIONS,
-      'plan.node.get',
-    ]),
+    [`${TOOL_SURFACE_VAR}.${turnStep.stepId}`]: inline([...HELMSMAN_PINNED_FLOOR, 'plan.node.get']),
   });
   const idle = { 'plan.node.get': { discoveredAtTurn: 1, lastUsedAtTurn: 2 } };
 

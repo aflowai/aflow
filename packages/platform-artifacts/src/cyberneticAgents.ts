@@ -7,29 +7,22 @@ import {
 } from '@aflow/schemas';
 
 /**
- * The Helmsman's every-turn set (Plan 352 §3.1): without these, an on-demand
- * tool, a cleared tool result or an installed skill cannot be reached at all.
- * A tool joins only when a need for it is confirmed from use (§3.2), and the
- * S4 exit confirmed the four commented below.
+ * The Helmsman's pinned floor (Plan 352 §3.1): the four operations through
+ * which every other tool, a cleared tool result or an installed skill is
+ * reached. A conversation with no call history pins these alone. Every other
+ * basic follows the conversation's call counts (`withCountedPins`).
  */
-export const HELMSMAN_BASIC_OPERATIONS: readonly string[] = [
+export const HELMSMAN_PINNED_FLOOR: readonly string[] = [
   'catalog.tool.search',
-  // Confirmed from use: the Helmsman promoted on-demand tools.
   'catalog.tool.promote',
   'catalog.skill.search',
   'memory.store.get',
-  // Confirmed from use: the Helmsman started runs.
-  'workflow.run.start',
-  // Confirmed from use: the Helmsman waited on runs, its most frequent call.
-  'workflow.wait',
-  // Confirmed from use: the Helmsman verified runs.
-  'workflow.run.detail',
 ];
 
 /**
  * Op-level discovery ceiling for the Helmsman — every operation it may promote
- * at runtime. This is ON TOP OF the basics in `coreOperations` below (the
- * every-turn set, Plan 352 §3.1). Everything else is on demand by default, and
+ * at runtime. This is ON TOP OF the floor in `coreOperations` below (Plan 352
+ * §3.1). Everything else is on demand until call counts pin it, and
  * the awareness block lists each id here by group, so the agent promotes by id
  * without a search.
  *
@@ -102,7 +95,11 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   'workflow.campaign.get',
   'ui.artifact.render',
   'ui.surface.visualize',
-  // Route skills beside the pinned run tools (HELMSMAN_BASIC_OPERATIONS).
+  // Start, wait on and verify a skill run. A conversation that calls one
+  // often pins it (`withCountedPins`).
+  'workflow.run.start',
+  'workflow.wait',
+  'workflow.run.detail',
   'workflow.manage.get',
   'workflow.run.resume',
   'workflow.run.cancel',
@@ -794,10 +791,10 @@ function buildCyberneticHelmsman(): CapabilityFlowDefinition {
             maxParallel: 5,
           },
           catalog: {
-            // The basics (Plan 352 §3.1). Every other operation is on demand
-            // (HELMSMAN_DISCOVERY_PRESET), and an operator pins one again per
-            // space in Space Settings.
-            coreOperations: [...HELMSMAN_BASIC_OPERATIONS],
+            // The floor (Plan 352 §3.1). Every other operation is on demand
+            // (HELMSMAN_DISCOVERY_PRESET) until the conversation's call counts
+            // pin it, and an operator pins one per space in Space Settings.
+            coreOperations: [...HELMSMAN_PINNED_FLOOR],
             coreAgents: [],
             format: 'compact',
             // Op-level discovery ceiling (Plan 233 Part 3) — the curated

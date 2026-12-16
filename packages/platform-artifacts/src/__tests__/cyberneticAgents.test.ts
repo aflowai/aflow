@@ -56,13 +56,14 @@ describe('platform-artifacts cybernetic ensemble — runtime source of truth', (
     expect(helmsman).toBeDefined();
     const steps = helmsman!.steps as Array<Record<string, unknown>>;
     // The redundant wrapper step is gone. workflow.run.start is a native
-    // operation, pinned among the Plan 352 basics, whose arg is `slug` (the wrapper's
+    // operation, promotable and pinned once the conversation calls it often
+    // (Plan 352 §3.1), whose arg is `slug` (the wrapper's
     // required `workflowSlug` arg — absent when Helmsman called it with only
     // `slug` — was the footgun).
     expect(steps.find((s) => s['stepId'] === 'start-workflow')).toBeUndefined();
 
     const agentStep = steps.find((s) => s['stepId'] === 'agent');
-    expect(helmsmanCoreOperations()).toContain('workflow.run.start');
+    expect(HELMSMAN_DISCOVERY_PRESET).toContain('workflow.run.start');
 
     // An agent step's onSuccess edges double as its graph-tool surface; the
     // only remaining graph tool is run-coach (learner.review.request — the

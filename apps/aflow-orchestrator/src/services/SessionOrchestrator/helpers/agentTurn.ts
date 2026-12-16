@@ -73,7 +73,7 @@ import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
 import { readUnrunToolResults } from './unrunToolCalls.js';
-import { loopVarKeys } from '../handlers/callSignature.js';
+import { loopVarKeys, toolCallCounts } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import {
@@ -105,7 +105,7 @@ import {
   resolveRoleModel,
   resolveRoleReasoning,
 } from '@aflow/schemas';
-import { resolveHelmsmanBaseSurface } from '@aflow/platform-artifacts';
+import { resolveHelmsmanBaseSurface, withCountedPins } from '@aflow/platform-artifacts';
 
 function formatDelegationFieldForPrompt(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -1112,18 +1112,25 @@ export async function buildAgentTurnInput(
   const isHelmsman = isCyberneticHelmsman(agentDef.metadata, spaceDirectivesForDiscovery);
 
   if (catalogConfig && isHelmsmanDefinition(agentDef.metadata)) {
-    const composed = resolveHelmsmanBaseSurface(
-      processEditionDescriptor(),
-      isHelmsman
-        ? (
-            spaceDirectivesForDiscovery as
-              { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
-          )?.capabilityDiscovery
-        : undefined,
-      {
-        coreOperations: catalogConfig.coreOperations ?? [],
-        promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
-      },
+    // The basics follow the conversation's call counts (Plan 352 §3.1). They
+    // are pinned before the operator's placements, so a placement still wins.
+    const composed = withCountedPins(
+      resolveHelmsmanBaseSurface(
+        processEditionDescriptor(),
+        isHelmsman
+          ? (
+              spaceDirectivesForDiscovery as
+                { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
+            )?.capabilityDiscovery
+          : undefined,
+        {
+          coreOperations: catalogConfig.coreOperations ?? [],
+          promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
+        },
+      ),
+      toolCallCounts(
+        readInlineVar(runtimeState, loopVarKeys(stepDef.stepId).recentSignatures, [] as string[]),
+      ),
     );
     catalogConfig = {
       ...catalogConfig,

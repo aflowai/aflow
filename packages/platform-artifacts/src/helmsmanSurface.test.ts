@@ -4,7 +4,7 @@ import { isOperationComposed } from '@aflow/schemas';
 import { composeHelmsmanSurface } from './helmsmanSurface.js';
 import {
   CYBERNETIC_AGENTS,
-  HELMSMAN_BASIC_OPERATIONS,
+  HELMSMAN_PINNED_FLOOR,
   HELMSMAN_DISCOVERY_PRESET,
 } from './cyberneticAgents.js';
 
@@ -113,12 +113,9 @@ describe('composeHelmsmanSurface', () => {
         'catalog.tool.promote',
         'catalog.tool.search',
         'memory.store.get',
-        'workflow.run.start',
-        'workflow.wait',
-        'workflow.run.detail',
       ].sort(),
     );
-    expect(authored.coreOperations).toEqual([...HELMSMAN_BASIC_OPERATIONS]);
+    expect(authored.coreOperations).toEqual([...HELMSMAN_PINNED_FLOOR]);
     for (const lanes of [HOSTED, APPLIANCE, { ...APPLIANCE, hostLane: 'absent' as const }]) {
       expect(composeHelmsmanSurface(authored, lanes).coreOperations).toEqual([
         ...authored.coreOperations,

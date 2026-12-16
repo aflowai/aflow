@@ -1,7 +1,7 @@
 /**
  * The Helmsman's tool surface, composed for the edition the process runs as.
  *
- * Every edition pins the same basics (Plan 352 §3.1), so the edition decides
+ * Every edition pins the same floor (Plan 352 §3.1), so the edition decides
  * only which lanes exist. The machine reads, the harness and the browser are on
  * demand like every other operation: the awareness block names each id, so one
  * promotion reaches any of them. An operator pins one per space in Space Settings.
