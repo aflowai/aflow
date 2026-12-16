@@ -3,6 +3,7 @@ import { SkillAwarenessEntrySchema } from '../cybernetic/skillDiscovery.js';
 import { InstalledAppletSummarySchema } from '../applet/installed.js';
 import { SpaceAutonomySchema, SpaceStoreUpdatesSchema } from '../models/spaceAutonomy.js';
 import { StoreFollowedUpdateSchema } from '../store/updateContracts.js';
+import { PersistentAgentTargetSchema } from './agentTarget.js';
 import {
   HostMergePostureSchema,
   HostPublishedChecksSchema,
@@ -409,6 +410,27 @@ export const SpaceContextComputeSectionSchema = z.object({
   guidance: z.string(),
 });
 
+/**
+ * Every agent of the space, as its stored record has it: the platform roles
+ * the registry holds and the agents the operator made (archived ones left
+ * out). Name and description are the record's own, never a model's words,
+ * so the block's purpose line is derived from them and nothing else.
+ */
+export const SpaceContextAgentsSectionSchema = z.object({
+  items: z.array(
+    z.object({
+      name: z.string(),
+      slug: z.string(),
+      description: z.string().optional(),
+      /** The `target` agent.control.delegate takes. */
+      target: PersistentAgentTargetSchema,
+    }),
+  ),
+  total: z.number().int().nonnegative(),
+  guidance: z.string(),
+});
+export type SpaceContextAgentsSection = z.infer<typeof SpaceContextAgentsSectionSchema>;
+
 export const SpaceContextSkillsSectionSchema = z.object({
   pinned: z.array(SkillAwarenessEntrySchema),
   total: z.number().int().nonnegative(),
@@ -560,6 +582,8 @@ export const SpaceContextSchema = z.object({
   /** Never handed to the model in this block — see `TriggerTimeSchema`. */
   triggerTimes: z.array(TriggerTimeSchema).optional(),
   compute: SpaceContextComputeSectionSchema.optional(),
+  /** Rendered for the Helmsman only (Plan 352 S5). Every other role's block leaves it out. */
+  agents: SpaceContextAgentsSectionSchema.optional(),
   skills: SpaceContextSkillsSectionSchema.optional(),
   applets: SpaceContextAppletsSectionSchema.optional(),
   autonomy: SpaceContextAutonomySectionSchema.optional(),

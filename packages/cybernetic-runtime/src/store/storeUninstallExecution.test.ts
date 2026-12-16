@@ -60,6 +60,8 @@ const store = vi.hoisted(() => ({
   uiArtifactByKey: new Map<string, { id: string; content_hash: string }>(),
   uiArtifactSoftDeletes: [] as string[],
   artifactBindingDeletes: [] as string[],
+  liveAgentIdBySlug: new Map<string, string>(),
+  archivedAgentIds: [] as string[],
 }));
 
 const dialect = new PgDialect();
@@ -171,6 +173,16 @@ function applyExecute(query: SQL): unknown[] {
     store.artifactBindingDeletes.push(bindingId);
     return [];
   }
+  if (text.includes('SELECT id FROM agents')) {
+    const [, slug] = params as [string, string];
+    const id = store.liveAgentIdBySlug.get(slug);
+    return id === undefined ? [] : [{ id }];
+  }
+  if (text.includes('UPDATE agents SET archived_at')) {
+    const [agentId] = params as [string];
+    store.archivedAgentIds.push(agentId);
+    return [];
+  }
   throw new Error(`storeUninstallExecution.test: unhandled SQL: ${text}`);
 }
 
@@ -230,9 +242,15 @@ vi.mock('./connectorUninstall.js', async (importOriginal) => {
 
 const publishApiCatalogInvalidation = vi.hoisted(() => vi.fn());
 const publishMcpCatalogInvalidation = vi.hoisted(() => vi.fn());
+const bumpSpaceContextGen = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@aflow/redis', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, publishApiCatalogInvalidation, publishMcpCatalogInvalidation };
+  return {
+    ...orig,
+    publishApiCatalogInvalidation,
+    publishMcpCatalogInvalidation,
+    bumpSpaceContextGen,
+  };
 });
 
 const { executeStoreUninstall, executeStoreUninstallPreview } =
@@ -369,6 +387,8 @@ beforeEach(() => {
   store.uiArtifactByKey = new Map();
   store.uiArtifactSoftDeletes = [];
   store.artifactBindingDeletes = [];
+  store.liveAgentIdBySlug = new Map();
+  store.archivedAgentIds = [];
   vi.clearAllMocks();
   countActiveRepoDependents.mockResolvedValue(0);
 });
@@ -489,6 +509,24 @@ describe('executeStoreUninstall — claims', () => {
     expect(store.installs).toHaveLength(0);
     expect(store.artifacts).toHaveLength(0);
     expect(store.claims).toHaveLength(0);
+  });
+
+  it('an archived bundled agent moves the space context generation after commit', async () => {
+    seedDirectSkill();
+    store.artifacts.push(artifactRow('skill-a', 'agent', 'skill-a-wf'));
+    store.liveAgentIdBySlug.set('skill-a-wf', 'agent-1');
+    const result = await uninstall();
+    expect(result.ok).toBe(true);
+    expect(store.archivedAgentIds).toEqual(['agent-1']);
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('an uninstall that archives no agent leaves the space context generation alone', async () => {
+    seedDirectSkill();
+    const result = await uninstall();
+    expect(result.ok).toBe(true);
+    expect(bumpSpaceContextGen).not.toHaveBeenCalled();
   });
 
   it('bundle-claimed: a direct uninstall only releases the direct claim', async () => {

@@ -56,6 +56,34 @@ export const APPLETS_START_GUIDANCE =
   'Start one with ui.applet.instantiate {artifactId}. Its live instances and their actions ' +
   'surface automatically.';
 
+/** How many words of an agent's description its purpose line keeps. */
+export const AGENT_PURPOSE_WORDS = 12;
+
+/**
+ * An agent's purpose line: the first sentence of its stored description, cut
+ * at {@link AGENT_PURPOSE_WORDS} words. Derived, never written, so the line
+ * says what the operator wrote and nothing a model chose. A mark with no
+ * letter or digit, such as a dash, is not counted as a word.
+ */
+export function agentPurposeLine(description: string | undefined): string | undefined {
+  const text = description?.replace(/\s+/g, ' ').trim();
+  if (!text) return undefined;
+  const sentenceEnd = text.search(/[.!?](\s|$)/);
+  const sentence = sentenceEnd === -1 ? text : text.slice(0, sentenceEnd + 1);
+  const tokens = sentence.split(' ');
+  let words = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (/[\p{L}\p{N}]/u.test(tokens[i] ?? '')) words++;
+    if (words === AGENT_PURPOSE_WORDS && i < tokens.length - 1) {
+      return `${tokens
+        .slice(0, i + 1)
+        .join(' ')
+        .replace(/[,;:]$/, '')}…`;
+    }
+  }
+  return sentence;
+}
+
 const OpenPathSchema = z.string().startsWith(SPACE_CONTEXT_FOLD_PATH);
 
 export const SpaceContextViewSchema = z.object({
@@ -144,6 +172,13 @@ export const SpaceContextViewSchema = z.object({
       open: OpenPathSchema,
     })
     .optional(),
+  agents: z
+    .object({
+      items: z.array(z.object({ name: z.string(), purpose: z.string().optional() })),
+      total: z.number().int().nonnegative(),
+      open: OpenPathSchema,
+    })
+    .optional(),
   skills: SpaceContextSkillsSectionSchema.optional(),
   applets: z
     .object({
@@ -185,7 +220,8 @@ export type SpaceContextView = z.infer<typeof SpaceContextViewSchema>;
  * needs to route, with every other detail folded behind an `open` path into
  * the stored context. Space, rules, skills, autonomy and navigation stay whole
  * because they govern every turn. A guidance line stays where it says what is
- * callable or what waits on the operator.
+ * callable or what waits on the operator. Each agent is named with its
+ * purpose line, so the agent can say what each is for without opening a fold.
  *
  * `context` is the model-facing projection, and the caller stores that same
  * object at {@link SPACE_CONTEXT_FOLD_PATH}, so every `open` path resolves.
@@ -284,6 +320,18 @@ export function foldSpaceContextForModel(context: SpaceContext): SpaceContextVie
       networkEgress: context.compute.networkEgress,
       guidance: COMPUTE_CALLABLE_GUIDANCE,
       open: spaceContextFoldPath('compute'),
+    };
+  }
+
+  if (context.agents) {
+    const agents = context.agents;
+    view.agents = {
+      items: agents.items.map(({ name, description }) => {
+        const purpose = agentPurposeLine(description);
+        return { name, ...(purpose ? { purpose } : {}) };
+      }),
+      total: agents.total,
+      open: spaceContextFoldPath('agents'),
     };
   }
 

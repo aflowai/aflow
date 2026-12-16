@@ -65,6 +65,25 @@ export async function foldSpaceContextForTurn(params: {
   return foldSpaceContextForModel(projected);
 }
 
+/**
+ * The SpaceContext block one role's turn carries. Plan 352 S5 folds the
+ * Helmsman's block only, and names the space's agents there only. Every other
+ * role keeps the whole context it carried before S5, until the plan measures
+ * and covers that role's turn.
+ */
+export async function spaceContextBlockForTurn(params: {
+  readonly helmsman: boolean;
+  readonly payloadStore: PayloadStore | undefined;
+  readonly tenantId: string;
+  readonly runtimeState: RuntimeState;
+  readonly projected: SpaceContext;
+}): Promise<SpaceContextView | SpaceContext> {
+  const { helmsman, ...fold } = params;
+  if (helmsman) return foldSpaceContextForTurn(fold);
+  const { agents: _agents, ...whole } = params.projected;
+  return whole;
+}
+
 /** Index the stored context in the turn's local `_tool_outputs`, beside the run's results. */
 export function recordSpaceContextFold(
   runtimeState: RuntimeState,

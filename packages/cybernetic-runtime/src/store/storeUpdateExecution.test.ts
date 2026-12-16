@@ -343,9 +343,27 @@ vi.mock('./connectorUpdate.js', async (importOriginal) => {
 
 const publishApiCatalogInvalidation = vi.hoisted(() => vi.fn());
 const publishMcpCatalogInvalidation = vi.hoisted(() => vi.fn());
+const bumpSpaceContextGen = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@aflow/redis', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, publishApiCatalogInvalidation, publishMcpCatalogInvalidation };
+  return {
+    ...orig,
+    publishApiCatalogInvalidation,
+    publishMcpCatalogInvalidation,
+    bumpSpaceContextGen,
+  };
+});
+
+const applyBundledAgents = vi.hoisted(() =>
+  vi.fn(async () => ({
+    installedAgentSlugs: [] as string[],
+    skippedAgentSlugs: [] as string[],
+    warnings: [] as string[],
+  })),
+);
+vi.mock('../stagedChange/applyBundledAgents.js', async (importOriginal) => {
+  const orig = (await importOriginal()) as Record<string, unknown>;
+  return { ...orig, applyBundledAgents };
 });
 
 const githubAnswers = vi.hoisted(() => new Map([['fingerprint', { state: 'ok' }]]));
@@ -847,6 +865,48 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
     });
     const bundleRow = store.installs.find((row) => row.catalog_id === 'test-two-skill-bundle');
     expect(bundleRow?.installed_version).toBe(2);
+  });
+
+  it('an agent the update writes moves the space context generation after commit', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+    applyBundledAgents.mockResolvedValueOnce({
+      installedAgentSlugs: ['test-skill-a'],
+      skippedAgentSlugs: [],
+      warnings: [],
+    });
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.updatedArtifacts).toContainEqual({
+      artifactType: 'agent',
+      artifactKey: 'test-skill-a',
+      action: 'installed',
+    });
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('an update that writes no agent leaves the space context generation alone', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    expect(bumpSpaceContextGen).not.toHaveBeenCalled();
   });
 
   it('tells the operator of each eval criterion the update removed with its campaign field', async () => {

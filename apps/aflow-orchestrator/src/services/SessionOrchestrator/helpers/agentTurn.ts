@@ -72,7 +72,7 @@ import type { SpaceContext, EntityDirectives, DirectiveCapabilityDiscovery } fro
 import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
-import { foldSpaceContextForTurn } from './spaceContextFold.js';
+import { spaceContextBlockForTurn } from './spaceContextFold.js';
 import { readUnrunToolResults } from './unrunToolCalls.js';
 import { loopVarKeys, toolCallCounts } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
@@ -1811,14 +1811,15 @@ export async function buildAgentTurnInput(
       spaceContext,
       governanceIsInThePrompt ? role : 'other',
     );
-    // Plan 352 S5 folds the Helmsman's block only. Every other role keeps the
-    // whole context until the plan measures and covers that role's turn.
     finalContextBlocks.splice(afterLoopWarnings, 0, {
       key: 'SpaceContext',
-      content:
-        role === 'helmsman'
-          ? await foldSpaceContextForTurn({ payloadStore, tenantId, runtimeState, projected })
-          : projected,
+      content: await spaceContextBlockForTurn({
+        helmsman: role === 'helmsman',
+        payloadStore,
+        tenantId,
+        runtimeState,
+        projected,
+      }),
     });
   }
 

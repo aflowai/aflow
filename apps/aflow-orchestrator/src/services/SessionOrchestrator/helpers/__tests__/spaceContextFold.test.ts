@@ -9,6 +9,7 @@ import {
   SpaceContextSchema,
   SpaceContextViewSchema,
   TRIGGERS_SURFACED_GUIDANCE,
+  agentPurposeLine,
   projectSpaceContextForModel,
   type SpaceContext,
   type SpaceContextView,
@@ -33,9 +34,13 @@ vi.mock('@aflow/redis', async (importOriginal) => {
   };
 });
 
-const { foldSpaceContextForTurn } = await import('../spaceContextFold.js');
+const { foldSpaceContextForTurn, spaceContextBlockForTurn } =
+  await import('../spaceContextFold.js');
 const { persistAgentTurnToolSurface } = await import('../persistToolSurface.js');
+const { listPlatformRoles } = await import('@aflow/database');
 const {
+  AGENTS_GUIDANCE,
+  composeAgentsSection,
   COMPUTE_GUIDANCE,
   HOST_FOLDERS_GUIDANCE,
   INTEGRATIONS_GUIDANCE,
@@ -52,6 +57,29 @@ const { composeStoreSection } = await import('../spaceContextStore.js');
 
 const TENANT = 'tenant-s5';
 const RUN = 'run-s5';
+
+/** The agents the operator made in the space, as their `agents` rows store them. */
+const CUSTOM_AGENTS = [
+  {
+    id: '00000000-0000-4000-8000-0000000000b1',
+    slug: 'local-pr-shepherd',
+    name: 'Local PR Shepherd',
+    description:
+      'Watches the pull requests the loop opened and merges each one once its checks pass. It answers review comments by commissioning a fix.',
+  },
+  {
+    id: '00000000-0000-4000-8000-0000000000b2',
+    slug: 'release-notes',
+    name: 'Release Notes',
+    description: 'Drafts the release notes.',
+  },
+  {
+    id: '00000000-0000-4000-8000-0000000000b3',
+    slug: 'scratch',
+    name: 'Scratch',
+    description: null,
+  },
+];
 
 function fullContext(): SpaceContext {
   const { triggers, triggerTimes } = buildTriggersSection(
@@ -168,6 +196,7 @@ function fullContext(): SpaceContext {
       sessionsEnabled: true,
       guidance: COMPUTE_GUIDANCE,
     },
+    agents: composeAgentsSection(listPlatformRoles(), CUSTOM_AGENTS),
     skills: {
       pinned: [],
       total: 4,
@@ -318,6 +347,10 @@ describe('the SpaceContext block surfaces names and folds detail — Plan 352 S5
       'maxExecutionSeconds',
       'No network access',
       'expectedHash',
+      'It answers review comments',
+      '00000000-0000-4000-8000-0000000000b1',
+      'platform-role',
+      AGENTS_GUIDANCE,
     ]) {
       expect(rendered, folded).not.toContain(folded);
     }
@@ -328,6 +361,7 @@ describe('the SpaceContext block surfaces names and folds detail — Plan 352 S5
       'hostFolders',
       'triggers',
       'compute',
+      'agents',
       'applets',
       'store',
     ] as const) {
@@ -370,7 +404,7 @@ describe('a folded detail opens in one call through /run/outputs — Plan 352 S5
     const { payloadStore, runtimeState, projected, view } = await foldForTurn();
     const read = readPathContext(payloadStore, () => indexOf(runtimeState));
     const paths = collectOpenPaths(view);
-    expect(paths.length).toBe(9);
+    expect(paths.length).toBe(10);
 
     for (const path of paths) {
       const pointer = path.slice(SPACE_CONTEXT_FOLD_PATH.length + 1).split('/');
@@ -435,6 +469,143 @@ describe('a folded detail opens in one call through /run/outputs — Plan 352 S5
   beforeEach(() => {
     mockGetSessionState.mockReset();
     mockUpdateSessionState.mockReset();
+  });
+});
+
+describe('the block names every agent with its purpose line — Plan 352 S5 agent names', () => {
+  // The exit asks "what agents and skills do you have and what is each for".
+  // The answer must stand on the block alone, with no fold opened.
+  it('names every agent of the space, the platform roles and the ones the operator made', async () => {
+    const { view } = await foldForTurn();
+    const platformNames = listPlatformRoles().map((entry) => {
+      const meta = entry.definition['metadata'] as { name?: string };
+      return meta.name ?? entry.systemRole;
+    });
+
+    expect(view.agents?.items.map((agent) => agent.name)).toEqual([
+      ...platformNames,
+      'Local PR Shepherd',
+      'Release Notes',
+      'Scratch',
+    ]);
+    expect(view.agents?.total).toBe(platformNames.length + CUSTOM_AGENTS.length);
+    expect(platformNames).toContain('Workspace Agent');
+  });
+
+  it('gives each agent the first sentence of its stored description, cut at 12 words', async () => {
+    const { view } = await foldForTurn();
+    const byName = new Map(view.agents?.items.map((agent) => [agent.name, agent.purpose]));
+
+    expect(byName.get('Local PR Shepherd')).toBe(
+      'Watches the pull requests the loop opened and merges each one once…',
+    );
+    expect(byName.get('Release Notes')).toBe('Drafts the release notes.');
+    expect(byName.get('Workspace Agent')).toBe(
+      'Cybernetic entity Helmsman — the persistent, space-scoped agent that remembers, plans, activates skills…',
+    );
+    // An agent with no description is named, and no purpose is invented for it.
+    expect(view.agents?.items.find((agent) => agent.name === 'Scratch')).toEqual({
+      name: 'Scratch',
+    });
+  });
+
+  it('draws every purpose line from the stored record, so no model wrote it', async () => {
+    const { view, projected } = await foldForTurn();
+    const stored = projected.agents!.items;
+
+    view.agents!.items.forEach((agent, i) => {
+      const record = stored[i]!;
+      expect(agent.name).toBe(record.name);
+      expect(agent.purpose).toBe(agentPurposeLine(record.description));
+      if (agent.purpose) {
+        const words = agent.purpose.replace(/…$/, '');
+        expect(record.description?.replace(/\s+/g, ' '), agent.name).toContain(words);
+      }
+    });
+  });
+
+  it('answers what each agent is for from the block alone', async () => {
+    const { view } = await foldForTurn();
+    const rendered = JSON.stringify(view);
+    for (const agent of view.agents!.items) {
+      expect(rendered).toContain(JSON.stringify(agent.name));
+      if (agent.purpose) expect(rendered).toContain(JSON.stringify(agent.purpose).slice(1, -1));
+    }
+  });
+
+  it('opens the full agent detail in one call', async () => {
+    const { payloadStore, runtimeState, view } = await foldForTurn();
+    expect(view.agents?.open).toBe(`${SPACE_CONTEXT_FOLD_PATH}/agents`);
+    const read = readPathContext(payloadStore, () => indexOf(runtimeState));
+    const resolved = await resolveMemoryPath(view.agents!.open, read);
+    const agents = JSON.parse(resolved.content) as {
+      items: Array<{ name: string; slug: string; description?: string; target: unknown }>;
+      guidance: string;
+    };
+
+    expect(resolved.sourceOperation).toBe('space.context');
+    expect(agents.items.find((agent) => agent.name === 'Local PR Shepherd')).toEqual({
+      name: 'Local PR Shepherd',
+      slug: 'local-pr-shepherd',
+      description: CUSTOM_AGENTS[0]!.description,
+      target: { kind: 'custom-agent', agentId: CUSTOM_AGENTS[0]!.id },
+    });
+    expect(agents.items.find((agent) => agent.name === 'Workspace Agent')).toMatchObject({
+      slug: 'cybernetic-helmsman',
+      target: { kind: 'platform-role', systemRole: 'cybernetic-helmsman' },
+    });
+    expect(agents.guidance).toBe(AGENTS_GUIDANCE);
+  });
+
+  it('leaves the agents out of every other role, whose whole block is unchanged', async () => {
+    const projected = projectSpaceContextForModel(fullContext(), 'runner');
+    const runtimeState = emptyRuntimeState();
+    const block = await spaceContextBlockForTurn({
+      helmsman: false,
+      payloadStore: createMemoryPayloadStore(),
+      tenantId: TENANT,
+      runtimeState: runtimeState as never,
+      projected,
+    });
+    const { agents: _agents, ...before } = projected;
+    expect(block).toEqual(before);
+    expect(block).not.toHaveProperty('agents');
+    expect(indexOf(runtimeState)).toBeNull();
+  });
+
+  it('names the agents in the Helmsman block', async () => {
+    const block = await spaceContextBlockForTurn({
+      helmsman: true,
+      payloadStore: createMemoryPayloadStore(),
+      tenantId: TENANT,
+      runtimeState: emptyRuntimeState() as never,
+      projected: projectSpaceContextForModel(fullContext(), 'helmsman'),
+    });
+    expect(SpaceContextViewSchema.parse(block).agents?.items.length).toBeGreaterThan(0);
+  });
+});
+
+describe('agentPurposeLine', () => {
+  it('keeps a short first sentence whole and drops the rest', () => {
+    expect(agentPurposeLine('Files the invoices. Then it emails them.')).toBe(
+      'Files the invoices.',
+    );
+  });
+
+  it('keeps a description with no sentence end, up to 12 words', () => {
+    expect(agentPurposeLine('  triages   inbound   mail ')).toBe('triages inbound mail');
+  });
+
+  it('has no line for an empty description', () => {
+    expect(agentPurposeLine(undefined)).toBeUndefined();
+    expect(agentPurposeLine('   ')).toBeUndefined();
+  });
+
+  it('marks a cut sentence and does not end it on a comma', () => {
+    expect(
+      agentPurposeLine('one two three four five six seven eight nine ten eleven, twelve thirteen'),
+    ).toBe('one two three four five six seven eight nine ten eleven, twelve…');
+    expect(agentPurposeLine('a b c d e f g h i j k l, m')).toBe('a b c d e f g h i j k l…');
   });
 });
 

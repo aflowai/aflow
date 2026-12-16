@@ -246,9 +246,15 @@ vi.mock('./readinessReaders.js', async (importOriginal) => ({
 
 const publishApiCatalogInvalidation = vi.hoisted(() => vi.fn());
 const publishMcpCatalogInvalidation = vi.hoisted(() => vi.fn());
+const bumpSpaceContextGen = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@aflow/redis', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, publishApiCatalogInvalidation, publishMcpCatalogInvalidation };
+  return {
+    ...orig,
+    publishApiCatalogInvalidation,
+    publishMcpCatalogInvalidation,
+    bumpSpaceContextGen,
+  };
 });
 
 const { executeStoreInstall } = await import('./storeInstallExecution.js');
@@ -674,6 +680,43 @@ describe('executeStoreInstall', () => {
       claimed_by: 'bundle:test-two-skill-bundle',
     });
     expect(publishBundleInstallInvalidations).toHaveBeenCalledTimes(1);
+    expect(bumpSpaceContextGen).not.toHaveBeenCalled();
+  });
+
+  it('a bundle install that writes an agent moves the space context generation after commit', async () => {
+    installSkillBundle.mockResolvedValueOnce({
+      bundleId: 'test-two-skill-bundle',
+      installedSkillCatalogIds: ['_test-skill-a', '_test-skill-b'],
+      skippedSkillCatalogIds: [],
+      repairedProjectionSkillCatalogIds: [],
+      installedApiDefinitionIds: [],
+      skippedApiDefinitionIds: [],
+      installedBindingIds: [],
+      skippedBindingIds: [],
+      installedMcpDefinitionIds: [],
+      skippedMcpDefinitionIds: [],
+      installedMcpBindingIds: [],
+      skippedMcpBindingIds: [],
+      installedMemoryDocPaths: [],
+      skippedMemoryDocPaths: [],
+      installedArtifactBindings: [],
+      skippedArtifactBindings: [],
+      installedAgentSlugs: ['test-skill-a'],
+      skippedAgentSlugs: [],
+      postInstallManifest: [],
+      helmsmanHints: [],
+      warnings: [],
+      stateChanged: true,
+    });
+    bumpSpaceContextGen.mockImplementationOnce(async () => {
+      expect(store.transactionDepth).toBe(0);
+      return true;
+    });
+
+    const result = await install({ catalogId: 'test-two-skill-bundle' });
+    expect(result.ok).toBe(true);
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
   });
 
   it('installs an API connector and publishes catalog invalidations post-commit', async () => {
