@@ -190,7 +190,7 @@ Each row sets one of today's mechanisms against the published form of its subjec
 
 ## Part 3. The slices
 
-Ordered by saving per risk. Each is one pull request, reuses the envelope's `outputPath` and the `_tool_outputs` ref, and can be reverted alone. S6b and S6c apply to the Helmsman only. The Helmsman's turn already carries overrides from the orchestrator, and it adds one retention profile there. Every other agent keeps today's policy.
+Ordered by saving per risk. Each is one pull request, reuses the envelope's `outputPath` and the `_tool_outputs` ref, and can be reverted alone. S6b applies to the Helmsman only. The Helmsman's turn already carries overrides from the orchestrator, and S6b adds one retention profile there. Every other agent keeps today's policy. S6c reaches every agent, with no orchestrator change. The retention profile that would scope it to the Helmsman belongs to S6b, which is held.
 
 ### S6a — a cleared result comes back in one call
 
@@ -207,6 +207,8 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 **Cache.** Only notes written after the merge change. Every stored note keeps its bytes, so the slice causes no cache break.
 
 **Risk.** Very low. A note's text changes, and a pointer that resolved still resolves.
+
+**Exit.** Met. A cleared or compacted result opens again in one call through its existing `/run/outputs` path. The slice's new tests are the check.
 
 **Switch-back.** Revert one pull request.
 
@@ -248,6 +250,11 @@ The design below stands as written, for that case.
 **Saving.** History at any read stays at or under 61,498 plus one turn's growth, against 88,626 in §1.1. That is at least 27,128 tokens a turn in Full Circle, more at a lower phase of the cycle.
 
 **Risk.** High, as Plan 352 §2 rates history. A summary loses detail, and the agent may then read a result again or ask. The verbatim tail of 8 turns, the pins and S6a's one-call pointers bound the loss.
+
+**Exit.** S6b is held, so its exit is the reopen condition. Both findings must stand before it is built.
+
+- A measured case where long Helmsman conversations sit above 102,247 for long stretches after S6a and S4.
+- A rehearsal that shows the work survives the earlier compaction.
 
 **Switch-back.** Revert one pull request. The Helmsman's profile then falls back to the default policy.
 
