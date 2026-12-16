@@ -18,7 +18,7 @@ import {
   publishMemorySeedEmbedJobs,
 } from './bundleInstallContent.js';
 import { applyArtifactSeeds } from './applyArtifactSeeds.js';
-import { applyBundledAgents } from './applyBundledAgents.js';
+import { applyBundledAgents, invalidateSpaceContextForAgentWrites } from './applyBundledAgents.js';
 import { generatePostInstallManifest } from './bundleInstallManifest.js';
 import type { GithubAnswers } from '../store/readinessReaders.js';
 import { validateBundleInstallPreconditions } from './bundleInstallValidator.js';
@@ -345,6 +345,12 @@ export async function installSkillBundle(
       installedMcpBindingIds: txOutcome.mcpBindingResult.installedMcpBindingIds,
     });
     await publishMemorySeedEmbedJobs(opts.redis, txOutcome.memorySeedResult.pendingEmbedJobs);
+    await invalidateSpaceContextForAgentWrites(
+      opts.redis,
+      ctx.tenantId,
+      ctx.spaceId,
+      txOutcome.agentResult.installedAgentSlugs.length,
+    );
   }
 
   // Compute setup intent (post-commit decision).

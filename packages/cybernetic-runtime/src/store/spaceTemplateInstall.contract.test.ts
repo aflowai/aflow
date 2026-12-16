@@ -156,6 +156,14 @@ vi.mock('../stagedChange/skillBundleInstall.js', async (importOriginal) => ({
   installSkillBundle,
 }));
 
+const bumpSpaceContextGen = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@aflow/redis', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  publishApiCatalogInvalidation: vi.fn(),
+  publishMcpCatalogInvalidation: vi.fn(),
+  bumpSpaceContextGen,
+}));
+
 const { executeSpaceTemplateInstall } = await import('./spaceTemplateInstall.js');
 const { readListingReadiness, readSpaceHelpReadiness } = await import('./spaceReadiness.js');
 const { executeStoreInstall } = await import('./storeInstallExecution.js');
@@ -273,10 +281,10 @@ async function bundleBackend(
   };
 }
 
-function installTemplate(template: SpaceTemplate, spaceId: string) {
+function installTemplate(template: SpaceTemplate, spaceId: string, redis: never | null = null) {
   return executeSpaceTemplateInstall({
     db: {} as never,
-    redis: null,
+    redis,
     tenantId: TENANT_ID,
     actorUserId: USER_ID,
     catalogId: template.templateId,
@@ -392,6 +400,24 @@ describe('every space template installs into a fresh space', () => {
         }
         if (result.response.result.kind !== 'space') throw new Error('expected a space result');
         expect(result.response.result.installedAgentSlugs).toHaveLength(template.agents.length);
+      });
+
+      it('moves the new space’s context generation only when it writes an agent', async () => {
+        bumpSpaceContextGen.mockClear();
+        const spaceId = freshSpaceId();
+        const redis = {
+          set: async () => 'OK',
+          get: async () => null,
+          del: async () => 0,
+          zrangebyscore: async () => [],
+        } as never;
+        const result = await installTemplate(template, spaceId, redis);
+        if (!result.ok) throw new Error(`install failed: ${JSON.stringify(result.body)}`);
+        if (template.agents.length > 0) {
+          expect(bumpSpaceContextGen).toHaveBeenCalledWith(redis, TENANT_ID, spaceId);
+        } else {
+          expect(bumpSpaceContextGen).not.toHaveBeenCalled();
+        }
       });
 
       it('reads the expected readiness list for a fresh space', async () => {
