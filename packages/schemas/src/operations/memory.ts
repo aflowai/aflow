@@ -1167,8 +1167,10 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
     name: 'Read Run Output',
     actionLabel: 'Reading run output…',
     semanticDescription:
-      'Re-read a tool result from this run by its /run/outputs/<toolCallId>/data path — the ' +
-      'read-back for cleared or truncated tool outputs. Use view="outline" for the SHAPE of a ' +
+      'Re-read a tool result from this run by its /run/outputs/<toolCallId> path — the ' +
+      'read-back for cleared, compacted or truncated tool outputs. A cleared or compacted ' +
+      "result's note names the one call that reads it back. Make that call as written. " +
+      'Use view="outline" for the SHAPE of a ' +
       'large JSON result (keys/types/sizes), view="content" for the body. For JSON, navigate ' +
       'with jsonPath and window arrays with itemRange { start, count }; for text, use lineRange ' +
       "or byteRange. Reads this run's outputs only — general memory documents need memory.store.get.",
@@ -1180,7 +1182,7 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
     usage: {
       oneLine: "Re-read one of this run's tool outputs by its /run/outputs/<toolCallId> path.",
       whenToUse: [
-        'A conversation note points at /run/outputs/<toolCallId>/data for a cleared tool result',
+        'A conversation note or the compaction restore names a /run/outputs read for a cleared or compacted tool result',
         'A tool result was truncated and you need a specific section of the full output',
       ],
       whenNotToUse: [

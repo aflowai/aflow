@@ -390,14 +390,23 @@ function renderClearedExchangeNote(
 
   const calls = ex.assistantAtom?.message.toolCalls;
   if (!calls?.length) {
-    // Result-only exchange (producer cleared earlier) — digest-only fallback.
+    // Result-only exchange (producer cleared earlier): each result keeps its read pointer.
     const lines: string[] = [];
+    let resultCount = 0;
+    let anyReadable = false;
     for (const ref of ex.atomRefs) {
       if (ref.sourceKind !== 'tool_result') continue;
+      resultCount++;
       const full = hydratedById.get(ref.atomId);
       lines.push((full && buildClearedToolLine(full)) || '• (tool result cleared)');
+      const envelope = full ? toolResultEnvelopeOfAtom(full) : undefined;
+      const pointer = envelope ? resultReadPointer(envelope) : undefined;
+      if (options.availableReadOpId !== undefined && pointer !== undefined) {
+        anyReadable = true;
+        lines.push(`  read: ${renderResultReadCall(options.availableReadOpId, pointer)}`);
+      }
     }
-    const header = `[Context note — ${String(lines.length)} earlier tool result${lines.length !== 1 ? 's' : ''} cleared to save space.]`;
+    const header = `[Context note — ${String(resultCount)} earlier tool result${resultCount !== 1 ? 's' : ''} cleared to save space.${anyReadable ? ' Results remain readable — see below.' : ''}]`;
     return lines.length > 0 ? `${header}\n${lines.join('\n')}` : header;
   }
 
@@ -406,20 +415,18 @@ function renderClearedExchangeNote(
   for (const call of calls) {
     const resultAtom = resultByToolCallId.get(call.toolCallId);
     const envelope = resultAtom ? toolResultEnvelopeOfAtom(resultAtom) : undefined;
-    const statusStr = resultAtom
-      ? formatResultStatus(resultAtom, { withRefTail: false })
-      : 'result not retained';
+    const statusStr = resultAtom ? formatResultStatus(resultAtom) : 'result not retained';
     const lines = [
       `• ${call.name}(${digestArgs(call.argumentsJson)}) [${call.toolCallId}] → ${statusStr}`,
     ];
 
     const hint = lean ? undefined : buildShapeHint(envelope);
-    const readable = options.availableReadOpId !== undefined && envelope?.outputPath !== undefined;
+    const pointer = envelope ? resultReadPointer(envelope) : undefined;
+    const readOpId = options.availableReadOpId;
+    const readable = readOpId !== undefined && pointer !== undefined;
     if (readable) {
       anyReadable = true;
-      lines.push(
-        `  read: ${options.availableReadOpId} { path: '${envelope.outputPath}/data', view: 'outline' }${hint ? ` (${hint})` : ''}`,
-      );
+      lines.push(`  read: ${renderResultReadCall(readOpId, pointer)}${hint ? ` (${hint})` : ''}`);
     } else if (hint) {
       lines.push(`  stored result: ${hint}`);
     }
@@ -455,8 +462,45 @@ function boundedNote(render: (lean: boolean) => string): string {
   return `${lean.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
+/** The view a read pointer teaches: the whole body, or the shape of a folded result. */
+export type ResultReadView = 'content' | 'outline';
+
+export interface ResultReadPointer {
+  path: string;
+  view: ResultReadView;
+}
+
+/**
+ * The one call that reads a stored result back (S6a). The cleared note, its
+ * result-only line and the compaction restore all point through here, so no
+ * pointer names a field the stored output lacks. A result that arrived whole
+ * is read back whole, and a folded one by its outline.
+ */
+export function resultReadPointer(
+  envelope: Pick<AiToolResultEnvelopeV1, 'outputPath' | 'outputFields' | 'summary'>,
+): ResultReadPointer | undefined {
+  const path = storedResultPath(envelope);
+  if (path === undefined) return undefined;
+  return { path, view: parseInlineResultData(envelope) !== undefined ? 'content' : 'outline' };
+}
+
+/** The `/run/outputs` path of a stored result, with `/data` only when the output has that field. */
+export function storedResultPath(
+  envelope: Pick<AiToolResultEnvelopeV1, 'outputPath' | 'outputFields'>,
+): string | undefined {
+  if (envelope.outputPath === undefined) return undefined;
+  return envelope.outputFields?.includes('data')
+    ? `${envelope.outputPath}/data`
+    : envelope.outputPath;
+}
+
+export function renderResultReadCall(readOpId: string, pointer: ResultReadPointer): string {
+  return `${readOpId} { path: '${pointer.path}', view: '${pointer.view}' }`;
+}
+
 export interface NoteReadPointer {
   path: string;
+  view: ResultReadView;
   toolName?: string;
 }
 
@@ -464,7 +508,7 @@ const READ_POINTER_PATTERN = new RegExp(
   `read: (?:${MEMORY_READ_OPERATION_ID.replaceAll('.', '\\.')}|${RUN_OUTPUT_READ_OPERATION_ID.replaceAll(
     '.',
     '\\.',
-  )}) \\{ path: '([^']+)', view: 'outline' \\}`,
+  )}) \\{ path: '([^']+)', view: '(content|outline)' \\}`,
 );
 
 /**
@@ -475,14 +519,18 @@ export function extractNoteReadPointers(noteText: string): NoteReadPointer[] {
   const pointers: NoteReadPointer[] = [];
   let lastToolName: string | undefined;
   for (const line of noteText.split('\n')) {
-    const bullet = /^• ([^\s(]+)\(/.exec(line);
+    const bullet = /^• ([^\s(]+)(?:\(| →)/.exec(line);
     if (bullet) {
       lastToolName = bullet[1];
       continue;
     }
-    const path = READ_POINTER_PATTERN.exec(line)?.[1];
-    if (path !== undefined) {
-      pointers.push({ path, ...(lastToolName !== undefined ? { toolName: lastToolName } : {}) });
+    const match = READ_POINTER_PATTERN.exec(line);
+    if (match?.[1] !== undefined) {
+      pointers.push({
+        path: match[1],
+        view: match[2] === 'content' ? 'content' : 'outline',
+        ...(lastToolName !== undefined ? { toolName: lastToolName } : {}),
+      });
     }
   }
   return pointers;
@@ -505,7 +553,7 @@ function buildShapeHint(envelope: AiToolResultEnvelopeV1 | undefined): string | 
 }
 
 /** Result data is "available" when the envelope summary is inline JSON. */
-function parseInlineResultData(envelope: AiToolResultEnvelopeV1): unknown {
+function parseInlineResultData(envelope: Pick<AiToolResultEnvelopeV1, 'summary'>): unknown {
   const text = envelope.summary?.trim();
   if (!text || (!text.startsWith('{') && !text.startsWith('['))) return undefined;
   try {
@@ -534,12 +582,9 @@ function formatBytes(n: number): string {
 }
 
 /**
- * Build a compact one-liner for a cleared tool result atom.
- * Extracts tool name, status, duration, and $ref from the embedded envelope.
- *
- * Example output:
- *   • memory.store.get("/test/data.csv") → succeeded (192ms). Full: $ref output.abc123/content
- *   • compute.sandbox.exec(python3) → FAILED: ValueError. Full: $ref output.def456/stderr
+ * A compact one-liner for a cleared tool result atom whose call was cleared
+ * earlier, e.g. `• memory.store.get → succeeded (192ms) — …`. Its `read:`
+ * line follows it.
  */
 function buildClearedToolLine(atom: AiMessageAtomV1): string | undefined {
   for (const part of atom.message.parts) {
@@ -547,18 +592,16 @@ function buildClearedToolLine(atom: AiMessageAtomV1): string | undefined {
     const json = part.json as Record<string, unknown> | null;
     if (json?.['kind'] !== 'tool_result') continue;
     const toolName = (json['toolName'] as string) ?? 'unknown';
-    return `• ${toolName} → ${formatResultStatus(atom, { withRefTail: true })}`;
+    return `• ${toolName} → ${formatResultStatus(atom)}`;
   }
   return undefined;
 }
 
 /**
  * Format the status of a tool_result atom's envelope. Returns just the status
- * portion (no bullet/name), e.g. `succeeded (192ms) — …`. The `$ref` tail is
- * emitted only for the digest-only fallback — the clear-to-ref note replaces
- * it with the `memory.store.get` pointer (§4.4).
+ * portion (no bullet/name), e.g. `succeeded (192ms) — …`.
  */
-function formatResultStatus(atom: AiMessageAtomV1, opts: { withRefTail: boolean }): string {
+function formatResultStatus(atom: AiMessageAtomV1): string {
   for (const part of atom.message.parts) {
     if (part.kind !== 'json') continue;
     const json = part.json as Record<string, unknown> | null;
@@ -566,8 +609,6 @@ function formatResultStatus(atom: AiMessageAtomV1, opts: { withRefTail: boolean 
 
     const status = (json['status'] as string) ?? 'unknown';
     const durationMs = json['durationMs'] as number | undefined;
-    const outputRef = json['outputRef'] as string | undefined;
-    const errorRef = json['errorRef'] as string | undefined;
     const summary = json['summary'] as string | undefined;
     const error = json['error'] as Record<string, unknown> | undefined;
 
@@ -586,15 +627,7 @@ function formatResultStatus(atom: AiMessageAtomV1, opts: { withRefTail: boolean 
     } else {
       statusStr = `${status.toLowerCase()}${durationStr}`;
     }
-
-    const refStr = !opts.withRefTail
-      ? ''
-      : outputRef
-        ? `. Full: $ref ${outputRef}`
-        : errorRef
-          ? `. Error: $ref ${errorRef}`
-          : '';
-    return `${statusStr}${refStr}`;
+    return statusStr;
   }
   return 'cleared';
 }

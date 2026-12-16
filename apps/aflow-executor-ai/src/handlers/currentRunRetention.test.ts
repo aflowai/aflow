@@ -104,6 +104,7 @@ function resultAtom(
     operationId: name,
     status: 'SUCCEEDED',
     outputPath: `/run/outputs/${base}_0`,
+    outputFields: ['data'],
     summary: `FACT-${base}: ${'x'.repeat(chars)}`,
   };
   return {
@@ -392,7 +393,7 @@ describe('only a large result clears to a re-readable ref', () => {
         .message.parts.map((p) => (p.kind === 'text' ? p.text : ''))
         .join('\n');
       expect(extractNoteReadPointers(note)).toEqual([
-        { path: '/run/outputs/large_0/data', toolName: 'memory.store.get' },
+        { path: '/run/outputs/large_0/data', view: 'outline', toolName: 'memory.store.get' },
       ]);
     },
   );
@@ -552,7 +553,7 @@ describe('the summary is a session summary', () => {
     expect(restore).toContain(summary);
     for (const base of ['rd1', 'rd2', 'rd3']) {
       expect(restore).toContain(
-        `${MEMORY_READ_OPERATION_ID} { path: '/run/outputs/${base}_0/data', view: 'outline' }`,
+        `${MEMORY_READ_OPERATION_ID} { path: '/run/outputs/${base}_0/data', view: 'content' }`,
       );
     }
     const artifact = (await mem.retrieve(
@@ -812,7 +813,7 @@ describe('a run of tool calls compacts to a summary that keeps what was read, de
     expect(sent).toContain(summary);
     for (const base of ['rd1', 'rd2', 'rd3', 'c4']) {
       expect(sent).toContain(
-        `${MEMORY_READ_OPERATION_ID} { path: '/run/outputs/${base}_0/data', view: 'outline' }`,
+        `${MEMORY_READ_OPERATION_ID} { path: '/run/outputs/${base}_0/data', view: 'content' }`,
       );
     }
     // The compacted results themselves are no longer sent, and none became a stub.
@@ -1020,7 +1021,7 @@ describe('the restore list holds every compacted read path, and the summary is a
     expect(restore).toContain(
       `Older refs, path only (${String(every.length - RESTORE_DESCRIBED_REFS_MAX)})`,
     );
-    const described = restore.split('\n').filter((l) => l.includes(`view: 'outline' } →`));
+    const described = restore.split('\n').filter((l) => l.includes(`view: 'content' } →`));
     expect(described).toHaveLength(RESTORE_DESCRIBED_REFS_MAX);
   });
 

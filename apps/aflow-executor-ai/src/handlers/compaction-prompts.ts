@@ -1,6 +1,7 @@
 import type { AiMessageV1, PinnedState, SummaryTemplate } from '@aflow/schemas';
 import { DEFAULT_SUMMARY_SECTIONS } from '@aflow/schemas';
 import { splitRestoreRefs, type ActiveRef } from './activeRefOwnership.js';
+import { storedResultPath } from './exchangeClearing.js';
 
 // ============================================================================
 // Template rendering
@@ -84,8 +85,16 @@ function renderToolResult(envelope: Record<string, unknown>): string {
     `RESULT ${textOf(envelope['toolName'], 'tool')}`,
     textOf(envelope['status'], 'unknown'),
   ];
-  if (typeof envelope['outputPath'] === 'string') {
-    header.push(`re-readable at ${envelope['outputPath']}/data`);
+  const outputPath = envelope['outputPath'];
+  if (typeof outputPath === 'string') {
+    const outputFields = envelope['outputFields'];
+    const storedPath = storedResultPath({
+      outputPath,
+      ...(Array.isArray(outputFields)
+        ? { outputFields: outputFields.filter((f): f is string => typeof f === 'string') }
+        : {}),
+    });
+    header.push(`re-readable at ${storedPath ?? outputPath}`);
   }
   if (typeof envelope['outputRef'] === 'string') {
     header.push(`$ref ${envelope['outputRef']}`);

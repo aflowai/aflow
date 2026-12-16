@@ -1,6 +1,6 @@
 # Plan 352 — S6 design: what history a turn keeps
 
-**Status:** written for the owner to read, nothing built. Plan 352's Done when asks for this read before any S6 slice is built (Plan 352 §6, the next work).
+**Status:** read and decided by the owner, 2026-12-15, on the operator's recommendation. He approved S6a and S6c. He held S6b, and Part 3's S6b section records his decision. S6a is built under that approval. S6c is not built.
 
 **Builds on:** Plan 352 §6, which sets this document's three parts and its two questions. Plan 342, which states the retention tiers the executor runs today. Plan 352 §5.1, whose form this document's sourced section follows.
 
@@ -40,6 +40,7 @@
 
 **Not done on purpose**
 
+- S6b, held by the owner on 2026-12-15. Part 3 records his words, the reasons and what would reopen it.
 - No summarise-on-demand operation on the agent's surface (the second question, answered in Part 3).
 - No lower size floor, recency floor or inline limit, and no clearing of the current run. Each is a decision recorded elsewhere, named in Part 3's rejected alternatives.
 - No change to the working budget of 185,904.
@@ -211,6 +212,26 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 
 ### S6b — compact when clearing cannot relieve the turn
 
+**Held by the owner, 2026-12-15.** S6b is not built. The owner held it in these words:
+
+> "you mean changing from 130 to 102? of real context … is it worth it? likely this will trigger more often and cost more in summarization .. and friction … i would keep it unless it is broken today .. and the fix is to shorten it"
+
+The reasons for the hold:
+
+- Nothing is broken at 130,133. A turn between 102,247 and 130,133 is dearer, not wrong.
+- S6b buys about 27,000 tokens a turn, and only on long conversations.
+- Its price is a summariser call per compaction and detail lost to a summary.
+- No evidence shows the work survives compaction that early.
+- S4 already took about 13,000 tokens off every turn.
+- The harness that compacts at 40 percent of its window (C2) is not Aflow. Aflow compacts at 12 percent of a 1M window.
+
+Two findings together would reopen S6b:
+
+- A measured case where long Helmsman conversations sit above 102,247 for long stretches after S6a and S4.
+- A rehearsal that shows the work survives the earlier compaction.
+
+The design below stands as written, for that case.
+
 **Change.** Two rules in the Helmsman's retention profile, in `retentionPolicy.ts` and `conversationStateStore.ts`. `agentTurn.ts` in the executor reads them.
 
 - Compaction starts when the prompt left after clearing passes `clearHighWater`, 55 percent, in place of `compactHighWater`'s 70 percent. At the working budget of 185,904 that is 102,247 in place of 130,133. That closes G5.
@@ -239,6 +260,12 @@ Ordered by saving per risk. Each is one pull request, reuses the envelope's `out
 **Saving.** None. It adds about 15 tokens for each document written. The seed asks for reads only, so it writes none and adds nothing there.
 
 **Risk.** Low. The restore grows by one line for each note the agent chose to write.
+
+**Exit.** Two reads after the merge, and both must pass.
+
+- The seed's after-read closes a share within five points of 0 percent, S6c's row in "Claimed shares".
+- The seed writes no note, so a second read shows G7 closed. In one Helmsman conversation the agent writes a memory document with `memory.store.put`. The conversation then runs until a compaction takes the turn that wrote it.
+- One read of that conversation's Context tab after the compaction shows the restore's "Notes written" line. It names the document's path and the first line its put receipt reported. A restore that omits the document fails the exit.
 
 **Switch-back.** Revert one pull request.
 

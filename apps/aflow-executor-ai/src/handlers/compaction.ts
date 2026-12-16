@@ -20,6 +20,8 @@ import {
 import {
   extractNoteReadPointers,
   exchangeKeyForAtom,
+  renderResultReadCall,
+  storedResultPath,
   toolResultEnvelopeOfAtom,
 } from './exchangeClearing.js';
 import { estimateStringTokens } from './tokenEstimate.js';
@@ -187,7 +189,7 @@ function compactedResultPointers(rangeAtoms: AiMessageAtomV1[]): ActiveRef[] {
     const envelope = toolResultEnvelopeOfAtom(atom);
     if (!envelope?.outputPath || envelope.outputRef?.startsWith(envelope.outputPath)) continue;
     refs.push({
-      ref: `${envelope.outputPath}/data`,
+      ref: storedResultPath(envelope) ?? envelope.outputPath,
       description: truncateDescription(
         `${envelope.toolName}: ${envelope.summary ?? envelope.status.toLowerCase()}`,
       ),
@@ -329,7 +331,7 @@ function createCompactionRestoreAtom(
     if (pathOnly.length > 0) {
       const readHint =
         availableReadOpId !== undefined && pathOnly.some((r) => r.ref.startsWith('/run/outputs/'))
-          ? ` — read a /run/outputs path with ${availableReadOpId} { path, view: 'outline' }`
+          ? ` — read a /run/outputs path with ${availableReadOpId} { path, view: 'content' }`
           : '';
       parts.push(`  - Older refs, path only (${String(pathOnly.length)})${readHint}:`);
       for (const ref of pathOnly) {
@@ -344,10 +346,13 @@ function createCompactionRestoreAtom(
       // §4.8/§4.9: a /run/outputs ref keeps the read affordance ONLY when the
       // agent actually holds a callable read op — teaching a specific op name
       // the turn can't call would be a dishonest (and now ceiling-rejected)
-      // promise. Degrade to the bare $ref otherwise.
+      // promise. Degrade to the bare $ref otherwise. A compacted result has
+      // left history whole, so the restore teaches the read that returns it:
+      // `content` is bounded and names its continuation, where an outline
+      // would cost a second call before the agent saw any of it.
       parts.push(
         ref.ref.startsWith('/run/outputs/') && availableReadOpId !== undefined
-          ? `  - ${availableReadOpId} { path: '${ref.ref}', view: 'outline' } → ${ref.description}`
+          ? `  - ${renderResultReadCall(availableReadOpId, { path: ref.ref, view: 'content' })} → ${ref.description}`
           : `  - {"$ref": "${ref.ref}"} → ${ref.description}`,
       );
     }
