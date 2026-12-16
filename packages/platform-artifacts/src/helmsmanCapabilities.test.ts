@@ -147,6 +147,16 @@ describe('withCountedPins', () => {
       'workflow.run.detail',
     ]);
     expect(pinned.promotableOperations).toEqual(surface.promotableOperations);
+    expect(pinned.countedOperations).toEqual(['workflow.wait', 'workflow.run.detail']);
+  });
+
+  it('names no counted pin for an operation the floor already pins', () => {
+    const pinned = withCountedPins(
+      { ...surface, promotableOperations: [...surface.promotableOperations, 'memory.store.get'] },
+      new Map([['memory.store.get', HELMSMAN_COUNTED_PIN_MIN_CALLS + 1]]),
+    );
+    expect(pinned.coreOperations).toEqual([...HELMSMAN_PINNED_FLOOR]);
+    expect(pinned.countedOperations).toEqual([]);
   });
 
   it('keeps the floor alone with no call history', () => {

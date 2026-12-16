@@ -1,5 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { fitPromotionsToSchemaBudget, type SchemaBudgetMeasure } from './schemaBudget.js';
+import {
+  MAX_PINNED_SCHEMA_TOKENS,
+  buildCoreToolSpec,
+  estimateToolSchemaTokens,
+  type AgentToolSpec,
+} from '@aflow/schemas';
+import {
+  fitCountedPins,
+  fitPromotionsToSchemaBudget,
+  type SchemaBudgetMeasure,
+} from './schemaBudget.js';
+
+describe('fitCountedPins', () => {
+  const spec = (id: string): AgentToolSpec => buildCoreToolSpec(id)!;
+  const wait = spec('workflow.wait');
+  const detail = spec('workflow.run.detail');
+  /** A pinned tool padded to `tokens` schema tokens or just under. */
+  const pinnedOf = (tokens: number): AgentToolSpec => {
+    const base = spec('memory.store.get');
+    const padding = Math.floor((tokens - estimateToolSchemaTokens(base)) * 3.5) - 4;
+    return { ...base, description: `${base.description ?? ''}${'x'.repeat(padding)}` };
+  };
+
+  it('admits counted pins in order while they fit', () => {
+    expect(fitCountedPins([spec('catalog.tool.search')], [wait, detail], 5)).toEqual([
+      wait,
+      detail,
+    ]);
+  });
+
+  it('trims a pin past the schema ceiling without throwing', () => {
+    const pinned = pinnedOf(MAX_PINNED_SCHEMA_TOKENS - estimateToolSchemaTokens(wait) + 10);
+    expect(() => fitCountedPins([pinned], [wait], 5)).not.toThrow();
+    expect(fitCountedPins([pinned], [wait], 5)).toEqual([]);
+  });
+
+  it('trims pins past the free slots', () => {
+    expect(fitCountedPins([], [wait, detail], 1)).toEqual([wait]);
+    expect(fitCountedPins([], [wait], 0)).toEqual([]);
+  });
+});
 
 const budget: SchemaBudgetMeasure = {
   maxTokens: 1000,

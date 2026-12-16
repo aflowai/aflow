@@ -54,19 +54,26 @@ export const HELMSMAN_COUNTED_PIN_MIN_CALLS = 2;
  * least `HELMSMAN_COUNTED_PIN_MIN_CALLS` times pinned beside the authored
  * floor, most-called first. An operation outside the promotable ceiling is
  * never pinned by count, so counts cannot widen what the agent may reach.
+ * `countedOperations` names the pins a count added. The turn assembler admits
+ * them only while the pinned tier has room, so an overflow trims them.
  */
 export function withCountedPins(
   surface: HelmsmanSurface,
   callCounts: ReadonlyMap<string, number>,
-): HelmsmanSurface {
+): HelmsmanSurface & { countedOperations: string[] } {
   const promotable = new Set(surface.promotableOperations);
+  const authored = new Set(surface.coreOperations);
   const counted = [...callCounts]
-    .filter(([id, calls]) => calls >= HELMSMAN_COUNTED_PIN_MIN_CALLS && promotable.has(id))
+    .filter(
+      ([id, calls]) =>
+        calls >= HELMSMAN_COUNTED_PIN_MIN_CALLS && promotable.has(id) && !authored.has(id),
+    )
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
     .map(([id]) => id);
   return {
-    coreOperations: [...new Set([...surface.coreOperations, ...counted])],
+    coreOperations: [...authored, ...counted],
     promotableOperations: surface.promotableOperations,
+    countedOperations: counted,
   };
 }
 

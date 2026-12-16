@@ -77,6 +77,37 @@ export function fitToolsToSchemaBudget(
   });
 }
 
+/**
+ * The counted pins (Plan 352 §3.1) that fit beside the pinned tier, in the
+ * order given, most-called first. A pin needs a free slot and room under
+ * `MAX_PINNED_SCHEMA_TOKENS`. One that fits neither is left off and logged,
+ * as a promoted tool is. A count is not a setting, so its overflow is no
+ * settings error to throw over.
+ */
+export function fitCountedPins(
+  pinned: readonly AgentToolSpec[],
+  counted: readonly AgentToolSpec[],
+  freeSlots: number,
+): AgentToolSpec[] {
+  let schemaTokens = pinned.reduce((n, tool) => n + estimateToolSchemaTokens(tool), 0);
+  const admitted: AgentToolSpec[] = [];
+  const trimmed: string[] = [];
+  for (const tool of counted) {
+    const tokens = estimateToolSchemaTokens(tool);
+    if (admitted.length >= freeSlots || schemaTokens + tokens > MAX_PINNED_SCHEMA_TOKENS) {
+      trimmed.push(tool.toolId);
+      continue;
+    }
+    schemaTokens += tokens;
+    admitted.push(tool);
+  }
+  if (trimmed.length > 0)
+    getOrchestratorLogger().warn(
+      `Counted pins ${trimmed.join(', ')} left off the pinned tier at ${String(schemaTokens)} of ${String(MAX_PINNED_SCHEMA_TOKENS)} schema tokens and ${String(admitted.length)} of ${String(Math.max(freeSlots, 0))} free slots`,
+    );
+  return admitted;
+}
+
 /** How many of the largest core MCP tools a budget refusal names. */
 export const CORE_MCP_LARGEST_TOOLS_NAMED = 5;
 
