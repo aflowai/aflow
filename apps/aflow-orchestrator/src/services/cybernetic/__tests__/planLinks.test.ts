@@ -214,9 +214,47 @@ describe('recordShepherdMergeOnPlanNode', () => {
     expect(await recordShepherdMergeOnPlanNode(deps(), TENANT, shepherdPass())).toEqual({
       outcome: 'appended',
       revision: 5,
+      publicationRun: 'linked',
     });
     expect(mockLoadRunById).toHaveBeenCalledWith(expect.anything(), TENANT, SPACE, PUBLICATION);
     expect(node.note).toBe(`Commissioned from the plan.\n${LINE}`);
+    expect(links).toEqual([
+      expect.objectContaining({
+        nodeId: NODE_ID,
+        kind: 'run',
+        ref: PUBLICATION,
+        label: 'publish-local-changes completed',
+      }),
+    ]);
+  });
+
+  it('links the publication run where the note already holds the merge line', async () => {
+    node = { ...node, note: `Commissioned from the plan.\n${LINE}` };
+    mockLoadTaskOutputs.mockResolvedValue(passOutputs());
+    mockLoadRunById.mockResolvedValue(endedRun({ runId: PUBLICATION, status: 'completed' }));
+
+    expect(await recordShepherdMergeOnPlanNode(deps(), TENANT, shepherdPass())).toEqual({
+      outcome: 'recorded',
+      publicationRun: 'linked',
+    });
+    expect(links).toEqual([expect.objectContaining({ kind: 'run', ref: PUBLICATION })]);
+  });
+
+  it('leaves a publication run already linked as it stands', async () => {
+    mockLoadTaskOutputs.mockResolvedValue(passOutputs());
+    mockLoadRunById.mockResolvedValue(endedRun({ runId: PUBLICATION, status: 'completed' }));
+    await linkEndedRunToPlanNode(
+      deps(),
+      TENANT,
+      endedRun({ runId: PUBLICATION, status: 'completed' }),
+      'completed',
+    );
+
+    expect(await recordShepherdMergeOnPlanNode(deps(), TENANT, shepherdPass())).toMatchObject({
+      outcome: 'appended',
+      publicationRun: 'already_linked',
+    });
+    expect(links.filter((l) => l.ref === PUBLICATION)).toHaveLength(1);
   });
 
   it('names the re-attempt that merged where the base moved under the first request', async () => {

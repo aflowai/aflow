@@ -76,7 +76,8 @@ has armed it; until then a node moves only when a Helmsman is told to take it.
    shepherd's last `decide` output when a green pull request sits under `when-green`.
    A merge is one line on the note of the node the publication serves:
    `PR <number> MERGED <time>Z (squash <sha>, publication <runId>, shepherd <passRunId>)`.
-   The shepherd pass writes it as it ends. The resident's attested close writes it where no
+   The shepherd pass writes it as it ends, and links the publication run on the node as a `run`
+   link. Do not link that run by hand. The resident's attested close writes the line where no
    pass did, without the shepherd clause.
 6. **After the merge**, on the operator's checkout (theirs: fast-forward only, never
    switch its branch — use a worktree for anything else):

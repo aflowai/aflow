@@ -8,6 +8,7 @@ import {
   createPlanNodeStore,
   createResidentScheduleStore,
   linkEndedRun,
+  linkPlanNode,
   loadRunById,
   loadTaskOutputs,
   requestResidentWake,
@@ -77,8 +78,14 @@ const SHEPHERD_PULL_REQUEST_TASK = 'read-pr';
 /** The shepherd's reads that find the publication of the head: as its commit, then as a base merge. */
 const SHEPHERD_PUBLICATION_TASKS = ['read-publication', 'read-merged-publication'] as const;
 
+/** The publication run's `run` link on its node, which the merge path writes beside the note line. */
+export type PublicationRunLink = 'linked' | 'already_linked' | 'node_not_found';
+
 export type ShepherdMergeRecord =
-  PlanNodeMergeAppend | 'not_a_shepherd_merge' | 'no_publication' | 'publication_serves_no_node';
+  | (PlanNodeMergeAppend & { publicationRun: PublicationRunLink })
+  | 'not_a_shepherd_merge'
+  | 'no_publication'
+  | 'publication_serves_no_node';
 
 function field(value: unknown, path: readonly string[]): unknown {
   let at = value;
@@ -119,9 +126,11 @@ async function shepherdMerge(
 
 /**
  * A Local PR Shepherd pass that merged a publication's pull request records
- * the merge on the node the publication serves, one line appended to its
- * note. A pass that found no publication, or a publication that serves no
- * node, writes nothing.
+ * the merge on the node the publication serves: one line appended to its
+ * note, and the publication run linked as a `run` link. The run is linked
+ * whatever the note write returns, so a node whose line the resident close
+ * wrote first still gets the run. A pass that found no publication, or a
+ * publication that serves no node, writes nothing.
  */
 export async function recordShepherdMergeOnPlanNode(
   deps: HarnessDeps,
@@ -136,17 +145,29 @@ export async function recordShepherdMergeOnPlanNode(
   const publication = await loadRunById(deps.db, tenantId, run.spaceId, publicationRunId);
   if (publication === null) return 'no_publication';
   if (publication.planNodeId === undefined) return 'publication_serves_no_node';
-  return appendPlanNodeMerge(
-    {
-      store: createPlanNodeStore(deps.db, tenantId),
-      spaceId: run.spaceId,
-      redis: deps.redis,
-      tenantId,
-      actorKind: 'agent',
-    },
-    publication.planNodeId,
-    { ...merge, publicationRunId },
-  );
+  const ctx = {
+    store: createPlanNodeStore(deps.db, tenantId),
+    spaceId: run.spaceId,
+    redis: deps.redis,
+    tenantId,
+    actorKind: 'agent' as const,
+  };
+  const note = await appendPlanNodeMerge(ctx, publication.planNodeId, {
+    ...merge,
+    publicationRunId,
+  });
+  const linked = await linkPlanNode(ctx, {
+    nodeId: publication.planNodeId,
+    kind: 'run',
+    ref: publicationRunId,
+    label: `${publication.workflowSlug} ${publication.status}`,
+  });
+  const publicationRun: PublicationRunLink = linked.ok
+    ? 'linked'
+    : linked.code === 'PLAN_NODE_LINK_EXISTS'
+      ? 'already_linked'
+      : 'node_not_found';
+  return { ...note, publicationRun };
 }
 
 /**
