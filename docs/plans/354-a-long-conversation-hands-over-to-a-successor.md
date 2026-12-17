@@ -69,8 +69,24 @@ The platform fills the first three lists from its records. The old conversation 
 - **The queue.** Operator messages queued behind the old conversation's turn move, and so do the stream roots it has taken up.
 - **Standing rules not in the space's memory.** Each rule the operator gave in chat is quoted with the turn it came from.
 
-The transcript, tool results and promoted tools do not carry. The successor's tool surface is computed as any new turn's is.
+The transcript, tool results and promoted tools do not carry. The successor's tool surface is computed as any new turn's is. _Rejected:_ the old conversation lists its own runs and waits. A degraded conversation may leave one out, and ef589e68 made calls other than the ones it named. _Rejected:_ cancel the old conversation and let the successor take up its runs by their plan nodes. A run in no plan would belong to no live conversation. An ended owner's pull request is forgotten until a later publication takes it over, so its events would reach only the hourly sweep.
 
 ## D4 — What the operator sees and clicks
 
-A banner above the composer names the trigger, such as "Turn 812" or "The guard stopped `plan.node.get` twice today". It offers **Hand over** and **Not now**. **Hand over** waits until no turn is in flight, then runs the writing turn. The operator reads the note beside the counts of waits, runs and queued messages, and each standing rule offers **Save to memory**. **Start successor** makes the transfer write, ends the old conversation and opens the successor with the note as its first message. The old conversation stays readable and links to the successor.
+A banner above the composer names the trigger, such as "Turn 812" or "The guard stopped `plan.node.get` twice today". It offers **Hand over** and **Not now**. **Hand over** waits until no turn is in flight, then runs the writing turn. The operator reads the note beside the counts of waits, runs and queued messages, and each standing rule offers **Save to memory**. **Start successor** makes the transfer write, ends the old conversation and opens the successor with the note as its first message. The old conversation stays readable and links to the successor. _Rejected:_ an Action Center item in place of the banner. The operator works the stream inside the conversation, and an item elsewhere parts the reason from the place it acts on. _Rejected:_ start the successor straight after the writing turn. The degraded conversation wrote the note, and the operator's read is the one point where a missing standing rule can be caught.
+
+## Phases
+
+Each phase lands on its own, and each exit is a fact a reader can check.
+
+- **P1 — The offer.** The three trigger reads and the banner, with **Not now** and no hand-over yet. Exit: replayed against ef589e68's record, the first offer names its trigger and its turn, and both precede 14:46Z. A dismissed offer stays hidden until another trigger fires.
+- **P2 — The hand-over note.** The note schema, the writing turn and the read view, with no transfer yet. Exit: the note's three record lists equal the space's records for that conversation, and a note without its standing rules section is refused.
+- **P3 — The transfer.** **Start successor**, the one transfer write and **Save to memory**, with the help article updated. Exit: after the write, every run, wait, queued message and pull request the old conversation owned names the successor, and the old conversation owns none.
+
+## How it is proven
+
+Each part has one case that fails if the design is wrong.
+
+- **Trigger.** Replay ef589e68's record through the trigger reads. It fails if no offer precedes the 14:46Z stray run. A second record with one guard trip in 24 hours, under 800 turns and with compaction holding, fails if it brings an offer.
+- **Transfer.** A conversation owns a run under a plan node, a run in no plan, a wait, a queued message and an open loop pull request. After **Start successor**, the case fails if any item still names the old conversation or names no owner. The run's end and a `pull_request.changed` event must each wake the successor. A transfer write made to fail must leave every item with the old conversation.
+- **Hand-over note.** A fixture conversation holds two runs and one wait, and its writing turn names none of them. The case fails if the note's record lists differ from the records. A standing rule given in the fixture's chat must appear quoted with its turn.
