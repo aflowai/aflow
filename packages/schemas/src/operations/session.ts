@@ -13,6 +13,9 @@ export const SESSION_TURNS_MAX_LIMIT = 200;
 /** Generous against the encoded shape, an event position and a turn count. */
 export const SESSION_TURNS_CURSOR_MAX_CHARS = 1024;
 
+export const SessionTurnsOrderSchema = z.enum(['newest_first', 'oldest_first']);
+export type SessionTurnsOrder = z.infer<typeof SessionTurnsOrderSchema>;
+
 export const SessionTurnsReadInputSchema = z
   .object({
     sessionId: z
@@ -33,7 +36,14 @@ export const SessionTurnsReadInputSchema = z
       .min(1)
       .max(SESSION_TURNS_CURSOR_MAX_CHARS)
       .optional()
-      .describe('`next.cursor` from the page before. Absent, the read starts at the first turn.'),
+      .describe(
+        '`next.cursor` from the page before, read with the same `order`. ' +
+          'Absent, the read starts at the newest turn, or at the first with `oldest_first`.',
+      ),
+    order: SessionTurnsOrderSchema.default('newest_first').describe(
+      '`newest_first` returns the latest turns first, and its cursor walks back to older turns. ' +
+        '`oldest_first` starts at the first turn, and its cursor walks forward.',
+    ),
     limit: z
       .number()
       .int()
@@ -55,7 +65,10 @@ export const SessionTurnSchema = z
       .number()
       .int()
       .min(1)
-      .describe('The turn’s place in the session, counted from 1 across every page.'),
+      .describe(
+        'The turn’s place in the read, counted from 1 across every page. ' +
+          'With `newest_first`, 1 is the newest turn. With `oldest_first`, 1 is the first turn.',
+      ),
     at: z.string().datetime().describe('When the turn ended.'),
     model: z.string().optional(),
     promptTokens: z.number().int().min(0).optional(),
@@ -100,7 +113,7 @@ export const SessionOperationRegistrations: OperationRegistration[] = [
     groupDisplayName: 'Session turns',
     groupDescription: 'The agent turns a session recorded, with their token counts and costs.',
     semanticDescription:
-      'Read the agent turns of a session of this space in order. Each turn carries its time, model, token counts, cost and the operations it called.',
+      'Read the agent turns of a session of this space, newest first unless `order` says otherwise. Each turn carries its time, model, token counts, cost and the operations it called.',
     tags: ['session', 'turns', 'cost', 'tokens', 'read'],
     idempotency: 'idempotent',
     mutates: false,
@@ -116,7 +129,7 @@ export const SessionOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         'A result with `next` is one page: read again with `next.cursor` until `next` is absent',
-        'A refused cursor names a position the session no longer holds. Read again without `cursor`',
+        'A refused cursor names a position the session no longer holds, or was written by the other `order`. Read again without `cursor`',
         'A turn’s cost is absent where its events carry none, so a sum over turns is a lower bound',
         'With `runId`, a turn the child ended after this session stopped waiting on it is absent',
       ],
