@@ -28,7 +28,7 @@
     "contentHash": "814ea9d7d423194beaa22fd9e22a10053bd5426d3d352de9df4cfbbc044296df"
   },
   "coding-loop": {
-    "version": 140,
+    "version": 142,
     "contentHash": "c412b48fa51852c42a8325254f8a12c78343e2dddcd628bef2c83be4bba7ffec"
   },
   "coding-pr-loop": {
@@ -104,15 +104,15 @@
     "contentHash": "5f9151872e93be3bb7ad3b154b9a539677892df0361ad01c2579f227a27b6856"
   },
   "local-code-review": {
-    "version": 17,
-    "contentHash": "9967cfd8ecf43b2540adfc24fe216cf58f62e0a6ea5a8aca25b51390c6c0cd04"
+    "version": 18,
+    "contentHash": "1f866f6e5224bfb1aee76c7cdd1ad6ac14ef17a3dc811888af80ca0caac6a6e0"
   },
   "local-commission": {
     "version": 12,
     "contentHash": "087550116c8a38b7e2c401dd34a5e8002568a3db0ab8dd8d22ecb2a0e6d83d75"
   },
   "local-publish": {
-    "version": 72,
+    "version": 73,
     "contentHash": "3d5816bf6b99df4292c97862a9a354e5e9e8c8aabb489dbc9777f594384dcdc7"
   },
   "local-review-quick-start": {

@@ -251,7 +251,11 @@ scripts/verify-commit.mjs`), and Local Publish runs it after the commit and befo
    and nothing pushed, which is the conversation's to take up: read whether the change or
    the machine failed, then commission the fix onto the branch or put the machine right.
    No decision is made on a failed check until its measurement has labelled cases (Plan 316
-   §7). The pull request's CI remains the proof. By
+   §7). The review is handed the check that counts as `publicationCheck`, with the commit
+   it cleared as `sha`. Where that is the commit the review stands on, `decide-checks` puts
+   the result in its brief as data, and the review reports it as reused and runs no suite
+   again. It may still run a narrower check of its own. A check of another commit, or a
+   folder that declares none, leaves the review running its own checks. The pull request's CI remains the proof. By
    hand, from a checkout, it measures `HEAD` against `origin/main`.
 4. **The operator merges** — or, under the merge posture `when-green` (`aflow harness merge-posture hb_aflow when-green`), the PR Shepherd merges by squash once the required checks pass on the head, the publication's review returned `approve` for that head, or `comment` where the space's autonomy is `full`, and no person requests changes (Plan 321 D6, Plan 345 A). A `request_changes` verdict holds the head for a fix round. The merge asks the operator only where the space's write policy, composed with its autonomy, gates it. A merge lands on the dev stack only when the stream that runs it
    merges `origin/main` into `live` (below).

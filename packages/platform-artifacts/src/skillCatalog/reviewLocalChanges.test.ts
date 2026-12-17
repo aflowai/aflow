@@ -32,13 +32,21 @@ import {
   UI_NOT_SEEN_PREVIEW_UNAVAILABLE,
 } from './localBrowserRule.js';
 import {
+  CHECKS_REUSED,
+  CHECKS_REUSED_FAILED,
+  CHECKS_RUN,
   PLAN_DOCUMENT_FORM,
   PLAN_INDEX_FORM,
+  PUBLICATION_CHECK_SCHEMA,
+  REUSED_FROM_PUBLICATION_CHECK,
+  REVIEW_CHECKS_REUSED,
+  REVIEW_CHECKS_REUSED_FAILED,
   REVIEW_CRITERIA,
   REVIEW_FINDING_SCHEMA,
   REVIEW_LOCAL_CHANGES,
   REVIEW_PREVIEW_PARAGRAPH,
   REVIEW_SEVERITIES,
+  REVIEW_SUITE_CHECKS,
 } from './reviewLocalChanges.js';
 import { skillGuidance } from '../__tests__/skillGuidance.js';
 
@@ -102,12 +110,14 @@ describe('Review Local Changes — the first harness inside a skill', () => {
     expect(wf.tasks.map((t) => t.taskId)).toEqual([
       'read-ui',
       'decide-browser',
+      'decide-checks',
       'review',
       'report-setup',
     ]);
     // Nothing in the skill writes: the folder is only read, and the decision is the orchestrator's.
     expect(wf.tasks.map((t) => t.operation)).toEqual([
       'host.binding.inspect',
+      'workflow.run.decide',
       'workflow.run.decide',
       'host.harness.run',
       'workflow.run.decide',
@@ -129,6 +139,7 @@ describe('Review Local Changes — the first harness inside a skill', () => {
       'depth',
       'criteria',
       'priorFindings',
+      'publicationCheck',
     ]);
     expect(template?.outputSchema).not.toHaveProperty('x-reviewRequest');
     expect(reviewBrief()).toContain('inputs of this task');
@@ -1309,6 +1320,139 @@ describe('Review Local Changes — needs_setup where the review had no browser (
     const findings = (wf.stateVariables ?? []).find((v) => v.variableId === 'findings');
     expect(findings?.writers).toBe('append');
     expect(findings?.description).toContain('`needs_setup`');
+  });
+});
+
+describe("Review Local Changes — a publication's check of the same commit, reused", () => {
+  const TIP = 'c'.repeat(40);
+  const PASSED = {
+    sha: TIP,
+    passed: true,
+    checks: ['node', 'scripts/verify-commit.mjs'],
+    summary: '`node scripts/verify-commit.mjs` passed on ccccccc in 664 s.',
+    tail: 'ok   tests (20 files, 4 workers) (210.0 s)\nok   eslint (6 files, errors only) (9.1 s)\n',
+    durationMs: 664_000,
+    skippedListenerTests: 0,
+    failingGuard: null,
+    skipped: null,
+  };
+  const FAILED = {
+    ...PASSED,
+    passed: false,
+    summary: '`node scripts/verify-commit.mjs` exited 1 on ccccccc after 41 s: the check failed.',
+    tail: 'ok   large-files guard (2.0 s)\nFAIL tsc packages/schemas/tsconfig.json (41.3 s)\n',
+    failingGuard: 'tsc packages/schemas/tsconfig.json',
+  };
+  const PUBLICATION = { bindingId: 'hb_app', from: 'e'.repeat(40), at: TIP, depth: 'deep' };
+
+  /** A review the folder answers without UI, started with `runInputs`. */
+  function checked(runInputs: Record<string, unknown>) {
+    const run = review(folderAnswer({ preview: 'declared' }), runInputs);
+    const call = HostHarnessRunInputSchema.parse(run.inputs.get('review'));
+    return { run, call, decision: run.outputs.get('decide-checks')?.['decision'] };
+  }
+
+  it('takes the check as an optional run input, held to the shape a publication hands', () => {
+    const input = (wf.runInputs ?? []).find((i) => i.id === 'publicationCheck');
+    expect(input?.required).toBe(false);
+    expect(input?.schema).toEqual(PUBLICATION_CHECK_SCHEMA);
+    const validate = new AjvCtor({ strict: false }).compile(PUBLICATION_CHECK_SCHEMA);
+    expect(validate(PASSED)).toBe(true);
+    expect(validate(FAILED)).toBe(true);
+    // A short sha cannot name the tree it ran on.
+    expect(validate({ ...PASSED, sha: 'ccccccc' })).toBe(false);
+  });
+
+  // (a) The same commit: the check arrives as data, and the brief asks for no suite.
+  it('hands the check of the same commit to the review as data, with no suite-rerun instruction', () => {
+    const { call, decision } = checked({ ...PUBLICATION, publicationCheck: PASSED });
+    expect(decision).toBe(CHECKS_REUSED);
+    expect(call.inputs).toMatchObject({ publicationCheck: PASSED });
+    expect(call.task).toContain(REVIEW_CHECKS_REUSED);
+    expect(call.task).not.toContain(REVIEW_SUITE_CHECKS);
+    expect(call.task).not.toContain('also run the checks this project defines');
+    expect(call.task).toContain("Do not run the project's checks over the touched files again");
+    // The verdict still names what ran, marked as the publication's.
+    expect(REVIEW_CHECKS_REUSED).toContain(`\`reused\` \`${REUSED_FROM_PUBLICATION_CHECK}\``);
+    expect(REVIEW_CHECKS_REUSED).toContain("reused from the publication's check");
+    const validate = new AjvCtor({ allErrors: true, strict: false }).compile(
+      template?.outputSchema ?? {},
+    );
+    expect(
+      validate({
+        verdict: 'approve',
+        summary: "Clean. Checks reused from the publication's check: verify-commit passed.",
+        findings: [],
+        checksRun: [
+          {
+            command: 'node scripts/verify-commit.mjs',
+            outcome: 'passed',
+            reused: REUSED_FROM_PUBLICATION_CHECK,
+            detail: PASSED.tail,
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      validate({
+        verdict: 'approve',
+        summary: 'Clean.',
+        findings: [],
+        checksRun: [{ command: 'yarn test', outcome: 'passed', reused: 'somewhere' }],
+      }),
+    ).toBe(false);
+  });
+
+  // (b) Another commit, or no check at all: the suite runs as it does today.
+  it('runs the suite as before where the check ran on another commit, or none was handed', () => {
+    const today = checked(PUBLICATION);
+    expect(today.decision).toBe(CHECKS_RUN);
+    expect(today.call.task).toContain(REVIEW_SUITE_CHECKS);
+    expect(today.call.inputs).not.toHaveProperty('publicationCheck');
+
+    for (const publicationCheck of [
+      { ...PASSED, sha: 'd'.repeat(40) },
+      { ...PASSED, skipped: true },
+    ]) {
+      const other = checked({ ...PUBLICATION, publicationCheck });
+      expect(other.decision).toBe(CHECKS_RUN);
+      expect(other.call.task).toContain(REVIEW_SUITE_CHECKS);
+      expect(other.call.task).not.toContain(REVIEW_CHECKS_REUSED);
+      expect(other.call.inputs).not.toHaveProperty('publicationCheck');
+      // The brief is the one a review started without a check gets.
+      expect(other.call.task).toBe(today.call.task);
+    }
+    // `at` compared as written: a ref never stands for the sha the check names.
+    expect(checked({ ...PUBLICATION, at: 'HEAD', publicationCheck: PASSED }).decision).toBe(
+      CHECKS_RUN,
+    );
+  });
+
+  // (c) Reuse drops the blanket rerun, not the review's own judgement.
+  it('still lets the review run a narrower check of its own choosing', () => {
+    for (const publicationCheck of [PASSED, FAILED]) {
+      const { call } = checked({ ...PUBLICATION, publicationCheck });
+      expect(call.task).toContain('Your own judgement of what to run still stands.');
+      expect(call.task).toContain('such as one test file the finding touches, run it');
+      expect(call.task).toContain('record it in `checksRun` as run, without `reused`');
+    }
+  });
+
+  // (d) A failed check stays failed.
+  it('hands a failed check over as failed, never as a pass', () => {
+    const { call, decision } = checked({ ...PUBLICATION, publicationCheck: FAILED });
+    expect(decision).toBe(CHECKS_REUSED_FAILED);
+    expect(call.inputs).toMatchObject({ publicationCheck: { passed: false } });
+    expect(call.task).toContain(REVIEW_CHECKS_REUSED_FAILED);
+    expect(call.task).not.toContain(REVIEW_CHECKS_REUSED);
+    expect(call.task).not.toContain(REVIEW_SUITE_CHECKS);
+    expect(REVIEW_CHECKS_REUSED_FAILED).toContain('and they failed');
+    expect(REVIEW_CHECKS_REUSED_FAILED).toContain('`outcome` `failed`');
+    expect(REVIEW_CHECKS_REUSED_FAILED).toContain('Never record it as passed.');
+    expect(REVIEW_CHECKS_REUSED_FAILED).not.toContain('`outcome` `passed`');
+    // Only a check that says it passed is reused as one.
+    const unsaid = checked({ ...PUBLICATION, publicationCheck: { ...PASSED, passed: 'yes' } });
+    expect(unsaid.decision).toBe(CHECKS_REUSED_FAILED);
   });
 });
 

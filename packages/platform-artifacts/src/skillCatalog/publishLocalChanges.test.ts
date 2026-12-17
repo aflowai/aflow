@@ -11,6 +11,7 @@ import {
   readOutputPath,
   renderParentInputsValidationFailure,
   resolvePromotedRunMetrics,
+  runSkillTasks,
   selectFirstTaskForParentInputs,
   taskOutputFromCompletedRun,
   validateParentTaskInputs,
@@ -103,6 +104,8 @@ import {
   depthBudgetsSatisfying,
   depthsSatisfying,
   DOCS_TESTS_REASON,
+  HANDED_CHECK_BINDINGS,
+  HANDED_CHECK_FIELDS,
   NEW_COMMIT_REASON,
   NO_RECORD_REASON,
   PUBLICATION_SLUG,
@@ -163,9 +166,15 @@ import {
 } from './publishLocalChangesAfterReview.js';
 import {
   BRIEF_MAX_TURNS,
+  CHECKS_REUSED,
+  CHECKS_RUN,
+  DECIDE_CHECKS_TASK_ID,
+  PUBLICATION_CHECK_SCHEMA,
+  REVIEW_CHECKS_REUSED,
   REVIEW_FINDINGS_MAX,
   REVIEW_LOCAL_CHANGES,
   REVIEW_SEVERITIES,
+  REVIEW_SUITE_CHECKS,
 } from './reviewLocalChanges.js';
 import { skillGuidance } from '../__tests__/skillGuidance.js';
 
@@ -2565,6 +2574,7 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
       depth: { kind: 'task_output', taskId: 'decide-review-depth', path: 'decision' },
       maxTurns: { kind: 'task_output', taskId: 'decide-review-depth', path: 'value' },
       findings: { kind: 'run_input', path: 'findings' },
+      ...HANDED_CHECK_BINDINGS,
     });
     // The retry is handed exactly what the first review was.
     expect(taskOrThrow('retry-review').inputBindings).toEqual(review.inputBindings);
@@ -2640,7 +2650,8 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
       substituteTemplateBinds(template, ends, declared),
     ) as { inputs: Record<string, unknown> };
     expect(unset.inputs).not.toHaveProperty('harness');
-    expect(unset.inputs).toEqual({
+    const { publicationCheck: _check, ...unsetInputs } = unset.inputs;
+    expect(unsetInputs).toEqual({
       bindingId: 'folder-1',
       from: COMMIT.pushBaseSha,
       at: COMMIT.sha,
@@ -2677,6 +2688,91 @@ describe('Publish Local Changes — the folder decides whether the push asks', (
     expect(
       (without.inputs.get('review-commit') as { inputs: Record<string, unknown> }).inputs,
     ).not.toHaveProperty('harness');
+  });
+
+  describe("the folder's checks, handed to the review so one commit is checked once", () => {
+    /** The inputs the publication started its review with. */
+    const reviewInputs = (outcome: Outcome) =>
+      (outcome.inputs.get('review-commit') as { inputs: Record<string, unknown> }).inputs;
+    const reviewed = (check: Check, recheck?: Check) =>
+      publish({
+        pushApproval: 'unless-unreviewed',
+        review: 'approve',
+        decision: 'approved',
+        check,
+        ...(recheck !== undefined ? { recheck } : {}),
+      });
+    const validCheck = new AjvCtor({ strict: false }).compile(PUBLICATION_CHECK_SCHEMA);
+
+    /** The review those inputs start, its folder read failing and its harness approving. */
+    function reviewRun(inputs: Record<string, unknown>) {
+      return runSkillTasks(REVIEW_LOCAL_CHANGES.bundle.workflow.tasks, inputs, (taskId) =>
+        taskId === 'read-ui'
+          ? 'fail'
+          : { result: { verdict: 'approve', summary: 'Clean.', findings: [] } },
+      );
+    }
+
+    it('records the check against the commit it ran on, with the command, the outcome and the step lines', () => {
+      const inputs = reviewInputs(reviewed('passed'));
+      expect(inputs['publicationCheck']).toEqual({
+        sha: HEAD,
+        passed: true,
+        checks: CHECK_ARGV,
+        summary: '`node scripts/verify-commit.mjs` passed.',
+        tail: 'ok   prettier (3 files) (1.2 s)\n',
+        durationMs: 90_000,
+        skippedListenerTests: null,
+        failingGuard: null,
+        skipped: null,
+      });
+      expect(validCheck(inputs['publicationCheck'])).toBe(true);
+      // The review stands on the very commit the check ran on.
+      expect(inputs['at']).toBe(HEAD);
+      // The receipt is the push's, never the reviewer's.
+      expect(JSON.stringify(inputs)).not.toContain(CHECK_RECEIPT.passed);
+    });
+
+    it('hands over the second run where the first lost tests to their time, never a mix of the two', () => {
+      const check = reviewInputs(reviewed('test-timeouts', 'passed'))['publicationCheck'];
+      expect(check).toMatchObject({
+        sha: HEAD,
+        passed: true,
+        summary: '`node scripts/verify-commit.mjs` passed.',
+        durationMs: 90_000,
+      });
+      expect(check).not.toHaveProperty('testTimeouts');
+      expect(validCheck(check)).toBe(true);
+    });
+
+    it('starts a review of the same commit that reports the check and runs no suite of its own', () => {
+      const run = reviewRun(reviewInputs(reviewed('passed')));
+      expect(run.outputs.get(DECIDE_CHECKS_TASK_ID)).toMatchObject({ decision: CHECKS_REUSED });
+      const brief = String(run.inputs.get('review')?.['task']);
+      expect(brief).toContain(REVIEW_CHECKS_REUSED);
+      expect(brief).not.toContain(REVIEW_SUITE_CHECKS);
+    });
+
+    it('hands over a folder that declares no checks as skipped, so the review runs its own', () => {
+      const inputs = reviewInputs(reviewed('skipped'));
+      expect(inputs['publicationCheck']).toMatchObject({ sha: HEAD, passed: true, skipped: true });
+      const run = reviewRun(inputs);
+      expect(run.outputs.get(DECIDE_CHECKS_TASK_ID)).toMatchObject({ decision: CHECKS_RUN });
+      expect(String(run.inputs.get('review')?.['task'])).toContain(REVIEW_SUITE_CHECKS);
+    });
+
+    it('passes each field of the check that counts from both check tasks, the second first', () => {
+      for (const field of [...HANDED_CHECK_FIELDS, 'clearedSha']) {
+        for (const taskId of ['check-commit', 'recheck-commit']) {
+          expect(Object.keys(taskOrThrow(taskId).outputProjection ?? {})).toContain(field);
+          expect(Object.values(HANDED_CHECK_BINDINGS)).toContainEqual({
+            kind: 'task_output',
+            taskId,
+            path: field,
+          });
+        }
+      }
+    });
   });
 
   it('says which case it is asking in, a line each, and where the verdict is', () => {
@@ -4981,9 +5077,14 @@ describe('Publish Local Changes — a failed check stops the run, and no decisio
 
   it('projects what the stop, the rerun, the push and the composition read, and nothing else', () => {
     expect(Object.keys(taskOrThrow('check-commit').outputProjection ?? {}).sort()).toEqual([
+      'checks',
+      'clearedSha',
+      'durationMs',
+      'failingGuard',
       'passed',
       'receipt',
       'skipped',
+      'skippedListenerTests',
       'summary',
       'tail',
       'testTimeouts',
