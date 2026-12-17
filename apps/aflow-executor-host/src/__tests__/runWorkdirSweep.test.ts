@@ -3,24 +3,32 @@
  * scratch, and matches a process only by that exact path. A directory the
  * executor did not make for a harness run is never swept, whatever lists it.
  *
- * Nothing here signals a real process: the refusals return before listing, and
- * the matching is read from the pure functions the sweep is built from.
+ * An orphan is a process the subreaper or init adopted, never one merely held
+ * by an ancestor of the executor: an operator's shell in the workdir survives.
+ *
+ * The only processes signalled here are sleeps this suite started. The
+ * refusals return before listing, and the rest of the matching is read from
+ * the pure functions the sweep is built from.
  */
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeScratch } from '../executorScratch.js';
 import { HARNESS_SCRATCH_PREFIX } from '../harnessSessions.js';
 import {
-  adoptersOf,
+  describeProcess,
   escapeesOf,
+  isRunning,
   isWithin,
   namesPath,
   parseLsofCwd,
   parsePsCommands,
+  probeAdopters,
   sweepRunWorkdir,
 } from '../orphans.js';
 
@@ -113,28 +121,65 @@ describe('which processes name the run', () => {
     expect(escapeesOf(listed, [ROOT, `/private${ROOT}`], NONE, INIT)).toHaveLength(1);
   });
 
-  it('counts init and every ancestor of the executor as an adopter, never the executor', () => {
-    // 1 → 300 (a subreaper, as systemd --user is) → 400 (a shell) → 500 (the executor).
-    const listed = [
-      { pid: 1, ppid: 0 },
-      { pid: 300, ppid: 1 },
-      { pid: 400, ppid: 300 },
-      { pid: 500, ppid: 400 },
-      { pid: 600, ppid: 500 },
-    ];
-    expect([...adoptersOf(listed, 500, 400)].sort((a, b) => a - b)).toEqual([1, 300, 400]);
-    // A parent the lister could not read still counts.
-    expect([...adoptersOf([], 500, 400)].sort((a, b) => a - b)).toEqual([1, 400]);
-  });
-
-  it('takes an orphan a subreaper adopted, and spares a child of the executor', () => {
+  it('takes an orphan the subreaper adopted, never a live shell under an ancestor', () => {
+    // 1 → 300 (a subreaper, as systemd --user is) → 400 (tmux) → 500 (the executor).
     const listed = [
       { pid: 10, ppid: 300, pgid: 10, cwd: `${ROOT}/work` },
       { pid: 11, ppid: 500, pgid: 11, cwd: `${ROOT}/work` },
       { pid: 12, ppid: 900, pgid: 12, cwd: `${ROOT}/work` },
+      // The operator's shells: another pane of the executor's tmux, read with
+      // and without its terminal, and one the subreaper started itself.
+      { pid: 20, ppid: 400, pgid: 20, cwd: `${ROOT}/work`, terminal: true },
+      { pid: 21, ppid: 400, pgid: 21, cwd: `${ROOT}/work` },
+      { pid: 22, ppid: 300, pgid: 22, cwd: `${ROOT}/work`, terminal: true },
     ];
     const found = escapeesOf(listed, [ROOT], NONE, new Set([1, 300]));
     expect(found.map((entry) => entry.pid)).toEqual([10]);
+  });
+});
+
+describe('who adopts an orphan', () => {
+  const owned: ChildProcess[] = [];
+
+  afterAll(() => {
+    for (const child of owned) child.kill('SIGKILL');
+  });
+
+  function sleeper(cwd: string): number {
+    const child = spawn('/bin/sleep', ['300'], { cwd, detached: true, stdio: 'ignore' });
+    owned.push(child);
+    return child.pid ?? 0;
+  }
+
+  it('names the process an orphan of this one goes to, never this one or its parent', async () => {
+    const adopters = await probeAdopters();
+    expect(adopters.has(1)).toBe(true);
+    expect(adopters.has(process.pid)).toBe(false);
+    const { stdout } = await promisify(execFile)('/bin/sh', [
+      '-c',
+      'sleep 30 </dev/null >/dev/null 2>&1 & echo $!',
+    ]);
+    const orphan = Number(stdout.trim());
+    const adopted = describeProcess(orphan)?.parentPid;
+    process.kill(orphan, 'SIGKILL');
+    // `ps` does not run inside a macOS sandbox, and there init adopts anyway.
+    if (adopted !== undefined) expect(adopters.has(adopted)).toBe(true);
+    expect([...adopters].every((pid) => pid === 1 || pid === adopted)).toBe(true);
+  });
+
+  it("spares an operator's shell in the workdir whose parent is an ancestor of the executor", async () => {
+    const scratch = await makeScratch(HARNESS_SCRATCH_PREFIX, base);
+    const shell = sleeper(scratch);
+    const orphan = sleeper(scratch);
+    // Read as the table shows them once the run has ended: the shell held by
+    // the executor's own parent, the orphan adopted by init.
+    const list = () =>
+      Promise.resolve([
+        { pid: shell, ppid: process.ppid, pgid: shell, cwd: scratch },
+        { pid: orphan, ppid: 1, pgid: orphan, cwd: scratch },
+      ]);
+    expect(await sweepRunWorkdir(scratch, { list })).toEqual([orphan]);
+    expect(isRunning(shell), "the operator's shell").toBe(true);
   });
 });
 

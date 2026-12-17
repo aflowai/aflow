@@ -252,11 +252,13 @@ export function discardNow(path: string): void {
 /** One process as a lister read it. A field it could not read is absent. */
 export interface ListedProcess {
   readonly pid: number;
-  /** Its parent: 1 once the process that started it has gone. */
+  /** Its parent: init or a subreaper once the process that started it has gone. */
   readonly ppid?: number;
   readonly pgid?: number;
   readonly cwd?: string;
   readonly command?: string;
+  /** Whether it has a controlling terminal. Read on Linux only. */
+  readonly terminal?: boolean;
 }
 
 export type ProcessLister = () => Promise<ListedProcess[]>;
@@ -365,10 +367,12 @@ async function listLinuxProcesses(): Promise<ListedProcess[]> {
       const rawCommand = await readFile(`${at}/cmdline`, 'utf8').catch(() => undefined);
       const stat = await readFile(`${at}/stat`, 'utf8').catch(() => undefined);
       // The name in the second field may hold spaces and parentheses, so the
-      // fields are counted from its closing parenthesis: state, parent, group.
+      // fields are counted from its closing parenthesis: state, parent, group,
+      // session, terminal.
       const fields = stat?.slice(stat.lastIndexOf(')') + 2).split(' ') ?? [];
       const ppid = Number(fields[1]);
       const pgid = Number(fields[2]);
+      const tty = Number(fields[4]);
       const command = rawCommand?.replaceAll('\0', ' ').trim();
       return {
         pid,
@@ -376,6 +380,7 @@ async function listLinuxProcesses(): Promise<ListedProcess[]> {
         ...(Number.isInteger(pgid) && pgid > 0 ? { pgid } : {}),
         ...(cwd !== undefined ? { cwd: cwd.replace(/ \(deleted\)$/, '') } : {}),
         ...(command !== undefined && command !== '' ? { command } : {}),
+        ...(fields[4] !== undefined && Number.isInteger(tty) ? { terminal: tty !== 0 } : {}),
       };
     }),
   );
@@ -408,23 +413,41 @@ export function namesPath(command: string, root: string): boolean {
 }
 
 /**
- * The processes that adopt an orphan of this executor: init, and each ancestor
- * of `self`, whose parent is `parent`. On Linux an orphan goes to the nearest
- * ancestor marked as a subreaper — `systemd --user`, a container's init, a CI
- * runner — and to init only where none is. Which ancestor carries the mark
- * cannot be read, so each of them counts. `self` adopts nothing.
+ * The processes that adopt an orphan of this executor's descendants: init, and
+ * on Linux the nearest ancestor marked as a subreaper — `systemd --user`, a
+ * container's init, a CI runner. No file says which ancestor carries the mark,
+ * so one orphan is made and watched: a shell starts a sleep and exits, and the
+ * sleep's new parent is the adopter. An ancestor that only started children of
+ * its own adopts nothing, so the terminal an operator's shell runs in is never
+ * one. This executor is never one either.
  */
-export function adoptersOf(
-  listed: readonly ListedProcess[],
-  self: number,
-  parent: number,
-): Set<number> {
-  const parents = new Map(listed.map((entry) => [entry.pid, entry.ppid]));
+export async function probeAdopters(): Promise<Set<number>> {
   const adopters = new Set<number>([1]);
-  let at: number | undefined = parent;
-  while (at !== undefined && at > 1 && at !== self && !adopters.has(at)) {
-    adopters.add(at);
-    at = parents.get(at);
+  if (process.platform !== 'linux') return adopters;
+  let orphan: number | undefined;
+  try {
+    const { stdout } = await execFileAsync(
+      '/bin/sh',
+      ['-c', 'sleep 30 </dev/null >/dev/null 2>&1 & echo $!'],
+      { encoding: 'utf8', timeout: 2_000 },
+    );
+    orphan = Number(stdout.trim());
+    if (!Number.isInteger(orphan) || orphan <= 1) return adopters;
+    // The shell has exited, and an exit reparents its children before its
+    // parent hears of it.
+    const stat = await readFile(`/proc/${String(orphan)}/stat`, 'utf8');
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    if (Number.isInteger(ppid) && ppid > 1 && ppid !== process.pid) adopters.add(ppid);
+  } catch {
+    // Init alone, which adopts wherever no subreaper does.
+  } finally {
+    if (orphan !== undefined && Number.isInteger(orphan) && orphan > 1) {
+      try {
+        process.kill(orphan, 'SIGKILL');
+      } catch {
+        // Gone already.
+      }
+    }
   }
   return adopters;
 }
@@ -433,7 +456,9 @@ export function adoptersOf(
  * The orphans whose working directory or command line names one of `roots`.
  * An orphan is a process whose parent is one of `adopters`. A process whose
  * parent is anything else is skipped: something still holds it, and an
- * operator's shell opened in the directory is one.
+ * operator's shell opened in the directory is one. A process with a
+ * controlling terminal is skipped too. A harness run starts in a session of its
+ * own with none, so a terminal marks an operator's shell, whatever its parent.
  */
 export function escapeesOf(
   listed: readonly ListedProcess[],
@@ -442,7 +467,7 @@ export function escapeesOf(
   adopters: ReadonlySet<number>,
 ): ListedProcess[] {
   return listed.filter((entry) => {
-    if (entry.pid <= 1 || spare.has(entry.pid)) return false;
+    if (entry.pid <= 1 || spare.has(entry.pid) || entry.terminal === true) return false;
     if (entry.ppid === undefined || !adopters.has(entry.ppid)) return false;
     return roots.some(
       (root) =>
@@ -474,8 +499,8 @@ export function isRunning(pid: number): boolean {
 }
 
 /**
- * Kill every orphaned process — reparented to init, or to a subreaper above
- * this executor — that still works in a harness run's
+ * Kill every orphaned process — reparented to init, or to the subreaper that
+ * adopts for this executor — that still works in a harness run's
  * own scratch directory, once the run's group has been killed, and return the
  * pids killed. These are the processes that left the group — a new session, a
  * daemon — and so are out of reach of `kill(-pgid)`. A load generator an agent
@@ -487,7 +512,10 @@ export function isRunning(pid: number): boolean {
  */
 export async function sweepRunWorkdir(
   workdir: string,
-  options: { readonly list?: ProcessLister } = {},
+  options: {
+    readonly list?: ProcessLister;
+    readonly adopters?: () => Promise<ReadonlySet<number>>;
+  } = {},
 ): Promise<number[]> {
   if (!isAbsolute(workdir) || workdir.endsWith('/')) return [];
   const name = basename(workdir);
@@ -499,10 +527,10 @@ export async function sweepRunWorkdir(
   const roots = [...new Set([workdir, resolved])];
   const spare = new Set([process.pid, process.ppid]);
   const list = options.list ?? listProcesses;
+  const adopters = await (options.adopters ?? probeAdopters)();
   const killed = new Set<number>();
   for (let pass = 0; pass < SWEEP_PASSES; pass += 1) {
     const listed = await list().catch(() => []);
-    const adopters = adoptersOf(listed, process.pid, process.ppid);
     const found = escapeesOf(listed, roots, spare, adopters);
     if (found.length === 0) break;
     for (const entry of found) {
