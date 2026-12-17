@@ -642,6 +642,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
         "A run that renews the schedule which started it needs that schedule's id: put { $schedule: 'id' } in the schedule's input",
         'A create with the target, name, kind and source of an active schedule of the same creator replaces it. Arming the next wake under the same name leaves one wake, not two. Another creator keeps their schedule of that name. A cron schedule and an on_completion schedule of one name coexist, and so do on_completion schedules of different source agents. A schedule that must run beside another of the same target and kind needs its own name',
         `A one-shot with target "self" is refused within ${String(ONE_SHOT_COLLISION_WINDOW_MINUTES)} minutes either side of an active schedule that starts the same agent. The refusal names that schedule and its fire time. Pick a scheduledAt outside the window`,
+        'An agent keeps one pending one-shot wake per creator. A one-shot with target "self", or with a target that names the calling agent, is refused with SCHEDULE_PENDING_WAKE while another active one-shot of that agent and creator is pending, at any distance. The refusal names the pending wake. Re-arm it under its own name to move it, or delete it first',
       ],
       minimalExampleInput: {
         name: 'Check tax reports',
@@ -726,6 +727,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
         'Read-only fields from agent.schedule.get are ignored. Other unknown keys are refused with the fields to use',
         'A call whose every field already holds the stored value fails: nothing changed. changed in the result lists what did',
         'A deleted schedule is not updated: create a new one',
+        'Resuming a paused one-shot with status active is refused with SCHEDULE_PENDING_WAKE while another active one-shot starts the same agent for the same creator. The refusal names that wake',
       ],
       minimalExampleInput: { scheduleId: '00000000-0000-0000-0000-000000000000', status: 'paused' },
     },

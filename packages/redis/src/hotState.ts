@@ -88,6 +88,7 @@ export {
   getSessionState,
   getSessionWorkflowExecution,
   getSessionSpaceId,
+  getSessionTarget,
   updateSessionState,
   casUpdateSessionRuntimeState,
   readSpaceContextGen,

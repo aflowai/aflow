@@ -3,6 +3,7 @@ import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import { StreamKeys, type SessionId, type TenantId } from '@aflow/schemas';
 import {
+  getSessionTarget,
   getSessionWorkflowExecution,
   isSessionCorrupt,
   setSessionState,
@@ -55,5 +56,27 @@ describe('getSessionWorkflowExecution', () => {
     await redis.hset(StreamKeys.sessionStateKey(TENANT, session), 'grantJson', '{}');
     expect(await getSessionWorkflowExecution(redis, TENANT, session)).toBeUndefined();
     expect(await isSessionCorrupt(redis, TENANT, session)).toBe(false);
+  });
+});
+
+describe('getSessionTarget', () => {
+  it('reads the agent a session runs, as its state recorded it', async () => {
+    const redis = await freshRedis();
+    const session = '00000000-0000-0000-0000-0000000000e1';
+    const target = {
+      kind: 'custom-agent',
+      agentId: 'c0000000-0000-4000-8000-0000000000a1',
+    } as const;
+    await setSessionState(redis, runState(session, { target }));
+    expect(await getSessionTarget(redis, TENANT, session)).toEqual(target);
+  });
+
+  it('judges nothing but the field: a hash holding only a grant is not quarantined', async () => {
+    const redis = await freshRedis();
+    const session = '00000000-0000-0000-0000-0000000000e2';
+    await redis.hset(StreamKeys.sessionStateKey(TENANT, session), 'grantJson', '{}');
+    expect(await getSessionTarget(redis, TENANT, session)).toBeUndefined();
+    expect(await isSessionCorrupt(redis, TENANT, session)).toBe(false);
+    expect(await redis.hget(StreamKeys.sessionStateKey(TENANT, session), 'grantJson')).toBe('{}');
   });
 });

@@ -1,10 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import {
   type Database,
   agentSchedules,
   type AgentScheduleRow,
   type NewAgentScheduleRow,
 } from '@aflow/database';
+import { lockWakesSql, sameValue } from './scheduleCreateStore.js';
 
 /** The reads and writes agent.schedule.get, update and delete make on one schedule of a space. */
 export interface ScheduleRecordStore {
@@ -16,6 +17,10 @@ export interface ScheduleRecordStore {
     spaceId: string,
     set: Partial<NewAgentScheduleRow>,
   ): Promise<AgentScheduleRow | undefined>;
+  /** Holds the wakes of the schedule's creator and target agent until the transaction ends. */
+  lockWakes(schedule: AgentScheduleRow): Promise<void>;
+  /** The other active start_run one-shots of the schedule's space, creator and target agent. */
+  otherActiveWakes(schedule: AgentScheduleRow): Promise<AgentScheduleRow[]>;
 }
 
 export function tenantScheduleRecordStore(tx: Database): ScheduleRecordStore {
@@ -46,6 +51,27 @@ export function tenantScheduleRecordStore(tx: Database): ScheduleRecordStore {
         .where(ofSpace(scheduleId, spaceId))
         .returning();
       return row;
+    },
+    async lockWakes(schedule) {
+      await tx.execute(lockWakesSql(schedule));
+    },
+    async otherActiveWakes(schedule) {
+      return tx
+        .select()
+        .from(agentSchedules)
+        .where(
+          and(
+            eq(agentSchedules.spaceId, schedule.spaceId),
+            ne(agentSchedules.id, schedule.id),
+            eq(agentSchedules.status, 'active'),
+            eq(agentSchedules.action, 'start_run'),
+            eq(agentSchedules.kind, 'one_shot'),
+            sameValue(agentSchedules.creatorUserId, schedule.creatorUserId),
+            sameValue(agentSchedules.targetKind, schedule.targetKind),
+            sameValue(agentSchedules.targetSystemRole, schedule.targetSystemRole),
+            sameValue(agentSchedules.targetAgentId, schedule.targetAgentId),
+          ),
+        );
     },
   };
 }
