@@ -49,7 +49,7 @@ export function ownerOnEvent(watch: Pick<PullRequestWatch, 'number' | 'bindingId
     "The pass merges a green head where the folder's merge posture allows, and commissions the merge round on a conflict. " +
     'On a red head the pass takes the remedy its rules choose, and publishes only a head that remedy moved. ' +
     'Never publish a red, unmoved head as it stands. ' +
-    "Once the pull request has merged, close its plan step, and move the folder where the folder's merge is not the operator's."
+    'Once the pull request has merged, close its plan step.'
   );
 }
 
