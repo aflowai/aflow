@@ -229,14 +229,15 @@ export type AgentLinkBounds = z.infer<typeof AgentLinkBoundsSchema>;
 /** What a linked call returns to the caller (D7, D8). */
 export const AgentLinkAskOutputSchema = z.object({
   /**
-   * False when the question used its turns without an answer. The link stays
-   * open, and the next question over it gets its own turns.
+   * False marks a partial answer: the question used its turns before the
+   * target answered. The link stays open, and the next question over it gets
+   * its own turns.
    */
   answered: z.boolean(),
   /**
    * The target's answer, rendered as an `agent_link_answer` untrusted data
-   * block. An unanswered question says so first, then carries what the
-   * target had found so far, if it reported anything.
+   * block. A partial answer starts with its reason, `partial: …`, then
+   * carries the last text the target wrote for the question, if it wrote any.
    */
   answer: z.string(),
   answeredBy: z.object({
@@ -279,6 +280,9 @@ export type AgentLinkConversation = z.infer<typeof AgentLinkConversationSchema>;
  * turns, tokens and cost when the question was asked, so the answer reports
  * this question's cost alone and the turn ceiling counts its turns alone.
  * `turnCeilingReached` marks a question that used its turns without an answer.
+ * `messageVersionBase` is the version of the session's last assistant message
+ * when the question was asked, absent for a first question. A message above it
+ * is this question's, and a question at its ceiling returns it as partial.
  */
 export const AgentLinkQuestionSchema = z.object({
   continued: z.boolean(),
@@ -286,5 +290,6 @@ export const AgentLinkQuestionSchema = z.object({
   tokensBase: z.number().min(0),
   costUsdBase: z.number().min(0),
   turnCeilingReached: z.boolean().optional(),
+  messageVersionBase: z.number().int().min(0).optional(),
 });
 export type AgentLinkQuestion = z.infer<typeof AgentLinkQuestionSchema>;

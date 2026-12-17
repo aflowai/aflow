@@ -143,7 +143,7 @@ describe('buildAgentLinkAnswer', () => {
     });
 
     expect(out.answered).toBe(false);
-    expect(out.answer).toMatch(/^no answer within 12 turns/);
+    expect(out.answer).toMatch(/^partial: the question's 12-turn ceiling ended/);
     const block = out.answer.slice(out.answer.indexOf('<untrusted-data'));
     expect(block.startsWith('<untrusted-data source="agent_link_answer">')).toBe(true);
     expect(block).toContain('Plan 346 looks likely. Checking its gate.');
@@ -172,7 +172,7 @@ describe('buildAgentLinkAnswer', () => {
       calls: { made: 1, perRootRun: 8 },
     });
     expect(out.answered).toBe(false);
-    expect(out.answer).toContain('reported nothing it had found so far');
+    expect(out.answer).toContain('wrote nothing it had found so far');
     expect(out.answer).not.toContain('untrusted-data');
   });
 

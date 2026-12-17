@@ -64,6 +64,7 @@ import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import {
   accumulateUsageSummary,
+  ASSISTANT_MESSAGE_VAR_KEY,
   getVariableVersion,
   parseOverlay,
   serializeOverlay,
@@ -529,11 +530,11 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       version: getVariableVersion(currentRuntimeState.variables[virtualToolsKey]) + 1,
     });
 
-  if (decision.message) {
-    const msgVarKey = `chat.assistant_message`;
-    writeInlineVar(newVariables, msgVarKey, decision.message, {
+  // A whitespace-only message is no message: it must not hide the question's earlier text.
+  if (decision.message !== undefined && decision.message.trim().length > 0) {
+    writeInlineVar(newVariables, ASSISTANT_MESSAGE_VAR_KEY, decision.message, {
       ...varMeta,
-      version: getVariableVersion(currentRuntimeState.variables[msgVarKey]) + 1,
+      version: getVariableVersion(currentRuntimeState.variables[ASSISTANT_MESSAGE_VAR_KEY]) + 1,
     });
   }
 

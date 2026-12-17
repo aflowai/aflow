@@ -248,6 +248,46 @@ describe('the turn ceiling gate in applyAgentDecision (D9, P5)', () => {
     expect(mocks.release).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF);
   });
 
+  it.each([
+    ['wrote none', TOOL_CALL],
+    ['wrote only whitespace', { ...TOOL_CALL, message: ' \n\t ' }],
+  ])('rests with the question’s earlier text when the ceiling turn %s', async (_, decision) => {
+    ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION + 4);
+    const { params } = makeParams(decision);
+    const runtimeState = {
+      ...params.currentRuntimeState,
+      variables: {
+        'chat.assistant_message': {
+          ref: { kind: 'inline', value: 'Plan 346 looks likely. Checking its gate.' },
+          updatedAtMs: NOW,
+          version: 2,
+        },
+      },
+    };
+    params.currentRuntimeState = runtimeState;
+    Object.assign(params.runHotState as object, {
+      runtimeState,
+      linkQuestionJson: JSON.stringify({
+        continued: true,
+        turnsBase: 5,
+        tokensBase: 0,
+        costUsdBase: 0,
+        messageVersionBase: 1,
+      }),
+    });
+
+    expect(await applyAgentDecision(params as never)).toBe(true);
+
+    const store = (params.payloadStore as unknown as { store: ReturnType<typeof vi.fn> }).store;
+    const stored = store.mock.calls.at(-1)![0] as { data: unknown };
+    expect(stored.data).toBe('Plan 346 looks likely. Checking its gate.');
+    const runUpdates = mocks.atomicCompleteStep.mock.calls[0]![3] as Record<string, unknown>;
+    expect(JSON.parse(String(runUpdates['linkQuestionJson']))).toMatchObject({
+      messageVersionBase: 1,
+      turnCeilingReached: true,
+    });
+  });
+
   it('answers each call the ceiling stopped, for the next question to deliver', async () => {
     ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION - 1);
     const { params } = makeParams({

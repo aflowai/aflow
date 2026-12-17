@@ -527,6 +527,18 @@ describe('agent.link.ask — a conversation (P5)', () => {
       target: { kind: 'platform-role', systemRole: 'helmsman' },
       linkTurnsOf: linkedSessionId,
       usageSummary: { totalTokens: 91_000, totalCostUsd: 0.4 },
+      runtimeState: {
+        schemaVersion: 1,
+        version: 1,
+        updatedAtMs: 1,
+        variables: {
+          'chat.assistant_message': {
+            ref: { kind: 'inline', value: 'Plan 346.' },
+            updatedAtMs: 1,
+            version: 3,
+          },
+        },
+      },
     });
     conversations.turns.set(linkedSessionId, turns);
     conversations.open.delete(`${CALLER_RUN}:${TJ_HALF}`);
@@ -592,6 +604,7 @@ describe('agent.link.ask — a conversation (P5)', () => {
       turnsBase: 4,
       tokensBase: 91_000,
       costUsdBase: 0.4,
+      messageVersionBase: 3,
     });
 
     // The call waits on the same linked session, and its own deadline runs from it.
@@ -630,6 +643,7 @@ describe('agent.link.ask — a conversation (P5)', () => {
       turnsBase: 17,
       tokensBase: 91_000,
       costUsdBase: 0.4,
+      messageVersionBase: 3,
     });
     expect(lastResult()).toMatchObject({ status: 'PAUSED', stepExecutionId: stepId(3) });
   });

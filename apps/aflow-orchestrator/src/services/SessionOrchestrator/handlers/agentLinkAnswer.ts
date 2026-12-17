@@ -68,21 +68,23 @@ export function readAgentLinkQuestion(
 }
 
 /**
- * The answer of a question that used its turns without one (D9). The ceiling
- * is a bound the question met, not a refusal, so the link takes the next
- * question. What the target had found so far follows as untrusted data.
+ * The partial answer of a question that used its turns without one (D9). The
+ * ceiling is a bound the question met, not a refusal, so the link takes the
+ * next question. The reason leads. The last text the target wrote for the
+ * question follows as untrusted data, when it wrote any.
  */
 export function agentLinkTurnCeilingAnswer(turnsPerQuestion: number, foundSoFar: unknown): string {
   const turns = String(turnsPerQuestion);
   const found =
     typeof foundSoFar === 'string' && foundSoFar.trim().length > 0 ? foundSoFar : undefined;
-  const head =
-    `no answer within ${turns} turns: the linked agent used this question's ${turns} turns ` +
-    'without answering. The link stays open, and a question asked over it now gets its own ' +
-    `${turns} turns with this conversation in context.`;
+  const reason = `partial: the question's ${turns}-turn ceiling ended before the linked session could answer.`;
+  const linkOpen =
+    `The link stays open, and a question asked over it now gets its own ${turns} turns ` +
+    'with this conversation in context.';
   return found === undefined
-    ? `${head} The linked agent reported nothing it had found so far.`
-    : `${head} What it had found so far:\n${renderUntrustedData('agent_link_answer', found)}`;
+    ? `${reason} It wrote nothing it had found so far. ${linkOpen}`
+    : `${reason} What it found so far follows.\n` +
+        `${renderUntrustedData('agent_link_answer', found)}\n${linkOpen}`;
 }
 
 export function buildAgentLinkAnswer(params: {

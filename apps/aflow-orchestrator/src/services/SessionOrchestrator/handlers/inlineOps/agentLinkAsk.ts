@@ -69,6 +69,7 @@ import { resolveSessionDryRun } from '@aflow/cybernetic-runtime';
 import type { Redis } from 'ioredis';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
 import { agentChatInputVarId } from '../../helpers/inputPause.js';
+import { ASSISTANT_MESSAGE_VAR_KEY, getVariableVersion } from '../../helpers/runtimeState.js';
 import { closeAgentLinkConversationOver, isRestingLinkedSession } from '../linkedConversation.js';
 import type { InlineHandlerArgs } from './types.js';
 import { requireSpaceId } from './spaceScope.js';
@@ -386,6 +387,9 @@ export async function continueLinkedSession(
     ),
     tokensBase: state.usageSummary?.totalTokens ?? 0,
     costUsdBase: state.usageSummary?.totalCostUsd ?? 0,
+    messageVersionBase: getVariableVersion(
+      state.runtimeState?.variables[ASSISTANT_MESSAGE_VAR_KEY],
+    ),
   };
   await updateSessionState(redis, context.tenantId, linkedSessionId, {
     parentSessionId: context.runId,
