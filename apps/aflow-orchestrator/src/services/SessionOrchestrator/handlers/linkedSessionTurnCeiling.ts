@@ -15,22 +15,26 @@
  * call fails, so the linked session's next turn meets the same ceiling.
  */
 import type { Redis } from 'ioredis';
-import type {
-  AgentToolError,
-  AgentTurnDecision,
-  CompiledRail,
-  IdempotencyKey,
-  SessionId,
-  StepExecutionId,
-  TenantId,
-  TraceId,
+import {
+  AGENT_LINK_TURNS_PER_QUESTION,
+  AgentLinkCallerSchema,
+  type AgentToolError,
+  type AgentTurnDecision,
+  type CompiledRail,
+  type IdempotencyKey,
+  type SessionId,
+  type StepExecutionId,
+  type TenantId,
+  type TraceId,
 } from '@aflow/schemas';
 import {
   addControlMessage,
   countAgentLinkTurn,
   getSessionState,
+  readAgentLinkTurns,
   type SessionHotState,
 } from '@aflow/redis';
+import type { LinkedSessionContext } from '../helpers/agentTurn.js';
 import type { PayloadStore } from '@aflow/payload-store';
 import { execBudgetLimit } from '../../GuardrailGate/railExecutors.js';
 import { writeInlineVar } from '../helpers/runtimeState.js';
@@ -103,12 +107,63 @@ export async function countLinkedQuestionTurn(
     state.linkTurnsOf,
     turnStepExecutionId,
   );
+  return Math.max(0, turnsTaken - (await openQuestionTurnsBase(redis, state, state.linkTurnsOf)));
+}
+
+/**
+ * The turns the question now open has taken, counting none. A turn being
+ * built reads it, so the turns it holds are the ones already finished.
+ */
+export async function readLinkedQuestionTurns(
+  redis: Redis,
+  state: Pick<
+    SessionHotState,
+    'sessionId' | 'tenantId' | 'linkTurnsOf' | 'linkQuestionJson' | 'runtimeState'
+  >,
+): Promise<number> {
+  if (state.linkTurnsOf === undefined) {
+    return Math.max(0, agentTurnsTaken(state) - readAgentLinkQuestion(state).turnsBase);
+  }
+  const turnsTaken = await readAgentLinkTurns(redis, state.tenantId, state.linkTurnsOf);
+  return Math.max(0, turnsTaken - (await openQuestionTurnsBase(redis, state, state.linkTurnsOf)));
+}
+
+/** The question's base lives on the linked session, so a delegatee reads it from there. */
+async function openQuestionTurnsBase(
+  redis: Redis,
+  state: Pick<SessionHotState, 'sessionId' | 'tenantId' | 'linkQuestionJson'>,
+  linkTurnsOf: string,
+): Promise<number> {
   const questionHolder =
-    state.linkQuestionJson !== undefined || state.linkTurnsOf === state.sessionId
+    state.linkQuestionJson !== undefined || linkTurnsOf === state.sessionId
       ? state
-      : await getSessionState(redis, state.tenantId, state.linkTurnsOf);
-  const base = readAgentLinkQuestion(questionHolder ?? {}).turnsBase;
-  return Math.max(0, turnsTaken - base);
+      : await getSessionState(redis, state.tenantId, linkTurnsOf);
+  return readAgentLinkQuestion(questionHolder ?? {}).turnsBase;
+}
+
+/**
+ * The link situation a linked session's turn carries: who asked, the
+ * question's turn ceiling, and the turns it has left. Undefined for a session
+ * the link did not stamp.
+ */
+export async function readLinkedSessionContext(
+  redis: Redis,
+  state: Pick<
+    SessionHotState,
+    | 'sessionId'
+    | 'tenantId'
+    | 'linkCallerJson'
+    | 'linkTurnBudget'
+    | 'linkTurnsOf'
+    | 'linkQuestionJson'
+    | 'runtimeState'
+  >,
+): Promise<LinkedSessionContext | undefined> {
+  if (state.linkCallerJson === undefined) return undefined;
+  const caller = AgentLinkCallerSchema.parse(JSON.parse(state.linkCallerJson));
+  const turnBudget = state.linkTurnBudget ?? AGENT_LINK_TURNS_PER_QUESTION;
+  const questionTurns = await readLinkedQuestionTurns(redis, state);
+  return { caller, turnBudget, turnsRemaining: Math.max(0, turnBudget - questionTurns) };
 }
 
 /** The failure of a session the linked session delegated to, once the question's turns are spent. */
@@ -131,9 +186,10 @@ export function linkedQuestionUnrunCallError(budget: number): AgentToolError {
   return {
     error: 'budget',
     message:
-      `not_run: the previous question over the link used its ${String(budget)} turns ` +
-      'before this call was sent, so it never ran. Every result above still stands. ' +
-      'Make the call again only if the new question needs it.',
+      'not_run: these are calls your previous question asked for on its last turn. ' +
+      `That question's ${String(budget)}-turn ceiling ended before they were sent, so they ` +
+      'never ran. This is a new question. Every result above still stands. Make the call ' +
+      'again only if the new question needs it.',
     retry: true,
   };
 }
