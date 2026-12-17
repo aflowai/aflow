@@ -7,9 +7,20 @@
  * nothing the repository configures can execute through it.
  */
 import { constants, type Dirent } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, readlink, realpath, symlink } from 'node:fs/promises';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+} from 'node:fs/promises';
 import { dirname, join, relative as relativePath, resolve as resolvePath, sep } from 'node:path';
 
+import { cloneTree } from './fileTrees.js';
 import type { Checkout } from './worktree.js';
 
 /**
@@ -245,13 +256,56 @@ async function copyDirectory(
 }
 
 /**
+ * Point each link in a cloned installation where `copyDirectory` would have
+ * made it point. A clone keeps every link as written, and one written absolute
+ * still leads into the folder, which the checkout must never reach.
+ */
+async function relinkDirectory(
+  source: string,
+  destination: string,
+  context: CopyContext,
+): Promise<void> {
+  let entries: Dirent[];
+  try {
+    entries = await context.limit(() => readdir(destination, { withFileTypes: true }));
+  } catch (cause) {
+    context.failures.push({ path: destination, cause });
+    return;
+  }
+  await Promise.all(
+    entries.map(async (entry) => {
+      const from = join(source, entry.name);
+      const to = join(destination, entry.name);
+      if (entry.isDirectory()) {
+        await relinkDirectory(from, to, context);
+      } else if (entry.isSymbolicLink()) {
+        await context
+          .limit(async () => {
+            const target = await readlink(to);
+            const copied = await copiedLinkTarget(from, to, target, context);
+            if (copied === target) return;
+            await unlink(to);
+            await symlink(copied, to);
+          })
+          .catch((cause: unknown) => context.failures.push({ path: from, cause }));
+      }
+    }),
+  );
+}
+
+/**
  * Give the checkout a copy of the folder's installed dependencies.
  *
  * A copy, never a link. Through a link, an install or a removal run in the
  * checkout reached the operator's own installation, and a bundler refused the
  * links that left the project. A copy shares nothing with the folder, so what a
- * run does to it — `npm ci` included — stays in the checkout. Each file is a
- * copy-on-write clone where the filesystem supports one (APFS, Btrfs, XFS),
+ * run does to it — `npm ci` included — stays in the checkout.
+ *
+ * Each installation is first cloned whole with one copy-on-write call
+ * (`cloneTree`), and its links are then pointed into the checkout. Where that
+ * call fails for any reason, which `cloneTree` lists, whatever it left is
+ * removed and the installation is copied entry by entry. There each file is
+ * a copy-on-write clone where the filesystem supports one (APFS, Btrfs, XFS),
  * which costs its metadata rather than its bytes. Elsewhere it is a full copy:
  * every byte of each installation is written again into every checkout, in
  * time and in disk space.
@@ -296,14 +350,22 @@ export async function copyDependencies(top: string, checkout: Checkout): Promise
     } catch {
       continue;
     }
-    await copyDirectory(sourceReal, destination, {
+    const context = {
       sourceReal,
       destination,
       roots,
       worktreePath: checkout.path,
       limit,
       failures,
-    });
+    };
+    if ((await cloneTree(sourceReal, destination)).cloned) {
+      await relinkDirectory(sourceReal, destination, context);
+      continue;
+    }
+    // Waited on rather than discarded: a tree renamed beside it would sit in
+    // the checkout, where the run sees it, until its deletion ends.
+    await rm(destination, { recursive: true, force: true });
+    await copyDirectory(sourceReal, destination, context);
   }
   if (failures.length > 0) throw new Error(copyFailureMessage(failures));
 }

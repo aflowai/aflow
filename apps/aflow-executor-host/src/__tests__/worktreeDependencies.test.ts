@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { promisify } from 'node:util';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HostBindingSchema } from '../bindings.js';
 import { runSandboxed, sandboxAvailable } from '../sandboxedRun.js';
@@ -306,8 +306,9 @@ describe('dependencies in the isolated checkout', () => {
         await expect(prepared).rejects.toMatchObject({ kind: 'dependencies_incomplete' });
         await expect(prepared).rejects.toThrow(/copy is partial/);
         await expect(prepared).rejects.toThrow(/left-pad[/\\]index\.js: .*EACCES/);
-        // Neither the clone, its git directory nor the partial copy is left.
-        expect(await readdir(scratch)).toEqual([]);
+        // Neither the clone, its git directory nor the partial copy is left once
+        // the background deletion ends.
+        await vi.waitFor(async () => expect(await readdir(scratch)).toEqual([]));
       } finally {
         await chmod(unreadable, 0o644);
       }
@@ -325,7 +326,7 @@ describe('dependencies in the isolated checkout', () => {
         const snapshot = snapshotCheckout(repo, wt, previewScratch, 'preview-tree');
         await expect(snapshot).rejects.toMatchObject({ kind: 'dependencies_incomplete' });
         await expect(snapshot).rejects.toThrow(/^For the preview's copy of the run's checkout: /);
-        expect(await readdir(previewScratch)).toEqual([]);
+        await vi.waitFor(async () => expect(await readdir(previewScratch)).toEqual([]));
       } finally {
         await chmod(unreadable, 0o644);
         await removeWorktree(wt.path);

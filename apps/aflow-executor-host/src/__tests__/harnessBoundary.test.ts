@@ -220,9 +220,13 @@ describe('one spawn path', () => {
     // is installed — its service manager, its app, or its binary — when the
     // operator asks from the workspace; the request names nothing to run, and
     // a runtime confined to a job's sandbox could not serve the machine.
+    // fileTrees.ts asks `osascript` to make one clonefile(2) call, which Node
+    // has no binding for, to clone an installation into a checkout. It runs a
+    // script of its own and nothing it was handed.
     // Named rather than matched, so a new unconfined spawn is argued for here.
     expect(importers).toEqual([
       'credentialFetch.ts',
+      'fileTrees.ts',
       'folderPicker.ts',
       'harnessDiscovery.ts',
       'keepAwake.ts',
