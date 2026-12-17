@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionTurnsReadOutputSchema } from '@aflow/schemas';
 import type { InlineHandlerArgs } from './types.js';
 
-const { success, error, readSessionMetadata, getSessionSpaceId, tailAfter } = vi.hoisted(() => ({
-  success: vi.fn(),
-  error: vi.fn(),
-  readSessionMetadata: vi.fn(),
-  getSessionSpaceId: vi.fn(),
-  tailAfter: vi.fn(),
-}));
+const { success, error, readSessionMetadata, getSessionSpaceId, tailAfter, tailBefore } =
+  vi.hoisted(() => ({
+    success: vi.fn(),
+    error: vi.fn(),
+    readSessionMetadata: vi.fn(),
+    getSessionSpaceId: vi.fn(),
+    tailAfter: vi.fn(),
+    tailBefore: vi.fn(),
+  }));
 vi.mock('./helpers.js', () => ({
   emitStepSuccess: success,
   emitStepError: error,
@@ -21,7 +23,7 @@ vi.mock('@aflow/redis', async (importOriginal) => ({
 }));
 vi.mock('@aflow/cybernetic-runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aflow/cybernetic-runtime')>()),
-  createSessionEventPages: () => ({ tailAfter }),
+  createSessionEventPages: () => ({ tailAfter, tailBefore }),
 }));
 const { handleSessionTurnsReadInline } = await import('./sessionTurns.js');
 
@@ -45,6 +47,7 @@ describe('session.turns.read', () => {
     readSessionMetadata.mockReset();
     getSessionSpaceId.mockReset();
     tailAfter.mockReset();
+    tailBefore.mockReset();
   });
 
   it('answers an unknown session as not found, with no turns and no error', async () => {
@@ -77,6 +80,7 @@ describe('session.turns.read', () => {
       nextCursor: 'c1',
       hasMore: false,
     });
+    tailBefore.mockResolvedValue({ events: [], eventCursors: [], nextCursor: '', hasOlder: false });
     await handleSessionTurnsReadInline(args({ sessionId: SESSION }));
     expect(error).not.toHaveBeenCalled();
     expect(SessionTurnsReadOutputSchema.parse(success.mock.calls.at(-1)?.[1])).toEqual({
@@ -119,6 +123,19 @@ describe('session.turns.read', () => {
 
   it('answers a session of this space with no turns as found and empty', async () => {
     readSessionMetadata.mockResolvedValue({ sessionId: SESSION, spaceId: SPACE });
+    tailBefore.mockResolvedValue({ events: [], eventCursors: [], nextCursor: '', hasOlder: false });
+    await handleSessionTurnsReadInline(args({ sessionId: SESSION }));
+    expect(error).not.toHaveBeenCalled();
+    expect(SessionTurnsReadOutputSchema.parse(success.mock.calls.at(-1)?.[1])).toEqual({
+      sessionId: SESSION,
+      found: true,
+      turns: [],
+    });
+  });
+
+  it('reads from the session’s end unless the caller asks for oldest_first', async () => {
+    readSessionMetadata.mockResolvedValue({ sessionId: SESSION, spaceId: SPACE });
+    tailBefore.mockResolvedValue({ events: [], eventCursors: [], nextCursor: '', hasOlder: false });
     tailAfter.mockResolvedValue({
       kind: 'events',
       events: [],
@@ -127,12 +144,15 @@ describe('session.turns.read', () => {
       hasMore: false,
     });
     await handleSessionTurnsReadInline(args({ sessionId: SESSION }));
+    expect(tailBefore).toHaveBeenCalledTimes(1);
+    expect(tailBefore.mock.calls[0]?.[2]).toBeUndefined();
+    expect(tailAfter).not.toHaveBeenCalled();
+
+    tailBefore.mockClear();
+    await handleSessionTurnsReadInline(args({ sessionId: SESSION, order: 'oldest_first' }));
+    expect(tailAfter).toHaveBeenCalledTimes(1);
+    expect(tailBefore).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
-    expect(SessionTurnsReadOutputSchema.parse(success.mock.calls.at(-1)?.[1])).toEqual({
-      sessionId: SESSION,
-      found: true,
-      turns: [],
-    });
   });
 
   it('refuses an argument that would ask for a body', async () => {

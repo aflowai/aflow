@@ -9,12 +9,15 @@ import { compareRedisStreamIds } from '@aflow/redis';
 import type { EventLogRow } from '@aflow/database';
 import {
   SessionTurnSchema,
+  SessionTurnsReadInputSchema,
   SessionTurnsReadOutputSchema,
   type SessionId,
   type SessionTurn,
+  type SessionTurnsOrder,
   type TenantId,
 } from '@aflow/schemas';
-import { tailAfterFrom, type SessionEventPages, type TailAfterPort } from './pages.js';
+import { beforeFrom, tailAfterFrom, type SessionEventPages, type TailAfterPort } from './pages.js';
+import { decodeSessionCursor } from './cursor.js';
 import { readSessionTurns, SESSION_TURNS_EVENT_PAGE } from './turns.js';
 
 const TENANT = '00000000-0000-4000-8000-000000000001' as TenantId;
@@ -201,12 +204,29 @@ function pagesOver(durable: RedisRunEvent[], hot: RedisRunEvent[]): SessionEvent
     readPostgresPage: async (afterSeq, limit) =>
       rows.filter((r) => afterSeq === null || r.sequenceNumber > afterSeq).slice(0, limit),
     readFlushWatermark: async () => watermark,
-    readRedisBefore: async () => ({ entries: [], hasOlder: false, oldestId: null }),
-    readPostgresBefore: async () => [],
+    readRedisBefore: async (before, limit) => {
+      const older =
+        before === null ? redis : redis.filter((e) => compareRedisStreamIds(e.id, before) < 0);
+      return {
+        entries: older.slice(Math.max(0, older.length - limit)),
+        hasOlder: older.length > limit,
+        oldestId: redis[0]?.id ?? null,
+      };
+    },
+    readPostgresBefore: async (beforeSeq, limit) => {
+      const older = rows.filter((r) => beforeSeq === null || r.sequenceNumber < beforeSeq);
+      return older.slice(Math.max(0, older.length - limit));
+    },
   };
   return {
     tailAfter: (_tenant, _session, cursor, opts) => tailAfterFrom(port, cursor, opts?.limit ?? 100),
-    tailBefore: async () => ({ events: [], eventCursors: [], nextCursor: '', hasOlder: false }),
+    tailBefore: async (_tenant, _session, cursor, opts) => {
+      const limit = opts?.limit ?? 100;
+      if (cursor === undefined) return beforeFrom(port, null, limit);
+      const decoded = decodeSessionCursor(cursor);
+      if (decoded === null) return { kind: 'reconcile_required', reason: 'cursor_malformed' };
+      return beforeFrom(port, decoded, limit);
+    },
   };
 }
 
@@ -214,6 +234,7 @@ async function readAll(
   pages: SessionEventPages,
   limit: number,
   runId?: string,
+  order: SessionTurnsOrder = 'oldest_first',
 ): Promise<{ turns: SessionTurn[]; calls: number }> {
   const turns: SessionTurn[] = [];
   let cursor: string | undefined;
@@ -222,6 +243,7 @@ async function readAll(
     calls += 1;
     const page = await readSessionTurns(pages, TENANT, SESSION, {
       limit,
+      order,
       ...(cursor !== undefined ? { cursor } : {}),
       ...(runId !== undefined ? { runId } : {}),
     });
@@ -250,7 +272,7 @@ function keyPaths(value: unknown, prefix = ''): Set<string> {
 }
 
 describe('readSessionTurns', () => {
-  it('returns each turn’s counts, cost and tool names in order', async () => {
+  it('returns each turn’s counts, cost and tool names oldest first', async () => {
     const events = [
       ...turnEvents(1, ['memory.store.get', 'plan.node.get']),
       ...turnEvents(2, []),
@@ -262,6 +284,7 @@ describe('readSessionTurns', () => {
       SESSION,
       {
         limit: 50,
+        order: 'oldest_first',
       },
     );
     expect(page).toEqual({
@@ -303,7 +326,10 @@ describe('readSessionTurns', () => {
 
   it('carries no message, tool argument or result in any output field', async () => {
     const events = [...turnEvents(1, ['memory.store.get']), ...turnEvents(2, [])];
-    const page = await readSessionTurns(pagesOver(events, []), TENANT, SESSION, { limit: 50 });
+    const page = await readSessionTurns(pagesOver(events, []), TENANT, SESSION, {
+      limit: 50,
+      order: 'newest_first',
+    });
     if (page.kind !== 'turns') throw new Error('refused');
     const output = SessionTurnsReadOutputSchema.parse({
       sessionId: SESSION,
@@ -338,7 +364,7 @@ describe('readSessionTurns', () => {
     for (const planted of [BODY, ARGS, RESULT, 'inline:']) expect(text).not.toContain(planted);
   });
 
-  it('pages a long session and returns every turn exactly once', async () => {
+  it('pages a long session oldest first and returns every turn exactly once', async () => {
     const turnCount = 700;
     const events = Array.from({ length: turnCount }, (_, i) =>
       turnEvents(i + 1, i % 3 === 0 ? [] : ['memory.store.get', 'plan.node.get']),
@@ -433,7 +459,12 @@ describe('readSessionTurns', () => {
   });
 
   it('answers an unknown session with no turns and no cursor', async () => {
-    expect(await readSessionTurns(pagesOver([], []), TENANT, SESSION, { limit: 50 })).toEqual({
+    expect(
+      await readSessionTurns(pagesOver([], []), TENANT, SESSION, {
+        limit: 50,
+        order: 'newest_first',
+      }),
+    ).toEqual({
       kind: 'turns',
       turns: [],
     });
@@ -441,7 +472,119 @@ describe('readSessionTurns', () => {
 
   it('refuses a cursor it did not write', async () => {
     expect(
-      await readSessionTurns(pagesOver([], []), TENANT, SESSION, { limit: 50, cursor: 'not json' }),
+      await readSessionTurns(pagesOver([], []), TENANT, SESSION, {
+        limit: 50,
+        order: 'newest_first',
+        cursor: 'not json',
+      }),
     ).toEqual({ kind: 'cursor_refused', reason: 'cursor_malformed' });
+  });
+});
+
+describe('readSessionTurns newest first', () => {
+  const turnCount = 700;
+  const events = Array.from({ length: turnCount }, (_, i) =>
+    turnEvents(i + 1, i % 3 === 0 ? [] : ['memory.store.get', 'plan.node.get']),
+  ).flat();
+  /** Turn n's prompt tokens, newest first: 1000 + n for n from turnCount down. */
+  const newestFirst = (n: number): number[] =>
+    Array.from({ length: n }, (_, i) => 1000 + turnCount - i);
+
+  it('is the order a read takes when it names none', () => {
+    const input = SessionTurnsReadInputSchema.parse({ sessionId: SESSION });
+    expect(input.order).toBe('newest_first');
+  });
+
+  it('returns the latest turns in one read, newest first', async () => {
+    const pages = pagesOver(events.slice(0, 2400), events.slice(2400));
+    const page = await readSessionTurns(pages, TENANT, SESSION, {
+      limit: 100,
+      order: 'newest_first',
+    });
+    if (page.kind !== 'turns') throw new Error(`refused: ${page.reason}`);
+    expect(page.turns.map((turn) => turn.promptTokens)).toEqual(newestFirst(100));
+    expect(page.turns.map((turn) => turn.index)).toEqual(
+      Array.from({ length: 100 }, (_, i) => i + 1),
+    );
+    expect(page.turns[0]?.at).toBe(new Date(TS + turnCount * 1000 + 5).toISOString());
+    expect(page.nextCursor).toBeDefined();
+  });
+
+  it('walks its cursor back and returns every turn exactly once', async () => {
+    const splits = [
+      pagesOver(events.slice(0, 2400), events.slice(2400)),
+      // The hot stream holds exactly one event page, so its read reaches the head full.
+      pagesOver(
+        events.slice(0, events.length - (SESSION_TURNS_EVENT_PAGE - 3)),
+        events.slice(-(SESSION_TURNS_EVENT_PAGE - 3)),
+      ),
+      pagesOver(events, []),
+      pagesOver([], events),
+    ];
+    for (const pages of splits) {
+      for (const limit of [1, 37, 200]) {
+        const { turns, calls } = await readAll(pages, limit, undefined, 'newest_first');
+        expect(turns.map((turn) => turn.promptTokens)).toEqual(newestFirst(turnCount));
+        expect(turns.map((turn) => turn.index)).toEqual(
+          Array.from({ length: turnCount }, (_, i) => i + 1),
+        );
+        expect(calls).toBeLessThanOrEqual(Math.ceil(turnCount / limit) + 1);
+      }
+    }
+  });
+
+  it('pages back from where the page before stopped', async () => {
+    const pages = pagesOver(events.slice(0, 2400), events.slice(2400));
+    const first = await readSessionTurns(pages, TENANT, SESSION, {
+      limit: 10,
+      order: 'newest_first',
+    });
+    if (first.kind !== 'turns' || first.nextCursor === undefined) throw new Error('no cursor');
+    const second = await readSessionTurns(pages, TENANT, SESSION, {
+      limit: 10,
+      order: 'newest_first',
+      cursor: first.nextCursor,
+    });
+    if (second.kind !== 'turns') throw new Error(`refused: ${second.reason}`);
+    expect(second.turns.map((turn) => turn.promptTokens)).toEqual(newestFirst(20).slice(10));
+    expect(second.turns.map((turn) => turn.index)).toEqual(
+      Array.from({ length: 10 }, (_, i) => i + 11),
+    );
+  });
+
+  it('refuses a cursor written by the other order', async () => {
+    const pages = pagesOver(events.slice(0, 2400), events.slice(2400));
+    for (const [written, read] of [
+      ['newest_first', 'oldest_first'],
+      ['oldest_first', 'newest_first'],
+    ] as const) {
+      const first = await readSessionTurns(pages, TENANT, SESSION, { limit: 10, order: written });
+      if (first.kind !== 'turns' || first.nextCursor === undefined) throw new Error('no cursor');
+      expect(
+        await readSessionTurns(pages, TENANT, SESSION, {
+          limit: 10,
+          order: read,
+          cursor: first.nextCursor,
+        }),
+      ).toEqual({ kind: 'cursor_refused', reason: 'cursor_malformed' });
+    }
+  });
+
+  it('reads a child run’s forwarded turns newest first', async () => {
+    const own = turnEvents(1, ['workflow.run.start']);
+    const child = [
+      ...turnEvents(2, ['memory.store.get'], CHILD_RUN),
+      ...turnEvents(3, [], CHILD_RUN),
+    ].map((event) => forwardedAs(event));
+    const { turns } = await readAll(
+      pagesOver([], [...own, ...child]),
+      1,
+      CHILD_RUN,
+      'newest_first',
+    );
+    expect(turns.map((turn) => [turn.index, turn.promptTokens])).toEqual([
+      [1, 1003],
+      [2, 1002],
+    ]);
   });
 });

@@ -75,6 +75,7 @@ export async function handleSessionTurnsReadInline(args: InlineHandlerArgs): Pro
 
     const result = await readSessionTurns(pages, tenantId, input.sessionId as SessionId, {
       limit: input.limit,
+      order: input.order,
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
       ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
     });
