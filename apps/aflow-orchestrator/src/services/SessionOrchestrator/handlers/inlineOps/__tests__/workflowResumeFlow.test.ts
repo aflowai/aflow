@@ -1128,6 +1128,54 @@ describe('workflow.run.resume — Plan 130 Phase 1 cross-boundary loop', () => {
     });
   });
 
+  it('a refused retry_failed_task names the call and every field it received', async () => {
+    mockLoadRunById.mockResolvedValueOnce(
+      makePausedRun({
+        status: 'failed',
+        completedAt: new Date('2026-12-12T09:10:00.000Z'),
+        pausedReason: null,
+        pausedPayloadRef: null,
+        tasks: [
+          {
+            id: 'task-row-1',
+            runId: RUN_ID,
+            taskId: 'score-task',
+            status: 'failed',
+            attempt: 3,
+            failedAt: new Date('2026-12-12T09:10:00.000Z'),
+            failureReason: 'checks failed',
+          },
+        ],
+      }),
+    );
+    mockCommitRetryFailedTaskAndResume.mockResolvedValueOnce('stale_failure_cas');
+
+    const resolution = {
+      mode: 'retry_failed_task',
+      taskId: 'score-task',
+      failedAt: '2026-12-12T09:10:00.000Z',
+      attempt: 3,
+      remediationNote: 'Fixed the lint rule.',
+      remediationConfirmed: true,
+    };
+    const parsed = WorkflowRunResumeInputSchema.safeParse({ runId: RUN_ID, resolution });
+    expect(parsed.data?.resolution).toEqual(resolution);
+    await handleWorkflowCrudInline(makeArgs(parsed.data as unknown as Record<string, unknown>));
+
+    expect(mockCommitRetryFailedTaskAndResume.mock.calls[0]![2]).toMatchObject({
+      allowBudgetReset: true,
+      remediationNote: 'Fixed the lint rule.',
+    });
+    const result = mockAddStepResult.mock.calls[0]![1] as {
+      error: { code: string; message: string };
+    };
+    expect(result.error.code).toBe('RETRY_STALE_FAILURE_CAS');
+    expect(result.error.message).toContain('Refused call: workflow.run.resume');
+    expect(result.error.message).toContain(
+      'resolution: {mode, taskId, failedAt, attempt: 3, remediationNote, remediationConfirmed: true}',
+    );
+  });
+
   it('Plan 173 — retry_failed_task refuses cancel_siblings tasks before commit', async () => {
     mockResolveWorkflowForRunRevision.mockResolvedValue({
       workflow: {

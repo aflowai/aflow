@@ -97,12 +97,13 @@ const FULL_NESTED_ARGS: Record<string, Record<string, unknown>> = {
 /**
  * The most chars one collapsed field may emit. `workflow.run.resume` alone
  * gets more room: its ceiling sits below the 1,578-char union it collapses and
- * leaves room for the Zod datetime regex its `failedAt` carries as a
- * `pattern`. Every other operation keeps the 900-char bound.
+ * leaves room for every payload field it declares, the Zod datetime regex its
+ * `failedAt` carries as a `pattern` among them. Every other operation keeps
+ * the 900-char bound.
  */
 const DEFAULT_COLLAPSED_FIELD_CEILING = 900;
 const COLLAPSED_FIELD_CEILING_BY_OPERATION: Readonly<Record<string, number>> = {
-  'workflow.run.resume': 1200,
+  'workflow.run.resume': 1500,
 };
 function collapsedFieldCeiling(operationId: string): number {
   return COLLAPSED_FIELD_CEILING_BY_OPERATION[operationId] ?? DEFAULT_COLLAPSED_FIELD_CEILING;
@@ -318,6 +319,68 @@ describe('workflow.run.resume — every resolution mode survives the collapse', 
           : { runId: RUN_ID, pauseVersion: 1, resolution };
       expect(validate(args), `collapsed emission rejected ${mode}`).toBe(true);
       expect(op?.inputZod.safeParse(args).success, `inputZod rejected ${mode}`).toBe(true);
+    });
+  }
+});
+
+/**
+ * A provider that decodes tool arguments against the declared schema (Gemini
+ * function calling, a grammar-constrained decoder) can only emit the
+ * properties a schema declares. A payload field the emitted `resolution` omits
+ * therefore never reaches validation, and the refusal names it as missing.
+ */
+function declaredOnly(value: unknown, schema: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+  const properties = (schema as { properties?: Record<string, unknown> } | undefined)?.properties;
+  if (properties === undefined) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value as Record<string, unknown>)) {
+    if (key in properties) out[key] = declaredOnly(field, properties[key]);
+  }
+  return out;
+}
+
+describe('workflow.run.resume — every payload field reaches validation as sent', () => {
+  const RUN_ID = '9a3e0000-0000-4000-8000-000000000001';
+  const spec = buildCoreToolSpec('workflow.run.resume');
+  const op = getOperation('workflow.run.resume');
+  const byMode: Array<[string, Record<string, unknown>]> = [
+    [
+      'retry_failed_task',
+      {
+        mode: 'retry_failed_task',
+        taskId: 'checks',
+        failedAt: '2026-12-12T09:10:00.000Z',
+        attempt: 3,
+        remediationNote: 'Fixed the lint rule the checks row failed on.',
+        remediationConfirmed: true,
+      },
+    ],
+    ['provide_input', { mode: 'provide_input', taskId: 't1', inputs: { answer: 'yes' } }],
+    ['replace_output', { mode: 'replace_output', output: { verdict: 'pass', score: 4 } }],
+    [
+      're_execute',
+      {
+        mode: 're_execute',
+        instructions: [{ taskId: 't1', text: 'try again' }],
+        remediationConfirmed: true,
+      },
+    ],
+    ['fail', { mode: 'fail', reason: 'operator declined' }],
+    ['reject', { mode: 'reject', comment: 'not now' }],
+  ];
+
+  for (const [mode, resolution] of byMode) {
+    it(`keeps every ${mode} payload field through a decoder bound to the emitted schema`, () => {
+      const sent =
+        mode === 'retry_failed_task'
+          ? { runId: RUN_ID, resolution }
+          : { runId: RUN_ID, pauseVersion: 1, resolution };
+      const decoded = declaredOnly(sent, spec?.inputSchema) as { resolution: unknown };
+      expect(decoded.resolution).toEqual(resolution);
+      const parsed = op?.inputZod.safeParse(decoded);
+      expect(parsed?.success).toBe(true);
+      expect((parsed?.data as { resolution: unknown }).resolution).toEqual(resolution);
     });
   }
 });

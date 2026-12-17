@@ -29,6 +29,34 @@ export function emittedObjectFieldBounds(
   return out;
 }
 
+/**
+ * The JSON Schema a collapsed tool schema declares for one payload field: its
+ * type, with the bounds `emittedFieldBounds` reads on a scalar. A nested
+ * object or array is declared by its type alone, because the collapse exists
+ * to keep that shape off every turn. Declaring the field at all is what lets a
+ * provider that decodes arguments against the schema emit it. A type this
+ * cannot declare throws.
+ */
+export function emittedPayloadField(field: z.ZodTypeAny): Record<string, unknown> {
+  if (field instanceof z.ZodOptional || field instanceof z.ZodNullable) {
+    return emittedPayloadField(field.unwrap() as z.ZodTypeAny);
+  }
+  if (field instanceof z.ZodDefault)
+    return emittedPayloadField(field.removeDefault() as z.ZodTypeAny);
+  if (field instanceof z.ZodEffects) return emittedPayloadField(field.innerType() as z.ZodTypeAny);
+  if (field instanceof z.ZodString || field instanceof z.ZodNumber) {
+    return emittedFieldBounds(field);
+  }
+  if (field instanceof z.ZodBoolean) return { type: 'boolean' };
+  if (field instanceof z.ZodUnknown || field instanceof z.ZodAny) return {};
+  if (field instanceof z.ZodRecord || field instanceof z.ZodObject) return { type: 'object' };
+  if (field instanceof z.ZodArray) return { type: 'array' };
+  if (field instanceof z.ZodUnion) {
+    return { anyOf: (field.options as z.ZodTypeAny[]).map(emittedPayloadField) };
+  }
+  throw new Error(`emittedPayloadField: unsupported Zod type ${field.constructor.name}`);
+}
+
 function stringBounds(field: z.ZodString): Record<string, unknown> {
   const head: Record<string, unknown> = { type: 'string' };
   const tail: Record<string, unknown> = {};

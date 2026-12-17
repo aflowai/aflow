@@ -495,3 +495,52 @@ describe('resolveStepInput: a skill-starter agent hands each start the schedule 
     }
   });
 });
+
+describe('resolveStepInput: workflow.run.resume carries every payload field to the handler', () => {
+  const RUN_ID = '9a3e0000-0000-4000-8000-000000000001';
+  const byMode: Array<Record<string, unknown>> = [
+    {
+      runId: RUN_ID,
+      resolution: {
+        mode: 'retry_failed_task',
+        taskId: 'checks',
+        failedAt: '2026-12-12T09:10:00.000Z',
+        attempt: 3,
+        remediationNote: 'Fixed the lint rule the checks row failed on.',
+        remediationConfirmed: true,
+      },
+    },
+    {
+      runId: RUN_ID,
+      pauseVersion: 2,
+      resolution: { mode: 'provide_input', taskId: 't1', inputs: { answer: 'yes' } },
+    },
+    {
+      runId: RUN_ID,
+      pauseVersion: 2,
+      resolution: { mode: 'replace_output', output: { verdict: 'pass', reason: 'checked' } },
+    },
+  ];
+
+  for (const sent of byMode) {
+    const mode = (sent['resolution'] as { mode: string }).mode;
+    it(`hands ${mode} to the handler exactly as sent`, async () => {
+      const ps = makePayloadStore(structuredClone(sent));
+      const step = makeStepDef({}, 'workflow.run.resume' as StepDefinition['operation']);
+      const result = decodeInlineRef(await resolveStepInput(ps, step, 'inline:test'));
+      expect(result['resolution']).toEqual(sent['resolution']);
+    });
+  }
+
+  it('names what it received when it refuses a resume missing a payload field', async () => {
+    const sent = { runId: RUN_ID, pauseVersion: 2, resolution: { mode: 'fail' } };
+    const ps = makePayloadStore(structuredClone(sent));
+    const step = makeStepDef({}, 'workflow.run.resume' as StepDefinition['operation']);
+    const refusal = await resolveStepInput(ps, step, 'inline:test').catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(StepInputValidationError);
+    expect((refusal as Error).message).toContain('Input validation failed for workflow.run.resume');
+    expect((refusal as Error).message).toContain(
+      'Received: {runId, pauseVersion: 2, resolution: {mode}}',
+    );
+  });
+});

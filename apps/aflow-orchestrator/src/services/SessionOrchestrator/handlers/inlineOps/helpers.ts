@@ -301,7 +301,11 @@ export async function emitStepError(
     parentStepExecutionId,
   } = args;
   const persistedMessage =
-    classification === 'internal' ? INTERNAL_ERROR_PUBLIC_MESSAGE : errorMessage;
+    classification === 'internal'
+      ? INTERNAL_ERROR_PUBLIC_MESSAGE
+      : args.refusalReceipt
+        ? `${errorMessage}\n${args.refusalReceipt}`
+        : errorMessage;
   const errorData = {
     code: errorCode,
     message: persistedMessage,
