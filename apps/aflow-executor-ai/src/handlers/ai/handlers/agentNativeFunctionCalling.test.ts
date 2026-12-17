@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { AgentToolSpec, AgentTurnDecision } from '@aflow/schemas';
-import { BLOCKED_REASON_AUTO_CONVERT_PREFIX } from '@aflow/schemas';
+import {
+  AGENT_LINK_LOOKED_IN_DESCRIPTION,
+  AGENT_LINK_OUTCOME_DESCRIPTION,
+  BLOCKED_REASON_AUTO_CONVERT_PREFIX,
+} from '@aflow/schemas';
 import type { ToolCall } from '@aflow/ai-client';
 
 type PauseForInputDecision = Extract<AgentTurnDecision, { action: 'pause_for_input' }>;
@@ -142,6 +146,31 @@ describe('buildFunctionDeclarations', () => {
     });
     expect(result.tools.map((t) => t.function.name)).not.toContain('pause_for_input');
     expect(result.tools.map((t) => t.function.name)).toContain('complete');
+  });
+
+  it('offers a linked session the unknown outcome on complete, with the budget rule in its fields', () => {
+    const complete = (answersLinkedQuestion: boolean) =>
+      buildFunctionDeclarations([makeTool()], {
+        allowComplete: true,
+        allowParallel: false,
+        agentRole: 'subagent',
+        requestInputPolicy: 'never',
+        ...(answersLinkedQuestion ? { answersLinkedQuestion: true } : {}),
+      }).tools.find((t) => t.function.name === 'complete')?.function.parameters as {
+        properties: Record<string, { description?: string; enum?: string[] }>;
+        required: string[];
+      };
+
+    const linked = complete(true);
+    expect(linked.properties['outcome']?.enum).toEqual(['answered', 'unknown']);
+    expect(linked.properties['outcome']?.description).toBe(AGENT_LINK_OUTCOME_DESCRIPTION);
+    expect(linked.properties['lookedIn']?.description).toBe(AGENT_LINK_LOOKED_IN_DESCRIPTION);
+    expect(linked.required).toEqual(['outcome', 'message']);
+
+    const unlinked = complete(false);
+    expect(unlinked.properties).not.toHaveProperty('outcome');
+    expect(unlinked.properties).not.toHaveProperty('lookedIn');
+    expect(unlinked.required).toEqual(['result', 'message']);
   });
 
   it('strips additionalProperties from tool schemas for google provider', () => {
@@ -625,6 +654,49 @@ describe('mapToolCallsToDecision', () => {
     expect((decision as CompleteDecision).result).toBe('done');
     expect((decision as CompleteDecision).message).toBe('All done');
     expect((decision as CompleteDecision).reasoning).toBe('Task finished');
+  });
+
+  it('maps a complete that chooses unknown to the unknown result', () => {
+    const { decision } = mapToolCallsToDecision(
+      {
+        content: null,
+        toolCalls: [
+          makeToolCall('complete', {
+            outcome: 'unknown',
+            lookedIn: ['memory search for the figure', 7, 'ledger.json'],
+            message: 'The figure is recorded nowhere I can reach.',
+          }),
+        ],
+      },
+      fnNameToToolId,
+      5,
+    );
+    expect(decision.action).toBe('complete');
+    expect((decision as CompleteDecision).result).toEqual({
+      outcome: 'unknown',
+      lookedIn: ['memory search for the figure', 'ledger.json'],
+    });
+    expect((decision as CompleteDecision).message).toBe(
+      'The figure is recorded nowhere I can reach.',
+    );
+  });
+
+  it('maps a complete that chooses answered as before', () => {
+    const { decision } = mapToolCallsToDecision(
+      {
+        content: null,
+        toolCalls: [
+          makeToolCall('complete', {
+            outcome: 'answered',
+            result: 'Plan 346',
+            message: 'Found it',
+          }),
+        ],
+      },
+      fnNameToToolId,
+      5,
+    );
+    expect((decision as CompleteDecision).result).toBe('Plan 346');
   });
 
   it('maps multiple tool step calls to invoke_steps', () => {

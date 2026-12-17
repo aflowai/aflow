@@ -125,6 +125,8 @@ export const AgentTurnInputSchema = z.object({
   completionPolicy: z.enum(['open_ended', 'allowed', 'must_complete_or_block']).optional(),
   finalOutputSchema: z.record(z.unknown()).optional(),
   completionPrompt: z.string().max(4000).optional(),
+  // A linked session's complete function offers the unknown outcome.
+  answersLinkedQuestion: z.boolean().optional(),
   systemPrompt: z.string().optional(),
   prompt: nonEmptyPromptSchema(),
   // Use the shared AgentToolSpecSchema to prevent drift (was a local copy that

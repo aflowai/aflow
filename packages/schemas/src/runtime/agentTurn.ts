@@ -456,6 +456,12 @@ export const AgentTurnInputSchema = z.object({
     .max(4000)
     .optional()
     .describe('Explicit finish instructions appended near end of prompt (subagent)'),
+  answersLinkedQuestion: z
+    .boolean()
+    .optional()
+    .describe(
+      'The session answers a question asked over an agent link (Plan 351). Its complete function offers the unknown outcome with lookedIn.',
+    ),
   availableTools: z
     .array(AgentToolSpecSchema)
     .describe('Tools the agent can invoke (derived from connected steps)'),

@@ -1928,6 +1928,7 @@ export async function buildAgentTurnInput(
     completionPolicy: policies.completionPolicy,
     ...(finalOutputSchema ? { finalOutputSchema } : {}),
     ...(completionPrompt ? { completionPrompt } : {}),
+    ...(flowContextDetails?.linkedSession !== undefined ? { answersLinkedQuestion: true } : {}),
     systemPrompt,
     prompt,
     availableTools,

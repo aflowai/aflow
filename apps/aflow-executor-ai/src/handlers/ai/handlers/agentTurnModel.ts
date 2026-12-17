@@ -261,6 +261,7 @@ async function runNativeFunctionCallingPath(
       agentRole: params.agentRole,
       ...(params.requestInputPolicy ? { requestInputPolicy: params.requestInputPolicy } : {}),
       ...(params.voiceMode ? { voiceMode: true } : {}),
+      ...(params.answersLinkedQuestion === true ? { answersLinkedQuestion: true } : {}),
     },
     provider,
   );
