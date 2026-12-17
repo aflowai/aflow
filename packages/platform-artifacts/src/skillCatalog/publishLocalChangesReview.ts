@@ -282,13 +282,71 @@ const REVIEW_OUTPUT_SCHEMA = {
   },
 };
 
+// --- The publication's check, handed to the review --------------------------
+
+/** The two tasks that run the folder's checks: the second runs only where the first lost tests to their time. */
+export const CHECK_TASK_ID = 'check-commit';
+export const RECHECK_TASK_ID = 'recheck-commit';
+
+/**
+ * What the review is handed of the check that counts, by the name each
+ * projects it under. Each check task projects every one, a missing value as
+ * null, so the second run's value is never mixed with the first's.
+ */
+export const HANDED_CHECK_FIELDS = [
+  'passed',
+  'checks',
+  'summary',
+  'tail',
+  'durationMs',
+  'skippedListenerTests',
+  'failingGuard',
+] as const;
+
+const rechecked = (name: string) => prefixed('recheck', name);
+const checked = (name: string) => prefixed('check', name);
+
+/** Both check tasks' fields, and the commit each says it cleared, as bindings. */
+export const HANDED_CHECK_BINDINGS = {
+  ...Object.fromEntries(
+    [...HANDED_CHECK_FIELDS, 'clearedSha'].flatMap((field) => [
+      [checked(field), out(CHECK_TASK_ID, field)],
+      [rechecked(field), out(RECHECK_TASK_ID, field)],
+    ]),
+  ),
+  checkSkipped: out(CHECK_TASK_ID, 'skipped'),
+};
+
+/**
+ * The check that counts, as the review takes it as `publicationCheck`: the
+ * second run's where it ran, the first's otherwise. `sha` is the commit the
+ * check says it cleared, else the commit this run checked and the review
+ * stands on. The review reuses the check only where `sha` is its own `at`.
+ */
+export const HANDED_CHECK = {
+  sha: {
+    $firstOf: [
+      { $text: [bind(rechecked('clearedSha'))] },
+      { $text: [bind(checked('clearedSha'))] },
+      bind('at'),
+    ],
+  },
+  ...Object.fromEntries(
+    HANDED_CHECK_FIELDS.map((field) => [
+      field,
+      { $firstOf: [bind(rechecked(field)), bind(checked(field))] },
+    ]),
+  ),
+  skipped: bind('checkSkipped'),
+};
+
 function reviewTask(retry: boolean) {
   return {
     taskId: retry ? RETRY_REVIEW_TASK_ID : REVIEW_TASK_ID,
     name: retry ? 'Review the commit again, once' : 'Review the commit',
     goal: retry
       ? "Where the review ended without a result — its run failed, or its harness exited without writing one — run the same Local Code Review once more, as a run of its own with the same inputs, and wait for it to finish with its verdict. Only a second review without a result leaves the push to the publication's own decision on a review that could not finish."
-      : "Run a Local Code Review of everything the push would add — this run's commit and every commit under it that `origin`'s base branch does not hold — as a run of its own, at the depth decided from the commit's shape, and wait for it to finish with its verdict.",
+      : "Run a Local Code Review of everything the push would add — this run's commit and every commit under it that `origin`'s base branch does not hold — as a run of its own, at the depth decided from the commit's shape, and wait for it to finish with its verdict. Hand it the folder's checks as this run ran them on the commit, so it does not run them again on the same commit.",
     type: 'operation' as const,
     operation: 'workflow.run.start',
     // After the scan as well: a commit carrying a secret is never handed to
@@ -325,6 +383,7 @@ function reviewTask(retry: boolean) {
       depth: out(REVIEW_DEPTH_TASK_ID, 'decision'),
       maxTurns: out(REVIEW_DEPTH_TASK_ID, 'value'),
       findings: runInput('findings'),
+      ...HANDED_CHECK_BINDINGS,
     },
     context: ctx('workflow.run.start'),
     inputTemplate: {
@@ -340,6 +399,8 @@ function reviewTask(retry: boolean) {
         harness: bind('reviewHarness'),
         // The earlier rounds' closed marks, which this round re-checks against its range.
         priorFindings: bind('findings'),
+        // The folder's checks as this run ran them on `at`, so the review does not run them again.
+        publicationCheck: HANDED_CHECK,
       },
       wait: 'until_complete',
     },
@@ -805,8 +866,9 @@ export const REVIEW_TASK_IDS = [
   REUSE_RANGE_REVIEW_TASK_ID,
 ];
 
-const prefixed = (prefix: string, name: string) =>
-  `${prefix}${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+function prefixed(prefix: string, name: string) {
+  return `${prefix}${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}
 const retried = (name: string) => prefixed('retried', name);
 const reused = (name: string) => prefixed('reused', name);
 const reusedRange = (name: string) => prefixed('reusedRange', name);

@@ -187,6 +187,18 @@ const CHECK_CONTEXT = {
   },
 };
 
+/**
+ * What the review is handed of a check, beyond what the run reads itself:
+ * the command, how long it ran and what it counted. Null where the check said
+ * nothing of it.
+ */
+const HANDED_CHECK_PROJECTION = {
+  checks: { path: 'checks', onMissing: 'null' as const },
+  durationMs: { path: 'durationMs', onMissing: 'null' as const },
+  skippedListenerTests: { path: 'skippedListenerTests', onMissing: 'null' as const },
+  failingGuard: { path: 'failingGuard', onMissing: 'null' as const },
+};
+
 /** Equal to Local Code Review's `harness` schema (a test pins it), so a value this run accepts the review accepts too. */
 const REVIEW_HARNESS_SCHEMA = { type: 'string', minLength: 1 };
 
@@ -325,7 +337,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 67,
+  version: 68,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -574,6 +586,8 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             tail: { path: 'tail', onMissing: 'null' as const },
             // Null where the folder declares no checks: the push needs none then.
             receipt: { path: 'receipt', onMissing: 'null' as const },
+            ...HANDED_CHECK_PROJECTION,
+            clearedSha: { path: 'clearedSha', onMissing: 'null' as const },
           },
         },
 
@@ -640,6 +654,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             summary: { path: 'summary', onMissing: 'error' as const },
             tail: { path: 'tail', onMissing: 'null' as const },
             receipt: { path: 'receipt', onMissing: 'error' as const },
+            ...HANDED_CHECK_PROJECTION,
           },
         },
 

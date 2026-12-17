@@ -237,7 +237,7 @@ const LOCAL_CODE_REVIEW_BUNDLE: AuthoredSkillBundle = {
   description: `Installs **Review Local Changes** — a read-only review of a revision range in a repository connected as a folder, carried out by the coding agent already installed on that machine.
 
 **What it installs**:
-- The **Review Local Changes** skill — one task that reads the range in an isolated checkout, with the whole repository around it, and returns a verdict with findings that name their file, line and evidence. At depth \`deep\` it also runs the project's own checks over the touched files.
+- The **Review Local Changes** skill — one task that reads the range in an isolated checkout, with the whole repository around it, and returns a verdict with findings that name their file, line and evidence. At depth \`deep\` it also runs the project's own checks over the touched files. Where the publication that starts it has already run the folder's checks on the same commit, the review reports that result as reused and runs no suite again. It may still run a narrower check of its own.
 
 **After install**: connect the repository as a folder, then ask for a review of a range — \`main..HEAD\`, the last few commits, a single sha. Only committed work is visible to the review, and nothing it finds is applied: a fix is separate work.`,
   tags: ['coding', 'review', 'local', 'developer-tools'],
