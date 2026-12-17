@@ -74,6 +74,10 @@ has armed it; until then a node moves only when a Helmsman is told to take it.
    operator, as before. A `request_changes` verdict holds the head for a fix round. The merge asks the operator only where the
    space's write policy, composed with its autonomy, gates it (Plan 345). Read the
    shepherd's last `decide` output when a green pull request sits under `when-green`.
+   A merge is one line on the note of the node the publication serves:
+   `PR <number> MERGED <time>Z (squash <sha>, publication <runId>, shepherd <passRunId>)`.
+   The shepherd pass writes it as it ends. The resident's attested close writes it where no
+   pass did, without the shepherd clause.
 6. **After the merge**, on the operator's checkout (theirs: fast-forward only, never
    switch its branch — use a worktree for anything else):
    `git fetch origin && git merge --ff-only origin/main`; verify the branch's remote tip

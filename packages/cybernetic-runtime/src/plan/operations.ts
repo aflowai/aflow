@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { formatMergeEvidence, type readMergedPullRequest } from './mergedPullRequest.js';
+import { noteWithPlanNodeMerge, type PlanNodeMerge } from './mergeLine.js';
 import type { Redis } from 'ioredis';
 import {
   isClosedPlanNodeStatus,
@@ -510,8 +511,9 @@ async function writePlanNode(
     ctx.resident === true && input.status === 'done'
       ? await ctx.store.newestLink(ctx.spaceId, current.nodeId, 'pull_request')
       : null;
+  let attestedMerge: PlanNodeMerge | undefined;
   if (ctx.resident === true && input.status === 'done') {
-    let attestation = {
+    let attestation: Awaited<ReturnType<typeof readMergedPullRequest>> = {
       merged: false,
       reason: 'No pull request is linked to this step.',
       evidence: formatMergeEvidence(),
@@ -567,12 +569,22 @@ async function writePlanNode(
         details: { nodeId: current.nodeId },
       };
     }
+    attestedMerge = attestation.merge;
   }
   const patch: PlanNodePatch = {};
   if (input.title !== undefined) patch.title = input.title;
   if (input.goal !== undefined) patch.goal = input.goal;
   if (input.criteria !== undefined) patch.criteria = input.criteria;
   if (input.note !== undefined) patch.note = input.note === '' ? null : input.note;
+  if (attestedMerge !== undefined) {
+    // The close carries the merge line in its own write, so the revision it
+    // returns is the one the resident reads next.
+    const merged = noteWithPlanNodeMerge(
+      patch.note !== undefined ? patch.note : current.note,
+      attestedMerge,
+    );
+    if (merged.outcome === 'appended') patch.note = merged.note;
+  }
   if (input.outcome !== undefined) patch.outcome = input.outcome;
   if (input.card !== undefined) patch.card = planNodeCardInOrder(input.card);
   if (input.position !== undefined) patch.position = input.position;

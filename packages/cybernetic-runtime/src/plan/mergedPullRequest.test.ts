@@ -57,6 +57,16 @@ describe('scheduled merge attestation', () => {
     readBinding.mockResolvedValueOnce({ merged: false, html_url: URL });
     expect(await read()).toMatchObject({ merged: false });
   });
+  it('names the merge it attested, for the line the close appends to the note', async () => {
+    expect((await read()).merge).toEqual({
+      pullRequestNumber: 160,
+      mergedAt: new Date('2026-11-01T10:00:00Z'),
+      squashSha: MERGE,
+      publicationRunId: 'publication',
+    });
+    readBinding.mockResolvedValueOnce({ merged: false, html_url: URL });
+    expect(await read()).not.toHaveProperty('merge');
+  });
   it('accepts canonical owner and repository case', async () => {
     expect(await read(URL.replace('aflowai/aflow', 'AflowAI/Aflow') + '/')).toMatchObject({
       merged: true,
