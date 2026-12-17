@@ -327,6 +327,24 @@ export async function getSessionWorkflowExecution(
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * The space a live session belongs to, read from that one field: absent for a
+ * session whose state is gone or names no space. Like the read above, it
+ * judges nothing but the field it reads.
+ */
+export async function getSessionSpaceId(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  const raw = await redis.hget(StreamKeys.sessionStateKey(tenantId, sessionId), 'spaceId');
+  if (raw === null) return undefined;
+  const parsed = SessionHotStateSchema.shape.spaceId.safeParse(
+    deserializeFromHash({ spaceId: raw })['spaceId'],
+  );
+  return parsed.success ? parsed.data : undefined;
+}
+
 export async function updateSessionState(
   redis: Redis,
   tenantId: string,

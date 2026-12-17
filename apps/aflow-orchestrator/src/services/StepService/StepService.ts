@@ -372,6 +372,12 @@ export async function completeStep(
     additionalEvents?: SessionEvent[];
     eventMeta?: Record<string, unknown>;
     usage?: StepUsageBreakdown;
+    /**
+     * Forward the StepSucceeded to the parent session, as failStep forwards
+     * its StepFailed. A child agent turn sets it so the parent's stream holds
+     * the turn's usage and invoked tools.
+     */
+    forwardToParent?: boolean;
   },
 ): Promise<void> {
   const now = Date.now();
@@ -432,6 +438,15 @@ export async function completeStep(
     undefined,
     recoveryEvents,
   );
+
+  if (opts?.forwardToParent !== true) return;
+  try {
+    const { forwardEventToParent } =
+      await import('../SessionOrchestrator/handlers/forwardChildEvent.js');
+    await forwardEventToParent(deps.redis, ctx.tenantId, ctx.runId, stepSucceededEvent);
+  } catch {
+    // Best-effort forwarding
+  }
 }
 
 // ============================================================================

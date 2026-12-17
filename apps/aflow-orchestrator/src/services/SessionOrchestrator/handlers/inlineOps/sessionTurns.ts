@@ -5,11 +5,33 @@ import {
   type SessionTurnsReadOutput,
 } from '@aflow/schemas';
 import { getDatabase, readSessionMetadata } from '@aflow/database';
-import { createSessionEventPages, readSessionTurns } from '@aflow/cybernetic-runtime';
+import { getSessionSpaceId } from '@aflow/redis';
+import {
+  createSessionEventPages,
+  readSessionTurns,
+  type SessionEventPages,
+} from '@aflow/cybernetic-runtime';
 import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
 import type { InlineHandlerArgs } from './types.js';
 import { emitStepError, emitStepSuccess, readInlineOpInput } from './helpers.js';
 import { requireSpaceId } from './spaceScope.js';
+
+/**
+ * A session the projection worker has not yet written to Postgres, such as
+ * the caller's own new conversation, lives only in Redis. Its hot state names
+ * its space, and one event in the pages the read walks proves it holds events.
+ */
+async function liveSessionInSpace(
+  args: InlineHandlerArgs,
+  pages: Pick<SessionEventPages, 'tailAfter'>,
+  sessionId: SessionId,
+  spaceId: string,
+): Promise<boolean> {
+  const { tenantId } = args.context;
+  if ((await getSessionSpaceId(args.redis, tenantId, sessionId)) !== spaceId) return false;
+  const first = await pages.tailAfter(tenantId, sessionId, undefined, { limit: 1 });
+  return first.kind === 'events' && first.events.length > 0;
+}
 
 /**
  * `session.turns.read` — a session's agent turns, through the pages the
@@ -39,23 +61,23 @@ export async function handleSessionTurnsReadInline(args: InlineHandlerArgs): Pro
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
     };
 
+    const pages = createSessionEventPages({ db, redis: args.redis });
     const session = await readSessionMetadata(db, tenantId, input.sessionId);
-    if (session?.spaceId !== spaceId) {
+    const inSpace =
+      session === null
+        ? await liveSessionInSpace(args, pages, input.sessionId as SessionId, spaceId)
+        : session.spaceId === spaceId;
+    if (!inSpace) {
       const output: SessionTurnsReadOutput = { ...base, found: false, turns: [] };
       await emitStepSuccess(args, output, startTime);
       return;
     }
 
-    const result = await readSessionTurns(
-      createSessionEventPages({ db, redis: args.redis }),
-      tenantId,
-      input.sessionId as SessionId,
-      {
-        limit: input.limit,
-        ...(input.runId !== undefined ? { runId: input.runId } : {}),
-        ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
-      },
-    );
+    const result = await readSessionTurns(pages, tenantId, input.sessionId as SessionId, {
+      limit: input.limit,
+      ...(input.runId !== undefined ? { runId: input.runId } : {}),
+      ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+    });
     if (result.kind === 'cursor_refused') {
       await emitStepError(
         args,

@@ -25,7 +25,8 @@ export const SessionTurnsReadInputSchema = z
       .optional()
       .describe(
         'A child run this session shows, such as a delegated Runner or a linked conversation. ' +
-          'Given, the read returns that run’s turns as this session recorded them.',
+          'Given, the read returns each turn that run forwarded to this session. ' +
+          'A run forwards its turns only while this session waits on it.',
       ),
     cursor: z
       .string()
@@ -117,6 +118,7 @@ export const SessionOperationRegistrations: OperationRegistration[] = [
         'A result with `next` is one page: read again with `next.cursor` until `next` is absent',
         'A refused cursor names a position the session no longer holds. Read again without `cursor`',
         'A turn’s cost is absent where its events carry none, so a sum over turns is a lower bound',
+        'With `runId`, a turn the child ended after this session stopped waiting on it is absent',
       ],
       minimalExampleInput: { sessionId: '00000000-0000-0000-0000-000000000000' },
     },

@@ -51,7 +51,7 @@ function id(): string {
 }
 
 /** The events one agent turn writes: its schedule, a tool step it called, and its end. */
-function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
+function turnEvents(n: number, tools: string[], sessionId: string = SESSION): RedisRunEvent[] {
   const turnExec = id();
   const ts = TS + n * 1000;
   const toolEvents = tools.flatMap((operationId): RedisRunEvent[] => {
@@ -61,7 +61,7 @@ function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
         eventId: id(),
         eventType: 'StepScheduled',
         timestamp: ts + 10,
-        sessionId: SESSION,
+        sessionId,
         stepId: `tool-${operationId}`,
         stepExecutionId: exec,
         metadata: { operationId, inputRef: inline({ query: ARGS }) },
@@ -70,7 +70,7 @@ function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
         eventId: id(),
         eventType: 'StepSucceeded',
         timestamp: ts + 20,
-        sessionId: SESSION,
+        sessionId,
         stepId: `tool-${operationId}`,
         stepExecutionId: exec,
         outputRef: inline({ answer: RESULT }),
@@ -83,7 +83,7 @@ function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
       eventId: id(),
       eventType: 'StepScheduled',
       timestamp: ts,
-      sessionId: SESSION,
+      sessionId,
       stepId: 'agent',
       stepExecutionId: turnExec,
       stepType: 'ai',
@@ -93,7 +93,7 @@ function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
       eventId: id(),
       eventType: 'StepSucceeded',
       timestamp: ts + 5,
-      sessionId: SESSION,
+      sessionId,
       stepId: 'agent',
       stepExecutionId: turnExec,
       stepType: 'ai',
@@ -111,6 +111,43 @@ function turnEvents(n: number, tools: string[]): RedisRunEvent[] {
     },
     ...toolEvents,
   ];
+}
+
+/**
+ * The envelope the orchestrator's `forwardEventToParent` appends to the
+ * parent for one event of a direct child: the source fields, the step fields,
+ * the root `outputRef` and `usage` lifted into metadata, then the child's own
+ * metadata spread over them.
+ */
+function forwardedAs(child: RedisRunEvent, sourceRunId: string = CHILD_RUN): RedisRunEvent {
+  const childMeta = child.metadata ?? {};
+  const stepName = childMeta['stepName'];
+  const operationId = childMeta['operationId'];
+  const inputRef = childMeta['inputRef'];
+  return {
+    eventId: id(),
+    eventType: 'SubflowEventForwarded',
+    timestamp: child.timestamp + 1,
+    sessionId: SESSION,
+    metadata: {
+      sourceRunId,
+      sourceEventType: child.eventType,
+      sourceAgentId: 'platform-role:cybernetic-runner',
+      sourceTarget: { kind: 'platform-role', systemRole: 'cybernetic-runner' },
+      ...(child.stepId ? { sourceStepId: child.stepId } : {}),
+      ...(child.stepExecutionId ? { sourceStepExecutionId: child.stepExecutionId } : {}),
+      subflowStepName: 'delegate',
+      ...(typeof stepName === 'string' ? { stepName } : {}),
+      ...(typeof operationId === 'string' ? { operationId } : {}),
+      ...(child.stepType ? { stepType: child.stepType } : {}),
+      ...(typeof inputRef === 'string' ? { inputRef } : {}),
+      ...(child.outputRef ? { outputRef: child.outputRef } : {}),
+      ...(child.usage ? { usage: child.usage } : {}),
+      displayWorkflowSlug: 'weekly-report',
+      displayTaskName: 'Draft',
+      ...childMeta,
+    },
+  };
 }
 
 function pgRow(event: RedisRunEvent, seq: number): EventLogRow {
@@ -321,36 +358,78 @@ describe('readSessionTurns', () => {
     }
   });
 
-  it('reads a child run’s turns as the session recorded them forwarded', async () => {
+  it('reads every turn of a child run as the session recorded them forwarded', async () => {
     const own = turnEvents(1, ['workflow.run.start']);
-    const child = turnEvents(2, ['memory.store.get']);
-    const childEnd = child[1]!;
-    const forwarded: RedisRunEvent = {
+    const invoking = turnEvents(2, ['memory.store.get', 'plan.node.get'], CHILD_RUN);
+    const replying = turnEvents(3, [], CHILD_RUN);
+    const replyEnd = replying[1]!;
+    const failedTurn: RedisRunEvent = {
       eventId: id(),
-      eventType: 'SubflowEventForwarded',
-      timestamp: childEnd.timestamp,
-      sessionId: SESSION,
+      eventType: 'StepFailed',
+      timestamp: TS + 4000,
+      sessionId: CHILD_RUN,
+      stepId: 'agent',
+      stepExecutionId: id(),
+      stepType: 'ai',
+      usage: usage(4),
       metadata: {
-        sourceRunId: CHILD_RUN,
-        sourceEventType: 'StepSucceeded',
-        sourceStepExecutionId: childEnd.stepExecutionId,
-        usage: childEnd.usage,
-        ...childEnd.metadata,
+        stepName: 'agent',
+        operationId: 'ai.agent.turn',
+        errorCode: 'PROVIDER_ERROR',
+        errorMessage: BODY,
+        costJson: usage(4),
       },
     };
-    const otherChild: RedisRunEvent = {
-      ...forwarded,
+    // The reply the orchestrator forwards beside a turn's own event, and the
+    // session's end: neither is a turn.
+    const replyMessage: RedisRunEvent = {
       eventId: id(),
-      metadata: { ...forwarded.metadata, sourceRunId: '00000000-0000-4000-8000-0000000000dd' },
+      eventType: 'StepSucceeded',
+      timestamp: replyEnd.timestamp,
+      sessionId: CHILD_RUN,
+      stepId: replyEnd.stepId!,
+      stepExecutionId: replyEnd.stepExecutionId!,
+      stepType: 'ai',
+      metadata: { agentMessage: BODY },
     };
-    const pages = pagesOver([], [...own, forwarded, otherChild]);
+    const childEnded: RedisRunEvent = {
+      eventId: id(),
+      eventType: 'SessionCompleted',
+      timestamp: replyEnd.timestamp,
+      sessionId: CHILD_RUN,
+      metadata: { operationId: 'ai.agent.turn', agentMessage: BODY },
+    };
+    const forwarded = [...invoking, ...replying, replyMessage, childEnded, failedTurn].map(
+      (event) => forwardedAs(event),
+    );
+    const otherChild = turnEvents(5, ['host.harness.run'], '00000000-0000-4000-8000-0000000000dd');
+    const pages = pagesOver(
+      [],
+      [
+        ...own,
+        ...forwarded,
+        ...otherChild.map((event) => forwardedAs(event, '00000000-0000-4000-8000-0000000000dd')),
+      ],
+    );
 
     const ownTurns = await readAll(pages, 50);
     expect(ownTurns.turns.map((turn) => turn.tools)).toEqual([['workflow.run.start']]);
-    const childTurns = await readAll(pages, 50, CHILD_RUN);
+    const childTurns = await readAll(pages, 2, CHILD_RUN);
     expect(childTurns.turns).toEqual([
-      expect.objectContaining({ index: 1, promptTokens: 1002, tools: ['memory.store.get'] }),
+      {
+        index: 1,
+        at: new Date(TS + 2005 + 1).toISOString(),
+        model: 'claude-test',
+        promptTokens: 1002,
+        completionTokens: 102,
+        totalTokens: 1104,
+        costUsd: 0.012,
+        tools: ['memory.store.get', 'plan.node.get'],
+      },
+      expect.objectContaining({ index: 2, promptTokens: 1003, tools: [] }),
+      expect.objectContaining({ index: 3, promptTokens: 1004, costUsd: 0.012, tools: [] }),
     ]);
+    expect(JSON.stringify(childTurns.turns)).not.toContain(BODY);
   });
 
   it('answers an unknown session with no turns and no cursor', async () => {

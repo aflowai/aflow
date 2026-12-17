@@ -65,7 +65,10 @@ function usageFields(usageValue: unknown): Omit<TurnFields, 'at' | 'tools'> {
 
 /**
  * The turn one event ends, or `null`. Without `runId` it is the session's own
- * turn. With it, a child run's turn the session recorded as forwarded.
+ * turn. With it, a child run's turn the session recorded as forwarded: the
+ * orchestrator forwards each child turn's own StepSucceeded or StepFailed, and
+ * the envelope carries its usage and its metadata, `invokedTools` included.
+ * A message forwarded beside a turn names no operation, so it counts as none.
  */
 export function turnOfEvent(event: ApiSessionEvent, runId?: string): TurnFields | null {
   const metadata = event.metadata ?? {};
