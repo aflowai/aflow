@@ -248,7 +248,8 @@ describe("the owner's wait on its pull request's event", () => {
     expect(body).toContain(`slug \`${SHEPHERD_SLUG}\``);
     expect(body).toContain("`bindingId: 'hb_aflow'`");
     expect(body).toContain("`pullNumber: '276'`");
-    expect(body).toContain('close its plan step');
+    expect(body).toContain('Once the pull request has merged, close its plan step.');
+    expect(body).not.toContain('move the folder');
     expect(body).toContain(
       'On a red head the pass takes the remedy its rules choose, and publishes only a head that remedy moved.',
     );
