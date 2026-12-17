@@ -4,6 +4,7 @@ import { PLAN_STREAM_PUBLICATION_SLUG, type TenantId } from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 import { resolveConnectionForRepoCoordinate } from '../repoConnection.js';
 import { getTaskRow } from '../ledger/queries.js';
+import type { PlanNodeMerge } from './mergeLine.js';
 
 type BindingRead = (
   bindingId: string,
@@ -38,6 +39,31 @@ export function formatMergeEvidence(
     .join('\n');
 }
 
+/**
+ * The merge GitHub attested, as the node's note records it. An answer that
+ * names no merge time or no squash commit records nothing.
+ */
+function attestedMerge(
+  url: string,
+  answer: Record<string, unknown> | null,
+  publicationRunId: string | undefined,
+): PlanNodeMerge | undefined {
+  const number = Number(/\/pull\/([1-9]\d*)\/?$/.exec(url)?.[1]);
+  const sha = answer?.['merge_commit_sha'];
+  const at = answer?.['merged_at'];
+  const mergedAt = typeof at === 'string' ? new Date(at) : undefined;
+  if (
+    publicationRunId === undefined ||
+    !Number.isSafeInteger(number) ||
+    typeof sha !== 'string' ||
+    !/^[0-9a-f]{40}$/i.test(sha) ||
+    mergedAt === undefined ||
+    Number.isNaN(mergedAt.getTime())
+  )
+    return undefined;
+  return { pullRequestNumber: number, mergedAt, squashSha: sha, publicationRunId };
+}
+
 /** Each close reads both the node's publication record and GitHub anew. */
 export async function readMergedPullRequest(
   db: Database,
@@ -46,14 +72,19 @@ export async function readMergedPullRequest(
   url: string,
   nodeId: string,
   deps: { payloadStore: PayloadStore; readBinding: BindingRead },
-): Promise<{ merged: boolean; evidence: string; reason: string }> {
+): Promise<{ merged: boolean; evidence: string; reason: string; merge?: PlanNodeMerge }> {
   let answer: Record<string, unknown> | null = null;
+  const recorded: { publicationRunId?: string } = {};
   const work = { sha: undefined as unknown, branch: undefined as unknown };
-  const result = (merged: boolean, reason: string) => ({
-    merged,
-    reason,
-    evidence: formatMergeEvidence(url, answer, work, merged),
-  });
+  const result = (merged: boolean, reason: string) => {
+    const merge = merged ? attestedMerge(url, answer, recorded.publicationRunId) : undefined;
+    return {
+      merged,
+      reason,
+      evidence: formatMergeEvidence(url, answer, work, merged),
+      ...(merge !== undefined ? { merge } : {}),
+    };
+  };
   const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(url);
   if (!match) return result(false, 'The linked URL is not a GitHub pull request.');
   const owner = match[1]!;
@@ -73,6 +104,7 @@ export async function readMergedPullRequest(
     },
   );
   if (!publication) return result(false, 'No publication is recorded for this step.');
+  recorded.publicationRunId = publication.run_id;
   let publishedUrl: string | undefined;
   for (const taskId of ['open-pr', 'find-pr']) {
     const prTask = await getTaskRow(db, tenantId, publication.run_id, taskId);
