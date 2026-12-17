@@ -20,4 +20,10 @@ export interface InlineHandlerArgs {
   scheduledAtMs: number;
   parentStepExecutionId?: StepExecutionId;
   workflowExecution?: WorkflowExecutionRef;
+  /**
+   * A line `emitStepError` appends to every refusal it writes, naming the call
+   * and what it received, so a field the caller sent but the handler never saw
+   * shows at call time. An internal error keeps its public message alone.
+   */
+  refusalReceipt?: string;
 }

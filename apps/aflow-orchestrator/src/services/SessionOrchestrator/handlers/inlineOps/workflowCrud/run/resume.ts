@@ -2,6 +2,7 @@ import { type Database, getDatabase, resolveWorkflowForRunRevision } from '@aflo
 import type { Workflow, WorkflowRunResumeInput, WorkflowRunWakeupHandoff } from '@aflow/schemas';
 import {
   ActorContextSchema,
+  receivedArgumentCensus,
   RESUME_REPLACE_OUTPUT_ATTEMPT_CAP,
   WorkflowRunStatusSchema,
   type ResumeCasErrorCode,
@@ -84,11 +85,25 @@ const RESUME_CAS_ERROR_HTTP_HINT: Record<ResumeCasErrorCode, (runId: string) => 
     'Another resumer holds the lease — wait for it to expire or for the row to update, then retry.',
 };
 
+/**
+ * The line every refusal of this call ends with: the call, named as the one
+ * just attempted, and the census of what it received. A payload field the
+ * caller sent and the census lacks was lost before the handler saw it.
+ */
+export function resumeRefusalReceipt(input: WorkflowRunResumeInput): string {
+  return (
+    'Refused call: workflow.run.resume, the call just attempted. Every result above it still stands. ' +
+    `It received ${receivedArgumentCensus(input)}. ` +
+    'A field missing from this list never reached the handler.'
+  );
+}
+
 export async function handleWorkflowRunResume(
-  args: InlineHandlerArgs,
+  callArgs: InlineHandlerArgs,
   input: WorkflowRunResumeInput,
   startTime: number,
 ): Promise<void> {
+  const args: InlineHandlerArgs = { ...callArgs, refusalReceipt: resumeRefusalReceipt(input) };
   const spaceId = requireSpaceId(args.context);
   const db = getDatabase();
   const tenantIdStr = args.context.tenantId as string;

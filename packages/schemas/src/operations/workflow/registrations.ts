@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { OperationRegistration } from '../../catalog/operationCatalog.js';
-import { emittedObjectFieldBounds } from './emittedFieldBounds.js';
+import { emittedPayloadField } from './emittedFieldBounds.js';
 import type {
   WorkflowPutInputSchema as WorkflowPutInputSchemaT,
   WorkflowPutOutputSchema as WorkflowPutOutputSchemaT,
@@ -458,12 +458,14 @@ export function createWorkflowOperationRegistrations(
       // The seven-branch union was 1,578 chars of the emitted schema and carried
       // no descriptions — every branch repeated the same discriminator wrapper.
       // `mode` stays a real enum, because that is the part that constrains
-      // generation; the rest of the per-mode payload moves into prose. The
-      // retry_failed_task CAS fields (`taskId`, `failedAt`, `attempt`) stay
-      // typed too, with bounds read from `inputZod` itself, so the tool gate
-      // refuses every value dispatch would refuse. Typing does not make them
-      // present: they stay optional here because only that mode needs them,
-      // and `inputZod` refuses a retry_failed_task call that omits one. The
+      // generation. Every payload field of every branch is declared beside it,
+      // read from `inputZod`: a provider that decodes arguments against the
+      // declared schema cannot emit an undeclared property, so a field left to
+      // prose never reaches validation. The retry_failed_task CAS fields keep
+      // the bounds `inputZod` sets, so the tool gate refuses every value
+      // dispatch would refuse. Declaring a field does not make it present: each
+      // stays optional here because only some modes need it, and `inputZod`
+      // refuses a call that omits one its mode requires. The
       // authoritative shape for a given
       // pause is `pause.pausedTaskInputContract`, delivered with the envelope
       // at the point of use, and the description above already tells the agent
@@ -484,18 +486,20 @@ export function createWorkflowOperationRegistrations(
                 'retry_failed_task',
               ],
             },
-            ...retryFailedTaskCasFields(WorkflowRunResumeInputSchema),
+            ...resolutionPayloadFields(WorkflowRunResumeInputSchema),
           },
           required: ['mode'],
           description:
-            'Copy from `pause.suggestedResumeCall.args.resolution`. Payload by mode — ' +
-            'replace_output: output (any, required); ' +
-            're_execute: instructions?, correctedInput?, remediationConfirmed? (boolean); ' +
-            'acknowledge: no payload; ' +
-            'provide_input: taskId (string, required), inputs (object keyed by bindAs, required); ' +
-            'fail: reason (string, required); ' +
-            'reject: comment? (string); ' +
-            'retry_failed_task: taskId (string), failedAt (ISO date-time), attempt (positive int) — all required, all copied verbatim from the failed task row — plus remediationNote? (string).',
+            "Copy from `pause.suggestedResumeCall.args.resolution`, or from a failed task row's " +
+            '`suggestedAction.args.resolution`, then add the payload its mode takes. ' +
+            'replace_output: output. ' +
+            're_execute: instructions?, correctedInput?, remediationConfirmed?. ' +
+            'acknowledge: none. ' +
+            'provide_input: taskId, inputs keyed by bindAs. ' +
+            'fail: reason. ' +
+            'reject: comment?. ' +
+            'retry_failed_task: taskId, failedAt and attempt copied verbatim from the failed task row, ' +
+            'plus remediationNote? and remediationConfirmed?.',
         },
       },
       outputSemanticType: 'workflow_run_status',
@@ -1227,13 +1231,29 @@ export function retryFailedTaskResolutionBranch(
   return branch;
 }
 
-/** The CAS fields' emitted JSON Schema, read from the bounds `inputZod` sets on them. */
-function retryFailedTaskCasFields(
+/**
+ * The emitted JSON Schema of every payload field the resolution union
+ * declares, `mode` aside, read from `inputZod`. The retry_failed_task CAS
+ * fields carry the bounds `inputZod` sets on them. A field two modes share
+ * must declare one schema, or this throws.
+ */
+export function resolutionPayloadFields(
   resumeInput: typeof WorkflowRunResumeInputSchemaT,
 ): Record<string, Record<string, unknown>> {
-  return emittedObjectFieldBounds(retryFailedTaskResolutionBranch(resumeInput), [
-    'taskId',
-    'failedAt',
-    'attempt',
-  ]);
+  const union = resumeInput.innerType().shape.resolution.innerType();
+  const fields: Record<string, Record<string, unknown>> = {};
+  for (const branch of union.options) {
+    for (const [key, field] of Object.entries(branch.shape as Record<string, z.ZodTypeAny>)) {
+      if (key === 'mode') continue;
+      const emitted = emittedPayloadField(field);
+      const prior = fields[key];
+      if (prior !== undefined && JSON.stringify(prior) !== JSON.stringify(emitted)) {
+        throw new Error(
+          `workflow.run.resume: resolution field "${key}" declares two schemas across modes`,
+        );
+      }
+      fields[key] = emitted;
+    }
+  }
+  return fields;
 }

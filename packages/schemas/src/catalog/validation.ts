@@ -296,6 +296,40 @@ function stripNullsAcrossBranches(
 }
 
 // ============================================================================
+// Received-argument census
+// ============================================================================
+
+const CENSUS_MAX_DEPTH = 3;
+const CENSUS_MAX_KEYS = 30;
+
+/**
+ * The arguments a refused call carried, as its refusal names them: every key
+ * to a depth of three, with boolean, number and null values shown. A string is
+ * named by its key alone, because a refusal is stored and an argument may hold
+ * a secret. A field absent from the census never reached the code that refused.
+ */
+export function receivedArgumentCensus(value: unknown): string {
+  return censusOf(value, 0);
+}
+
+function censusOf(value: unknown, depth: number): string {
+  if (Array.isArray(value)) return `[${String(value.length)} items]`;
+  if (typeof value !== 'object' || value === null) return typeof value;
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return '{}';
+  if (depth >= CENSUS_MAX_DEPTH) return `{${String(entries.length)} keys}`;
+  const shown = entries.slice(0, CENSUS_MAX_KEYS).map(([key, field]) => {
+    if (typeof field === 'boolean' || typeof field === 'number' || field === null) {
+      return `${key}: ${String(field)}`;
+    }
+    if (typeof field === 'object') return `${key}: ${censusOf(field, depth + 1)}`;
+    return key;
+  });
+  const more = entries.length - shown.length;
+  return `{${shown.join(', ')}${more > 0 ? `, +${String(more)} more` : ''}}`;
+}
+
+// ============================================================================
 // Main validation function
 // ============================================================================
 
