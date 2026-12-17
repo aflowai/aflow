@@ -1158,6 +1158,16 @@ describe('buildAgentTurnInput — the link a linked session answers over', () =>
     expect((await linkedBlock(5))?.['content']).toMatchObject({ turnsRemaining: 11 });
   });
 
+  it('marks a linked turn so its complete function offers the unknown outcome', async () => {
+    const linkedSession = await readLinkedSessionContext(redis, linkedState(0));
+    const turn = await renderTurn({
+      flowContextDetails: { trigger: 'chat', ...(linkedSession ? { linkedSession } : {}) },
+    });
+    expect(turn.extraKeys).toContain('answersLinkedQuestion');
+    const unlinked = await renderTurn({ flowContextDetails: { trigger: 'chat' } });
+    expect(unlinked.extraKeys).not.toContain('answersLinkedQuestion');
+  });
+
   it('leaves the turn of a session the link did not stamp as it was', async () => {
     const unlinked = { sessionId: RUN, tenantId: TENANT, runtimeState: undefined } as never;
     const linkedSession = await readLinkedSessionContext(redis, unlinked);

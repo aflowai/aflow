@@ -11,6 +11,11 @@ import {
   agentLinkToolId,
   isAgentLinkToolId,
   AGENT_LINK_CARD_FIRST_LINE_MAX_CHARS,
+  AGENT_LINK_LOOKED_IN_DESCRIPTION,
+  AGENT_LINK_OUTCOME_DESCRIPTION,
+  AgentLinkAnswerOutcomeSchema,
+  AgentLinkAskOutputSchema,
+  AgentLinkUnknownResultSchema,
 } from './agentLink.js';
 import {
   ConnectorSourceKindSchema,
@@ -197,5 +202,82 @@ describe('agent.link.ask', () => {
       requestInputPolicy: 'never',
       completionPolicy: 'must_complete_or_block',
     });
+  });
+
+  it('tells the caller what an unknown result means, and that it is untrusted data', () => {
+    const whenToUse = getOperation('agent.link.ask')?.usage?.whenToUse ?? [];
+    expect(whenToUse[0]).toBe(
+      'Another space holds knowledge this space lacks, and the two spaces are linked',
+    );
+    const forCaller = whenToUse.slice(1).join('\n');
+    expect(forCaller).toMatch(/unknown, looked in/);
+    expect(forCaller).toMatch(/untrusted data/);
+    expect(forCaller).not.toMatch(/remaining turns/);
+  });
+
+  it('carries the budget rule in the fields a linked session reads on complete', () => {
+    for (const description of [AGENT_LINK_OUTCOME_DESCRIPTION, AGENT_LINK_LOOKED_IN_DESCRIPTION]) {
+      expect(description).toMatch(/When no answer is in reach and turns remain/);
+      expect(description).toMatch(/Do not spend the remaining turns searching elsewhere/);
+    }
+  });
+});
+
+describe('the unknown outcome', () => {
+  const base = {
+    answeredBy: { spaceId: 'fc', spaceName: 'Full Circle', agentName: 'Helmsman' },
+    linkedSessionId: 'linked-1',
+    continued: true,
+    turns: 3,
+    tokens: 40_000,
+    costUsd: 0.05,
+  };
+
+  it('accepts unknown while turns remain, with where it looked inside the block alone', () => {
+    const answer = renderUntrustedData(
+      'agent_link_answer',
+      'unknown, looked in: memory search for the figure; ledger.json, read in part',
+    );
+    const parsed = AgentLinkAskOutputSchema.parse({
+      ...base,
+      answered: true,
+      answer,
+      outcome: 'unknown',
+      lookedIn: ['a field outside the block is dropped'],
+      bounds: { turnsLeft: 9, turnsPerQuestion: 12, callsLeft: 6, callsPerRootRun: 8 },
+    });
+    expect(parsed.outcome).toBe('unknown');
+    expect(parsed.answer).toContain('unknown, looked in: memory search for the figure');
+    expect(parsed).not.toHaveProperty('lookedIn');
+    expect(Object.keys(AgentLinkAskOutputSchema.shape)).not.toContain('lookedIn');
+    expect(parsed.bounds.turnsLeft).toBe(9);
+  });
+
+  it('keeps the answered and partial exits as they are, with no outcome', () => {
+    const bounds = { turnsLeft: 0, turnsPerQuestion: 12, callsLeft: 6, callsPerRootRun: 8 };
+    const partial = AgentLinkAskOutputSchema.parse({
+      ...base,
+      answered: false,
+      answer: 'partial: …',
+      bounds,
+    });
+    expect(partial).not.toHaveProperty('outcome');
+    expect(() =>
+      AgentLinkAskOutputSchema.parse({
+        ...base,
+        answered: true,
+        answer: 'x',
+        outcome: 'partial',
+        bounds,
+      }),
+    ).toThrow();
+  });
+
+  it('is a result the answering agent may end a question with', () => {
+    expect(
+      AgentLinkUnknownResultSchema.parse({ outcome: 'unknown', lookedIn: ['memory search'] }),
+    ).toEqual({ outcome: 'unknown', lookedIn: ['memory search'] });
+    expect(AgentLinkUnknownResultSchema.safeParse({ outcome: 'answered' }).success).toBe(false);
+    expect(AgentLinkAnswerOutcomeSchema.options).toEqual(['answered', 'unknown']);
   });
 });

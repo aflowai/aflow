@@ -5,6 +5,9 @@ import type {
   RequestInputPolicy,
 } from '@aflow/schemas';
 import {
+  AGENT_LINK_LOOKED_IN_DESCRIPTION,
+  AGENT_LINK_OUTCOME_DESCRIPTION,
+  AgentLinkAnswerOutcomeSchema,
   buildImplicitTextOnlyAgentDecision,
   isPauseForInputAllowed,
   normalizeDisallowedPauseDecision,
@@ -137,6 +140,7 @@ export function buildFunctionDeclarations(
     agentRole?: string;
     voiceMode?: boolean;
     requestInputPolicy?: RequestInputPolicy;
+    answersLinkedQuestion?: boolean;
   },
   provider?: string,
 ): FunctionDeclarationResult {
@@ -203,6 +207,7 @@ export function buildFunctionDeclarations(
   // For subagent role: included so the agent can explicitly signal it is BLOCKED.
   const isSubagent = (policy as { agentRole?: string }).agentRole === 'subagent';
   const isVoiceMode = (policy as { voiceMode?: boolean }).voiceMode === true;
+  const answersLinkedQuestion = policy.answersLinkedQuestion === true;
   // Response options schema — shared between present_options (assistant) and pause_for_input (subagent)
   const responseOptionsProperty = {
     type: 'object',
@@ -330,8 +335,29 @@ export function buildFunctionDeclarations(
               type: 'string',
               description: 'Brief reasoning (internal)',
             },
+            // A question over a link may end with no answer. Its outcome is a
+            // field of this function, so the model reads the choice and the
+            // budget rule where it acts, not in a prompt (Plan 351).
+            ...(answersLinkedQuestion
+              ? {
+                  outcome: {
+                    type: 'string',
+                    enum: [...AgentLinkAnswerOutcomeSchema.options],
+                    description: AGENT_LINK_OUTCOME_DESCRIPTION,
+                  },
+                  lookedIn: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: AGENT_LINK_LOOKED_IN_DESCRIPTION,
+                  },
+                }
+              : {}),
           },
-          required: isSubagent ? ['result', 'message'] : ['message'],
+          required: answersLinkedQuestion
+            ? ['outcome', 'message']
+            : isSubagent
+              ? ['result', 'message']
+              : ['message'],
         },
       },
     });
@@ -580,6 +606,20 @@ function mapMetaFunctionCall(
       mergeNarrationAndMessage(content, args['message'] as string | undefined) ?? 'Task completed.';
     const message = stripModelMetaTags(rawMessage);
     const reasoning = args['reasoning'] as string | undefined;
+    const lookedIn = args['lookedIn'];
+    if (args['outcome'] === 'unknown') {
+      return {
+        action: 'complete',
+        result: {
+          outcome: 'unknown',
+          lookedIn: Array.isArray(lookedIn)
+            ? lookedIn.filter((place): place is string => typeof place === 'string')
+            : [],
+        },
+        ...(message ? { message } : {}),
+        ...(reasoning ? { reasoning } : {}),
+      };
+    }
     return {
       action: 'complete',
       result: result ?? message,

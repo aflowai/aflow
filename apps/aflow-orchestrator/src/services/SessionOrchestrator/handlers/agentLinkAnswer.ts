@@ -6,9 +6,11 @@ import {
   AGENT_LINK_TURNS_PER_QUESTION,
   AgentLinkCallerSchema,
   AgentLinkQuestionSchema,
+  AgentLinkUnknownResultSchema,
   renderUntrustedData,
   type AgentLinkAskOutput,
   type AgentLinkQuestion,
+  type AgentLinkUnknownResult,
 } from '@aflow/schemas';
 import type { SessionHotState } from '@aflow/redis';
 
@@ -87,6 +89,35 @@ export function agentLinkTurnCeilingAnswer(turnsPerQuestion: number, foundSoFar:
         `${renderUntrustedData('agent_link_answer', found)}\n${linkOpen}`;
 }
 
+/**
+ * The unknown outcome a linked session chose, as an object or as the JSON
+ * string a `complete` result may carry. Undefined for any other result.
+ */
+export function readAgentLinkUnknownResult(
+  childOutput: unknown,
+): AgentLinkUnknownResult | undefined {
+  let candidate = childOutput;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = AgentLinkUnknownResultSchema.safeParse(candidate);
+  if (!parsed.success) return undefined;
+  const lookedIn = parsed.data.lookedIn
+    .map((place) => place.replace(/\s+/g, ' ').trim())
+    .filter((place) => place.length > 0);
+  return { outcome: 'unknown', lookedIn };
+}
+
+/** An unknown outcome as the caller reads it: an honest no, and where the search stopped. */
+export function agentLinkUnknownAnswer(lookedIn: readonly string[]): string {
+  const places = lookedIn.length > 0 ? lookedIn.join('; ') : 'nowhere it named';
+  return renderUntrustedData('agent_link_answer', `unknown, looked in: ${places}`);
+}
+
 export function buildAgentLinkAnswer(params: {
   linkedSessionId: string;
   childState: Pick<
@@ -118,11 +149,20 @@ export function buildAgentLinkAnswer(params: {
   const turns = Math.max(0, turnsTaken - question.turnsBase);
   const turnsPerQuestion = childState.linkTurnBudget ?? AGENT_LINK_TURNS_PER_QUESTION;
   const answered = question.turnCeilingReached !== true;
+  // The ceiling's partial wins: a question at its ceiling ended on the
+  // platform's bound, whatever its last text reads as.
+  const unknown = answered ? readAgentLinkUnknownResult(params.childOutput) : undefined;
   return {
     answered,
-    answer: answered
-      ? renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput))
-      : agentLinkTurnCeilingAnswer(turnsPerQuestion, params.childOutput),
+    answer:
+      unknown !== undefined
+        ? agentLinkUnknownAnswer(unknown.lookedIn)
+        : answered
+          ? renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput))
+          : agentLinkTurnCeilingAnswer(turnsPerQuestion, params.childOutput),
+    // The places the target named are its words, so they travel only inside
+    // the untrusted block above (D8). The outcome is the platform's word.
+    ...(unknown !== undefined ? { outcome: 'unknown' as const } : {}),
     answeredBy: params.answeredBy ?? {
       spaceId: childState.spaceId ?? '',
       spaceName: '',

@@ -226,20 +226,64 @@ export const AgentLinkBoundsSchema = z.object({
 });
 export type AgentLinkBounds = z.infer<typeof AgentLinkBoundsSchema>;
 
+/**
+ * How the agent answering a question over a link ends it. The model reads this
+ * on its `complete` function, so the budget rule lives here and in no prompt.
+ */
+export const AGENT_LINK_OUTCOME_DESCRIPTION =
+  'How you end this question. Choose answered, with result, when you have the answer. ' +
+  'Choose unknown, with lookedIn, when no answer is in reach. Unknown is an outcome beside ' +
+  'an answer, not a failure. When no answer is in reach and turns remain, choose unknown now. ' +
+  'Do not spend the remaining turns searching elsewhere.';
+
+export const AGENT_LINK_LOOKED_IN_DESCRIPTION =
+  'With outcome unknown: each place you looked for the answer, one line each. The caller reads ' +
+  'it as where your search stopped. When no answer is in reach and turns remain, choosing ' +
+  'unknown with where you looked is the correct move. Do not spend the remaining turns ' +
+  'searching elsewhere.';
+
+/** The outcomes a linked session may choose. The ceiling's partial is never its choice. */
+export const AgentLinkAnswerOutcomeSchema = z
+  .enum(['answered', 'unknown'])
+  .describe(AGENT_LINK_OUTCOME_DESCRIPTION);
+export type AgentLinkAnswerOutcome = z.infer<typeof AgentLinkAnswerOutcomeSchema>;
+
+/**
+ * The result a linked session ends a question with when no answer is in
+ * reach. It may choose it on any turn, so it ends the question before the
+ * ceiling does.
+ */
+export const AgentLinkUnknownResultSchema = z.object({
+  outcome: z.literal('unknown').describe(AGENT_LINK_OUTCOME_DESCRIPTION),
+  lookedIn: z.array(z.string()).describe(AGENT_LINK_LOOKED_IN_DESCRIPTION),
+});
+export type AgentLinkUnknownResult = z.infer<typeof AgentLinkUnknownResultSchema>;
+
 /** What a linked call returns to the caller (D7, D8). */
 export const AgentLinkAskOutputSchema = z.object({
   /**
    * False marks a partial answer: the question used its turns before the
    * target answered. The link stays open, and the next question over it gets
-   * its own turns.
+   * its own turns. True when the target ended the question itself, with an
+   * answer or with `outcome: 'unknown'`.
    */
   answered: z.boolean(),
   /**
    * The target's answer, rendered as an `agent_link_answer` untrusted data
    * block. A partial answer starts with its reason, `partial: …`, then
    * carries the last text the target wrote for the question, if it wrote any.
+   * An unknown outcome renders as `unknown, looked in: …`. The places the
+   * target named travel only inside this block, because the target wrote
+   * them and they may quote its own untrusted sources (D8).
    */
   answer: z.string(),
+  outcome: z
+    .literal('unknown')
+    .optional()
+    .describe(
+      'Present when the linked agent ended the question with no answer while turns remained. ' +
+        'It is an honest no, not a failure. Where it looked is in answer, as untrusted data.',
+    ),
   answeredBy: z.object({
     spaceId: z.string(),
     spaceName: z.string(),
