@@ -135,7 +135,7 @@ The pull request event goes to the pull request's owner. The owner is the Helmsm
 
 - Checks green and the head merges: merge it.
 - Conflicting: commission the merge round.
-- Merged: close the plan step, and move the folder where the folder's merge is not the operator's.
+- Merged: close the plan step. The operator's own loop fast-forwards the folder, so the owner does not move it.
 - Changes requested or a red check: the fix the rules choose today.
 
 A folder whose merge is the operator's stays theirs, as the shepherd's rules and Plan 331 D8 already hold.
