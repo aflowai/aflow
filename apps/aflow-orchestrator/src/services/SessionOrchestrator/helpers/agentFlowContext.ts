@@ -9,7 +9,7 @@ import {
   agentSchedules,
   withTenantSchema,
 } from '@aflow/database';
-import type { AgentFlowContextDetails } from './agentTurn.js';
+import type { AgentFlowContextDetails, LinkedSessionContext } from './agentTurn.js';
 import type { SessionOrchestratorFactoryDeps } from '../lifecycle/context.js';
 
 export function createBuildAgentFlowContextDetails(deps: SessionOrchestratorFactoryDeps) {
@@ -117,7 +117,7 @@ export function createBuildAgentFlowContextDetails(deps: SessionOrchestratorFact
     spaceId?: string;
     createdBy?: string;
     trigger?: AgentFlowContextDetails['trigger'];
-    linkedSession?: boolean;
+    linkedSession?: LinkedSessionContext;
     voiceMode?: boolean;
     participants?: AgentFlowContextDetails['participants'];
     hostContext?: AgentFlowContextDetails['hostContext'];
@@ -143,7 +143,7 @@ export function createBuildAgentFlowContextDetails(deps: SessionOrchestratorFact
       env: process.env['NODE_ENV'] === 'production' ? 'production' : 'development',
       runId: params.runId,
       ...(params.trigger ? { trigger: params.trigger } : {}),
-      ...(params.linkedSession === true ? { linkedSession: true } : {}),
+      ...(params.linkedSession ? { linkedSession: params.linkedSession } : {}),
       ...(params.voiceMode ? { voiceMode: true } : {}),
       ...(params.hostContext ? { hostContext: params.hostContext } : {}),
       ...(params.participants && params.participants.length > 0

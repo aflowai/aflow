@@ -48,6 +48,7 @@ import {
   pauseForMissingVariables,
 } from '../helpers/inputPause.js';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
+import { readLinkedSessionContext } from '../handlers/linkedSessionTurnCeiling.js';
 import { gateSessionStepInDryRun } from '../handlers/dryRunHold.js';
 import { routeSessionPauseToSubscribers } from '../handlers/pausedSessionRouting.js';
 import { buildRunCreatedRecoveryEvents } from '../helpers/recoveryEmitter.js';
@@ -308,6 +309,8 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       }
     }
 
+    const linkedSession =
+      isAgentTurn && existingRun ? await readLinkedSessionContext(redis, existingRun) : undefined;
     const agentFlowContextDetails = isAgentTurn
       ? await buildAgentFlowContextDetails({
           tenantId: params.tenantId,
@@ -320,7 +323,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
             ? { createdBy: params.createdBy }
             : {}),
           ...(trigger ? { trigger } : {}),
-          ...(existingRun?.linkCallerJson !== undefined ? { linkedSession: true } : {}),
+          ...(linkedSession ? { linkedSession } : {}),
           ...(params.voiceMode ? { voiceMode: true } : {}),
           disclosedCallers,
           ...(params.actorContext

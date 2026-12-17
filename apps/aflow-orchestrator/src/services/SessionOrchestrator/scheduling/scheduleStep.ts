@@ -50,6 +50,7 @@ import { getStepDefinition } from '../helpers/flowDefinition.js';
 import { isInlineOperation } from '../helpers/inlineOperations.js';
 import { ensureAgentChatInputOverlay, seedTurn0ChatInput } from '../helpers/inputPause.js';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
+import { readLinkedSessionContext } from '../handlers/linkedSessionTurnCeiling.js';
 import { gateSessionStepInDryRun } from '../handlers/dryRunHold.js';
 import { buildStepScheduledRecoveryEvent } from '../helpers/recoveryEmitter.js';
 
@@ -413,6 +414,8 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
     const hostContext = isAgentTurnStep
       ? await readHostContext(payloadStore, runState?.hostContextRef)
       : undefined;
+    const linkedSession =
+      isAgentTurnStep && runState ? await readLinkedSessionContext(redis, runState) : undefined;
     const agentFlowContextDetails =
       isAgentTurnStep && runState?.target
         ? await buildAgentFlowContextDetails({
@@ -429,7 +432,7 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
               ? { createdBy: currentActorUserId }
               : {}),
             ...(runState.trigger ? { trigger: runState.trigger } : {}),
-            ...(runState.linkCallerJson !== undefined ? { linkedSession: true } : {}),
+            ...(linkedSession ? { linkedSession } : {}),
             ...(runState.voiceMode === true ? { voiceMode: true } : {}),
             ...(hostContext ? { hostContext } : {}),
             ...(sessionParticipants.length > 0 ? { participants: sessionParticipants } : {}),

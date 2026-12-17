@@ -40,7 +40,9 @@ import {
   AGENT_LINK_TURN_CEILING,
   countLinkedQuestionTurn,
   linkedQuestionAtTurnCeiling,
+  linkedQuestionUnrunCallError,
   questionLastAssistantText,
+  readLinkedSessionContext,
   stopAtLinkedQuestionTurnCeiling,
 } from '../linkedSessionTurnCeiling.js';
 import { buildAgentLinkAnswer } from '../agentLinkAnswer.js';
@@ -162,6 +164,72 @@ describe('each question counts its own turns (P5)', () => {
     } as never;
     await countLinkedQuestionTurn({} as never, state, 'turn-x');
     expect(await countLinkedQuestionTurn({} as never, state, 'turn-x')).toBe(1);
+  });
+});
+
+describe('the link situation a turn carries', () => {
+  const caller = {
+    callingSpaceId: '55555555-5555-4555-8555-555555555555',
+    callingSpaceName: 'Trading Joe',
+    callingAgentName: 'Helmsman',
+    halfId: '66666666-6666-4666-8666-666666666666',
+    callingSessionId: '77777777-7777-4777-8777-777777777777',
+  };
+
+  it('counts down as the question takes turns, and counts none itself', async () => {
+    const state = {
+      ...(linkedState(0) as object),
+      linkCallerJson: JSON.stringify(caller),
+      linkTurnsOf: 'linked-1',
+      linkQuestionJson: questionJson(0),
+    } as never;
+    const remaining: number[] = [];
+    for (let turn = 1; turn <= 3; turn++) {
+      const context = await readLinkedSessionContext({} as never, state);
+      expect(context).toMatchObject({ caller, turnBudget: AGENT_LINK_TURNS_PER_QUESTION });
+      remaining.push(context?.turnsRemaining ?? -1);
+      await countLinkedQuestionTurn({} as never, state, `turn-${String(turn)}`);
+    }
+    expect(remaining).toEqual([12, 11, 10]);
+    expect(ledger.turns.size).toBe(3);
+  });
+
+  it('reads a delegatee’s turns left from the linked session’s question', async () => {
+    ledgerHolds(9);
+    mockGetSessionState.mockResolvedValue({
+      sessionId: 'linked-1',
+      linkQuestionJson: questionJson(6),
+    });
+    const delegatee = {
+      ...(delegateeState() as object),
+      linkCallerJson: JSON.stringify(caller),
+    } as never;
+
+    expect(await readLinkedSessionContext({} as never, delegatee)).toEqual({
+      caller,
+      turnBudget: AGENT_LINK_TURNS_PER_QUESTION,
+      turnsRemaining: AGENT_LINK_TURNS_PER_QUESTION - 3,
+    });
+  });
+
+  it('is absent for a session the link did not stamp', async () => {
+    expect(await readLinkedSessionContext({} as never, linkedState(4))).toBeUndefined();
+  });
+});
+
+describe('a call the ceiling stopped before it was sent', () => {
+  it('names the question boundary, so the model does not read a refusal of its own call', () => {
+    const error = linkedQuestionUnrunCallError(AGENT_LINK_TURNS_PER_QUESTION);
+    expect(error).toEqual({
+      error: 'budget',
+      message:
+        'not_run: these are calls your previous question asked for on its last turn. ' +
+        "That question's 12-turn ceiling ended before they were sent, so they never ran. " +
+        'This is a new question. Every result above still stands. Make the call again only ' +
+        'if the new question needs it.',
+      retry: true,
+    });
+    expect(linkedQuestionUnrunCallError(7).message).toContain("That question's 7-turn ceiling");
   });
 });
 

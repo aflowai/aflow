@@ -75,6 +75,7 @@ vi.mock('./pinnedConnectionTools.js', async (orig) => ({
 const { buildAgentTurnInput, MAX_VIRTUAL_TOOLS } = await import('./agentTurn.js');
 const { buildVirtualToolSpec, mapMcpToolToToolSpec } = await import('@aflow/schemas');
 const { LOCAL_MCP_TOOLS_VAR } = await import('./turnToolSurface.js');
+const { readLinkedSessionContext } = await import('../handlers/linkedSessionTurnCeiling.js');
 
 beforeEach(() => {
   sources.appletSpecs = undefined;
@@ -1087,6 +1088,86 @@ describe('buildAgentTurnInput — run context', () => {
   it('hands none to a turn whose cycle carries none', async () => {
     const turn = await renderTurn({ flowContextDetails: { trigger: 'chat' } });
     expect(turn.hostContext).toBeUndefined();
+  });
+});
+
+describe('buildAgentTurnInput — the link a linked session answers over', () => {
+  const caller = {
+    callingSpaceId: '55555555-5555-4555-8555-555555555555',
+    callingSpaceName: 'Trading Joe',
+    callingAgentName: 'Helmsman',
+    halfId: '66666666-6666-4666-8666-666666666666',
+    callingSessionId: '77777777-7777-4777-8777-777777777777',
+  };
+  /** The conversation's turn ledger, as the real reader counts it. */
+  const ledger = new Set<string>();
+  const redis = { scard: () => Promise.resolve(ledger.size) } as never;
+
+  function linkedState(turnsBase: number) {
+    return {
+      sessionId: RUN,
+      tenantId: TENANT,
+      linkCallerJson: JSON.stringify(caller),
+      linkTurnBudget: 12,
+      linkTurnsOf: RUN,
+      linkQuestionJson: JSON.stringify({
+        continued: turnsBase > 0,
+        turnsBase,
+        tokensBase: 0,
+        costUsdBase: 0,
+      }),
+      runtimeState: { schemaVersion: 1, version: 0, updatedAtMs: 0, variables: {} },
+    } as never;
+  }
+
+  async function linkedBlock(turnsBase: number): Promise<Record<string, unknown> | undefined> {
+    const linkedSession = await readLinkedSessionContext(redis, linkedState(turnsBase));
+    expect(linkedSession).toBeDefined();
+    const turn = await renderTurn({
+      flowContextDetails: { trigger: 'chat', ...(linkedSession ? { linkedSession } : {}) },
+    });
+    return turn.contextBlocks.find((b) => b['key'] === 'LinkedSession');
+  }
+
+  beforeEach(() => {
+    ledger.clear();
+  });
+
+  it('carries the caller, the budget and the turns left, refreshed every turn', async () => {
+    const remaining: unknown[] = [];
+    for (let turn = 1; turn <= 3; turn++) {
+      const block = await linkedBlock(0);
+      expect(block).toMatchObject({
+        cacheHint: 'volatile',
+        content: { caller, turnBudget: 12 },
+      });
+      remaining.push((block?.['content'] as { turnsRemaining: unknown }).turnsRemaining);
+      ledger.add(`question-1-turn-${String(turn)}`);
+    }
+    expect(remaining).toEqual([12, 11, 10]);
+  });
+
+  it('gives a follow-up question its whole budget again', async () => {
+    for (let turn = 1; turn <= 5; turn++) ledger.add(`question-1-turn-${String(turn)}`);
+    expect((await linkedBlock(5))?.['content']).toEqual({
+      caller,
+      turnBudget: 12,
+      turnsRemaining: 12,
+    });
+    ledger.add('question-2-turn-1');
+    expect((await linkedBlock(5))?.['content']).toMatchObject({ turnsRemaining: 11 });
+  });
+
+  it('leaves the turn of a session the link did not stamp as it was', async () => {
+    const unlinked = { sessionId: RUN, tenantId: TENANT, runtimeState: undefined } as never;
+    const linkedSession = await readLinkedSessionContext(redis, unlinked);
+    expect(linkedSession).toBeUndefined();
+
+    const details = { trigger: 'chat' as const, ...(linkedSession ? { linkedSession } : {}) };
+    expect(details).not.toHaveProperty('linkedSession');
+    const turn = await renderTurn({ flowContextDetails: details });
+    expect(turn.contextBlocks.map((b) => b['key'])).not.toContain('LinkedSession');
+    expect(turn).toEqual(await renderTurn({ flowContextDetails: { trigger: 'chat' } }));
   });
 });
 
