@@ -64,6 +64,7 @@ import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import {
   accumulateUsageSummary,
+  ASSISTANT_MESSAGE_VAR_KEY,
   getVariableVersion,
   parseOverlay,
   serializeOverlay,
@@ -530,10 +531,9 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     });
 
   if (decision.message) {
-    const msgVarKey = `chat.assistant_message`;
-    writeInlineVar(newVariables, msgVarKey, decision.message, {
+    writeInlineVar(newVariables, ASSISTANT_MESSAGE_VAR_KEY, decision.message, {
       ...varMeta,
-      version: getVariableVersion(currentRuntimeState.variables[msgVarKey]) + 1,
+      version: getVariableVersion(currentRuntimeState.variables[ASSISTANT_MESSAGE_VAR_KEY]) + 1,
     });
   }
 

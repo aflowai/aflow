@@ -272,7 +272,7 @@ export const SessionHotStateSchema = z.object({
   linkConversationJson: z.string().optional(),
   /**
    * The question the linked session answers now: a JSON
-   * `{ continued, turnsBase, tokensBase, costUsdBase, turnCeilingReached? }`,
+   * `{ continued, turnsBase, tokensBase, costUsdBase, turnCeilingReached?, messageVersionBase? }`,
    * written by `agent.link.ask` on each call. The answer reports its cost from
    * these bases, and the turn ceiling counts the question's turns from them.
    */

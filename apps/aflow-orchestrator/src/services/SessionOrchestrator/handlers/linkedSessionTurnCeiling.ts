@@ -7,8 +7,8 @@
  * The guardrail gate's own `budget_limit` executor judges them after each turn.
  *
  * A question that reaches the ceiling meets a bound, and nothing refuses it.
- * The linked session rests with what it had found so far, and the call returns
- * that as an unanswered result. A call the last turn asked for never runs, and
+ * The linked session rests with the last text it wrote for the question, and
+ * the call returns that as a partial answer. A call the last turn asked for never runs, and
  * the next question's first turn receives it as failed, so the conversation
  * holds no unanswered call. The next question over the link gets its own
  * ceiling. A session the linked session delegated to stops, and its delegate
@@ -16,6 +16,7 @@
  */
 import type { Redis } from 'ioredis';
 import type {
+  AgentLinkQuestion,
   AgentToolError,
   AgentTurnDecision,
   CompiledRail,
@@ -33,7 +34,12 @@ import {
 } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { execBudgetLimit } from '../../GuardrailGate/railExecutors.js';
-import { writeInlineVar } from '../helpers/runtimeState.js';
+import {
+  ASSISTANT_MESSAGE_VAR_KEY,
+  getVariableVersion,
+  readInlineVar,
+  writeInlineVar,
+} from '../helpers/runtimeState.js';
 import { unrunToolResults, unrunToolResultsVarKey } from '../helpers/unrunToolCalls.js';
 import { agentTurnsTaken, readAgentLinkQuestion } from './agentLinkAnswer.js';
 import {
@@ -164,6 +170,23 @@ function withUnrunToolResults(
   return { ...runtimeState, variables, version: runtimeState.version + 1 };
 }
 
+/**
+ * The last text the linked session wrote for the question now open: this
+ * turn's message, else the latest message a turn of this question wrote. A
+ * message written before the question was asked belongs to an earlier one, so
+ * it is left out. Empty when the question's turns wrote no text.
+ */
+export function questionLastAssistantText(
+  runtimeState: RestLinkedSessionParams['runtimeState'],
+  question: AgentLinkQuestion,
+  agentMessage: string | undefined,
+): string {
+  if (agentMessage !== undefined && agentMessage.trim().length > 0) return agentMessage;
+  const version = getVariableVersion(runtimeState.variables[ASSISTANT_MESSAGE_VAR_KEY]);
+  if (version <= (question.messageVersionBase ?? 0)) return '';
+  return readInlineVar(runtimeState, ASSISTANT_MESSAGE_VAR_KEY, '');
+}
+
 export interface LinkedQuestionTurnCeilingParams extends Omit<
   RestLinkedSessionParams,
   'finalOutputRef' | 'agentAction' | 'linkQuestionJson'
@@ -175,8 +198,8 @@ export interface LinkedQuestionTurnCeilingParams extends Omit<
 /**
  * Count this turn against its question, then judge the ceiling. True when the
  * question reached it. The linked session then rests, as after an answer,
- * and its question is marked unanswered. Its final output is what the agent
- * said this turn, which the call returns as what it had found so far. A
+ * and its question is marked unanswered. Its final output is the last text the
+ * agent wrote for the question, which the call returns as a partial answer. A
  * session the linked session delegated to is cancelled instead, and its
  * delegate call fails naming the ceiling.
  */
@@ -195,15 +218,16 @@ export async function stopAtLinkedQuestionTurnCeiling(
   if (!linkedQuestionAtTurnCeiling(runHotState, questionTurns, decisionAction)) return false;
 
   if (readLinkConversation(runHotState) !== null) {
+    const asked = readAgentLinkQuestion(runHotState);
     const foundSoFarRef = await params.payloadStore.store({
       tenantId: result.tenantId as TenantId,
       runId: result.sessionId as SessionId,
       stepExecutionId: result.stepExecutionId as StepExecutionId,
       attempt: result.attempt,
       kind: 'state_variable',
-      data: params.agentMessage ?? '',
+      data: questionLastAssistantText(runtimeState, asked, params.agentMessage),
     });
-    const question = { ...readAgentLinkQuestion(runHotState), turnCeilingReached: true };
+    const question = { ...asked, turnCeilingReached: true };
     return restLinkedSessionAfterAnswer({
       ...params,
       runtimeState: withUnrunToolResults(runtimeState, result, decision, budget),

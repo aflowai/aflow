@@ -432,8 +432,10 @@ tenant one question, as a tool call. Its source kind is `agent`.
   `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_QUESTION`). One ledger per
   conversation counts the turns of its linked session and the sessions it
   delegates to (`linkTurnsOf`), and each question counts from the ledger's
-  size when it was asked. A question that asks for a 13th turn returns
-  `answered: false` with what the target had found so far. It is no error,
+  size when it was asked. A question that asks for a 13th turn returns a
+  partial answer: `answered: false`, an `answer` that starts `partial:` with
+  the reason, and the last text the target wrote for the question, if any
+  (`messageVersionBase` scopes it to the question). It is no error,
   and the conversation stays open for the next question, which gets its own
   turns. Every result carries `bounds`: the turns this question left and the
   calls the root run has left. A half switched off refuses the follow-up and
