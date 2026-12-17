@@ -18,6 +18,7 @@ import {
 } from '@aflow/schemas';
 import { isPlatformAgentId } from '@aflow/platform-artifacts';
 import { bumpSpaceContextGen } from '@aflow/redis';
+import { unionSchemaErrorFormatter } from '../lib/unionSchemaErrorFormatter.js';
 
 // ============================================================================
 // Schemas
@@ -64,54 +65,63 @@ const AgentDefinitionSchema = z.object({
   metadata: z.record(z.unknown()).optional(),
 });
 
-const PublishAgentRequestSchema = z.object({
-  slug: z.string().min(1).max(64).optional(),
-  /** Stable UUID — present on subsequent publishes to bump the agent's version. */
-  agentId: z.string().uuid().optional(),
-  name: z.string().min(1).max(255),
-  description: z.string().max(2000).optional(),
-  startStepId: z.string().optional(),
-  steps: z
-    .array(
-      z.object({
-        stepId: z.string(),
-        type: z.string(),
-        operation: z.string().optional(),
-        config: z.record(z.unknown()).optional(),
-        outputMapping: z.record(z.string()).optional(),
-        name: z.string().optional(),
-        description: z.string().optional(),
-        onSuccess: z
-          .object({
-            next: z.array(
-              z.object({
-                stepId: z.string(),
-                priority: z.number().default(1),
-                when: z.string().optional(),
-              }),
-            ),
-          })
-          .optional(),
-        onFailure: z
-          .object({
-            next: z.array(
-              z.object({
-                stepId: z.string(),
-                priority: z.number().default(1),
-                when: z.string().optional(),
-              }),
-            ),
-          })
-          .optional(),
-      }),
-    )
-    .min(1),
-  inputSchema: z.record(z.unknown()).optional(),
-  outputSchema: z.record(z.unknown()).optional(),
-  metadata: z.record(z.unknown()).optional(),
-  /** The integrations a host.harness.run step of this agent may grant (`AgentDefinitionSchema.harnessIntegrations`) */
-  harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
-});
+const PublishAgentRequestSchema = z
+  .object({
+    slug: z.string().min(1).max(64).optional(),
+    /** Stable UUID — present on subsequent publishes to bump the agent's version. */
+    agentId: z.string().uuid().optional(),
+    name: z.string().min(1).max(255),
+    description: z.string().max(2000).optional(),
+    startStepId: z.string().optional(),
+    steps: z
+      .array(
+        z.object({
+          stepId: z.string(),
+          type: z.string(),
+          operation: z.string().optional(),
+          config: z.record(z.unknown()).optional(),
+          outputMapping: z.record(z.string()).optional(),
+          name: z.string().optional(),
+          description: z.string().optional(),
+          onSuccess: z
+            .object({
+              next: z.array(
+                z.object({
+                  stepId: z.string(),
+                  priority: z.number().default(1),
+                  when: z.string().optional(),
+                }),
+              ),
+            })
+            .optional(),
+          onFailure: z
+            .object({
+              next: z.array(
+                z.object({
+                  stepId: z.string(),
+                  priority: z.number().default(1),
+                  when: z.string().optional(),
+                }),
+              ),
+            })
+            .optional(),
+        }),
+      )
+      .min(1),
+    inputSchema: z.record(z.unknown()).optional(),
+    outputSchema: z.record(z.unknown()).optional(),
+    metadata: z.record(z.unknown()).optional(),
+    /** The integrations a host.harness.run step of this agent may grant (`AgentDefinitionSchema.harnessIntegrations`) */
+    harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
+  })
+  .strict();
+
+const PublishAgentDefinitionRequestSchema = z
+  .object({
+    slug: z.string().min(1).max(64).optional(),
+    definition: z.record(z.unknown()),
+  })
+  .strict();
 
 const PublishAgentResponseSchema = z.object({
   agentId: AgentIdSchema,
@@ -506,12 +516,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
         summary: 'Publish agent definition',
         description:
           'Publish a new agent definition in the current space. Space is resolved from X-Space-ID header.',
-        body: z.union([
-          PublishAgentRequestSchema,
-          z.object({
-            definition: z.record(z.unknown()),
-          }),
-        ]),
+        body: z.union([PublishAgentRequestSchema, PublishAgentDefinitionRequestSchema]),
         querystring: z.object({
           spaceId: z.string().uuid().optional(),
         }),
@@ -526,6 +531,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
           500: z.object({ error: z.string(), message: z.string() }),
         },
       },
+      schemaErrorFormatter: unionSchemaErrorFormatter,
       config: { authz: { resource: 'agent', action: 'write', spaceIdFrom: 'requireSpace' } },
     },
     async (request, reply) => {
@@ -544,7 +550,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
       const isFullDefinition = 'definition' in body && typeof body['definition'] === 'object';
       const fullDef = isFullDefinition ? (body['definition'] as Record<string, unknown>) : null;
 
-      const rawSlug = body['slug'] ?? body['agentSlug'] ?? fullDef?.['flowId'] ?? body['flowId'];
+      const rawSlug = body['slug'] ?? fullDef?.['flowId'];
       if (rawSlug == null || typeof rawSlug !== 'string') {
         reply.status(400).send({ error: 'ValidationError', message: 'slug is required' });
         return;
