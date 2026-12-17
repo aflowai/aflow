@@ -19,6 +19,7 @@ import type {
   RunTrigger,
   WorkflowRunWakeupEntry,
   HostContext,
+  AgentLinkCaller,
 } from '@aflow/schemas';
 import {
   buildSessionParticipantsBlock,
@@ -125,6 +126,13 @@ export interface FlowScheduleSummary {
   nextFireAt?: string;
 }
 
+/** The link a linked session answers over, as its turn carries it. */
+export interface LinkedSessionContext {
+  caller: AgentLinkCaller;
+  turnBudget: number;
+  turnsRemaining: number;
+}
+
 export interface AgentFlowContextDetails {
   tenantId?: string;
   space?: {
@@ -139,10 +147,12 @@ export interface AgentFlowContextDetails {
   runId?: string;
   trigger?: RunTrigger;
   /**
-   * The session answers a question asked over an agent link (Plan 351 D5): it
-   * asks no person. Engine plumbing, read from the session's `linkCallerJson`.
+   * The session answers a question asked over an agent link (Plan 351 D5, D9):
+   * it asks no person, and the question open now has `turnsRemaining` of its
+   * `turnBudget` turns left. Read fresh for every turn, and absent where the
+   * session is not linked.
    */
-  linkedSession?: boolean;
+  linkedSession?: LinkedSessionContext;
   /** Whether the user is currently interacting via voice (mutable per-turn) */
   voiceMode?: boolean;
   /**
@@ -1265,7 +1275,7 @@ export async function buildAgentTurnInput(
         resolvedDiscoveryScope,
         false,
         false,
-        flowContextDetails?.linkedSession !== true,
+        flowContextDetails?.linkedSession === undefined,
       ).sourceKinds?.includes('agent') === true,
     promotedToolIds: Object.keys(virtualToolsState ?? {}),
   });
@@ -1357,7 +1367,7 @@ export async function buildAgentTurnInput(
   const policies = resolveAgentPoliciesFromConfig(rc, {
     agentRoleOverride: configAgentRole,
     trigger: flowContextDetails?.trigger,
-    ...(flowContextDetails?.linkedSession === true ? { linked: true } : {}),
+    ...(flowContextDetails?.linkedSession !== undefined ? { linked: true } : {}),
   });
 
   const allowComplete = policies.completionPolicy !== 'open_ended';
@@ -1503,8 +1513,29 @@ export async function buildAgentTurnInput(
   const loopFindingBlocks = loopFinding
     ? [{ key: 'LoopGuardFinding', cacheHint: 'volatile' as const, content: loopFinding }]
     : [];
-  finalContextBlocks.splice(1, 0, ...loopWarningBlocks, ...loopFindingBlocks);
-  const afterLoopWarnings = 1 + loopWarningBlocks.length + loopFindingBlocks.length;
+  const linkedSession = flowContextDetails?.linkedSession;
+  const linkedSessionBlocks = linkedSession
+    ? [
+        {
+          key: 'LinkedSession',
+          cacheHint: 'volatile' as const,
+          content: {
+            caller: linkedSession.caller,
+            turnBudget: linkedSession.turnBudget,
+            turnsRemaining: linkedSession.turnsRemaining,
+          },
+        },
+      ]
+    : [];
+  finalContextBlocks.splice(
+    1,
+    0,
+    ...linkedSessionBlocks,
+    ...loopWarningBlocks,
+    ...loopFindingBlocks,
+  );
+  const afterLoopWarnings =
+    1 + linkedSessionBlocks.length + loopWarningBlocks.length + loopFindingBlocks.length;
 
   const wasInterrupted = readInlineVar(
     runtimeState,
