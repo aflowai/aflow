@@ -1,18 +1,39 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { AgentDefinitionSchema } from '@aflow/schemas';
 import { globalErrorHandler } from '../lib/errorHandler.js';
 import { flowsRoutes } from './flows.js';
 
 const TENANT_ID = '00000000-0000-4000-8000-000000000001';
 const SPACE_ID = '00000000-0000-4000-8000-000000000002';
+const AGENT_ID = '00000000-0000-4000-8000-000000000003';
 
-async function buildApp(): Promise<FastifyInstance> {
+const created: Array<{ initialVersion: { definition: unknown } }> = [];
+
+vi.mock('@aflow/database', async (importOriginal) => {
+  const orig = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...orig,
+    createTenantContext: (tenantId: string) => ({ tenantId, schemaName: `tenant_${tenantId}` }),
+    resolveAgentRef: async () => {
+      throw new Error('not found');
+    },
+    createAgentRepository: () => ({
+      create: async (input: { initialVersion: { definition: unknown } }) => {
+        created.push(input);
+        return { agent: { id: AGENT_ID }, version: { version: '1' } };
+      },
+    }),
+  };
+});
+
+async function buildApp(appContext: Record<string, unknown> = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(globalErrorHandler);
-  (app as unknown as { appContext: unknown }).appContext = {};
+  (app as unknown as { appContext: unknown }).appContext = appContext;
   app.decorate('authenticate', async () => {});
   app.addHook('onRequest', async (request: FastifyRequest) => {
     Object.assign(request, {
@@ -73,5 +94,44 @@ describe('POST /v1/agents refuses a schema mistake at the boundary', () => {
     const res = await post({ slug: 'desk-agent', definition: { steps: [] } });
     expect(res.status).toBe(201);
     expect(res.body['slug']).toBe('desk-agent');
+  });
+});
+
+async function publishSteps(
+  steps: Array<Record<string, unknown>>,
+): Promise<Array<{ stepId: string; inputPassthrough?: boolean | undefined }>> {
+  const app = await buildApp({ db: {} });
+  try {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/agents',
+      payload: { slug: 'desk-agent', name: 'Desk agent', steps },
+    });
+    expect(res.statusCode).toBe(201);
+  } finally {
+    await app.close();
+  }
+  const stored = created.at(-1)?.initialVersion.definition;
+  return AgentDefinitionSchema.parse(stored).steps;
+}
+
+describe('POST /v1/agents simple body', () => {
+  beforeEach(() => {
+    created.length = 0;
+  });
+
+  it('carries a step inputPassthrough:false to the created agent', async () => {
+    const steps = await publishSteps([
+      { stepId: 'a', type: 'ai', operation: 'ai.text.generate' },
+      { stepId: 'b', type: 'ai', operation: 'ai.text.generate', inputPassthrough: false },
+    ]);
+    expect(steps.find((s) => s.stepId === 'a')?.inputPassthrough).toBeUndefined();
+    expect(steps.find((s) => s.stepId === 'b')?.inputPassthrough).toBe(false);
+  });
+
+  it('leaves inputPassthrough unset on a step that omits it', async () => {
+    const [step] = await publishSteps([{ stepId: 'a', type: 'ai', operation: 'ai.text.generate' }]);
+    expect(step).toBeDefined();
+    expect(step && 'inputPassthrough' in step).toBe(false);
   });
 });
