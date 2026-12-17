@@ -272,7 +272,9 @@ export const AgentLinkAskOutputSchema = z.object({
    * The target's answer, rendered as an `agent_link_answer` untrusted data
    * block. A partial answer starts with its reason, `partial: …`, then
    * carries the last text the target wrote for the question, if it wrote any.
-   * An unknown outcome renders as `unknown, looked in: …` with `lookedIn`.
+   * An unknown outcome renders as `unknown, looked in: …`. The places the
+   * target named travel only inside this block, because the target wrote
+   * them and they may quote its own untrusted sources (D8).
    */
   answer: z.string(),
   outcome: z
@@ -280,12 +282,8 @@ export const AgentLinkAskOutputSchema = z.object({
     .optional()
     .describe(
       'Present when the linked agent ended the question with no answer while turns remained. ' +
-        'It is an honest no, not a failure.',
+        'It is an honest no, not a failure. Where it looked is in answer, as untrusted data.',
     ),
-  lookedIn: z
-    .array(z.string())
-    .optional()
-    .describe('With outcome unknown: where the linked agent looked, one line each.'),
   answeredBy: z.object({
     spaceId: z.string(),
     spaceName: z.string(),

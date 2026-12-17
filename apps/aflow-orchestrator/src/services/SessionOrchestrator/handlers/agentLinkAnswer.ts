@@ -160,7 +160,9 @@ export function buildAgentLinkAnswer(params: {
         : answered
           ? renderUntrustedData('agent_link_answer', agentLinkAnswerText(params.childOutput))
           : agentLinkTurnCeilingAnswer(turnsPerQuestion, params.childOutput),
-    ...(unknown !== undefined ? { outcome: 'unknown' as const, lookedIn: unknown.lookedIn } : {}),
+    // The places the target named are its words, so they travel only inside
+    // the untrusted block above (D8). The outcome is the platform's word.
+    ...(unknown !== undefined ? { outcome: 'unknown' as const } : {}),
     answeredBy: params.answeredBy ?? {
       spaceId: childState.spaceId ?? '',
       spaceName: '',

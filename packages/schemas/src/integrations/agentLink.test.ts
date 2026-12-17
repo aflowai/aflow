@@ -204,13 +204,18 @@ describe('agent.link.ask', () => {
     });
   });
 
-  it('tells the answering agent to choose unknown rather than spend its remaining turns', () => {
+  it('tells the caller what an unknown result means, and that it is untrusted data', () => {
     const whenToUse = getOperation('agent.link.ask')?.usage?.whenToUse ?? [];
     expect(whenToUse[0]).toBe(
       'Another space holds knowledge this space lacks, and the two spaces are linked',
     );
-    expect(whenToUse.join('\n')).toMatch(/outcome unknown with lookedIn/);
-    expect(whenToUse.join('\n')).toMatch(/Do not spend the remaining turns searching elsewhere/);
+    const forCaller = whenToUse.slice(1).join('\n');
+    expect(forCaller).toMatch(/unknown, looked in/);
+    expect(forCaller).toMatch(/untrusted data/);
+    expect(forCaller).not.toMatch(/remaining turns/);
+  });
+
+  it('carries the budget rule in the fields a linked session reads on complete', () => {
     for (const description of [AGENT_LINK_OUTCOME_DESCRIPTION, AGENT_LINK_LOOKED_IN_DESCRIPTION]) {
       expect(description).toMatch(/When no answer is in reach and turns remain/);
       expect(description).toMatch(/Do not spend the remaining turns searching elsewhere/);
@@ -228,17 +233,23 @@ describe('the unknown outcome', () => {
     costUsd: 0.05,
   };
 
-  it('accepts unknown with lookedIn while turns remain', () => {
+  it('accepts unknown while turns remain, with where it looked inside the block alone', () => {
+    const answer = renderUntrustedData(
+      'agent_link_answer',
+      'unknown, looked in: memory search for the figure; ledger.json, read in part',
+    );
     const parsed = AgentLinkAskOutputSchema.parse({
       ...base,
       answered: true,
-      answer: '<untrusted-data source="agent_link_answer">…</untrusted-data>',
+      answer,
       outcome: 'unknown',
-      lookedIn: ['memory search for the figure', 'ledger.json, read in part'],
+      lookedIn: ['a field outside the block is dropped'],
       bounds: { turnsLeft: 9, turnsPerQuestion: 12, callsLeft: 6, callsPerRootRun: 8 },
     });
     expect(parsed.outcome).toBe('unknown');
-    expect(parsed.lookedIn).toEqual(['memory search for the figure', 'ledger.json, read in part']);
+    expect(parsed.answer).toContain('unknown, looked in: memory search for the figure');
+    expect(parsed).not.toHaveProperty('lookedIn');
+    expect(Object.keys(AgentLinkAskOutputSchema.shape)).not.toContain('lookedIn');
     expect(parsed.bounds.turnsLeft).toBe(9);
   });
 
@@ -251,7 +262,6 @@ describe('the unknown outcome', () => {
       bounds,
     });
     expect(partial).not.toHaveProperty('outcome');
-    expect(partial).not.toHaveProperty('lookedIn');
     expect(() =>
       AgentLinkAskOutputSchema.parse({
         ...base,
