@@ -142,7 +142,7 @@ the wrong shape, change the plan rather than quietly diverging from it.
 | [348](348-a-host-app-mounts-the-agent-beside-its-own-ui.md)                                 | A host app mounts the agent beside its own UI                                                           |
 | [349](349-where-helmsman-turn-tokens-go.md)                                                 | Where Helmsman turn tokens go (a measurement, nothing built)                                            |
 | [350](350-every-agent-is-reachable-from-one-slack-app.md)                                   | Every agent is reachable from one Slack app (a design note, nothing built)                              |
-| [351](351-an-agent-asks-an-agent-in-another-space.md)                                       | An agent asks an agent in another space (accepted, nothing built)                                       |
+| [351](351-an-agent-asks-an-agent-in-another-space.md)                                       | An agent asks an agent in another space (accepted, P1 and P5 built, P2 in part)                         |
 | [352](352-what-an-agent-turn-carries.md) ([S6 design](352-s6-what-history-a-turn-keeps.md)) | What an agent turn carries (S1 to S5 accepted 2026-12-14, S6 and Anthropic 2026-12-15, S1 to S4 merged) |
 | [353](353-a-run-knows-what-is-scheduled-for-it.md)                                          | A run knows what is scheduled for it (a design, nothing built)                                          |
 | [354](354-a-long-conversation-hands-over-to-a-successor.md)                                 | A long Helmsman conversation hands over to a successor (a design note, nothing built)                   |
