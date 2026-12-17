@@ -1,7 +1,20 @@
 import type { Redis } from 'ioredis';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
-import type { AgentDefinition, SessionId, SessionAgentTarget } from '@aflow/schemas';
-import { getSessionState, markSessionDirty, updateSessionState } from '@aflow/redis';
+import { AGENT_LINK_REST_PAUSE_REASON } from '@aflow/schemas';
+import type {
+  AgentDefinition,
+  IdempotencyKey,
+  SessionId,
+  SessionAgentTarget,
+  TenantId,
+  TraceId,
+} from '@aflow/schemas';
+import {
+  addControlMessage,
+  getSessionState,
+  markSessionDirty,
+  updateSessionState,
+} from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { cyberneticHookSafe } from '@aflow/cybernetic-runtime';
 
@@ -11,6 +24,7 @@ import {
 } from '../helpers/delegationState.js';
 import { resumeParentOnChildComplete, type ChildErrorInfo } from './resumeParentOnChildComplete.js';
 import { bubbleChildPauseToParent } from './bubbleChildPause.js';
+import { forgetLinkedConversation } from './linkedConversation.js';
 
 type AgentDefLoader = (
   tenantId: string,
@@ -86,7 +100,10 @@ export type ReconcileOutcome =
   | 'parent_restored_to_waiting'
   /** Required payloadStore / agentDefLoader missing for a PAUSED child — bubble could not fire. */
   | 'bubble_dependencies_missing'
-  /** Child reached an unexpected status (RUNNING/QUEUED/...); nothing to dispatch yet. */
+  /**
+   * Child reached an unexpected status (RUNNING/QUEUED/...), or a linked session
+   * rests on an earlier call's answer; nothing to dispatch yet.
+   */
   | 'child_not_resting';
 
 /**
@@ -170,6 +187,60 @@ export async function reconcileParentDelegationForChild(
         `(child=${childRunId}, childStatus=${childState.status}, reason=${reason})`,
     );
     return 'parent_restored_to_waiting';
+  }
+
+  // A linked session resting between questions (Plan 351 P5). Its rest holds
+  // the answer to the call it answered, and asks no person. A follow-up points
+  // the session at its own call before its resume lands, so a rest that
+  // answered an earlier call holds nothing for this one. The call waits for
+  // its resume, and its deadline bounds the wait.
+  if (
+    childState.status === 'PAUSED' &&
+    childState.linkCallerJson !== undefined &&
+    childState.pauseReason === AGENT_LINK_REST_PAUSE_REASON
+  ) {
+    if (childState.linkAnsweredStepExecutionId !== childState.parentStepExecutionId) {
+      log.debug(
+        `[delegation-reconcile] Linked session ${childRunId} rests on the answer to ` +
+          `${childState.linkAnsweredStepExecutionId ?? 'no call'}, not to call ` +
+          `${childState.parentStepExecutionId}; waiting for its resume (reason=${reason})`,
+      );
+      return 'child_not_resting';
+    }
+    await resumeParentOnChildComplete(
+      redis,
+      tenantId,
+      childRunId,
+      'SUCCEEDED',
+      childState.finalOutputRef,
+      payloadStore,
+    );
+    return 'result_enqueued';
+  }
+
+  // A linked session asks no person (Plan 351 D5), so its pause never climbs
+  // to the caller. The call fails, and the linked session is cancelled with
+  // its conversation.
+  if (childState.status === 'PAUSED' && childState.linkCallerJson !== undefined) {
+    await forgetLinkedConversation(redis, childState);
+    await resumeParentOnChildComplete(redis, tenantId, childRunId, 'FAILED', undefined, undefined, {
+      code: 'LINKED_SESSION_PAUSED',
+      message:
+        'The linked agent stopped to wait on a person, and a session that answers over a link ' +
+        'waits on no one. Its question was cancelled.',
+      classification: 'permission',
+      retryable: false,
+    });
+    await addControlMessage(redis, {
+      messageVersion: 1,
+      type: 'cancel_run',
+      tenantId: tenantId as TenantId,
+      runId: childRunId as SessionId,
+      traceId: (childState.traceId ?? '') as TraceId,
+      idempotencyKey: `linked-pause-cancel:${childRunId}` as IdempotencyKey,
+      requestedAtMs: Date.now(),
+    });
+    return 'result_enqueued';
   }
 
   if (childState.status === 'PAUSED') {

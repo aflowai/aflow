@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   planBoardCards,
   planBoardColumn,
+  planNoteRecordsMerge,
   type PlanNodeActivity,
   type PlanNodeKind,
   type PlanNodeStatus,
@@ -63,6 +64,19 @@ describe('planBoardColumn', () => {
       column: 'needs_you',
       reason: 'blocked',
     });
+  });
+
+  it('keeps a blocked step whose note opens with its merge in Needs you, as the merge judgement holds one', () => {
+    const unmet = {
+      ...at('blocked'),
+      noteHead: 'Merged https://github.com/aflowai/aflow/pull/451 at abc1234 — criteria unmet',
+    };
+    expect(planBoardColumn(unmet, open)).toEqual({ column: 'needs_you', reason: 'blocked' });
+    expect(planBoardColumn({ ...unmet, activity: 'in_flight' }, open)).toEqual({
+      column: 'needs_you',
+      reason: 'blocked',
+    });
+    expect(planBoardColumn({ ...unmet, status: 'active' }, open)).toEqual({ column: 'up_next' });
   });
 
   it('reads a waiting step as In flight with or without a run, and an active one with a run', () => {
@@ -133,5 +147,30 @@ describe('planBoardCards', () => {
     expect(planBoardCards(root).map((c) => [c.column, c.reason])).toEqual([
       ['needs_you', 'stranded'],
     ]);
+  });
+});
+
+describe('planNoteRecordsMerge', () => {
+  const PR = 'https://github.com/aflowai/aflow/pull/451';
+
+  it('reads a first line that opens with Merged and names the pull request', () => {
+    expect(planNoteRecordsMerge('Merged as PR #451', PR)).toBe(true);
+    expect(planNoteRecordsMerge(`Merged ${PR} at abc1234\nmore`, PR)).toBe(true);
+    expect(planNoteRecordsMerge(`Merged ${PR}/ at abc1234`, PR)).toBe(true);
+    expect(planNoteRecordsMerge('merged as #451 by the shepherd', PR)).toBe(true);
+  });
+
+  it('reads no merge in a note that names none at its head, or only below it', () => {
+    expect(planNoteRecordsMerge(undefined, PR)).toBe(false);
+    expect(planNoteRecordsMerge('Merge PR #451 once it is green', PR)).toBe(false);
+    expect(planNoteRecordsMerge('Merged nothing yet', PR)).toBe(false);
+    expect(planNoteRecordsMerge('Waiting on you: approve it\nMerged as PR #451', PR)).toBe(false);
+  });
+
+  it('reads no merge where the line names another number, such as an issue or a step', () => {
+    expect(planNoteRecordsMerge('Merged as PR #45', PR)).toBe(false);
+    expect(planNoteRecordsMerge('Merged as PR #4512', PR)).toBe(false);
+    expect(planNoteRecordsMerge('Merged the fix for issue #12', PR)).toBe(false);
+    expect(planNoteRecordsMerge('Merged as PR #451', 'not a pull request')).toBe(false);
   });
 });

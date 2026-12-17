@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { initialRunViewState, type RunViewState } from '@aflow/run-view';
+import { getFailedRunFallbackMessage } from '@aflow/schemas';
 import {
   clampSnapshotLimit,
   overlayBlockedOnFromHotState,
+  overlayFailureFromHotState,
   withDurableSimulatedBindings,
   SNAPSHOT_MAX_PAGE_EVENTS,
   SNAPSHOT_PAGE_EVENTS,
@@ -155,6 +157,68 @@ describe('withDurableSimulatedBindings', () => {
     // answer for them and the fold is the only source.
     const folded = { ...initialRunViewState, simulatedBindings: ['unflushed-sim'] };
     expect(withDurableSimulatedBindings(folded, []).simulatedBindings).toEqual(['unflushed-sim']);
+  });
+});
+
+/**
+ * A failure written to hot state without its SessionFailed event folds as
+ * still running. The snapshot shows it failed, with the stored error.
+ */
+describe('overlayFailureFromHotState', () => {
+  const running: RunViewState = { ...initialRunViewState, status: 'RUNNING' };
+  const loopError = {
+    code: 'AGENT_LOOP_DETECTED',
+    message: 'The assistant attempted the same action 5 times in a row without progress.',
+    classification: 'loop',
+    retryable: false,
+    details: { rule: 'identical_call', count: 5 },
+  };
+
+  it('shows a session failed in hot state as failed, with the stored reason facts', () => {
+    const result = overlayFailureFromHotState(running, { status: 'FAILED' }, loopError);
+    expect(result.status).toBe('FAILED');
+    expect(result.errorMessage).toBe(loopError.message);
+    expect(result.errorDetail).toEqual({
+      errorCode: 'AGENT_LOOP_DETECTED',
+      retryable: false,
+      failureDetails: { rule: 'identical_call', count: 5 },
+    });
+  });
+
+  it('shows the user-facing message of a failure whose classification may be shown', () => {
+    const result = overlayFailureFromHotState(running, { status: 'FAILED' }, loopError);
+    expect(result.userError?.message).toBe(loopError.message);
+  });
+
+  it('never shows the raw text of an internal, transient or unclassified failure', () => {
+    const raw = 'ECONNRESET writing hot:session:abc to redis-7.internal:6379';
+    for (const classification of ['internal', 'transient', undefined]) {
+      const result = overlayFailureFromHotState(
+        running,
+        { status: 'FAILED' },
+        { code: 'OUTPUT_CONTRACT_RETRY_PERSIST_FAILED', message: raw, classification },
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.errorMessage).toBe(getFailedRunFallbackMessage(undefined));
+      expect(result.userError).toBeNull();
+      expect(result.errorDetail?.errorCode).toBe('OUTPUT_CONTRACT_RETRY_PERSIST_FAILED');
+    }
+  });
+
+  it('shows it failed even when the stored error cannot be read', () => {
+    const result = overlayFailureFromHotState(running, { status: 'FAILED' }, undefined);
+    expect(result.status).toBe('FAILED');
+    expect(result.errorMessage).toBeNull();
+  });
+
+  it('leaves a fold that already settled alone', () => {
+    const failed: RunViewState = { ...initialRunViewState, status: 'FAILED', errorMessage: 'x' };
+    expect(overlayFailureFromHotState(failed, { status: 'FAILED' }, loopError)).toBe(failed);
+  });
+
+  it('leaves a running session alone', () => {
+    expect(overlayFailureFromHotState(running, { status: 'RUNNING' }, undefined)).toBe(running);
+    expect(overlayFailureFromHotState(running, null, undefined)).toBe(running);
   });
 });
 

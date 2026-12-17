@@ -16,6 +16,8 @@ import { withTenantSchema } from '../tenant.js';
 import { memoryDocs, memoryDocVersions, memoryChunks, spaces } from '../schema/tenant.js';
 import type { MemoryDocRow, NewMemoryDocRow, MemoryDerivation } from '../schema/tenant.js';
 import { createMemoryLinkRepository, type MemoryLinkRepository } from './memoryLinks.js';
+import { buildJsonFieldCondition, buildPropertyCondition } from './memoryDocConditions.js';
+import { hybridLegResults } from './vectorSchemaState.js';
 
 // ============================================================================
 // Types
@@ -88,6 +90,11 @@ export interface MemoryDocQueryOptions {
         maxSizeBytes?: number | undefined;
         properties?:
           Record<string, string | number | boolean | Array<string | number | boolean>> | undefined;
+        /**
+         * Only JSON content whose top-level `key` is one of `anyOf`. Content that is
+         * not valid JSON passes, so a caller that parses it can still report it.
+         */
+        jsonField?: { key: string; anyOf: string[] } | undefined;
       }
     | undefined;
   limit?: number | undefined;
@@ -220,6 +227,15 @@ function requiredScalar(value: unknown): string {
 
 import { canonicalizePath, targetsAppletReservedSubtree } from './memoryPaths.js';
 import { TASK_DRAFT_PREFIX, isReservedScratchPath } from './reservedPaths.js';
+import {
+  fullTextQuery,
+  snippetAround,
+  substringMatch,
+  substringNeedles,
+  PENDING_AGAIN,
+  type LexicalMatch,
+} from './lexicalTerms.js';
+export type { LexicalMatch } from './lexicalTerms.js';
 
 export {
   canonicalizePath,
@@ -299,7 +315,10 @@ export interface MemoryDocRepository {
    * caller re-orders by its own neighbor ranking.
    */
   listByPaths(paths: string[], options: MemoryDocQueryOptions): Promise<MemoryDocQueryResult[]>;
-  grep(options: MemoryDocQueryOptions & { query: string }): Promise<MemoryDocGrepResult[]>;
+  /** Substring search. `anyTerm` matches any of the query's words, ranked by how many. */
+  grep(
+    options: MemoryDocQueryOptions & { query: string; match?: LexicalMatch },
+  ): Promise<MemoryDocGrepResult[]>;
   put(params: MemoryDocPutParams): Promise<MemoryDocPutResult>;
   getVersion(docId: string, version: number): Promise<MemoryDocVersion | null>;
   getLatestVersion(docId: string): Promise<MemoryDocVersion | null>;
@@ -316,13 +335,17 @@ export interface MemoryDocRepository {
 
   insertChunks(chunks: MemoryChunkInsert[]): Promise<void>;
   deleteChunksForDoc(docId: string): Promise<void>;
-  searchFts(options: MemoryDocQueryOptions & { query: string }): Promise<MemorySearchHit[]>;
+  /** Full-text search over chunks. `anyTerm` ORs the query's words (see `fullTextQuery`). */
+  searchFts(
+    options: MemoryDocQueryOptions & { query: string; match?: LexicalMatch },
+  ): Promise<MemorySearchHit[]>;
   searchVector(
     options: MemoryDocQueryOptions & { queryEmbedding: QueryEmbedding },
   ): Promise<MemorySearchHit[]>;
   /**
    * Hybrid search: run vector + FTS in parallel, fuse results with RRF.
-   * Falls back to whichever backend(s) are available.
+   * No vector: FTS matches any word. A leg whose read fails rejects the search,
+   * except a vector leg on a schema without pgvector, which leaves FTS to answer.
    */
   searchHybrid(
     options: MemoryDocQueryOptions & {
@@ -349,7 +372,7 @@ export interface MemoryDocRepository {
   settleDocEmbedding(
     docId: string,
     status: Exclude<MemoryEmbeddingStatus, 'pending'>,
-    options?: { error?: string; model?: string },
+    options?: { error?: string; model?: string; refused?: boolean },
   ): Promise<boolean>;
 
   /** Set a doc's embedding status; `error` is kept only with `failed`. */
@@ -375,9 +398,11 @@ export interface MemoryDocRepository {
    * in one space, in every space one user owns, or across the tenant. Returns
    * how many were marked.
    */
+  /** `keepRefused` leaves a document whose content the provider refused as it is. */
   markDocsPendingForEmbedding(
     scope: MemoryEmbeddingScope,
     from: readonly MemoryEmbeddingStatus[],
+    options?: { keepRefused?: boolean },
   ): Promise<number>;
 
   embeddingSummary(spaceId: string): Promise<MemoryEmbeddingSummary>;
@@ -524,28 +549,11 @@ function buildScopeConditions(options: MemoryDocQueryOptions): SQL[] {
       conditions.push(buildPropertyCondition(key, value));
     }
   }
+  if (filters?.jsonField) {
+    conditions.push(buildJsonFieldCondition(filters.jsonField.key, filters.jsonField.anyOf));
+  }
 
   return conditions;
-}
-
-/**
- * jsonb containment predicate for one property filter key, served by the
- * `properties jsonb_path_ops` GIN index (`@>` only). A scalar candidate `v`
- * matches when the stored value equals `v` OR is an array that contains `v` —
- * so each candidate expands to `(properties @> {k:v} OR properties @> {k:[v]})`.
- * An array of candidates is the OR of its members' predicates (any-of).
- */
-function buildPropertyCondition(
-  key: string,
-  value: string | number | boolean | Array<string | number | boolean>,
-): SQL {
-  const candidates = Array.isArray(value) ? value : [value];
-  const perCandidate = candidates.map((candidate) => {
-    const scalarDoc = JSON.stringify({ [key]: candidate });
-    const arrayDoc = JSON.stringify({ [key]: [candidate] });
-    return sql`(${memoryDocs.properties} @> ${scalarDoc}::jsonb OR ${memoryDocs.properties} @> ${arrayDoc}::jsonb)`;
-  });
-  return sql`(${sql.join(perCandidate, sql` OR `)})`;
 }
 
 /** Shared column projection for list-shaped reads (list, listByPaths). */
@@ -689,14 +697,16 @@ export function createMemoryDocRepository(
     async grep(options) {
       const limit = options.limit ?? 50;
       const query = options.query;
+      const needles = substringNeedles(query, options.match);
+      if (needles.length === 0) return [];
 
       return run(async (tx) => {
         const conditions = buildScopeConditions(options);
-        const searchPattern = `%${query}%`;
-
-        conditions.push(
-          sql`(${memoryDocs.inlineContent} ILIKE ${searchPattern} OR ${memoryDocs.summary} ILIKE ${searchPattern})`,
-        );
+        const { anyMatch, matchedTerms } = substringMatch(needles, [
+          memoryDocs.inlineContent,
+          memoryDocs.summary,
+        ]);
+        conditions.push(anyMatch);
 
         const rows = await tx
           .select({
@@ -712,30 +722,19 @@ export function createMemoryDocRepository(
             userId: memoryDocs.userId,
             agentId: memoryDocs.agentId,
             sessionId: memoryDocs.sessionId,
+            matchedTerms,
           })
           .from(memoryDocs)
           .where(and(...conditions))
-          .orderBy(memoryDocs.updatedAt)
-          .limit(limit * 2);
+          .orderBy(
+            ...(options.match === 'anyTerm'
+              ? [desc(matchedTerms), desc(memoryDocs.updatedAt)]
+              : [memoryDocs.updatedAt]),
+          )
+          .limit(limit);
 
-        return rows.slice(0, limit).map((row) => {
+        return rows.map((row) => {
           const text = row.inlineContent ?? '';
-          const lowerQuery = query.toLowerCase();
-          const lowerText = text.toLowerCase();
-          const matchIdx = lowerText.indexOf(lowerQuery);
-
-          let snippet: string;
-          if (matchIdx >= 0) {
-            const start = Math.max(0, matchIdx - 60);
-            const end = Math.min(text.length, matchIdx + query.length + 60);
-            snippet =
-              (start > 0 ? '...' : '') +
-              text.substring(start, end) +
-              (end < text.length ? '...' : '');
-          } else {
-            snippet = text.substring(0, 200);
-          }
-
           return {
             id: row.id,
             path: row.path,
@@ -744,8 +743,13 @@ export function createMemoryDocRepository(
             sizeBytes: row.sizeBytes,
             updatedAt: row.updatedAt,
             tags: row.tags,
-            snippet: snippet.substring(0, 500),
-            score: matchIdx >= 0 ? 1.0 : 0.5,
+            snippet: snippetAround(text, needles).substring(0, 500),
+            score:
+              options.match === 'anyTerm'
+                ? row.matchedTerms / needles.length
+                : text.toLowerCase().includes(query.toLowerCase())
+                  ? 1.0
+                  : 0.5,
             spaceId: row.spaceId,
             userId: row.userId,
             agentId: row.agentId,
@@ -834,6 +838,7 @@ export function createMemoryDocRepository(
               semanticType: params.semanticType ?? null,
               currentVersion: newVersion,
               embeddingStatus,
+              embeddingRefused: false,
               indexingMode: indexing,
               updatedAt: now,
               ...(isSoftDeleted
@@ -1106,6 +1111,8 @@ export function createMemoryDocRepository(
     async searchFts(options) {
       const limit = options.limit ?? 20;
       const query = options.query;
+      const tsQuery = fullTextQuery(query, options.match);
+      if (!tsQuery) return [];
 
       return run(async (tx) => {
         const conditions = buildScopeConditions(options);
@@ -1129,12 +1136,12 @@ export function createMemoryDocRepository(
             c.chunk_index,
             c.start_offset,
             c.end_offset,
-            ts_rank_cd(c.chunk_tsv, websearch_to_tsquery('english', ${query})) AS rank,
-            ts_headline('english', c.text, websearch_to_tsquery('english', ${query}),
+            ts_rank_cd(c.chunk_tsv, ${tsQuery}) AS rank,
+            ts_headline('english', c.text, ${tsQuery},
               'MaxWords=40, MinWords=10, StartSel=**, StopSel=**') AS snippet
           FROM ${memoryDocs}
           JOIN ${memoryChunks} c ON c.doc_id = ${memoryDocs.id}
-          WHERE c.chunk_tsv @@ websearch_to_tsquery('english', ${query})
+          WHERE c.chunk_tsv @@ ${tsQuery}
             AND ${and(...conditions)}
           ORDER BY rank DESC
           LIMIT ${limit}
@@ -1237,11 +1244,15 @@ export function createMemoryDocRepository(
               limit: limit * 2,
             })
           : Promise.resolve([]),
-        this.searchFts({ ...options, query: options.query, limit: limit * 2 }),
+        this.searchFts({
+          ...options,
+          query: options.query,
+          limit: limit * 2,
+          match: options.queryEmbedding ? 'phrase' : 'anyTerm',
+        }),
       ]);
 
-      const vectorResults = vectorHits.status === 'fulfilled' ? vectorHits.value : [];
-      const ftsResults = ftsHits.status === 'fulfilled' ? ftsHits.value : [];
+      const { vectorResults, ftsResults } = hybridLegResults(vectorHits, ftsHits);
 
       if (vectorResults.length === 0 && ftsResults.length === 0) {
         return [];
@@ -1308,12 +1319,16 @@ export function createMemoryDocRepository(
         );
       }
       assertAllowedEmbedColumn(col);
+      // One vector per chunk: another width's column, from an earlier model, is cleared.
+      const cleared = [...ALLOWED_EMBED_COLUMNS]
+        .filter((other) => other !== col)
+        .map((other) => sql`, ${sql.raw(other)} = NULL`);
       return run(async (tx) => {
         await tx.execute(sql`
           UPDATE ${memoryChunks}
           SET ${sql.raw(col)} = ${vectorStr}::vector,
               embedding_model = ${model},
-              dims = ${dims}
+              dims = ${dims}${sql.join(cleared, sql``)}
           WHERE id = ${chunkId}::uuid
         `);
       });
@@ -1357,6 +1372,7 @@ export function createMemoryDocRepository(
           .set({
             embeddingStatus: status,
             embeddingError: status === 'failed' ? (options?.error ?? null) : null,
+            embeddingRefused: status === 'failed' && options?.refused === true,
             updatedAt: new Date(),
           })
           .where(and(...conditions))
@@ -1365,7 +1381,7 @@ export function createMemoryDocRepository(
       });
     },
 
-    async markDocsPendingForEmbedding(scope, from) {
+    async markDocsPendingForEmbedding(scope, from, options) {
       if (from.length === 0) return 0;
       return run(async (tx) => {
         const conditions: SQL[] = [
@@ -1373,6 +1389,7 @@ export function createMemoryDocRepository(
           sql`${memoryDocs.indexingMode} != 'disabled'`,
           inArray(memoryDocs.embeddingStatus, [...from]),
         ];
+        if (options?.keepRefused) conditions.push(eq(memoryDocs.embeddingRefused, false));
         if (scope !== 'tenant' && 'spaceId' in scope) {
           conditions.push(eq(memoryDocs.spaceId, scope.spaceId));
         } else if (scope !== 'tenant') {
@@ -1382,7 +1399,7 @@ export function createMemoryDocRepository(
         }
         const rows = await tx
           .update(memoryDocs)
-          .set({ embeddingStatus: 'pending', embeddingError: null, updatedAt: new Date() })
+          .set({ ...PENDING_AGAIN, updatedAt: new Date() } as const)
           .where(and(...conditions))
           .returning({ id: memoryDocs.id });
         return rows.length;

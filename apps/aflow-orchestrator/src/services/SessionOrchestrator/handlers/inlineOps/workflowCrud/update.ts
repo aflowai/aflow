@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { getDatabase, workflowDocPath } from '@aflow/database';
 import type {
+  CyberneticEvalSuite,
   Workflow,
   WorkflowPatchInput,
+  WorkflowPatchOutput,
   StagedChange,
   StagedChangeOp,
   SkillManifest,
 } from '@aflow/schemas';
-import { agentRoleName, StagedChangeSchema, WorkflowSchema } from '@aflow/schemas';
+import {
+  agentRoleName,
+  CyberneticEvalSuiteSchema,
+  StagedChangeSchema,
+  WorkflowSchema,
+} from '@aflow/schemas';
 import { applyJsonPatch, JsonPatchError } from '@aflow/lib';
 import {
   runWorkflowProposalValidations,
@@ -18,11 +25,12 @@ import {
   computeProposalPreconditions,
   resolveProposalRoute,
   listActiveRuns,
-  materializeAndValidateSkillConfig,
-  renderSkillDiagnostics,
-  resolveCampaignManifestParams,
   resolveSkillForWorkflow,
   describeZodIssues,
+  findDanglingCampaignRefCriteria,
+  previewProposalApply,
+  applyManifestOps,
+  type SkillCampaignManifestParams,
 } from '@aflow/cybernetic-runtime';
 import {
   convertWorkflowPatchToStagedOps,
@@ -30,6 +38,8 @@ import {
   isManifestPatchOp,
   type ManifestPatchDoc,
 } from '../workflowPatchToStagedOps.js';
+import { evalSuiteDocPath } from '../evalCriterionPropose.js';
+import { recomposeTaskOp } from '../recomposeTask.js';
 import type { InlineHandlerArgs } from '../types.js';
 import { emitStepSuccess, emitStepError } from '../helpers.js';
 import { requireSpaceId } from '../spaceScope.js';
@@ -69,90 +79,60 @@ export async function handleWorkflowPatch(
     return;
   }
 
-  const operations = resolveTaskIdPaths(input.operations, existing.tasks);
+  // The input arrives as the call sent it, and a recompose-only call may send no operations.
+  const sent = (input as { operations?: WorkflowPatchInput['operations'] }).operations ?? [];
+  const operations = resolveTaskIdPaths(sent, existing.tasks);
 
   // `/goal` + `/campaign/...` paths target the manifest, not the workflow doc.
   // Partition so the workflow patch never sees them (it would fail to resolve
   // a path that isn't on the workflow), and lower them to manifest ops below.
   const manifestRfcOps = operations.filter(isManifestPatchOp);
-  const workflowRfcOps = operations.filter((op) => !isManifestPatchOp(op));
+  let workflowRfcOps = operations.filter((op) => !isManifestPatchOp(op));
 
-  // Apply the workflow-targeting patch. Shared util deep-clones + validates.
-  let patched: Workflow;
-  try {
-    patched = applyJsonPatch<Workflow>(existing, workflowRfcOps);
-  } catch (err) {
-    const message =
-      err instanceof JsonPatchError
-        ? `Patch failed: ${err.message}` +
-          (err.opPath ? ` (op ${String(err.opIndex ?? '?')} at ${err.opPath})` : '')
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    await emitStepError(args, 'WORKFLOW_PATCH_INVALID', message, startTime, 'validation');
-    return;
+  // A recomposed task is lowered against the workflow the other ops leave, so
+  // a port those ops add is one it may consume. It then joins them as one op.
+  if (input.recompose) {
+    let rewired: Workflow;
+    try {
+      rewired = applyJsonPatch<Workflow>(existing, workflowRfcOps);
+    } catch (err) {
+      await emitStepError(
+        args,
+        'WORKFLOW_PATCH_INVALID',
+        patchFailure(err),
+        startTime,
+        'validation',
+      );
+      return;
+    }
+    const recomposed = recomposeTaskOp(input.recompose.task, rewired);
+    if (!recomposed.ok) {
+      await emitStepError(
+        args,
+        'WORKFLOW_RECOMPOSE_INVALID',
+        recomposed.reason,
+        startTime,
+        'validation',
+      );
+      return;
+    }
+    workflowRfcOps = [...workflowRfcOps, recomposed.op];
   }
 
-  // Re-parse the patched workflow through WorkflowSchema to enforce all
-  // Zod constraints (field types, inputBindings shape, stateVariables, etc.).
-  // This prevents malformed fields from surviving a JSON Patch write.
-  const patchedParse = WorkflowSchema.safeParse(patched);
-  if (!patchedParse.success) {
+  const allOps = [...workflowRfcOps, ...manifestRfcOps];
+  if (allOps.length === 0) {
     await emitStepError(
       args,
       'WORKFLOW_PATCH_INVALID',
-      `Patched workflow fails schema validation: ${patchedParse.error.message}`,
-      startTime,
-      'validation',
-    );
-    return;
-  }
-  const validatedPatched = patchedParse.data;
-
-  // Metadata-only vs definition-touching split, computed up front: it routes
-  // the patch below AND scopes the campaign-rule inputs (only a definition
-  // patch can move outcomes, and only that branch gates on `validity`, so the
-  // manifest read is skipped for metadata-only patches).
-  const touchesDef = patchTouchesDefinition(operations);
-  const touchesMeta = patchTouchesMetadata(operations);
-
-  const campaign = touchesDef
-    ? await resolveCampaignManifestParams(
-        { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
-        slug,
-      )
-    : undefined;
-
-  const { materializedTasks, validity } = materializeAndValidateSkillConfig({
-    tasks: validatedPatched.tasks,
-    stateVariables: validatedPatched.stateVariables,
-    output: validatedPatched.output,
-    runInputs: validatedPatched.runInputs,
-    ...(campaign ? { campaign: { ...campaign, outcomes: validatedPatched.outcomes } } : {}),
-  });
-  // A metadata-only patch must persist the AUTHORED tasks, not the re-materialized
-  // form: persisting re-materialized tasks at the same revision drifts the stored
-  // definition from the pinned run-start snapshot (extractDefinitionEssence compares
-  // tasks), so run.start hard-fails for a non-platform (bundle/cloned) skill.
-  if (touchesDef) {
-    validatedPatched.tasks = materializedTasks;
-  }
-
-  // Guard immutable identity fields.
-  if (validatedPatched.slug !== existing.slug || validatedPatched.id !== existing.id) {
-    await emitStepError(
-      args,
-      'WORKFLOW_PATCH_INVALID',
-      'Patch may not change the workflow slug or id: they are fixed once the workflow exists.',
+      'The patch holds no change. Pass operations, recompose, or both.',
       startTime,
       'validation',
     );
     return;
   }
 
-  // ------------------------------------------------------------------------
-
-  if (touchesDef && touchesMeta) {
+  const touchesDef = patchTouchesDefinition(allOps);
+  if (touchesDef && patchTouchesMetadata(allOps)) {
     await emitStepError(
       args,
       'WORKFLOW_PATCH_MIXED',
@@ -163,139 +143,177 @@ export async function handleWorkflowPatch(
     return;
   }
 
-  if (validatedPatched.status === 'approved' && existing.status !== 'approved') {
-    await emitStepError(
-      args,
-      'WORKFLOW_APPROVAL_IS_OPERATOR',
-      `Approving "${slug}" is the operator's decision, not a patch: it makes the workflow runnable. Ask the operator to approve it from the skill's page. Moving a workflow out of approved (to draft, completed or abandoned) is a patch.`,
-      startTime,
-      'permission',
-      false,
-    );
-    return;
-  }
-
   if (!touchesDef) {
-    // Metadata-only direct mutation (status, budget, name, description,
-    const now = new Date().toISOString();
-    const updated: Workflow = {
-      ...validatedPatched,
-      revision: existing.revision,
-      updatedAt: now,
-      createdAt: existing.createdAt,
-    };
-
-    await writeJsonDoc(
-      docRepo,
-      dirRepo,
-      workflowDocPath(slug),
-      updated,
-      'json',
-      spaceId,
-      'overwrite',
-      'workflow_overview',
-    );
-
-    let activeRunWarning: string | undefined;
-    {
-      const dbMetadata = getDatabase();
-      const activeRuns = await listActiveRuns(dbMetadata, args.context.tenantId, spaceId, {
-        limit: 1,
-      });
-      if (activeRuns.length > 0) {
-        const activeRun = activeRuns[0]!;
-        activeRunWarning =
-          `Note: active run ${activeRun.runId} still uses revision ${String(existing.revision)}. ` +
-          `This patch applies to future runs.`;
-      }
-    }
-
-    const result: Record<string, unknown> = {
-      id: updated.id,
-      slug,
-      revision: updated.revision,
-      status: updated.status,
-      applied: operations.map((op) => ({ op: op.op, path: op.path })),
-      why: input.why.trim(),
-    };
-    if (activeRunWarning) {
-      result['warning'] = activeRunWarning;
-    }
-
-    await emitStepSuccess(args, result, startTime);
+    await applyMetadataPatch(args, input, existing, allOps, startTime);
     return;
   }
 
   // ------------------------------------------------------------------------
   // Definition-touching patches go through the proposal pipeline.
   //
-  // Convert the agent's RFC 6902 ops to typed StagedChangeOps, run the
-  // validation runner, and persist a `workflow_refinement` proposal with
-  // `source: 'agent_patch'`. The operator HTTP PATCH route (apps/server)
-  // still mutates directly — that's the emergency-intervention escape hatch.
+  // The whole patch is applied to a copy, its derived contracts are derived
+  // again, and the copy is validated as a run start validates it. The result
+  // is lowered to typed StagedChangeOps and persisted as a
+  // `workflow_refinement` proposal with `source: 'agent_patch'`, which the
+  // operator ratifies.
   // ------------------------------------------------------------------------
 
-  if (validity.status === 'invalid') {
+  const skill = await resolveSkillForWorkflow(
+    { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
+    slug,
+  );
+
+  // Goal/campaign edits lower to manifest ops against the live manifest.
+  const manifest: SkillManifest | null =
+    manifestRfcOps.length > 0 ? (skill?.manifest ?? null) : null;
+  if (manifestRfcOps.length > 0 && !manifest) {
     await emitStepError(
       args,
-      'GRAPH_INVALID',
-      `Workflow validation failed after patch:\n${renderSkillDiagnostics(validity.diagnostics)}`,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
       startTime,
       'validation',
-      false,
-      { diagnostics: validity.diagnostics },
     );
     return;
   }
 
-  // Goal/campaign edits lower to manifest ops against the live manifest.
-  let manifest: SkillManifest | null = null;
-  if (manifestRfcOps.length > 0) {
-    const skill = await resolveSkillForWorkflow(
-      { db: getDatabase(), tenantId: args.context.tenantId, spaceId },
-      slug,
+  const manifestConversion = manifest
+    ? convertManifestPatchToStagedOps(manifestRfcOps, {
+        goal: manifest.goal,
+        ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
+      } satisfies ManifestPatchDoc)
+    : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
+  if (manifestConversion.unsupported.length > 0) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_UNSUPPORTED',
+      `One or more goal or campaign ops cannot be expressed as a workflow_refinement proposal:\n${manifestConversion.unsupported.join('\n')}`,
+      startTime,
+      'validation',
     );
-    manifest = skill?.manifest ?? null;
-    if (!manifest) {
+    return;
+  }
+
+  // The patch is validated against the manifest it leaves, as ratification
+  // validates it. A patch that drops a campaign contract and the bindings that
+  // read it is one repair, checked as one.
+  let campaign: SkillCampaignManifestParams | undefined = skill
+    ? { contract: skill.manifest.campaign, goal: skill.manifest.goal }
+    : undefined;
+  if (manifest && manifestConversion.ops.length > 0) {
+    const edited = applyManifestOps(manifest, manifestConversion.ops);
+    if (!edited.ok) {
       await emitStepError(
         args,
-        'WORKFLOW_PATCH_UNSUPPORTED',
-        `Cannot patch /goal or /campaign — no skill manifest is associated with workflow "${slug}".`,
+        'WORKFLOW_PATCH_INVALID',
+        `The goal or campaign edits cannot be applied: ${edited.failureDetail}`,
         startTime,
         'validation',
       );
       return;
     }
+    campaign = { contract: edited.manifest.campaign, goal: edited.manifest.goal };
   }
 
-  const workflowConversion = convertWorkflowPatchToStagedOps(workflowRfcOps, existing);
-  const manifestConversion =
-    manifest && manifestRfcOps.length > 0
-      ? convertManifestPatchToStagedOps(manifestRfcOps, {
-          goal: manifest.goal,
-          ...(manifest.campaign ? { campaign: manifest.campaign } : {}),
-        } satisfies ManifestPatchDoc)
-      : { ops: [] as StagedChangeOp[], unsupported: [] as string[] };
-  const conversion = {
-    ops: [...workflowConversion.ops, ...manifestConversion.ops],
-    unsupported: [...workflowConversion.unsupported, ...manifestConversion.unsupported],
-  };
-  if (conversion.unsupported.length > 0) {
-    const detail = conversion.unsupported.join('\n');
+  const outcome = convertWorkflowPatchToStagedOps(
+    workflowRfcOps,
+    existing,
+    campaign ? { campaign } : {},
+  );
+  if (!outcome.ok) {
     await emitStepError(
       args,
-      'WORKFLOW_PATCH_UNSUPPORTED',
-      `One or more patch ops cannot be expressed as a workflow_refinement proposal:\n${detail}`,
+      outcome.code,
+      outcome.reason,
       startTime,
       'validation',
+      false,
+      outcome.diagnostics ? { diagnostics: outcome.diagnostics } : undefined,
     );
     return;
+  }
+
+  // A goal or contract edit is checked against the eval suite at ratification.
+  // A criterion reading a campaign field the edited contract does not declare
+  // would fail it, so the proposal carries that criterion's removal, where the
+  // operator sees it beside the field change. An operator-authored criterion
+  // is theirs to change, so the patch is refused instead.
+  const evalSuites = new Map<string, CyberneticEvalSuite>();
+  const carriedEvalOps: StagedChangeOp[] = [];
+  if (manifestConversion.ops.length > 0) {
+    const rawSuite = await readJsonDoc<unknown>(docRepo, evalSuiteDocPath(slug), spaceId);
+    const suite = rawSuite === null ? null : CyberneticEvalSuiteSchema.safeParse(rawSuite);
+    if (suite?.success) {
+      evalSuites.set(slug, suite.data);
+      const editedContract = campaign?.contract;
+      const dangling = findDanglingCampaignRefCriteria(
+        editedContract && Object.keys(editedContract.fields).length > 0
+          ? editedContract
+          : undefined,
+        suite.data,
+      );
+      const operatorOwned = dangling.filter((c) => c.operatorOwned);
+      if (operatorOwned.length > 0) {
+        await emitStepError(
+          args,
+          'WORKFLOW_PATCH_EVAL_CRITERION_READS_FIELD',
+          `The patch leaves operator-authored eval criteria in ${evalSuiteDocPath(slug)} reading campaign fields the contract would no longer declare: ${operatorOwned
+            .map((c) => `'${c.name}' reads ${c.fields.map((f) => `"${f}"`).join(', ')}`)
+            .join(
+              '; ',
+            )}. Ask the operator to remove or retarget those criteria, or keep the fields, then patch again.`,
+          startTime,
+          'validation',
+        );
+        return;
+      }
+      for (const c of dangling) {
+        carriedEvalOps.push({
+          op: 'eval.criterion.remove',
+          skillSlug: slug,
+          criterionId: c.name,
+          rationale: `Reads campaign field ${c.fields.map((f) => `"${f}"`).join(', ')}, which the campaign contract would no longer declare.`,
+        });
+      }
+    }
+  }
+
+  const conversion = { ops: [...outcome.ops, ...manifestConversion.ops, ...carriedEvalOps] };
+  const carriedEvalCriterionRemovals: NonNullable<
+    WorkflowPatchOutput['carriedEvalCriterionRemovals']
+  > = carriedEvalOps.flatMap((op) => (op.op === 'eval.criterion.remove' ? [op.criterionId] : []));
+  if (manifestConversion.ops.length > 0) {
+    // Run the transform ratification runs, over every op it would apply, so a
+    // goal or contract edit that it would refuse is refused now, with the same
+    // reason. A contract edit and the workflow edits that stop reading the
+    // field are one repair, checked as one.
+    const preview = previewProposalApply({
+      workflow: existing,
+      evalSuites,
+      ops: conversion.ops,
+      targetSlug: slug,
+      ...(manifest ? { manifest } : {}),
+      ...(campaign ? { campaign } : {}),
+      source: 'coach',
+    });
+    if (!preview.ok) {
+      await emitStepError(
+        args,
+        'WORKFLOW_PATCH_WOULD_NOT_APPLY',
+        `Nothing was proposed, because ratification would refuse this patch. ${preview.failureDetail}`,
+        startTime,
+        'validation',
+        false,
+        preview.diagnostics ? { diagnostics: preview.diagnostics } : undefined,
+      );
+      return;
+    }
   }
   if (conversion.ops.length === 0) {
     await emitStepError(
       args,
       'WORKFLOW_PATCH_INVALID',
-      'No supported ops after conversion. Nothing to propose.',
+      'The patched workflow is the same as the stored one, so there is nothing to propose.',
       startTime,
       'validation',
     );
@@ -311,7 +329,11 @@ export async function handleWorkflowPatch(
     tenantId: args.context.tenantId,
     spaceId,
   });
-  const validations = runWorkflowProposalValidations(validatedPatched, snapshot, campaign);
+  const validations = runWorkflowProposalValidations(
+    { ...outcome.workflow, tasks: outcome.materializedTasks },
+    snapshot,
+    campaign,
+  );
 
   // Active-run advisory for the agent, in the patch result. The proposal's
   // reason stays the agent's own words.
@@ -347,7 +369,7 @@ export async function handleWorkflowPatch(
   };
   const preconditions = computeProposalPreconditions(proposalShape, {
     workflow: existing,
-    evalSuites: new Map(),
+    evalSuites,
     manifest,
   });
 
@@ -454,7 +476,118 @@ export async function handleWorkflowPatch(
         warningCount: proposalReadinessWarningCount(validations),
       },
       ...(activeRunWarning ? { warning: activeRunWarning } : {}),
+      ...(carriedEvalCriterionRemovals.length > 0 ? { carriedEvalCriterionRemovals } : {}),
     },
     startTime,
   );
+}
+
+function patchFailure(err: unknown): string {
+  return err instanceof JsonPatchError
+    ? `Patch failed: ${err.message}` +
+        (err.opPath ? ` (op ${String(err.opIndex ?? '?')} at ${err.opPath})` : '')
+    : err instanceof Error
+      ? err.message
+      : String(err);
+}
+
+/**
+ * A metadata-only patch (status, budget, name, description, assignments)
+ * applies at once at the same revision. It persists the AUTHORED tasks, never
+ * a re-materialized form: that would drift the stored definition from the
+ * pinned run-start snapshot, and run.start hard-fails a bundle or cloned skill.
+ */
+async function applyMetadataPatch(
+  args: InlineHandlerArgs,
+  input: WorkflowPatchInput,
+  existing: Workflow,
+  operations: WorkflowPatchInput['operations'],
+  startTime: number,
+): Promise<void> {
+  const spaceId = requireSpaceId(args.context);
+  const { docRepo, dirRepo } = getRepos(args.context.tenantId);
+  const slug = input.slug;
+
+  let patched: Workflow;
+  try {
+    patched = applyJsonPatch<Workflow>(existing, operations);
+  } catch (err) {
+    await emitStepError(args, 'WORKFLOW_PATCH_INVALID', patchFailure(err), startTime, 'validation');
+    return;
+  }
+
+  const patchedParse = WorkflowSchema.safeParse(patched);
+  if (!patchedParse.success) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_INVALID',
+      `Patched workflow fails schema validation: ${patchedParse.error.message}`,
+      startTime,
+      'validation',
+    );
+    return;
+  }
+  const validatedPatched = patchedParse.data;
+
+  if (validatedPatched.slug !== existing.slug || validatedPatched.id !== existing.id) {
+    await emitStepError(
+      args,
+      'WORKFLOW_PATCH_INVALID',
+      'Patch may not change the workflow slug or id: they are fixed once the workflow exists.',
+      startTime,
+      'validation',
+    );
+    return;
+  }
+
+  if (validatedPatched.status === 'approved' && existing.status !== 'approved') {
+    await emitStepError(
+      args,
+      'WORKFLOW_APPROVAL_IS_OPERATOR',
+      `Approving "${slug}" is the operator's decision, not a patch: it makes the workflow runnable. Ask the operator to approve it from the skill's page. Moving a workflow out of approved (to draft, completed or abandoned) is a patch.`,
+      startTime,
+      'permission',
+      false,
+    );
+    return;
+  }
+
+  const updated: Workflow = {
+    ...validatedPatched,
+    revision: existing.revision,
+    updatedAt: new Date().toISOString(),
+    createdAt: existing.createdAt,
+  };
+
+  await writeJsonDoc(
+    docRepo,
+    dirRepo,
+    workflowDocPath(slug),
+    updated,
+    'json',
+    spaceId,
+    'overwrite',
+    'workflow_overview',
+  );
+
+  const activeRuns = await listActiveRuns(getDatabase(), args.context.tenantId, spaceId, {
+    limit: 1,
+  });
+  const activeRun = activeRuns[0];
+
+  const result: Record<string, unknown> = {
+    id: updated.id,
+    slug,
+    revision: updated.revision,
+    status: updated.status,
+    applied: operations.map((op) => ({ op: op.op, path: op.path })),
+    why: input.why.trim(),
+  };
+  if (activeRun) {
+    result['warning'] =
+      `Note: active run ${activeRun.runId} still uses revision ${String(existing.revision)}. ` +
+      `This patch applies to future runs.`;
+  }
+
+  await emitStepSuccess(args, result, startTime);
 }

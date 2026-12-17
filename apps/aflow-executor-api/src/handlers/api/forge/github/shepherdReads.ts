@@ -206,6 +206,7 @@ export function loopPullRequest(body: unknown, arg: string | undefined): LoopPul
   const pr = record(body, 'the pull request');
   const fields = pullRequestFields(pr);
   const raw = typeof fields.body === 'string' ? fields.body : '';
+  const baseSha = text(record(pr['base'], 'its base')['sha'], 'its base sha');
   const mergeableState = pr['mergeable_state'];
   const url = pr['html_url'];
   return {
@@ -220,6 +221,7 @@ export function loopPullRequest(body: unknown, arg: string | undefined): LoopPul
     headRef: fields.headRef,
     headSha: fields.headSha,
     baseRef: fields.baseRef,
+    baseSha,
     ours: carriesMarker(raw) && fields.fromBaseRepository && fields.headRef.startsWith(prefix),
     handsOff: fields.handsOff,
     draft: pr['draft'] === true,

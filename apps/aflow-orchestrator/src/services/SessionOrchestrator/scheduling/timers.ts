@@ -36,7 +36,9 @@ import {
   shardFor,
   validateShardOwnership,
 } from '@aflow/redis';
-import { backgroundTaskControlPlane } from '@aflow/schemas';
+import { AGENT_LINK_ASK_OPERATION_ID, backgroundTaskControlPlane } from '@aflow/schemas';
+import { agentLinkDeadlineError } from '../handlers/inlineOps/agentLinkAsk.js';
+import { forgetLinkedConversation } from '../handlers/linkedConversation.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestratorBindings } from '../lifecycle/context.js';
 import type { TimerItem } from '@aflow/schemas';
@@ -45,6 +47,8 @@ import { createLeasedWorkConsumer } from '@aflow/lib';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
 import { gateSessionStepInDryRun, orchestratorMayHoldInDryRun } from '../handlers/dryRunHold.js';
 import { processWorkflowCorrelatedTimer } from './workflowTimerDispatch.js';
+import { reopenHarnessBridgeForRetry } from '../../harnessBridge/retry.js';
+import { harnessBridgeRefusalError } from '../../harnessBridge/dispatch.js';
 import { wakeSessionForRunWakeups } from '../../cybernetic/harness/sessionWakeup.js';
 import {
   dispatchOrWaitOnExecutor,
@@ -76,6 +80,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const stepStallRuntime = () =>
   backgroundTaskControlPlane().resolve('orchestrator.step_stall_watchdog');
 import { classifyStepCompletionPath } from './stepCompletionPath.js';
+import { settleHalfPausedSession } from './halfPausedSession.js';
 
 export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
   const { deps, stallWatchdog, forceCompleteInFlightStep } = bindings;
@@ -596,7 +601,8 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           const timerStepState = await getStepState(redis, timer.tenantId, timer.stepExecutionId);
           if (
             timerStepState?.status !== 'PAUSED' ||
-            timerStepState.operationId !== 'agent.control.delegate'
+            (timerStepState.operationId !== 'agent.control.delegate' &&
+              timerStepState.operationId !== AGENT_LINK_ASK_OPERATION_ID)
           ) {
             getOrchestratorLogger().debug(
               `[SessionOrchestrator] Skipping stale delegation timeout: step ${timer.stepExecutionId} ` +
@@ -613,8 +619,12 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           );
           const childrenForThisDelegate: string[] = [];
           for (let i = 0; i < allChildIds.length; i++) {
-            if (childStates[i]?.parentStepExecutionId === timer.stepExecutionId) {
+            const childState = childStates[i];
+            if (childState?.parentStepExecutionId === timer.stepExecutionId) {
               childrenForThisDelegate.push(allChildIds[i]!);
+              // A question past its deadline closes its conversation, so the
+              // next call over the link opens a new one (Plan 351 P5).
+              await forgetLinkedConversation(redis, childState);
             }
           }
 
@@ -669,13 +679,16 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           }
 
           // Fail the delegate step on the parent
-          const timeoutError = {
-            code: 'DELEGATION_TIMEOUT',
-            message: `Delegation timed out. The sub-agent did not complete within the specified timeout.`,
-            classification: 'timeout' as const,
-            retryable: false,
-            timestamp: new Date().toISOString(),
-          };
+          const timeoutError =
+            timerStepState.operationId === AGENT_LINK_ASK_OPERATION_ID
+              ? agentLinkDeadlineError()
+              : {
+                  code: 'DELEGATION_TIMEOUT',
+                  message: `Delegation timed out. The sub-agent did not complete within the specified timeout.`,
+                  classification: 'timeout' as const,
+                  retryable: false,
+                  timestamp: new Date().toISOString(),
+                };
           const errorRef = `inline:${Buffer.from(JSON.stringify(timeoutError)).toString('base64')}`;
 
           await addStepResult(redis, {
@@ -818,6 +831,36 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
           // carries, so the timer is left for redelivery.
           if (timerRunStateReadError !== undefined) throw timerRunStateReadError;
 
+          const bridgeRetry = await reopenHarnessBridgeForRetry(
+            { db, redis, payloadStore: deps.payloadStore },
+            timer,
+            timerRunState,
+          );
+          if (bridgeRetry.kind === 'refused') {
+            const refusal = harnessBridgeRefusalError(bridgeRetry.reason);
+            await bindings.applyResult({
+              result: {
+                messageVersion: 1,
+                tenantId: timer.tenantId,
+                sessionId: timer.sessionId,
+                stepExecutionId: timer.stepExecutionId,
+                stepId: timer.stepId,
+                stepType: timer.stepType,
+                operationId: timer.operationId,
+                attempt: timer.attempt,
+                idempotencyKey,
+                status: 'FAILED',
+                errorRef: refusal.errorRef,
+                error: refusal.error,
+                traceId: timer.traceId,
+                finishedAtMs: Date.now(),
+              },
+              messageId: `synthetic:grant-denied:${timer.stepExecutionId}:${String(timer.attempt)}`,
+            });
+            await settle(timer);
+            return;
+          }
+
           const job: StepJobMessage = {
             messageVersion: 1,
             tenantId: timer.tenantId,
@@ -836,6 +879,8 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             ...(timerRunState?.activatedByPerson !== undefined
               ? { activatedByPerson: timerRunState.activatedByPerson }
               : {}),
+            ...(timerRunState?.chatId !== undefined ? { chatId: timerRunState.chatId } : {}),
+            ...(bridgeRetry.kind === 'open' ? { bridge: bridgeRetry.bridge } : {}),
           };
           await dispatchOrWaitOnExecutor(redis, job);
         } catch (error) {
@@ -986,7 +1031,13 @@ export function createProcessDueTimers(bindings: SessionOrchestratorBindings) {
             continue;
           }
           if (stepState.status !== 'SCHEDULED' && stepState.status !== 'STARTED') {
-            await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+            const outcome = await settleHalfPausedSession(deps, state, stepState, {
+              dueAtMs,
+              nowMs: now,
+            });
+            if (outcome === 'not_half_paused') {
+              await dropStepStallCandidate(redis, tenantId, runId, dueAtMs);
+            }
             continue;
           }
 

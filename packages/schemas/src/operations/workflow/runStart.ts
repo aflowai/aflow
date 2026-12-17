@@ -65,7 +65,6 @@ const workflowRunStartFields = {
   concurrency: z
     .enum(['fail_if_active', 'replace_active', 'allow_concurrent'])
     .default('fail_if_active'),
-  acknowledgeOperatorCancel: z.boolean().default(false),
   dryRun: z
     .boolean()
     .default(false)

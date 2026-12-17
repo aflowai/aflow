@@ -32,7 +32,7 @@ import {
   SECRET_VALUE_MIN_LENGTH,
   shannonEntropy,
 } from '../secretRules.js';
-import { LineCutter } from '../worktree.js';
+import { LineCutter } from '../lineCutter.js';
 
 const run = promisify(execFile);
 
@@ -656,6 +656,63 @@ describe('host.commit.scan', () => {
     expect(removed).toMatchObject({ clean: true, unscanned: [] });
   });
 
+  it("counts a file as scanned where the base's tree holds its blob, wherever the path", async () => {
+    const forkPoint = await headSha();
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 1, 2, 3, 0x00]);
+    const oversized = `${'z'.repeat(SCAN_MAX_FILE_BYTES + 1)}\n`;
+    await mkdir(join(root, 'art'));
+    // The branch's own history, as it stood before its squash landed on main.
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'art/hero.jpg': art, 'vendor.js': oversized });
+    await commitFiles({ 'art/moved.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    // The squash: the same blobs on main, one of them under another path.
+    await git(root, 'checkout', '-q', 'main');
+    await mkdir(join(root, 'art'), { recursive: true });
+    await commitFiles({ 'art/hero.jpg': art, 'vendor.js': oversized });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: true,
+      findings: [],
+      unscanned: [],
+      clearedRange: `${base}..${head}`,
+    });
+    // The same range from where the branch forked, before the squash, is not cleared.
+    const unsquashed = await scanOutput(`${forkPoint}..${head}`);
+    expect(unsquashed.clean).toBe(false);
+    expect(unsquashed.unscanned).toEqual([
+      { file: 'art/moved.jpg', reason: 'binary' },
+      { file: 'art/hero.jpg', reason: 'binary' },
+      { file: 'vendor.js', reason: 'too-large' },
+    ]);
+  });
+
+  it('still lists and holds back a file new to the base, though its path is on the base', async () => {
+    await mkdir(join(root, 'art'));
+    await commitFiles({ 'art/hero.jpg': Buffer.from([0xff, 0xd8, 0x00, 1]) });
+    const base = await headSha();
+    const binaries = await commitFiles({
+      'art/hero.jpg': Buffer.from([0xff, 0xd8, 0x00, 2]),
+      'art/new.jpg': Buffer.from([0xff, 0xd8, 0x00, 3]),
+    });
+    const unread = await scanOutput(`${base}..${binaries}`);
+    expect(unread.unscanned).toEqual([
+      { file: 'art/hero.jpg', reason: 'binary' },
+      { file: 'art/new.jpg', reason: 'binary' },
+    ]);
+    expect(unread.clean).toBe(false);
+    expect(unread.clearedRange).toBeUndefined();
+    expect(unread.unflaggedRange).toBe(`${base}..${binaries}`);
+
+    const head = await commitFiles({ 'app.ts': `${PLANTED['github-token']?.line ?? ''}\n` });
+    const flagged = await scanOutput(`${base}..${head}`);
+    expect(flagged.findings).toEqual([{ file: 'app.ts', line: 1, pattern: 'github-token' }]);
+    expect(flagged.unscanned).toHaveLength(2);
+    expect(flagged.unflaggedRange).toBeUndefined();
+  });
+
   it('does not clear a range it could not read whole, though nothing was found', async () => {
     const start = await headSha();
     const head = await commitFiles({ 'vendor.js': `${'y'.repeat(SCAN_MAX_FILE_BYTES + 1)}\n` });
@@ -792,6 +849,65 @@ describe('host.commit.scan', () => {
     expect((await scanOutput(`${added}..${changed}`)).unscanned).toEqual([
       { file: 'secrets.env', reason: 'lfs' },
     ]);
+  });
+
+  it("lists a Git LFS pointer though the base's tree holds its blob, and exempts a binary there", async () => {
+    // The base holds the pointer blob, never the object it names: that lives in
+    // the LFS store, which the push may fill for the first time.
+    const pointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${randomish(64, '0123456789abcdef', 113)}`,
+      'size 8192',
+      '',
+    ].join('\n');
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 7, 8, 9, 0x00]);
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    await git(root, 'checkout', '-q', 'main');
+    // A file of its own keeps this commit from being the branch's, byte for byte.
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art, 'README.md': '# main\n' });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: false,
+      findings: [],
+      unscanned: [{ file: 'model.bin', reason: 'lfs' }],
+      unflaggedRange: `${base}..${head}`,
+    });
+    expect(output.clearedRange).toBeUndefined();
+  });
+
+  it("lists a Git LFS pointer the diff classifies as binary, though the base's tree holds its blob", async () => {
+    // `binary` attributes make the diff print no line of the pointer, so only
+    // its blob can show that it is one.
+    await commitFiles({ '.gitattributes': '*.bin binary\n' });
+    const pointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${randomish(64, '0123456789abcdef', 127)}`,
+      'size 4096',
+      '',
+    ].join('\n');
+    const art = Buffer.from([0xff, 0xd8, 0xff, 0x00, 4, 5, 6, 0x00]);
+    await git(root, 'checkout', '-q', '-b', 'feature');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art });
+    const head = await commitFiles({ 'app.ts': 'export const answer = 42;\n' });
+    await git(root, 'checkout', '-q', 'main');
+    await commitFiles({ 'model.bin': pointer, 'hero.jpg': art, 'README.md': '# main\n' });
+    const base = await headSha();
+
+    const output = await scanOutput(`${base}..${head}`);
+    expect(output).toMatchObject({
+      clean: false,
+      findings: [],
+      unscanned: [
+        { file: 'model.bin', reason: 'binary' },
+        { file: 'model.bin', reason: 'lfs' },
+      ],
+      unflaggedRange: `${base}..${head}`,
+    });
+    expect(output.clearedRange).toBeUndefined();
   });
 
   it('reads every commit message in the range as its own text', async () => {

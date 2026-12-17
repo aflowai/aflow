@@ -39,6 +39,8 @@ export interface CardTap {
   channel: string;
   messageTs: string;
   actionId: string;
+  /** The tapped button's value, or the option a select chose. */
+  value?: string;
 }
 
 export interface CardReply {

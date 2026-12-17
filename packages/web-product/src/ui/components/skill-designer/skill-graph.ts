@@ -352,6 +352,7 @@ export interface EditableBinding {
   kind?: string | undefined;
   taskId?: string | undefined;
   path?: string | undefined;
+  value?: unknown;
 }
 
 export function isProducerBindingKind(kind: string | undefined): boolean {
@@ -362,7 +363,50 @@ export function isProducerBindingKind(kind: string | undefined): boolean {
 export function bindingForKind(kind: string, prev: EditableBinding): EditableBinding {
   if (kind === 'task_output') return { kind, taskId: prev.taskId, path: prev.path };
   if (kind === 'task_summary' || kind === 'task_failure') return { kind, taskId: prev.taskId };
+  if (kind === 'literal') return { kind, value: prev.value ?? '' };
   return { kind, path: prev.path ?? '' };
+}
+
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A literal binding's value as the inspector's one text field shows it. A
+ * string shows as typed unless that text would read back as another JSON
+ * value, so `literalValueFromText(literalValueText(v))` returns `v`.
+ */
+export function literalValueText(value: unknown): string {
+  if (typeof value === 'string' && !parsesAsJson(value)) return value;
+  return value === undefined ? '' : JSON.stringify(value);
+}
+
+/** The value a literal binding takes from the field: its JSON, or else the text itself. */
+export function literalValueFromText(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * True when the field's text is a complete value in the form the field shows
+ * it, so the inspector can save it while the operator types. `0.50`, `3 ` or
+ * `true ` parse to a value that shows as other text, so they wait for blur.
+ */
+export function literalTextIsStable(text: string): boolean {
+  return literalValueText(literalValueFromText(text)) === text;
+}
+
+/** True when the field's text shows the stored literal value as it is. */
+export function literalTextShowsValue(text: string, value: unknown): boolean {
+  return literalValueText(value) === text;
 }
 
 /** A `task_failure` edge: the consumer reads why an optional producer failed. */
@@ -444,13 +488,15 @@ function dataFlowEdgeOf(
         edge: dataEdge(edgeId(''), 'src:feedback', consumer, bindAs, 'status'),
         source: { id: 'src:feedback', kind: 'feedback', label: 'system feedback' },
       };
-    // The platform resolves these at dispatch from the run itself. No task or
-    // source in the skill produces them, so the lens draws no edge.
+    // The platform resolves these at dispatch from the run itself, and a
+    // literal carries its own value. No task or source in the skill produces
+    // them, so the lens draws no edge.
     case 'connection_binding':
     case 'learning_set':
     case 'run_id':
     case 'space_autonomy':
     case 'clock':
+    case 'literal':
       return null;
     default: {
       const unhandled: never = b;

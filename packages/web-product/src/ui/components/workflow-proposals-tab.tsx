@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -17,6 +17,7 @@ import { useApi } from './providers.js';
 import { ProposalCard } from './cybernetic/ProposalCard.js';
 import type { ProposalCardPayload, ProposalCardSummary } from './cybernetic/ProposalCard.js';
 import { readProposalReadFailure } from '../lib/proposal-read-failure.js';
+import { scrollToProposalCard } from '../lib/proposal-provenance.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -93,6 +94,16 @@ export function ProposalsTab({ spaceId, workflowSlug }: ProposalsTabProps) {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // A Supersedes link lands here with the earlier card's hash, before the list
+  // has loaded. Scroll once per hash, so a reload after ratifying does not jump.
+  const scrolledHash = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading) return;
+    const hash = window.location.hash;
+    if (hash === scrolledHash.current) return;
+    if (scrollToProposalCard(hash, document)) scrolledHash.current = hash;
+  }, [loading, proposals]);
 
   const loadDetail = useCallback(
     async (proposalId: string): Promise<ProposalCardPayload | null> => {

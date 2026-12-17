@@ -3,7 +3,9 @@ import { type Database, createTenantContext, withTenantSchema } from '@aflow/dat
 import type { PayloadStore } from '@aflow/payload-store';
 import {
   WORKFLOW_RUN_LIST_LIMIT_MAX,
+  runListInputConditions,
   type TenantId,
+  type WorkflowRunListInputCondition,
   type WorkflowRunListInput,
   type WorkflowRunListOutput,
   type WorkflowRunListSucceededTask,
@@ -40,10 +42,11 @@ interface RunsQueryParams {
  * whose it is by the ownership the attention block reads (`isReadersWork`).
  * Selected one of two ways:
  *
- * - `slug` and `input`: one workflow's runs that were started with one input
- *   equal to a value. The value is read from the inputs the start validated
- *   and recorded on the run (`metadata.parentTaskInputs.inputs`), so a run
- *   started without the input is not one of them. The status filter and the
+ * - `slug` and `input`: one workflow's runs that were started with each input
+ *   it names holding its value, or one of its `oneOf` values. The value is
+ *   read from the inputs the start validated and recorded on the run
+ *   (`metadata.parentTaskInputs.inputs`), so a run started without the input
+ *   is not one of them unless `oneOf` names `null`. The status filter and the
  *   slug bound the rows read before the input comparison. `succeeded`
  *   narrows them to runs that succeeded in each named task; an output it
  *   names is read from the payload that task recorded, newest run first,
@@ -84,7 +87,10 @@ export async function listRunsByInput(params: RunsQueryParams): Promise<Workflow
   return listRunsWhere(
     params,
     sql`r.workflow_slug = ${slug}
-        AND (r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${input.field}) = ${JSON.stringify(input.equals)}::jsonb
+        ${sql.join(
+          runListInputConditions(input).map((condition) => sql` AND ${startedWithSql(condition)}`),
+          sql``,
+        )}
         ${startedByOwner}
         ${sql.join(
           succeeded.map((task) => sql` AND EXISTS (${succeededTaskRow(task, sql`1`)})`),
@@ -92,6 +98,35 @@ export async function listRunsByInput(params: RunsQueryParams): Promise<Workflow
         )}`,
     succeeded.filter((task) => task.output !== undefined),
   );
+}
+
+/**
+ * One run input as the run was started with it. A `null` in `oneOf` matches
+ * an input the start left absent, which the recorded inputs hold no key for.
+ */
+function startedWithSql(condition: WorkflowRunListInputCondition): SQL {
+  if ('fields' in condition) {
+    const combinations = condition.oneOf.map(
+      (values) =>
+        sql`(${sql.join(
+          condition.fields.map((field, index) => inputHoldsSql(field, values[index] ?? null)),
+          sql` AND `,
+        )})`,
+    );
+    return sql`(${sql.join(combinations, sql` OR `)})`;
+  }
+  const values = condition.oneOf ?? [condition.equals ?? null];
+  return sql`(${sql.join(
+    values.map((value) => inputHoldsSql(condition.field, value)),
+    sql` OR `,
+  )})`;
+}
+
+function inputHoldsSql(field: string, value: string | number | boolean | null): SQL {
+  const recorded = sql`(r.metadata -> 'parentTaskInputs' -> 'inputs' -> ${field})`;
+  return value === null
+    ? sql`${recorded} IS NULL`
+    : sql`${recorded} = ${JSON.stringify(value)}::jsonb`;
 }
 
 function succeededTaskRow(task: WorkflowRunListSucceededTask, column: SQL): SQL {
@@ -120,9 +155,33 @@ async function recordedOutputsHold(
     } catch {
       return false;
     }
-    if (readOutputPath(recorded, task.output.path) !== task.output.equals) return false;
+    if (!outputHolds(recorded, task.output)) return false;
   }
   return true;
+}
+
+/**
+ * A recorded output against the value or values a query names. A `null` in
+ * `oneOf` matches an output that holds nothing at the path. Paths compared
+ * together hold where every path holds its value of one combination.
+ */
+function outputHolds(
+  recorded: unknown,
+  output: NonNullable<WorkflowRunListSucceededTask['output']>,
+): boolean {
+  if ('paths' in output) {
+    const held = output.paths.map((path) => readOutputPath(recorded, path));
+    return output.oneOf.some((values) =>
+      held.every((value, index) => valueHolds(value, values[index] ?? null)),
+    );
+  }
+  const held = readOutputPath(recorded, output.path);
+  if (output.oneOf === undefined) return held === output.equals;
+  return output.oneOf.some((value) => valueHolds(held, value));
+}
+
+function valueHolds(recorded: unknown, value: string | number | boolean | null): boolean {
+  return value === null ? recorded === undefined || recorded === null : recorded === value;
 }
 
 function outputRefColumn(index: number): string {

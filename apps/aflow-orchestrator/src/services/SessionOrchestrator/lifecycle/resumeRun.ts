@@ -7,6 +7,8 @@ import {
   type StepDefinition,
   mapResumeInput,
   type ResumeInputContract,
+  isDeclinedResumePayload,
+  questionDeclined,
 } from '@aflow/schemas';
 import {
   addStepResult,
@@ -48,6 +50,7 @@ import {
   type QueuedMessage,
 } from '../helpers/queuedMessage.js';
 import { buildRunStatusChangedRecoveryEvent } from '../helpers/recoveryEmitter.js';
+import { hostContextRefAfterResume, resumeStartsReplyCycle } from '../helpers/hostContext.js';
 import { AuthorityLostError, ControlConflictError } from '../../../lib/controlConflict.js';
 import {
   buildAuthorityFromActor,
@@ -242,6 +245,7 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         traceId: params.traceId,
         idempotencyKey: `child-resume:${params.idempotencyKey}` as IdempotencyKey,
         requestedAtMs: Date.now(),
+        ...(params.hostContextRef ? { hostContextRef: params.hostContextRef } : {}),
         ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
         ...(params.activatedByPerson !== undefined
           ? { activatedByPerson: params.activatedByPerson }
@@ -284,6 +288,18 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
       const waitedRunId = runState.waitingOnWorkflowRunId;
       const outcome = await queueWhileWaiting(params);
       if ('queued' in outcome) {
+        // The queued message starts the reply cycle the run's ending wakes.
+        await updateSessionState(
+          redis,
+          params.tenantId,
+          params.runId,
+          hostContextRefAfterResume({
+            startsReplyCycle: true,
+            currentRef: runState.hostContextRef,
+            carriedRef: params.hostContextRef,
+            runId: params.runId,
+          }),
+        );
         // A durable row still owed is not a failure of this conversation: the
         // message is live, and the row is written by a redelivery of this
         // resume or by the turn the run's ending wakes, before it reads the room.
@@ -393,6 +409,15 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         : {}),
       // Update voiceMode on every resume — allows toggling mid-conversation
       ...(params.voiceMode !== undefined ? { voiceMode: params.voiceMode } : {}),
+      ...hostContextRefAfterResume({
+        startsReplyCycle: resumeStartsReplyCycle(
+          agentDef.steps.find((s) => s.stepId === targetStepId)?.operation ??
+            (targetStepId === stepState.stepId ? stepState.operationId : undefined),
+        ),
+        currentRef: runState.hostContextRef,
+        carriedRef: params.hostContextRef,
+        runId: params.runId,
+      }),
     };
 
     let runtimeState = runState.runtimeState;
@@ -740,35 +765,43 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         status: 'STARTED',
       });
 
-      // Resolve approval decision when this is an approve step. If the resume
-      // payload is malformed or absent, fall back to SUCCEEDED (safer to let
-      // the agent see the raw payload than to silently fail an approved call).
-      let approvalRejected = false;
-      let approvalComment: string | undefined;
-      if (targetStepDef.operation === 'user.interaction.approve' && params.inputRef) {
+      // A declined question fails its step whatever the step asked, so the
+      // agent hears a refusal rather than one of the question's choices. An
+      // approve step's rejection fails it too. If the resume payload is
+      // malformed or absent, fall back to SUCCEEDED (safer to let the agent
+      // see the raw payload than to silently fail an approved call).
+      let resumePayload: unknown;
+      if (params.inputRef) {
         try {
-          const data = await payloadStore.retrieve(params.inputRef);
-          if (data && typeof data === 'object' && 'decision' in data) {
-            const decision = (data as { decision?: unknown }).decision;
-            if (decision === 'rejected') {
-              approvalRejected = true;
-              const comment = (data as { comment?: unknown }).comment;
-              if (typeof comment === 'string') approvalComment = comment;
-            }
-          }
+          resumePayload = await payloadStore.retrieve(params.inputRef);
         } catch {
-          /* malformed payload — treat as approved (legacy behavior) */
+          /* malformed payload — treat as an answer (legacy behavior) */
         }
       }
-
-      if (approvalRejected) {
-        const errorPayload = {
+      let errorPayload: { code: string; message: string; timestamp: string } | null = null;
+      if (isDeclinedResumePayload(resumePayload)) {
+        errorPayload = questionDeclined({
+          by: resumePayload.declinedBy ? 'operator' : 'cancellation',
+          reason: resumePayload.reason,
+        });
+      } else if (
+        targetStepDef.operation === 'user.interaction.approve' &&
+        resumePayload &&
+        typeof resumePayload === 'object' &&
+        (resumePayload as { decision?: unknown }).decision === 'rejected'
+      ) {
+        const comment = (resumePayload as { comment?: unknown }).comment;
+        errorPayload = {
           code: 'approval_denied',
-          message: approvalComment
-            ? `User rejected approval: ${approvalComment}`
-            : 'User rejected approval',
+          message:
+            typeof comment === 'string'
+              ? `User rejected approval: ${comment}`
+              : 'User rejected approval',
           timestamp: new Date().toISOString(),
         };
+      }
+
+      if (errorPayload) {
         const errorRef = `inline:${Buffer.from(JSON.stringify(errorPayload)).toString('base64')}`;
         await addStepResult(redis, {
           messageVersion: 1,

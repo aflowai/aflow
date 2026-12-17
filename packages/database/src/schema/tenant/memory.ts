@@ -141,6 +141,12 @@ export const memoryDocs = pgTable('memory_docs', {
   /** Why the last embedding attempt failed; cleared when one succeeds. */
   embeddingError: text('embedding_error'),
 
+  /**
+   * The provider refused this content (migration 244). A recovered provider
+   * does not retry it. New content, a model change or an operator retry does.
+   */
+  embeddingRefused: boolean('embedding_refused').notNull().default(false),
+
   /** Indexing mode inherited from directory policy or explicit */
   indexingMode: text('indexing_mode')
     .notNull()

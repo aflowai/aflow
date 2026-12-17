@@ -23,6 +23,8 @@ import { ErrorClassificationSchema } from './errors.js';
 import { SimulationRunInputSchema } from '../simulation/runContext.js';
 import { SimulatedFulfillmentReportSchema } from '../simulation/fulfillmentReport.js';
 import { DryRunHeldWriteSchema } from './dryRun.js';
+import { HarnessBridgeJobSchema } from './harnessBridge.js';
+import { ChatIdSchema } from './chatId.js';
 
 // ============================================================================
 // Stream Keys (Constants)
@@ -85,6 +87,13 @@ export const StreamKeys = {
   /** Pub/Sub channel for session events (non-durable, best-effort wakeup) */
   pubsubChannel: (tenantId: string, sessionId: string) =>
     `aflow:pubsub:session:${tenantId}:${sessionId}` as const,
+
+  /**
+   * Wakes the host executor holding a harness step's bridged calls when one of
+   * their records changes. A hint only: the record is the answer.
+   */
+  harnessBridgeWakeChannel: (harnessStepExecutionId: string) =>
+    `aflow:pubsub:harness-bridge:${harnessStepExecutionId}` as const,
 
   /** Pub/Sub channel for API catalog invalidation (definition/binding/credential mutations) */
   apiCatalogInvalidateChannel: (tenantId: string) =>
@@ -161,6 +170,15 @@ export const StreamKeys = {
    */
   spaceContextGenKey: (tenantId: string, spaceId: string) =>
     `aflow:space:${tenantId}:${spaceId}:ctxgen` as const,
+
+  /**
+   * MCP bindings of a space whose server a call could not reach, as a hash of
+   * bindingId → `McpUnreachable` JSON. The MCP executor writes a field when a
+   * call fails to reach the server and deletes it when one succeeds. No TTL: a
+   * mark stands until a call proves the server back.
+   */
+  mcpUnreachableKey: (tenantId: string, spaceId: string) =>
+    `aflow:space:${tenantId}:${spaceId}:mcp-unreachable` as const,
 
   /**
    * Schedules created so far by a run — a direct session, or every task of a
@@ -602,6 +620,14 @@ export const StepJobMessageSchema = z
     activatedByPerson: z.boolean().optional(),
 
     /**
+     * The host's chat this step's session belongs to — its session's
+     * `chatId`, read when the step is scheduled, never from the step's input,
+     * which the agent writes. The MCP executor sends it to the server in each
+     * call's `_meta`. Absent: the session names no chat.
+     */
+    chatId: ChatIdSchema.optional(),
+
+    /**
      * The conversation that started this workflow task's run: the session whose
      * `workflow.run.start` made the run, or made the run whose task started it.
      * Stamped by the orchestrator from the run's record and never from the
@@ -609,6 +635,14 @@ export const StepJobMessageSchema = z
      * `sessionId`, and on a run no conversation started.
      */
     startingConversationId: SessionIdSchema.optional(),
+
+    /**
+     * The harness integration bridge of a `host.harness.run` step: the
+     * manifest of the tools its run was granted and the step token its
+     * executor presents on each forwarded call. Set by the orchestrator at
+     * dispatch, only on a harness step whose run was granted integrations.
+     */
+    bridge: HarnessBridgeJobSchema.optional(),
 
     /**
      * Where this step sits in the sequence its agent decided on. Present only
@@ -801,6 +835,14 @@ export const TimerItemSchema = z
     startingConversationId: SessionIdSchema.optional(),
 
     /**
+     * The step's tags, on a `host.harness.run` retry. Its bridge ended with
+     * the failed attempt and is judged again at the retry, against the same
+     * `capabilities` input. The judgement reads the calling agent from these
+     * tags, as it did at the first dispatch.
+     */
+    harnessStepTags: z.array(z.string()).optional(),
+
+    /**
      * What an `executor_wait` timer dispatches, whole, since when it has
      * waited, and how many of its looks it has taken. The job is carried
      * rather than rebuilt from the fields above because a dispatch carries
@@ -926,6 +968,8 @@ export const StartRunCommandSchema = z.object({
   activatedByPerson: z.boolean().default(false),
   /** Whether the user is interacting via voice — mutable, can change on resume */
   voiceMode: z.boolean().optional(),
+  /** The host's chat the session belongs to for its whole life (`ChatIdSchema`). */
+  chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
   /**
    * Pins the world any simulated binding this run calls answers from. Absent
@@ -949,6 +993,11 @@ export const ResumeRunCommandSchema = z.object({
   actorContext: ActorContextSchema.optional(),
   /** Whether the user is interacting via voice — mutable, can change per-turn */
   voiceMode: z.boolean().optional(),
+  /**
+   * The host context the resume body carried (Plan 348 §5.2), stored as a
+   * payload. Absent when the message carried none.
+   */
+  hostContextRef: PayloadRefSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
   /**
    * Whether the run is attended from this command on — the session's

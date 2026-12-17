@@ -64,11 +64,14 @@ export const ScheduleRefSchema = z.object({
 // FlowSchedule Record (API shape)
 // ============================================================================
 
+/** The most characters a schedule name holds. */
+export const SCHEDULE_NAME_MAX_LENGTH = 200;
+
 export const FlowScheduleSchema = z.object({
   id: z.string().uuid(),
   spaceId: z.string().uuid(),
 
-  name: z.string().min(1).max(200),
+  name: z.string().min(1).max(SCHEDULE_NAME_MAX_LENGTH),
   description: z.string().max(2000).nullish(),
 
   action: ScheduleActionSchema,

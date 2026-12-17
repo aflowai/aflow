@@ -26,6 +26,7 @@ import type { DisclosedCallerBinding } from '@aflow/schemas';
 import { planResidentSessionMarker } from '../helpers/planResidentSession.js';
 import { resolveStepInput } from '../helpers/stepInputResolution.js';
 import { buildSpaceContext, readSpaceContextGen } from '../helpers/spaceContext.js';
+import { spaceContextShape } from '../helpers/spaceContextShape.js';
 import { initializeRuntimeState } from '../helpers/runtimeState.js';
 import { resolveConfigRecursive } from '../helpers/configResolution.js';
 import { resolveConfigRecursiveWithReport } from '../helpers/configResolution.js';
@@ -47,6 +48,7 @@ import {
   pauseForMissingVariables,
 } from '../helpers/inputPause.js';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
+import { readLinkedSessionContext } from '../handlers/linkedSessionTurnCeiling.js';
 import { gateSessionStepInDryRun } from '../handlers/dryRunHold.js';
 import { routeSessionPauseToSubscribers } from '../handlers/pausedSessionRouting.js';
 import { buildRunCreatedRecoveryEvents } from '../helpers/recoveryEmitter.js';
@@ -55,6 +57,11 @@ import { createBuildAgentFlowContextDetails } from '../helpers/agentFlowContext.
 import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from '../scheduling/relayWorkflowTaskActivity.js';
 import { extractStepDetail } from '../scheduling/stepDetail.js';
+import { NO_HARNESS_RUN_PARENT } from '../../gates/harnessBridgeGating.js';
+import {
+  bridgeHarnessStepAtDispatch,
+  harnessBridgeRefusalError,
+} from '../../harnessBridge/dispatch.js';
 
 export function createStartRun(bindings: SessionOrchestratorBindings) {
   const { deps } = bindings;
@@ -128,6 +135,9 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
     }
 
     const trigger = existingRun?.trigger ?? params.trigger;
+    // The start command's chat, or for a delegated session the parent's,
+    // which its QUEUED state carries.
+    const chatId = params.chatId ?? existingRun?.chatId;
     const residentScheduleId = existingRun?.planResidentScheduleId ?? params.residentScheduleId;
     const planResident = planResidentSessionMarker(trigger, params.target, residentScheduleId);
 
@@ -218,6 +228,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
             ? { dryRunTaskId: existingRun.dryRunTaskId }
             : {}),
           activatedByPerson: params.activatedByPerson,
+          ...(chatId !== undefined ? { chatId } : {}),
           ...(trigger ? { trigger } : {}),
           planResident,
           ...(planResident && residentScheduleId
@@ -298,14 +309,21 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       }
     }
 
+    const linkedSession =
+      isAgentTurn && existingRun ? await readLinkedSessionContext(redis, existingRun) : undefined;
     const agentFlowContextDetails = isAgentTurn
       ? await buildAgentFlowContextDetails({
           tenantId: params.tenantId,
           runId,
           target: runTarget,
           ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-          ...(params.createdBy ? { createdBy: params.createdBy } : {}),
+          // A linked session runs as its space's owner, and addresses the
+          // calling agent its first input's header names (Plan 351 D4).
+          ...(params.createdBy && existingRun?.linkCallerJson === undefined
+            ? { createdBy: params.createdBy }
+            : {}),
           ...(trigger ? { trigger } : {}),
+          ...(linkedSession ? { linkedSession } : {}),
           ...(params.voiceMode ? { voiceMode: true } : {}),
           disclosedCallers,
           ...(params.actorContext
@@ -435,6 +453,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(planResident && residentScheduleId ? { planResidentScheduleId: residentScheduleId } : {}),
       activatedByPerson: params.activatedByPerson,
       ...(params.voiceMode ? { voiceMode: true } : {}),
+      ...(chatId !== undefined ? { chatId } : {}),
       ...(params.actorContext ? { actorContextJson: JSON.stringify(params.actorContext) } : {}),
       ...(runGrant ? { grantJson: serializeRunAccessGrant(runGrant) } : {}),
       // Rides the create literal for the same reason the grant does:
@@ -467,6 +486,7 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
             spaceContextJson: JSON.stringify(spaceContext),
             spaceContextBuiltAt: now,
             spaceContextGen,
+            spaceContextShape: spaceContextShape(),
           }
         : {}),
       lastUpdatedAt: now,
@@ -483,6 +503,21 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(existingRun?.dryRunOf !== undefined ? { dryRunOf: existingRun.dryRunOf } : {}),
       ...(existingRun?.dryRunTaskId !== undefined
         ? { dryRunTaskId: existingRun.dryRunTaskId }
+        : {}),
+      // Who asked over a link, from the QUEUED literal. Dropping it would let
+      // the linked session ask a person and park a gated write.
+      ...(existingRun?.linkCallerJson !== undefined
+        ? { linkCallerJson: existingRun.linkCallerJson }
+        : {}),
+      ...(existingRun?.linkTurnBudget !== undefined
+        ? { linkTurnBudget: existingRun.linkTurnBudget }
+        : {}),
+      ...(existingRun?.linkTurnsOf !== undefined ? { linkTurnsOf: existingRun.linkTurnsOf } : {}),
+      ...(existingRun?.linkConversationJson !== undefined
+        ? { linkConversationJson: existingRun.linkConversationJson }
+        : {}),
+      ...(existingRun?.linkQuestionJson !== undefined
+        ? { linkQuestionJson: existingRun.linkQuestionJson }
         : {}),
       ...(existingRun?.waitingForChildSessionIds
         ? { waitingForChildSessionIds: existingRun.waitingForChildSessionIds }
@@ -673,6 +708,51 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
         now,
       );
     } else {
+      // A harness step that opens the flow is the flow's own caller, and it
+      // binds its bridge here as a scheduled step does: nothing scheduled it,
+      // and its `harnessIntegrations` bound what it may grant.
+      const bridgeDispatch = await bridgeHarnessStepAtDispatch(
+        { redis, payloadStore },
+        {
+          tenantId: params.tenantId,
+          sessionId: runId,
+          harnessStepExecutionId: stepExecutionId,
+          stepDef,
+          readInput: async () => await payloadStore.retrieve(resolvedInputRef),
+          grant: runGrant,
+          spaceId: params.spaceId,
+          runtimeState,
+          parent: NO_HARNESS_RUN_PARENT,
+          harnessIntegrations: agentDef.harnessIntegrations,
+          allSteps: agentDef.steps,
+        },
+      );
+      if (bridgeDispatch.kind === 'refused') {
+        console.warn(
+          `[SessionOrchestrator] Denied start step ${startStepId}: ${bridgeDispatch.reason}`,
+        );
+        const refusal = harnessBridgeRefusalError(bridgeDispatch.reason);
+        await bindings.applyResult({
+          result: {
+            messageVersion: 1,
+            tenantId: params.tenantId,
+            sessionId: runId,
+            stepExecutionId,
+            stepId: startStepId,
+            stepType: stepDef.stepType,
+            operationId: stepDef.operation,
+            attempt: 1,
+            idempotencyKey,
+            status: 'FAILED',
+            errorRef: refusal.errorRef,
+            error: refusal.error,
+            traceId: params.traceId,
+            finishedAtMs: Date.now(),
+          },
+          messageId: `synthetic:grant-denied:${stepExecutionId}`,
+        });
+        return { runId, status: 'FAILED' as SessionStatus };
+      }
       let failure: AflowError | undefined;
       let thrown: unknown;
       try {
@@ -693,6 +773,8 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
           credentialOwnerId: params.createdBy,
           spaceId: params.spaceId,
           activatedByPerson: params.activatedByPerson,
+          ...(chatId !== undefined ? { chatId } : {}),
+          ...(bridgeDispatch.kind === 'open' ? { bridge: bridgeDispatch.bridge } : {}),
         });
         if (dispatched.kind === 'waiting') {
           getOrchestratorLogger().info(

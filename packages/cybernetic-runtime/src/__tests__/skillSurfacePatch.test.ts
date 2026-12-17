@@ -71,7 +71,7 @@ function manifestObj(over: Record<string, unknown> = {}): Record<string, unknown
   return {
     skillId: 'my-skill',
     name: 'My Skill',
-    goal: { type: 'subjective', rubric: ['be good'] },
+    goal: { type: 'objective', criteria: [{ id: 'good', description: 'Be good.' }] },
     origin: 'operator',
     workflowSlug: 'my-skill',
     campaign: { fields: { targetScore: { schema: { type: 'number' }, label: 'Target' } } },
@@ -175,7 +175,7 @@ describe('applySkillSurfacePatch — manifest edit', () => {
     const r = await applySkillSurfacePatch(CTX, {
       slug: 'my-skill',
       tokens: { manifestHash: 'stale-hash' },
-      manifest: { goal: { type: 'subjective', rubric: ['new'] } },
+      manifest: { goal: { type: 'objective', criteria: [{ id: 'new', description: 'New.' }] } },
     });
     expect(r).toMatchObject({ ok: false, status: 409, code: 'stale' });
     expect(mockPut).not.toHaveBeenCalled();
@@ -186,13 +186,69 @@ describe('applySkillSurfacePatch — manifest edit', () => {
     const r = await applySkillSurfacePatch(CTX, {
       slug: 'my-skill',
       tokens: { manifestHash: currentToken },
-      manifest: { goal: { type: 'subjective', rubric: ['sharper goal'] } },
+      manifest: {
+        goal: { type: 'objective', criteria: [{ id: 'sharper', description: 'Sharper goal.' }] },
+      },
     });
     expect(r).toMatchObject({ ok: true });
     const manifestPut = mockPut.mock.calls.find((c) => c[0].path.includes('/skills/'));
     expect(manifestPut).toBeDefined();
     const written = JSON.parse(manifestPut![0].inlineContent);
-    expect(written.goal.rubric).toEqual(['sharper goal']);
+    expect(written.goal.criteria).toEqual([{ id: 'sharper', description: 'Sharper goal.' }]);
     expect(written.skillId).toBe('my-skill'); // server field preserved
+  });
+
+  it('refuses a subjective goal on a campaign-bound skill, and writes nothing', async () => {
+    const currentToken = manifestAuthoringToken(manifestObj() as never);
+    const r = await applySkillSurfacePatch(CTX, {
+      slug: 'my-skill',
+      tokens: { manifestHash: currentToken },
+      manifest: { goal: { type: 'subjective', rubric: ['Reads well.'] } },
+    });
+    expect(r).toMatchObject({ ok: false, status: 422 });
+    expect(JSON.stringify(r)).toContain('campaign_contract_subjective_goal');
+    expect(mockPut).not.toHaveBeenCalled();
+  });
+
+  it('refuses removing a contract field an eval criterion reads, naming the criterion', async () => {
+    const suite = {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      createdBy: 'coach',
+      taskCriteria: {
+        'step-1': [
+          {
+            type: 'threshold',
+            name: 'beats-target',
+            metric: 'score',
+            operator: 'gte',
+            target: { $campaign: 'targetScore' },
+          },
+        ],
+      },
+    };
+    mockGetByPath.mockImplementation((path: string) =>
+      Promise.resolve(
+        path.includes('/skills/')
+          ? doc(manifestObj())
+          : path === '/evals/my-skill/suite.json'
+            ? doc(suite)
+            : doc(baseWorkflow(5)),
+      ),
+    );
+    const currentToken = manifestAuthoringToken(manifestObj() as never);
+    const r = await applySkillSurfacePatch(CTX, {
+      slug: 'my-skill',
+      tokens: { manifestHash: currentToken },
+      manifest: {
+        campaign: { fields: { renamedTarget: { schema: { type: 'number' }, label: 'T' } } },
+      },
+    });
+    expect(r).toMatchObject({ ok: false, status: 422, code: 'eval_suite_reads_removed_field' });
+    if (r.ok) return;
+    expect(r.detail).toContain("Eval criterion 'beats-target'");
+    expect(r.detail).toContain('/evals/my-skill/suite.json');
+    expect(r.detail).toContain('eval.criterion.remove');
+    expect(mockPut).not.toHaveBeenCalled();
   });
 });

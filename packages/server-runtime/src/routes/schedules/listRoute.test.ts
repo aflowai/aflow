@@ -89,6 +89,7 @@ function schedule(id: string, createdAt: Date): AgentScheduleRow {
     nextFireAt: null,
     expiresAt: null,
     lastError: null,
+    endNoticeKey: null,
     createdBy: null,
     createdBySessionId: null,
     metadata: {},

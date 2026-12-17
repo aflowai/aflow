@@ -247,17 +247,67 @@ export interface PrivateNetworkPolicy {
   readonly hosts: readonly string[];
   /** Hosts acknowledged by the operator that the deployment does not list. */
   readonly withheld: readonly string[];
+  /**
+   * Whether this is a local edition policy, where the operator may list
+   * loopback server URLs. It picks the remedy a loopback refusal names. On its
+   * own it admits nothing.
+   */
+  readonly operatorLoopback: boolean;
+  /**
+   * The exact loopback server URLs the operator listed in the process
+   * environment (`MCP_LOOPBACK_SERVER_URLS`). Only a local edition policy
+   * carries any. No stored row and no agent write reaches this list.
+   */
+  readonly operatorLoopbackUrls: readonly string[];
+  /**
+   * The one loopback URL this policy reaches, pinned by
+   * `pinOperatorLoopbackUrl`, or `null`. `privateNetworkPolicyFor` never sets it.
+   */
+  readonly pinnedLoopbackUrl: string | null;
+  readonly managedServerUrl: string | null;
+  /**
+   * Whether a call under this policy may reach loopback (127.0.0.0/8), by
+   * address or by a name that resolves there. The space's Local servers
+   * setting, honoured only in the local edition.
+   */
+  readonly localServers: boolean;
+  /**
+   * Whether the space's Local servers setting governs calls under this policy.
+   * It picks the remedy a loopback refusal names. On its own it admits nothing.
+   */
+  readonly localServersSetting: boolean;
+  /**
+   * The loopback ports the install's own listeners may serve on: the web
+   * application, the API, the MCP server, Redis and Postgres. Local servers
+   * never opens one of them, because each acts with the owner's authority.
+   */
+  readonly installPorts: readonly number[];
 }
 
-function brandPolicy(hosts: readonly string[], withheld: readonly string[]): PrivateNetworkPolicy {
+function brandPolicy(
+  hosts: readonly string[],
+  withheld: readonly string[],
+  operatorLoopbackUrls: readonly string[] | null,
+  pinnedLoopbackUrl: string | null = null,
+  managedServerUrl: string | null = null,
+  localServers: boolean | null = null,
+  installPorts: readonly number[] = [],
+): PrivateNetworkPolicy {
   return Object.freeze({
+    localServers: localServers === true,
+    localServersSetting: localServers !== null,
+    installPorts: Object.freeze([...new Set(installPorts)]),
     hosts: Object.freeze([...hosts]),
     withheld: Object.freeze([...withheld]),
+    operatorLoopback: operatorLoopbackUrls !== null,
+    operatorLoopbackUrls: Object.freeze([...(operatorLoopbackUrls ?? [])]),
+    pinnedLoopbackUrl,
+    managedServerUrl,
   }) as unknown as PrivateNetworkPolicy;
 }
 
 /** The empty policy. It refuses exactly what the guard refused before policies existed. */
-export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], []);
+export const DEFAULT_PRIVATE_NETWORK_POLICY: PrivateNetworkPolicy = brandPolicy([], [], null);
 
 export type PrivateNetworkEdition = 'community-local' | 'enterprise';
 
@@ -267,39 +317,173 @@ export interface PrivateNetworkPolicyInput {
   edition: PrivateNetworkEdition;
   /** The hosts whoever runs the deployment listed. Read only in `enterprise`. */
   deploymentHosts: readonly string[];
+  /**
+   * The loopback server URLs the operator listed in the process environment.
+   * Read only in `community-local`. Never pass a value a stored row or a
+   * request carries, because an agent can write those.
+   */
+  operatorLoopbackUrls?: readonly string[];
+  /**
+   * The space's stored Local servers setting, passed only by a caller whose
+   * calls that setting governs. Read only in `community-local`. No agent
+   * operation writes the setting, which is what lets a stored value open
+   * loopback when an agent can write the URL being called.
+   */
+  spaceLocalServers?: SpaceLocalServersInput;
+}
+
+export interface SpaceLocalServersInput {
+  /** The space's stored setting. */
+  readonly allowed: boolean;
+  /**
+   * Every port the install's own listeners may serve on here. The setting
+   * never opens these, because the web application's proxy, the API and the
+   * MCP server each act with the owner's authority. Required beside the
+   * setting, so no caller opens loopback without naming them.
+   */
+  readonly installPorts: readonly number[];
 }
 
 /**
  * The one function that builds a policy. The local edition honours the
  * acknowledgment as set, because its operator runs the deployment. The hosted
  * edition honours a host only when the deployment also lists it, because there
- * a private address may be the platform's own network.
+ * a private address may be the platform's own network. Only a local edition
+ * policy carries the operator's loopback URLs or the space's Local servers
+ * setting. The hosted edition drops both, because there loopback is the
+ * platform's own processes.
  */
 export function privateNetworkPolicyFor(input: PrivateNetworkPolicyInput): PrivateNetworkPolicy {
   const acknowledged = [
     ...new Set((input.acknowledgment?.hosts ?? []).map(normalizeHostname)),
   ].filter((host) => host !== '' && !isCloudMetadataHostname(host));
+  if (input.edition === 'community-local') {
+    const loopbackUrls = (input.operatorLoopbackUrls ?? [])
+      .map(loopbackUrlOf)
+      .filter((url): url is string => url !== null);
+    return brandPolicy(
+      acknowledged,
+      [],
+      [...new Set(loopbackUrls)],
+      null,
+      null,
+      input.spaceLocalServers?.allowed ?? null,
+      input.spaceLocalServers?.installPorts ?? [],
+    );
+  }
   if (acknowledged.length === 0) return DEFAULT_PRIVATE_NETWORK_POLICY;
-  if (input.edition === 'community-local') return brandPolicy(acknowledged, []);
   const listed = new Set(input.deploymentHosts.map(normalizeHostname));
   return brandPolicy(
     acknowledged.filter((host) => listed.has(host)),
     acknowledged.filter((host) => !listed.has(host)),
+    null,
+  );
+}
+
+/**
+ * The policy for one managed connect to `serverUrl`. When the operator listed
+ * that exact loopback URL (`operatorLoopbackUrls`, local edition only), the
+ * result pins it. `validateUrl` then admits that URL alone, over http and with
+ * a credential too. An unlisted loopback URL is recorded only to select the
+ * managed connect's refusal remedy, and grants no reach.
+ *
+ * Who wrote `serverUrl` decides nothing. An agent can write a definition's
+ * URL, so the grant is the operator's list, which no agent write reaches. A
+ * loopback URL the list does not name is never pinned.
+ *
+ * Keep the result to the requests that dial that URL. A URL that arrives at
+ * runtime (an OAuth discovery document, a token endpoint, a redirect, any
+ * server-supplied value) is checked under a policy without the pin, so it
+ * never reaches loopback. A same-origin redirect is refused too, because the
+ * pin is the whole URL.
+ */
+export function pinOperatorLoopbackUrl(
+  policy: PrivateNetworkPolicy,
+  serverUrl: string,
+): PrivateNetworkPolicy {
+  const url = loopbackUrlOf(serverUrl);
+  if (!policy.operatorLoopback || url === null) return policy;
+  const pinned = policy.operatorLoopbackUrls.includes(url) ? url : null;
+  return brandPolicy(
+    policy.hosts,
+    policy.withheld,
+    policy.operatorLoopbackUrls,
+    pinned,
+    url,
+    policy.localServersSetting ? policy.localServers : null,
+    policy.installPorts,
+  );
+}
+
+/** The port an http or https URL dials, its scheme's default when it names none. */
+function portOf(parsed: URL): number | undefined {
+  if (parsed.port !== '') return Number(parsed.port);
+  if (parsed.protocol === 'http:') return 80;
+  if (parsed.protocol === 'https:') return 443;
+  return undefined;
+}
+
+/** The URL without its fragment, when its host is a loopback dotted quad over http or https. */
+function loopbackUrlOf(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!isIPv4(parsed.hostname) || isPrivateIp(parsed.hostname).label !== 'loopback') return null;
+  parsed.hash = '';
+  return parsed.href;
+}
+
+/**
+ * Whether the policy pins this exact URL. A dotted quad has no name a resolver
+ * reads again, so the pin cannot be rebound to another address.
+ */
+function isPinnedLoopback(parsed: URL, policy: PrivateNetworkPolicy): boolean {
+  return (
+    policy.pinnedLoopbackUrl !== null && loopbackUrlOf(parsed.href) === policy.pinnedLoopbackUrl
   );
 }
 
 /**
  * What the operator can do about a refused address. `none` means no setting
- * reaches it.
+ * reaches it. `list_loopback_server_url` means the operator of a local install
+ * can list the exact server URL in the environment.
+ * `allow_local_servers_in_space_settings` means the operator of a local install
+ * can turn on the space's Local servers setting.
  */
 export type PrivateNetworkRemedy =
-  'acknowledge_private_network' | 'deployment_must_list_host' | 'none';
+  | 'acknowledge_private_network'
+  | 'deployment_must_list_host'
+  | 'list_loopback_server_url'
+  | 'allow_local_servers_in_space_settings'
+  | 'none';
+
+/** Where the operator finds the setting, as the space's settings name it. */
+export const LOCAL_SERVERS_SETTING_LOCATION = 'Settings → Autonomy → Local servers';
 
 function rangeRefusal(
   hostname: string,
   label: string | undefined,
   policy: PrivateNetworkPolicy,
-): { admitted: boolean; remedy: PrivateNetworkRemedy } {
+  managedConnect: boolean,
+  port: number | undefined,
+): { admitted: boolean; remedy: PrivateNetworkRemedy; installPort?: number } {
+  if (label === 'loopback' && managedConnect && policy.operatorLoopback && isIPv4(hostname)) {
+    return { admitted: false, remedy: 'list_loopback_server_url' };
+  }
+  // A caller that names no port is refused, so the install's own listeners
+  // stay closed even where the port was not passed through.
+  if (label === 'loopback' && policy.localServers) {
+    return port !== undefined && !policy.installPorts.includes(port)
+      ? { admitted: true, remedy: 'none' }
+      : { admitted: false, remedy: 'none', ...(port !== undefined ? { installPort: port } : {}) };
+  }
+  if (label === 'loopback' && policy.localServersSetting && !managedConnect) {
+    return { admitted: false, remedy: 'allow_local_servers_in_space_settings' };
+  }
   if (label === undefined || !LIFTABLE_RANGE_LABELS.has(label)) {
     return { admitted: false, remedy: 'none' };
   }
@@ -313,9 +497,25 @@ function rangeRefusal(
   };
 }
 
-function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string {
+function remedySentence(
+  hostname: string,
+  remedy: PrivateNetworkRemedy,
+  verdict?: { installPort?: number },
+): string {
+  if (verdict?.installPort !== undefined) {
+    return (
+      `. Port ${verdict.installPort} is one of this install's own services,` +
+      ' which Local servers never opens.'
+    );
+  }
   if (remedy === 'deployment_must_list_host') {
     return ` The operator has set ${hostname} as a private network host, but this deployment does not list it.`;
+  }
+  if (remedy === 'allow_local_servers_in_space_settings') {
+    return (
+      '. To let this space call servers on this machine, an operator turns on Local servers' +
+      ` in the space's settings (${LOCAL_SERVERS_SETTING_LOCATION}). An agent cannot turn it on.`
+    );
   }
   return '';
 }
@@ -329,7 +529,15 @@ function remedySentence(hostname: string, remedy: PrivateNetworkRemedy): string 
  * to cover all RFC 4193 / RFC 6890 ranges.
  *
  * `policy` admits a `private-rfc1918` or `shared-address-space` address for the
- * hosts it lists. It moves no other refusal. The default refuses every range.
+ * hosts it lists, and loopback when it carries the space's Local servers
+ * setting turned on, which only a local edition policy can. That loopback
+ * admission needs the `port` the caller dials, and it never covers one of the
+ * policy's `installPorts`. A call that passes no port stays refused. It moves no other
+ * refusal here, and the default refuses every range. Without that setting the
+ * one loopback URL a policy reaches is the operator-listed URL that
+ * `pinOperatorLoopbackUrl` pins in the local edition, which `validateUrl`
+ * admits before it calls this function, and a name that resolves to loopback
+ * is refused in both editions.
  *
  * `protocol` is the scheme of the URL the caller dials. A host the policy lists
  * is reached over https only (Plan 336 D2), so it is refused before resolution
@@ -341,6 +549,8 @@ export async function resolveAndValidateHost(
   hostname: string,
   policy: PrivateNetworkPolicy = DEFAULT_PRIVATE_NETWORK_POLICY,
   protocol?: string,
+  managedConnect = false,
+  port?: number,
 ): Promise<ResolvedHost> {
   if (protocol !== 'https:' && policy.hosts.includes(normalizeHostname(hostname))) {
     throw new SsrfBlockedError(
@@ -380,11 +590,17 @@ export async function resolveAndValidateHost(
   if (isIPv4(hostname)) {
     const check = isPrivateIp(hostname);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect, port);
       if (verdict.admitted) return { hostname, ip: hostname, family: 4 };
       throw new SsrfBlockedError(
         `Blocked: IP ${hostname} is in a private/reserved range (${check.label ?? 'unknown'})` +
-          remedySentence(hostname, verdict.remedy),
+          remedySentence(hostname, verdict.remedy, verdict) +
+          (check.label === 'loopback' &&
+          policy.operatorLoopback &&
+          !policy.localServersSetting &&
+          !managedConnect
+            ? ' Listing this URL in MCP_LOOPBACK_SERVER_URLS cannot help because only a managed server connect can pin a loopback URL.'
+            : ''),
         hostname,
         {
           kind: 'private-ip',
@@ -408,13 +624,13 @@ export async function resolveAndValidateHost(
     const result = await lookup(hostname, { family: 4 });
     const check = isPrivateIp(result.address);
     if (check.blocked) {
-      const verdict = rangeRefusal(hostname, check.label, policy);
+      const verdict = rangeRefusal(hostname, check.label, policy, managedConnect, port);
       if (verdict.admitted) {
         return { hostname, ip: result.address, family: result.family as 4 | 6 };
       }
       throw new SsrfBlockedError(
         `DNS rebinding blocked: ${hostname} resolved to private IP ${result.address} (${check.label ?? 'unknown'})` +
-          remedySentence(hostname, verdict.remedy),
+          remedySentence(hostname, verdict.remedy, verdict),
         hostname,
         {
           kind: 'private-ip',
@@ -523,7 +739,22 @@ export async function validateUrl(
     });
   }
 
-  const resolvedHost = await resolveAndValidateHost(parsed.hostname, policy, parsed.protocol);
+  // The operator-listed loopback URL (see pinOperatorLoopbackUrl). Only that
+  // exact URL passes, so a runtime-supplied URL on loopback stays refused.
+  if (isPinnedLoopback(parsed, policy)) {
+    return {
+      url: parsed,
+      resolvedHost: { hostname: parsed.hostname, ip: parsed.hostname, family: 4 },
+    };
+  }
+
+  const resolvedHost = await resolveAndValidateHost(
+    parsed.hostname,
+    policy,
+    parsed.protocol,
+    policy.managedServerUrl !== null && loopbackUrlOf(parsed.href) === policy.managedServerUrl,
+    portOf(parsed),
+  );
   return { url: parsed, resolvedHost };
 }
 
@@ -539,21 +770,30 @@ export async function validateUrl(
  * validation defeats a rebind to another origin (the same split that has the
  * api executor pin http fetches to the resolved IP but fetch https by name).
  *
- * No policy lifts the https rule. A private network policy widens the
+ * A private network policy does not lift the https rule. It widens the
  * addresses a listed host may resolve to, and the certificate is still what
- * binds that name to the server receiving the secret.
+ * binds that name to the server receiving the secret. The one exception is the
+ * loopback URL `pinOperatorLoopbackUrl` pins, below.
  */
 export async function validateCredentialedUrl(
   rawUrl: string,
   policy: PrivateNetworkPolicy = DEFAULT_PRIVATE_NETWORK_POLICY,
 ): Promise<ValidatedUrl> {
-  let protocol: string;
+  let parsed: URL;
   try {
-    protocol = new URL(rawUrl).protocol;
+    parsed = new URL(rawUrl);
   } catch {
     throw new SsrfBlockedError(`Invalid URL: ${rawUrl}`, rawUrl, { kind: 'invalid-url' });
   }
-  if (protocol !== 'https:') {
+  const protocol = parsed.protocol;
+  // A credential may travel over http to the operator-listed loopback URL
+  // (see pinOperatorLoopbackUrl). The secret never leaves the machine, and a
+  // dotted quad has no name to rebind, so TLS protects nothing here. In the
+  // local edition an unlisted loopback dotted quad goes on to `validateUrl`,
+  // which refuses it and names the list as the remedy.
+  const loopbackOnLocal =
+    protocol === 'http:' && policy.operatorLoopback && loopbackUrlOf(parsed.href) !== null;
+  if (protocol !== 'https:' && !loopbackOnLocal) {
     throw new SsrfBlockedError(
       `Blocked: credentialed request requires https (got ${protocol})`,
       rawUrl,

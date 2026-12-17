@@ -9,6 +9,8 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 
+import { holdHeavyJobSlot, workersPerHeavyJob } from './heavy-job-gate.mjs';
+
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const vitestEntry = path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
 
@@ -234,9 +236,16 @@ async function run() {
 
   const invocation = buildVitestInvocation(process.argv.slice(2));
   const mode = process.argv[2] ?? 'full';
+  // The machine-wide slot comes before this repository's full-run lock: a
+  // full run nested under a gated command already holds a slot, so taking the
+  // lock first could leave the lock's holder waiting for a slot its waiters hold.
+  const slot = await holdHeavyJobSlot({ label: `test ${mode}` });
   const lock = invocation.lock
     ? await acquireTestLock(mode)
     : { release: async () => {}, setChildPid: async () => {} };
+  // Measured from here, so the time spent queued for a slot or the lock is
+  // never part of the run's own. Vitest's test and hook time limits start
+  // later still, inside the child.
   const startedAt = Date.now();
 
   try {
@@ -244,6 +253,7 @@ async function run() {
     delete childEnvironment['PHOENIX_TEST_PROJECTS'];
     const projectFilter = projectFilterForMode(mode, process.argv.slice(3));
     if (projectFilter) childEnvironment['PHOENIX_TEST_PROJECTS'] = projectFilter;
+    childEnvironment['PHOENIX_TEST_WORKERS'] ??= String(workersPerHeavyJob());
 
     const child = spawn(
       process.execPath,
@@ -279,6 +289,7 @@ async function run() {
     process.exitCode = exitCode;
   } finally {
     await lock.release();
+    slot.release();
   }
 }
 

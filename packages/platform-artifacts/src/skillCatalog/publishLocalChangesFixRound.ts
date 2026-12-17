@@ -11,8 +11,9 @@ import {
 
 /**
  * What a publication whose push gate kept the branch local for a fix round
- * hands the round after it (Plan 315 D22): on `fix_before_merge`, or over a
- * blocker or a major under the space's autonomy `full` (Plan 345 C). It is
+ * hands the round after it (Plan 315 D22): on `fix_before_merge`, over a
+ * blocker or a major under the space's autonomy `full` (Plan 345 C), or on
+ * its own decision `fix` over a review that could not finish. It is
  * the branch kept on the machine, its head, whether `origin`'s base moved
  * past it, the review run the round is briefed from, the findings it
  * carries, and the exact Commission Change inputs the round takes. The
@@ -59,7 +60,7 @@ function fixRoundTask(baseMoved: boolean) {
     name: baseMoved
       ? 'Hand the fix round its branch, merging the moved base'
       : 'Hand the fix round its branch',
-    goal: `Where the push gate kept the branch on the machine for a fix round — the decision on the review's findings \`fix_before_merge\`, or a blocker or a major under the space's autonomy \`full\` — record what the fix round needs: the branch, its head, whether \`origin\`'s base moved past it, the review run and the findings — and the Commission Change inputs it starts from, \`base\` the branch's name${baseMoved ? ' and `mergeFrom` the base on `origin`, which moved' : ''}.`,
+    goal: `Where the push gate kept the branch on the machine for a fix round — the decision on the review's findings \`fix_before_merge\`, a blocker or a major under the space's autonomy \`full\`, or a review that could not finish over a failure in the change — record what the fix round needs: the branch, its head, whether \`origin\`'s base moved past it, the review run and the findings — and the Commission Change inputs it starts from, \`base\` the branch's name${baseMoved ? ' and `mergeFrom` the base on `origin`, which moved' : ''}.`,
     type: 'operation' as const,
     operation: 'workflow.run.decide',
     dependsOn: ['commit', ...REVIEW_TASK_IDS, 'describe-pr', 'decide-push'],

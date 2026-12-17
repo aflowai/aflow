@@ -20,6 +20,7 @@ import type { Redis } from 'ioredis';
 import { getCyberneticLogger } from './logger.js';
 import { listSkillsForSpace, type ResolvedSkill } from './skill.js';
 import { resolveUserLabels } from './userLabels.js';
+import { readCampaignRefIssues } from './campaignRefAttention.js';
 import {
   cachedOrRecomputeValidity,
   renderSkillDiagnostics,
@@ -201,24 +202,15 @@ export interface HelmsmanAttentionContext {
 // ============================================================================
 
 /**
- * Format an ISO timestamp as a human-readable relative time (e.g., "2h ago", "3d ago").
+ * An ISO timestamp as an absolute UTC minute, such as "2026-12-15 10:02 UTC".
+ * Never relative: a relative time changes as the clock moves, so an unchanged
+ * item would read as changed on every turn (Plan 352 §5.1). The turn's
+ * current-time note carries the clock to compare it with.
  */
-function formatTimeAgo(isoTimestamp: string): string {
-  const then = new Date(isoTimestamp).getTime();
-  const now = Date.now();
-  const diffMs = now - then;
-
-  if (diffMs < 0) return 'just now';
-
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${String(minutes)}m ago`;
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${String(hours)}h ago`;
-
-  const days = Math.floor(hours / 24);
-  return `${String(days)}d ago`;
+function formatAbsoluteTime(isoTimestamp: string): string {
+  const at = new Date(isoTimestamp);
+  if (Number.isNaN(at.getTime())) return isoTimestamp;
+  return `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 interface StagedChangeDoc {
@@ -559,7 +551,10 @@ function degradedHeadline(diagnostics: readonly SkillDiagnostic[]): string {
   return `[${first.code}] ${first.detail}${extra}`;
 }
 
-function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurfaceResult {
+export function deriveSkillValiditySurfaces(
+  resolvedSkills: ResolvedSkill[],
+  campaignRefIssues: ReadonlyMap<string, string> = new Map(),
+): SkillSurfaceResult {
   const degraded: DegradedSkillEntry[] = [];
   const qualityFlags: SkillQualityFlag[] = [];
 
@@ -574,6 +569,14 @@ function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurf
         degraded.push({ slug, validationError: degradedHeadline(validity.diagnostics) });
       }
       continue; // an invalid skill is not also quality-flagged
+    }
+
+    const campaignRefIssue = campaignRefIssues.get(slug);
+    if (campaignRefIssue !== undefined) {
+      if (degraded.length < DEGRADED_SKILL_SURFACE_LIMIT) {
+        degraded.push({ slug, validationError: `[campaign_ref] ${campaignRefIssue}` });
+      }
+      continue;
     }
 
     if (
@@ -600,7 +603,8 @@ function deriveSkillValiditySurfaces(resolvedSkills: ResolvedSkill[]): SkillSurf
 /**
  * Build the Helmsman attention context for the current turn.
  *
- * This is injected as a volatile context block into the Helmsman's agent turn.
+ * It reaches the Helmsman's agent turn as volatile context blocks, one per
+ * section, appended after history when they change (Plan 352 §5.1).
  * It gives the Helmsman awareness of active work, pending proposals, and
  * anomalies without baking it into the system prompt.
  *
@@ -708,7 +712,20 @@ export async function buildHelmsmanAttention(params: {
       }),
     ]);
 
-    const skillScan = deriveSkillValiditySurfaces(resolvedSkills);
+    const campaignRefIssues = await readCampaignRefIssues(
+      db,
+      tenantId,
+      spaceId,
+      resolvedSkills,
+    ).catch((err: unknown) => {
+      getCyberneticLogger().warn('helmsmanAttention: campaign-ref check failed', {
+        error: err instanceof Error ? err.message : String(err),
+        tenantId,
+        spaceId,
+      });
+      return new Map<string, string>();
+    });
+    const skillScan = deriveSkillValiditySurfaces(resolvedSkills, campaignRefIssues);
     const activePlan = activePlanRead?.tree;
 
     const placements = await placeInPlan(planStore, spaceId, [
@@ -786,10 +803,10 @@ export async function buildHelmsmanAttention(params: {
   }
 }
 
-// Slow-moving fields only: this line renders into the cached prompt prefix,
-// so anything that changes per action (version, waiting-on, last actor,
-// time-ago) would re-read the whole conversation every applet move. The
-// volatile facts ride ui.applet.get at the conversation tail instead.
+// Slow-moving fields only: a changed section is appended to history again, so
+// anything that changes per action (version, waiting-on, last actor, time)
+// would append the applets section on every applet move. The volatile facts
+// ride ui.applet.get instead.
 function renderActiveAppletLine(applet: ActiveAppletSummary): string {
   const id = `[instanceId: ${applet.instanceId}]`;
   const declared = applet.attention;
@@ -810,6 +827,12 @@ function renderAttentionItemLine(item: PendingAttentionItemSummary): string {
   return `attention: ${item.kind}${about} [itemId: ${item.itemId}${run}]`;
 }
 
+/** One section of the attention block: a stable key and its text. */
+export interface AttentionSection {
+  key: string;
+  text: string;
+}
+
 /**
  * Render the attention context as a human-readable text block
  * suitable for injection into the Helmsman's agent turn context.
@@ -818,6 +841,36 @@ export function renderAttentionContext(
   attention: HelmsmanAttentionContext,
   conversation: AttentionConversation,
 ): string {
+  return renderSectionLines(attention, conversation)
+    .flatMap((section) => section.lines)
+    .join('\n');
+}
+
+/**
+ * The attention block as its sections, each keyed by what it lists. A turn
+ * appends only the sections that changed since the last copy (Plan 352 §5.1),
+ * so a section is the unit of change. A section with nothing to say is absent.
+ */
+export function renderAttentionSections(
+  attention: HelmsmanAttentionContext,
+  conversation: AttentionConversation,
+): AttentionSection[] {
+  return renderSectionLines(attention, conversation).flatMap(({ key, lines }) => {
+    const text = lines.join('\n').trim();
+    return text.length > 0 ? [{ key, text }] : [];
+  });
+}
+
+function renderSectionLines(
+  attention: HelmsmanAttentionContext,
+  conversation: AttentionConversation,
+): Array<{ key: string; lines: string[] }> {
+  const sections: Array<{ key: string; lines: string[] }> = [];
+  const section = (key: string): string[] => {
+    const opened = { key, lines: [] as string[] };
+    sections.push(opened);
+    return opened.lines;
+  };
   const runs = attention.activeWorkflowRuns;
   const reader = {
     sessionId: conversation.sessionId,
@@ -833,15 +886,20 @@ export function renderAttentionContext(
       plan !== undefined ? [{ line: renderAttentionItemLine(item), plan }] : [],
     ),
   ];
-  const lines = renderPlanWithWork(attention.activePlan, work, {
-    ownUnshownItems: items.ownUnshown,
-    otherRuns: runs.length - ownRuns.length,
-    otherItems: items.others,
-  });
+  let lines = section('Active plan');
+  lines.push(
+    ...renderPlanWithWork(attention.activePlan, work, {
+      ownUnshownItems: items.ownUnshown,
+      otherRuns: runs.length - ownRuns.length,
+      otherItems: items.others,
+    }),
+  );
   if (attention.waitingOnPerson !== undefined) {
+    lines = section('Waiting on a person');
     lines.push(...renderWaitingOnPerson(attention.waitingOnPerson), '');
   }
 
+  lines = section('Workflow runs');
   const shownUnplacedRuns = ownRuns.filter((run) => run.plan === undefined);
   if (shownUnplacedRuns.length > 0) {
     lines.push(
@@ -854,6 +912,7 @@ export function renderAttentionContext(
     lines.push('No active workflow runs.');
   }
 
+  lines = section('Attention items');
   if (items.unplaced.length > 0) {
     lines.push('');
     lines.push(
@@ -869,6 +928,7 @@ export function renderAttentionContext(
 
   // Active applet instances (§4.13 tier 2) — same shape as workflow runs:
   // one line, an id, a status, an overflow pointer to the op listing the rest.
+  lines = section('Active applets');
   if (attention.activeApplets && attention.activeApplets.length > 0) {
     lines.push('');
     lines.push('Active applets:');
@@ -884,6 +944,7 @@ export function renderAttentionContext(
   }
 
   // Pending proposals with details (tenant ratification surface)
+  lines = section('Pending proposals');
   if (attention.pendingProposalDetails && attention.pendingProposalDetails.length > 0) {
     lines.push('');
     lines.push(`## Pending Proposals (${String(attention.pendingProposals)})`);
@@ -895,10 +956,10 @@ export function renderAttentionContext(
     );
     for (let i = 0; i < attention.pendingProposalDetails.length; i++) {
       const p = attention.pendingProposalDetails[i]!;
-      const ago = formatTimeAgo(p.proposedAt);
+      const at = formatAbsoluteTime(p.proposedAt);
       const target = p.targetWorkflowSlug ? ` for ${p.targetWorkflowSlug}` : '';
       lines.push(
-        `${String(i + 1)}. [${p.kind}] "${p.summary}"${target} (${p.confidence} confidence) — proposed ${ago} — id: ${p.id}`,
+        `${String(i + 1)}. [${p.kind}] "${p.summary}"${target} (${p.confidence} confidence) — proposed ${at} — id: ${p.id}`,
       );
     }
     if (attention.pendingProposals > attention.pendingProposalDetails.length) {
@@ -912,6 +973,7 @@ export function renderAttentionContext(
     );
   }
 
+  lines = section('Platform issues');
   if (attention.platformIssueDetails && attention.platformIssueDetails.length > 0) {
     lines.push('');
     lines.push(`## Platform Issues (${String(attention.pendingPlatformIssues)})`);
@@ -920,11 +982,11 @@ export function renderAttentionContext(
     );
     for (let i = 0; i < attention.platformIssueDetails.length; i++) {
       const p = attention.platformIssueDetails[i]!;
-      const ago = formatTimeAgo(p.proposedAt);
+      const at = formatAbsoluteTime(p.proposedAt);
       const target = p.targetWorkflowSlug ? ` for ${p.targetWorkflowSlug}` : '';
       const cat = p.issueCategory ? ` <${p.issueCategory}>` : '';
       lines.push(
-        `${String(i + 1)}. [${p.kind}${cat}] "${p.summary}"${target} (${p.confidence} confidence) — reported ${ago} — id: ${p.id}`,
+        `${String(i + 1)}. [${p.kind}${cat}] "${p.summary}"${target} (${p.confidence} confidence) — reported ${at} — id: ${p.id}`,
       );
     }
     if (attention.pendingPlatformIssues > attention.platformIssueDetails.length) {
@@ -939,15 +1001,14 @@ export function renderAttentionContext(
   }
 
   // Pending anomalies with details
+  lines = section('Anomalies');
   if (attention.pendingAnomalyDetails && attention.pendingAnomalyDetails.length > 0) {
     lines.push('');
     lines.push(`## Anomalies (${String(attention.pendingAnomalies)})`);
     for (let i = 0; i < attention.pendingAnomalyDetails.length; i++) {
       const a = attention.pendingAnomalyDetails[i]!;
-      const ago = formatTimeAgo(a.reportedAt);
-      lines.push(
-        `${String(i + 1)}. [${a.severity}] "${a.summary}" — reported ${ago} — id: ${a.id}`,
-      );
+      const at = formatAbsoluteTime(a.reportedAt);
+      lines.push(`${String(i + 1)}. [${a.severity}] "${a.summary}" — reported ${at} — id: ${a.id}`);
     }
     if (attention.pendingAnomalies > attention.pendingAnomalyDetails.length) {
       lines.push(
@@ -960,6 +1021,7 @@ export function renderAttentionContext(
     );
   }
 
+  lines = section('Pattern flags');
   if (attention.pendingPatternFlags > 0) {
     lines.push(
       `Pattern flags: ${String(attention.pendingPatternFlags)} (recurring patterns detected — consider creating a skill via compose-skill)`,
@@ -967,6 +1029,7 @@ export function renderAttentionContext(
   }
 
   // Recent eval results
+  lines = section('Recent evaluation results');
   if (attention.recentEvalResults && attention.recentEvalResults.length > 0) {
     lines.push('');
     lines.push('Recent evaluation results:');
@@ -979,6 +1042,7 @@ export function renderAttentionContext(
   // Surfaced so the Helmsman can offer Coach review when the operator
   // activates one or asks about it. Listed before degraded skills since
   // these still run; they're a soft signal, not a hard block.
+  lines = section('Skills that may benefit from Coach review');
   if (attention.skillQualityFlags && attention.skillQualityFlags.length > 0) {
     lines.push('');
     lines.push(
@@ -997,17 +1061,19 @@ export function renderAttentionContext(
   // Skills needing repair — surfaced so the Helmsman doesn't activate
   // them and so it can suggest a repair path to the operator. Listed
   // before the Skills section so it's read as an exclusion filter.
+  lines = section('Skills needing repair');
   if (attention.degradedSkills && attention.degradedSkills.length > 0) {
     lines.push('');
     lines.push(`## Skills needing repair (${String(attention.degradedSkills.length)})`);
     lines.push(
-      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke.',
+      'Do NOT attempt to activate these — their contract is invalid against current rules. The fix is an in-place Coach patch (update_* ops against the skill), not a reinstall; the diagnostic names what broke. A [campaign_ref] entry is an eval criterion or outcome reading a campaign field the contract no longer declares: stage its removal or update with eval.criterion.propose for the operator to ratify, and tell the operator, because every ratification that touches that suite fails until it is fixed. When the entry says a criterion is operator-authored, no proposal can change it. Ask the operator to edit that criterion in the Skill Designer instead.',
     );
     for (const d of attention.degradedSkills) {
       lines.push(`- ${d.slug}: ${d.validationError}`);
     }
   }
 
+  lines = section('Skill usage');
   if (attention.skills && attention.skills.length > 0) {
     lines.push('');
     lines.push(`## Skill usage (${String(attention.skills.length)})`);
@@ -1019,5 +1085,5 @@ export function renderAttentionContext(
     }
   }
 
-  return lines.join('\n');
+  return sections;
 }

@@ -307,3 +307,56 @@ describe('the autonomy write', () => {
     await app.close();
   });
 });
+
+/**
+ * A space's Local servers setting opens loopback to its API integrations, and
+ * only the local edition's executor honours it. A stored `true` elsewhere would
+ * read as reach the space does not have.
+ */
+describe('the Local servers write', () => {
+  const HOSTED: EditionDescriptor = {
+    ...APPLIANCE,
+    edition: 'enterprise',
+    authProvider: 'auth0',
+    tenancy: { mode: 'multi' },
+  };
+
+  const putLocalServers = (app: FastifyInstance, allowLocalServers: boolean) =>
+    app.inject({
+      method: 'PUT',
+      url: `/v1/spaces/${SPACE}/local-servers`,
+      payload: { allowLocalServers },
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('is refused outside the local edition, and writes nothing', async () => {
+    const app = await buildApp(HOSTED);
+    const res = await putLocalServers(app, true);
+
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).message).toMatch(/local install/i);
+    expect(mocks.update).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('can be turned off in any edition', async () => {
+    const app = await buildApp(HOSTED);
+    const res = await putLocalServers(app, false);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ allowLocalServers: false });
+    await app.close();
+  });
+
+  it('is stored in the local edition', async () => {
+    const app = await buildApp(APPLIANCE);
+    const res = await putLocalServers(app, true);
+
+    expect(res.statusCode).toBe(200);
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ allowLocalServers: true }));
+    await app.close();
+  });
+});

@@ -217,6 +217,29 @@ function makeMixedToolAndSuccessorAgentDef(): AgentDefinition {
   return def;
 }
 
+/** A negated conditional continuation edge outranks the declared successor. */
+function makeConditionalContinuationAgentDef(): AgentDefinition {
+  const def = makeCoachLikeAgentDef();
+  const review = def.steps.find((s) => s.stepId === 'review');
+  if (!review) throw new Error('review not found');
+  review.onSuccess.next = [
+    { stepId: 'escalate', priority: 90, when: '!output.approved' },
+    { stepId: 'validate-outcome', priority: 50 },
+  ] as typeof review.onSuccess.next;
+  def.steps.push({
+    stepId: 'escalate',
+    stepType: 'learner',
+    operation: 'learner.review.finalize',
+    name: 'Escalate',
+    config: {},
+    tags: [],
+    optional: false,
+    onSuccess: { next: [] },
+    onFailure: { next: [] },
+  } as unknown as StepDefinition);
+  return def;
+}
+
 function makeSingleStepSubagentDef(): AgentDefinition {
   return {
     flowId: 'delegate-child',
@@ -412,6 +435,25 @@ describe('resolveCompletionSuccessor — shape discrimination', () => {
     );
   });
 
+  it('a negated conditional continuation edge never becomes the successor', () => {
+    const def = makeConditionalContinuationAgentDef();
+    const review = def.steps.find((s) => s.stepId === 'review');
+    expect(resolveCompletionSuccessor(review, def, 'must_complete_or_block')).toBe(
+      'validate-outcome',
+    );
+  });
+
+  it('returns null when every continuation edge carries a when', () => {
+    const def = makeConditionalContinuationAgentDef();
+    const review = def.steps.find((s) => s.stepId === 'review');
+    if (!review) throw new Error('review not found');
+    const conditionalOnly = {
+      ...review,
+      onSuccess: { next: [{ stepId: 'escalate', priority: 90, when: '!output.approved' }] },
+    } as unknown as StepDefinition;
+    expect(resolveCompletionSuccessor(conditionalOnly, def, 'must_complete_or_block')).toBeNull();
+  });
+
   it('returns null when stepDef is undefined or the successor is missing from the graph', () => {
     const def = makeCoachLikeAgentDef();
     expect(resolveCompletionSuccessor(undefined, def, 'must_complete_or_block')).toBeNull();
@@ -466,6 +508,21 @@ describe('applyAgentDecision — contract-bound complete schedules the graph suc
   it('a route-back tool edge outranking the successor never wins the executed route', async () => {
     const { params, scheduleStep } = makeParams({
       agentDef: makeMixedToolAndSuccessorAgentDef(),
+      stepId: 'review',
+      decision: COMPLETE_DECISION,
+    });
+
+    const handled = await applyAgentDecision(params as never);
+    expect(handled).toBe(true);
+
+    expect(scheduleStep).toHaveBeenCalledOnce();
+    const scheduled = scheduleStep.mock.calls[0]?.[0] as { stepId: string };
+    expect(scheduled.stepId).toBe('validate-outcome');
+  });
+
+  it('a negated conditional continuation edge never wins the executed route', async () => {
+    const { params, scheduleStep } = makeParams({
+      agentDef: makeConditionalContinuationAgentDef(),
       stepId: 'review',
       decision: COMPLETE_DECISION,
     });

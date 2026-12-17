@@ -23,6 +23,7 @@ import {
   HANDED_ON_FINDINGS_MAX_COUNT,
   LOCAL_PUBLISH_PULL_REQUEST_MARKER,
   NEEDS_SETUP_FINDING_KIND,
+  PULL_REQUEST_BODY_CAP_CHARS,
   PULL_REQUEST_BODY_MAX_CHARS,
 } from '@aflow/schemas';
 
@@ -30,6 +31,7 @@ import { createHostHandler } from '../handlers/hostHandler.js';
 import {
   CHANGES_KEPT_BESIDE_FINDINGS,
   composePullRequest,
+  INCOMPLETE_REVIEW_CAVEAT,
   NOT_SEEN_IN_BROWSER_LEAD,
   SUMMARY_KEPT_BESIDE_FINDINGS,
 } from '../pullRequestText.js';
@@ -77,6 +79,8 @@ const FINDINGS = [
     line: 412,
     claim: 'The old cache directory is left on disk.',
     state: 'closed',
+    closure: 'fixed',
+    reason: 'Fixed by "Fix the review\'s findings".',
   },
   {
     severity: 'nit',
@@ -203,7 +207,9 @@ describe('host.commit.describe', () => {
     const findings = at('## Findings');
     expect(findings).toBeLessThan(at('### Closed'));
     expect(at('### Closed')).toBeLessThan(
-      at('- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk.'),
+      at(
+        '- **major** `scripts/verify-commit.mjs:412` — The old cache directory is left on disk. Closed: Fixed by "Fix the review\'s findings".',
+      ),
     );
     expect(at('### Left open')).toBeLessThan(
       at('- **nit** `scripts/check-tests.mjs` — The constant is named for the old default.'),
@@ -355,6 +361,269 @@ describe('composePullRequest', () => {
     expect(huge.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
   });
 
+  it("caps a description past GitHub's limit below it, keeping the title, the summary, what changes and the verification, and saying where it stops", () => {
+    const check = {
+      passed: true,
+      summary: '`node scripts/verify-commit.mjs` passed.',
+      tail: CHECK_TAIL,
+    };
+    const summary = `The publication's own account. ${'z'.repeat(PULL_REQUEST_BODY_MAX_CHARS)}`;
+    const composed = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        title: 'Their title',
+        summary: summary.slice(0, PULL_REQUEST_BODY_MAX_CHARS),
+        review: {
+          verdict: 'approve',
+          outcome: 'completed',
+          reviewSummary: `Read every file. ${'r'.repeat(PULL_REQUEST_BODY_MAX_CHARS)}`,
+        },
+        check,
+        gaps: Array.from({ length: 12 }, (_, index) => `Gap ${String(index)}: ${'g'.repeat(7000)}`),
+      }),
+      commits.map((commit) => ({ ...commit, body: `${'x'.repeat(99)}\n`.repeat(400) })),
+    );
+    const { body } = composed;
+
+    expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+    expect(PULL_REQUEST_BODY_CAP_CHARS).toBeLessThan(PULL_REQUEST_BODY_MAX_CHARS);
+    expect(composed.title).toBe('Their title');
+    expect(body.startsWith("The publication's own account. ")).toBe(true);
+    expect(body).toContain('The summary stops here');
+    expect(body).toContain(`## What changes\n\n### ${ROUNDS[0].subject}`);
+    expect(body).toContain("every commit's whole message is on the branch.");
+    // The verification record whole, the review and the gaps cut before it.
+    expect(body).toContain(
+      `## Verification\n\n${check.summary}\n\n\`\`\`\n${CHECK_TAIL.trimEnd()}\n\`\`\`\n\nThe pull request's own checks remain the proof.`,
+    );
+    expect(body).toContain('## Review\n\nThe review of this range returned `approve`.');
+    expect(body).toContain('## Known gaps');
+    expect(body).toContain('This section stops here');
+    expect(body).not.toContain('The description stops here');
+    expect(body.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
+  });
+
+  describe('the closures of earlier rounds', () => {
+    const RULING = {
+      severity: 'major',
+      file: 'docs/plans/320-agents-use-a-browser.md',
+      line: 58,
+      claim: 'The plan names no exit for P2.',
+      state: 'closed',
+      closure: 'out_of_scope',
+      reason: "The operator's word: plan 320 is not this branch's change.",
+    } as const;
+    const FIXED = {
+      severity: 'major',
+      file: 'src/cache.ts',
+      line: 40,
+      claim: 'The cache is never invalidated after a write.',
+      state: 'closed',
+      closure: 'fixed',
+      reason: 'Fixed by "Invalidate the cache on write".',
+    } as const;
+    const REVIEWED = {
+      verdict: 'request_changes',
+      outcome: 'completed',
+      reviewSummary: 'major src/cache.ts:44: a write still leaves the cache entry in place.',
+      findings: [
+        {
+          severity: 'major',
+          file: 'src/cache.ts',
+          line: 44,
+          claim: 'A write still leaves the cache entry in place.',
+          evidence: 'write() returns before invalidate().',
+          reraises: { file: FIXED.file, claim: FIXED.claim },
+        },
+      ],
+    } as const;
+
+    it('lists an out-of-scope ruling under its own heading every round, ahead of the fixed ones', () => {
+      for (const review of [undefined, REVIEWED]) {
+        const composed = composePullRequest(
+          HostCommitDescribeInputSchema.parse({
+            bindingId: 'hb_app',
+            range,
+            findings: [FIXED, RULING],
+            ...(review === undefined ? {} : { review, afterReview: 'fix_before_merge' }),
+          }),
+          commits,
+        );
+        const { body } = composed;
+        expect(body).toContain(
+          "### Ruled out of scope\n\n- **major** `docs/plans/320-agents-use-a-browser.md:58` — The plan names no exit for P2. Ruled out of scope: The operator's word: plan 320 is not this branch's change.",
+        );
+        // The ruling goes on in the hand-on, so the next round's body lists it again.
+        expect(composed.findings).toContainEqual(RULING);
+        if (body.includes('### Closed')) {
+          expect(body.indexOf('### Ruled out of scope')).toBeLessThan(body.indexOf('### Closed'));
+        }
+      }
+    });
+
+    it('lists a fixed closure the review raised again nowhere as fixed, and hands on the live defect in its place', () => {
+      const composed = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          findings: [FIXED, RULING],
+          review: REVIEWED,
+          afterReview: 'fix_before_merge',
+        }),
+        commits,
+      );
+      expect(composed.body).not.toContain('### Closed');
+      expect(composed.body).not.toContain(FIXED.claim);
+      expect(composed.findings).toEqual([
+        {
+          severity: 'major',
+          file: 'src/cache.ts',
+          line: 44,
+          claim: 'A write still leaves the cache entry in place.',
+          state: 'open',
+        },
+        RULING,
+      ]);
+      // The next round takes that hand-on back, and its body lists the defect as no closure.
+      const next = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          findings: composed.findings,
+        }),
+        commits,
+      ).body;
+      expect(next).not.toContain('### Closed');
+      expect(next).toContain(
+        '### Left open\n\n- **major** `src/cache.ts:44` — A write still leaves the cache entry in place.',
+      );
+    });
+  });
+
+  it('cuts the gaps before the review where the record passes its room', () => {
+    const { body } = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        review: { verdict: 'approve', outcome: 'completed', reviewSummary: 'Read every file.' },
+        check: { passed: true, summary: 'passed.' },
+        gaps: Array.from({ length: 12 }, (_, index) => `Gap ${String(index)}: ${'g'.repeat(7000)}`),
+      }),
+      commits,
+    );
+    expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+    const review = body.slice(body.indexOf('## Review'), body.indexOf('## Verification'));
+    expect(review).toContain('Read every file.');
+    expect(review).not.toContain('This section stops here');
+    const gaps = body.slice(body.indexOf('## Known gaps'));
+    expect(gaps).toContain('- Gap 0: ');
+    expect(gaps).toContain('This section stops here');
+    expect(body).toContain("The pull request's own checks remain the proof.");
+  });
+
+  it('keeps the review decision and its override whole at the cap, cutting a long verification record to what fits', () => {
+    const reason = 'The operator said to merge it and fix the cache in the next slice.';
+    const longTail = `${'ok   a test that passed\n'.repeat(4000)}`;
+    for (const reviewSummary of ['Read every file.', `Read every file. ${'r'.repeat(70_000)}`]) {
+      const { body, afterReviewOverride } = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          summary: 'Their own account of the change.',
+          review: {
+            verdict: 'request_changes',
+            outcome: 'completed',
+            reviewSummary,
+            findings: [MINOR_FINDING],
+          },
+          afterReview: 'fix_before_merge',
+          override: { by: 'operator', reason },
+          check: { passed: true, summary: 'passed.', tail: longTail },
+          gaps: GAPS,
+        }),
+        commits,
+      );
+      expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+      expect(body.length).toBeGreaterThan(PULL_REQUEST_BODY_CAP_CHARS - 1000);
+      expect(afterReviewOverride).toEqual({ by: 'operator', reason, overrode: 'fix_before_merge' });
+      const review = body.slice(body.indexOf('## Review'), body.indexOf('## Verification'));
+      expect(review).toContain('The review of this range returned `request_changes`.');
+      expect(review).toContain('Decided after the review: `publish_as_is`');
+      expect(review).toContain(
+        "The push went out on the operator's approval, the word that set the decision aside",
+      );
+      expect(review).toContain(
+        `The decision was \`fix_before_merge\`, set aside by the operator's word: ${reason}`,
+      );
+      const verification = body.slice(
+        body.indexOf('## Verification'),
+        body.indexOf('## Known gaps'),
+      );
+      expect(verification).toContain('ok   a test that passed');
+      expect(verification).toContain('This section stops here');
+      expect(body).toContain('## Known gaps');
+      expect(body).not.toContain('The description stops here');
+      expect(body.endsWith(LOCAL_PUBLISH_PULL_REQUEST_MARKER)).toBe(true);
+    }
+  });
+
+  /**
+   * Each line of `markdown` with whether it renders as code: a line of three
+   * or more backticks opens a fence, and only a line of as many or more
+   * closes it, as CommonMark reads them.
+   */
+  function linesInCode(markdown: string): Array<{ line: string; code: boolean }> {
+    let open: string | undefined;
+    return markdown.split('\n').map((line) => {
+      if (open === undefined) {
+        open = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1];
+        return { line, code: open !== undefined };
+      }
+      const close = /^ {0,3}(`{3,}) *$/.exec(line)?.[1];
+      if (close !== undefined && close.length >= open.length) open = undefined;
+      return { line, code: true };
+    });
+  }
+
+  it('closes the fence of a verification record it cuts, so every section after it renders as Markdown, not code', () => {
+    for (const tail of [
+      'ok   a test that passed\n'.repeat(4000),
+      `${'ok   a test that printed ``` and passed\n'.repeat(3000)}`,
+    ]) {
+      const { body } = composePullRequest(
+        HostCommitDescribeInputSchema.parse({
+          bindingId: 'hb_app',
+          range,
+          summary: 'Their own account of the change.',
+          review: {
+            verdict: 'request_changes',
+            outcome: 'completed',
+            reviewSummary: 'Read every file.',
+            findings: [MINOR_FINDING],
+          },
+          afterReview: 'publish_as_is',
+          check: { passed: true, summary: 'passed.', tail },
+          gaps: GAPS,
+        }),
+        commits,
+      );
+      expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_CAP_CHARS);
+      expect(body.length).toBeGreaterThan(PULL_REQUEST_BODY_CAP_CHARS - 1000);
+      const lines = linesInCode(body);
+      const verification = lines.findIndex(({ line }) => line === '## Verification');
+      const cutNote = lines.findIndex(({ line }) => line.startsWith('This section stops here'));
+      expect(verification).toBeGreaterThan(-1);
+      expect(cutNote).toBeGreaterThan(verification);
+      expect(lines.slice(verification + 1, cutNote).some(({ code }) => code)).toBe(true);
+      const after = lines.slice(cutNote);
+      expect(after.filter(({ code }) => code)).toEqual([]);
+      for (const heading of ['## Known gaps', '## Findings', LOCAL_PUBLISH_PULL_REQUEST_MARKER]) {
+        expect(after.some(({ line }) => line === heading)).toBe(true);
+      }
+    }
+  });
+
   /** A finding as Local Code Review returns it, its evidence and suggestion beside what the record reads. */
   const REVIEW_FINDING = {
     severity: 'major',
@@ -383,7 +652,7 @@ describe('composePullRequest', () => {
       ...(afterReview !== undefined ? { afterReview } : {}),
     });
 
-  it("hands on the latest review's findings as the open ones, replacing the earlier rounds', with only what the record reads", () => {
+  it("hands on the latest review's findings as the open ones, replacing the earlier rounds' open ones and carrying their closed ones", () => {
     const composed = composePullRequest(reviewed('fix_before_merge'), commits);
     expect(composed.findings).toEqual([
       {
@@ -393,8 +662,10 @@ describe('composePullRequest', () => {
         claim: 'The cache is never invalidated after a write.',
         state: 'open',
       },
+      FINDINGS[0],
     ]);
-    // Round after round, what goes on is one review's findings, never every round's.
+    // Round after round, what goes on is one review's open findings, never every
+    // round's, with the closed ones carried for a later review to re-check.
     const next = composePullRequest(
       HostCommitDescribeInputSchema.parse({
         bindingId: 'hb_app',
@@ -409,7 +680,8 @@ describe('composePullRequest', () => {
       }),
       commits,
     );
-    expect(next.findings).toHaveLength(1);
+    expect(next.findings).toHaveLength(2);
+    expect(next.findings).toContainEqual(FINDINGS[0]);
   });
 
   it("says each finding once where nothing merges past it: the earlier rounds' listed, this review's in its own summary", () => {
@@ -434,7 +706,7 @@ describe('composePullRequest', () => {
     expect(body).not.toContain(REVIEW_FINDING.evidence);
   });
 
-  it('passes on the open findings it was given where no review of its own finished', () => {
+  it('passes on every finding it was given, closed and open, where no review of its own finished', () => {
     for (const review of [
       undefined,
       { verdict: null, outcome: 'failed', reviewSummary: null, findings: null },
@@ -448,7 +720,11 @@ describe('composePullRequest', () => {
         }),
         commits,
       );
-      expect(composed.findings).toEqual(FINDINGS.filter((f) => f.state === 'open'));
+      // The open ones first, then the closed ones, whatever their severity.
+      expect(composed.findings).toEqual([
+        ...FINDINGS.filter((f) => f.state === 'open'),
+        ...FINDINGS.filter((f) => f.state === 'closed'),
+      ]);
     }
   });
 
@@ -726,6 +1002,43 @@ describe('composePullRequest', () => {
     }
   });
 
+  it("records the publication's own decision on a review that could not finish, its reason, and on a push the CI caveat", () => {
+    const reason =
+      "The review ended without a result after its one retry, or could not start. That lies in the environment, not the change. The folder's checks ran and passed on this commit, so the branch is pushed.";
+    const pushed = composePullRequest(
+      HostCommitDescribeInputSchema.parse({
+        bindingId: 'hb_app',
+        range,
+        review: { verdict: null, outcome: 'failed', reviewSummary: null, findings: null },
+        incompleteReview: { decision: 'push', reason },
+        check: { passed: true, summary: '`node scripts/verify-commit.mjs` passed.' },
+      }),
+      commits,
+    );
+    expect(pushed.body).toContain(
+      `Decided where the review could not finish: \`push\`, without asking the operator. ${reason}`,
+    );
+    expect(pushed.body).toContain(INCOMPLETE_REVIEW_CAVEAT);
+    expect(INCOMPLETE_REVIEW_CAVEAT).toContain("the pull request's required CI checks");
+    // Within the review's record, so no length of the rest pushes it out.
+    const review = pushed.body.slice(pushed.body.indexOf('## Review'));
+    expect(review.indexOf(INCOMPLETE_REVIEW_CAVEAT)).toBeLessThan(
+      review.indexOf('## Verification'),
+    );
+    // Nothing was decided on findings, so no rounds decision is recorded beside it.
+    expect(pushed.afterReview).toBeUndefined();
+    expect(pushed.body).not.toContain('Decided after the review');
+
+    for (const decision of ['fix', 'hold'] as const) {
+      const kept = bodyOf({ incompleteReview: { decision, reason: 'Why it stays.' } });
+      expect(kept).toContain(
+        `Decided where the review could not finish: \`${decision}\`, without asking the operator. Why it stays.`,
+      );
+      expect(kept).not.toContain(INCOMPLETE_REVIEW_CAVEAT);
+    }
+    expect(bodyOf({})).not.toContain('Decided where the review could not finish');
+  });
+
   it('records the fix_before_merge the rounds rule makes of a finished review that found nothing and did not approve', () => {
     const composed = composePullRequest(
       HostCommitDescribeInputSchema.parse({
@@ -796,7 +1109,9 @@ describe('composePullRequest', () => {
       file: 'src/earlier.ts',
       line: index + 1,
       claim: `Earlier ${String(index)}: ${'a round before this one found it. '.repeat(40)}`,
-      state: index % 2 === 0 ? ('closed' as const) : ('open' as const),
+      ...(index % 2 === 0
+        ? { state: 'closed' as const, closure: 'fixed' as const, reason: 'Fixed.' }
+        : { state: 'open' as const }),
     }));
     const compose = (summary: string, withCommits = commits) =>
       composePullRequest(

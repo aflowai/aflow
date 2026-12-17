@@ -35,6 +35,7 @@ import {
 import { getCatalogEntry, uncomposedListingReason } from '@aflow/platform-artifacts';
 import { applyApiDefinitions } from '../stagedChange/bundleInstallContent.js';
 import { applyBundledAgents } from '../stagedChange/applyBundledAgents.js';
+import { invalidateSpaceContextForStoreWrites } from '../stagedChange/spaceContextInvalidation.js';
 import { deriveInstallProvenance, isListingOnTenantShelf } from './storeDerivations.js';
 import { listStoreInstalls } from './storeInstallProvenance.js';
 import { readTemplateReadiness } from './spaceReadiness.js';
@@ -324,6 +325,14 @@ export async function executeSpaceTemplateInstall(
     for (const invalidation of outcome.invalidations) {
       await publishStoreInstallInvalidations(redis, tenantId, outcome.space.spaceId, invalidation);
     }
+    // Each bundle's invalidation above covers the skills and agents it wrote.
+    await invalidateSpaceContextForStoreWrites(redis, tenantId, outcome.space.spaceId, {
+      agents:
+        outcome.response.result.kind === 'space'
+          ? outcome.response.result.installedAgentSlugs.length
+          : 0,
+      skills: 0,
+    });
     await redis.set(
       idempotencyRedisKey,
       JSON.stringify(outcome.response),

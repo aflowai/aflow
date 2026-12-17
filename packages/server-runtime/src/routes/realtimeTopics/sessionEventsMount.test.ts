@@ -10,7 +10,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { SessionId, TenantId } from '@aflow/schemas';
 import { readForSubscribe } from './sessionEvents.js';
-import type { LatestResult, TailAfterResult } from '../../services/sessionTail.js';
+import type { LatestResult, TailAfterResult } from '@aflow/cybernetic-runtime';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001' as TenantId;
 const SESSION = '00000000-0000-4000-8000-000000000001' as SessionId;

@@ -131,7 +131,7 @@ export interface SandboxWidening {
   readonly gitDir?: string;
   /**
    * What the writable root reads outside the binding's root and never writes:
-   * the repository's object store and its installations, each where it lies
+   * the repository's object stores, each where it lies
    * outside the folder (`borrowedReads`, `worktree.ts`).
    */
   readonly borrowedReads?: readonly string[];
@@ -151,7 +151,7 @@ export interface SandboxWidening {
  * Reads are denied under home and open elsewhere, so what is enumerated under
  * "reads" is what is re-allowed inside home; the clone, kept in the executor's
  * scratch outside home, is readable whole either way. For a folder that holds
- * its repository's object store and installations, the run may:
+ * its repository's object store, the run may:
  *
  * - read the folder; its agent scratch; the folder's place in the clone; the
  *   clone's git directory; the toolchains (`toolchainReadPaths`), the machine's
@@ -169,10 +169,9 @@ export interface SandboxWidening {
  * clone borrows from outside the folder (`borrowedReads`, `worktree.ts`): the
  * repository's object store, which holds every object the clone has, wherever
  * it lies outside the folder — a folder inside a repository, a linked
- * worktree, a submodule, a separate git directory — and each installation in
- * the repository outside the folder, where the clone's mirrored dependencies
- * lead. Without them, inside the run the clone's git cannot read HEAD's tree
- * and a dependency installed outside the folder does not resolve.
+ * worktree, a submodule, a separate git directory. Without it, inside the run
+ * the clone's git cannot read HEAD's tree. The clone's installed dependencies
+ * are its own copies, so no installation of the folder's is among them.
  */
 export function checkoutWidening(
   checkout: { readonly workDir: string; readonly gitDir: string },

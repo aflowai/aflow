@@ -27,7 +27,7 @@ import type {
 } from '../types.js';
 import { InputResolutionError } from '../types.js';
 import { deriveExecutionRunId, deriveLogicalExecutionId } from './correlation.js';
-import { retrievePayloadForTenant } from './payloadAccess.js';
+import { payloadExistsForTenant, retrievePayloadForTenant } from './payloadAccess.js';
 
 export async function buildExecutionContext(
   deps: ExecutorDependencies,
@@ -148,6 +148,9 @@ export async function buildExecutionContext(
       const data = await retrievePayloadForTenant({ payloadStore, ref, tenantId });
       return data as T;
     },
+
+    payloadExists: async (ref: PayloadRef): Promise<boolean> =>
+      await payloadExistsForTenant({ payloadStore, ref, tenantId }),
 
     writePayload: async (
       kind: ExecutorPayloadKind,

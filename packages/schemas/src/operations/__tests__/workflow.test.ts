@@ -134,14 +134,22 @@ describe('WorkflowPatchInputSchema', () => {
     ).toThrow();
   });
 
-  it('requires at least one op', () => {
+  it('requires at least one op or a recomposed task', () => {
     expect(() =>
       WorkflowPatchInputSchema.parse({
         slug: 'my-workflow',
         why: 'Raise the cap.',
         operations: [],
       }),
-    ).toThrow();
+    ).toThrow('Pass operations, recompose, or both');
+    const recompose = { task: { type: 'agent', taskId: 'answer', kind: 'transformer', goal: 'x' } };
+    const parsed = WorkflowPatchInputSchema.parse({
+      slug: 'my-workflow',
+      why: 'Redesign.',
+      recompose,
+    });
+    expect(parsed.operations).toEqual([]);
+    expect(parsed.recompose).toEqual(recompose);
   });
 
   it('rejects > 50 ops', () => {
@@ -202,6 +210,20 @@ describe('WorkflowPatchOutputSchema', () => {
     });
     expect(parsed.applied).toHaveLength(1);
     expect(parsed.warning).toContain('active run');
+  });
+
+  it('declares the carried eval criterion removals with a description the agent reads', () => {
+    const field = WorkflowPatchOutputSchema.shape.carriedEvalCriterionRemovals;
+    expect(field.description).toContain('Ratifying the proposal removes them');
+    const parsed = WorkflowPatchOutputSchema.parse({
+      id: '11111111-1111-1111-1111-111111111111',
+      slug: 'my-workflow',
+      revision: 6,
+      status: 'approved',
+      applied: [],
+      carriedEvalCriterionRemovals: ['gross-exposure-within-cap'],
+    });
+    expect(parsed.carriedEvalCriterionRemovals).toEqual(['gross-exposure-within-cap']);
   });
 });
 
@@ -784,7 +806,6 @@ describe('WorkflowRunStartInputSchema — strict keys', () => {
       inputs: { competitionSlug: 'titanic' },
       wait: 'until_complete',
       concurrency: 'allow_concurrent',
-      acknowledgeOperatorCancel: true,
     });
     expect(parsed.inputs).toEqual({ competitionSlug: 'titanic' });
   });

@@ -26,6 +26,8 @@ import {
   getSessionState,
   getStepState,
   markSessionDirty,
+  readAgentLinkCalls,
+  readAgentLinkTurns,
   updateSessionState,
   updateStepState,
   removeWaitingChild,
@@ -34,6 +36,9 @@ import {
 } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import { extractVirtualPathToolCallIds, type ToolOutputIndex } from '@aflow/memory-paths';
+import { AGENT_LINK_ASK_OPERATION_ID, agentLinkCallsPerRootRun } from '@aflow/schemas';
+import { buildAgentLinkAnswer, readAnsweredBy } from './agentLinkAnswer.js';
+import { readLinkConversation } from './linkedConversation.js';
 
 /**
  * Structured error info passed from the caller. Preferred over inline-ref
@@ -46,6 +51,20 @@ export interface ChildErrorInfo {
   message?: string;
   classification?: string;
   retryable?: boolean;
+}
+
+/** The linked calls the root run of a linked session's conversation has made (Plan 351 D9). */
+async function linkedCallsMade(
+  redis: Redis,
+  tenantId: string,
+  childState: Pick<SessionHotState, 'linkConversationJson'>,
+): Promise<{ made: number; perRootRun: number }> {
+  const conversation = readLinkConversation(childState);
+  return {
+    made:
+      conversation !== null ? await readAgentLinkCalls(redis, tenantId, conversation.rootRunId) : 0,
+    perRootRun: agentLinkCallsPerRootRun(),
+  };
 }
 
 export async function resumeParentOnChildComplete(
@@ -220,7 +239,25 @@ export async function resumeParentOnChildComplete(
     }
   }
 
-  if (childStatus === 'SUCCEEDED') {
+  // A question over an agent link answers with the target's words as untrusted
+  // data, who answered, and what it cost (Plan 351 D7, D8). Nothing else of
+  // the target space crosses the link, so no tool output is forwarded.
+  const isLinkedCall = stepState.operationId === AGENT_LINK_ASK_OPERATION_ID;
+  const linkAnswer =
+    isLinkedCall && childStatus === 'SUCCEEDED'
+      ? buildAgentLinkAnswer({
+          linkedSessionId: childRunId,
+          childState,
+          childOutput: outputData['childOutput'],
+          answeredBy: readAnsweredBy(stepState.outputRef),
+          ...(childState.linkTurnsOf !== undefined
+            ? { turnsTaken: await readAgentLinkTurns(redis, tenantId, childState.linkTurnsOf) }
+            : {}),
+          calls: await linkedCallsMade(redis, tenantId, childState),
+        })
+      : undefined;
+
+  if (childStatus === 'SUCCEEDED' && !isLinkedCall) {
     await forwardCompletedChildOutputs(
       redis,
       tenantId,
@@ -232,7 +269,7 @@ export async function resumeParentOnChildComplete(
     );
   }
 
-  const outputRef = `inline:${Buffer.from(JSON.stringify(outputData)).toString('base64')}`;
+  const outputRef = `inline:${Buffer.from(JSON.stringify(linkAnswer ?? outputData)).toString('base64')}`;
 
   const baseResult = {
     messageVersion: 1 as const,
@@ -245,7 +282,11 @@ export async function resumeParentOnChildComplete(
     operationId: ((stepState.operationId as OperationId | undefined) ??
       'agent.control.delegate') as OperationId,
     attempt: (stepState.attempt as number | undefined) ?? 1,
-    idempotencyKey: `subflow-complete:${childRunId}` as IdempotencyKey,
+    // A linked session answers one call per question of its conversation, so
+    // the key names the call as well (Plan 351 P5).
+    idempotencyKey: (isLinkedCall
+      ? `subflow-complete:${childRunId}:${parentStepExecutionId}`
+      : `subflow-complete:${childRunId}`) as IdempotencyKey,
     resolvedInputRef: (stepState.inputRef as string | undefined) ?? '',
     durationMs: 0,
     traceId: ((parentState.traceId as TraceId | undefined) ?? '') as TraceId,

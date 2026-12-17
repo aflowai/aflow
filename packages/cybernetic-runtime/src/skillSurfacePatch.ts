@@ -4,15 +4,29 @@ import {
   workflowDocPath,
   ensureWorkflowRevisionSnapshot,
 } from '@aflow/database';
-import type { SkillManifest, SkillValidity, TenantId } from '@aflow/schemas';
-import { WorkflowSchema, SkillManifestSchema } from '@aflow/schemas';
+import type { CyberneticEvalSuite, SkillManifest, SkillValidity, TenantId } from '@aflow/schemas';
+import { CyberneticEvalSuiteSchema, WorkflowSchema, SkillManifestSchema } from '@aflow/schemas';
 import { isPlatformWorkflowSlug } from '@aflow/platform-artifacts';
 
 import { resolveSkillForWorkflow } from './skill.js';
-import { materializeAndValidateSkillConfig } from './skillValidity/skillValidity.js';
+import {
+  materializeAndValidateSkillConfig,
+  renderCampaignRefRefusal,
+  validateCampaignParameterization,
+} from './skillValidity/skillValidity.js';
 import { manifestAuthoringToken, type SkillAuthoringContext } from './skillAuthoringSnapshot.js';
 
 const manifestPath = (skillId: string): string => `/skills/${skillId}/manifest.json`;
+const evalSuitePath = (slug: string): string => `/evals/${slug}/suite.json`;
+
+function parseSuite(raw: string): CyberneticEvalSuite | null {
+  try {
+    const parsed = CyberneticEvalSuiteSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 const ACTOR = 'operator:surface-patch';
 
 /**
@@ -206,6 +220,35 @@ export async function applySkillSurfacePatch(
         detail: 'The edited skill failed validation.',
         details: { diagnostics: validity.diagnostics },
       };
+    }
+
+    // A contract edit is checked against the eval suite too. This save never
+    // carries eval changes, so a field a suite criterion still reads cannot be
+    // removed or renamed here. The refusal names the criterion to change first.
+    if (patch.manifest && mergedManifest) {
+      const suitePath = mergedManifest.evalSuiteRef ?? evalSuitePath(slug);
+      const suiteDoc = await txRepo.getByPath(suitePath, ctx.spaceId);
+      const suite = suiteDoc?.inlineContent ? parseSuite(suiteDoc.inlineContent) : null;
+      if (suite) {
+        const diagnostics = validateCampaignParameterization(
+          {
+            contract: mergedManifest.campaign,
+            goal: mergedManifest.goal,
+            goalCriteria: suite.goalCriteria,
+            trajectoryCriteria: suite.trajectoryCriteria,
+          },
+          suite.taskCriteria,
+        ).filter((d) => d.severity === 'error' && d.criterionName !== undefined);
+        if (diagnostics.length > 0) {
+          return {
+            ok: false,
+            status: 422,
+            code: 'eval_suite_reads_removed_field',
+            detail: renderCampaignRefRefusal(diagnostics, { suitePath }),
+            details: { diagnostics },
+          };
+        }
+      }
     }
 
     // -- Persist (atomic) --

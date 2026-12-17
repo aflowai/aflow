@@ -234,6 +234,122 @@ describe('applyOpsToSnapshot — manifest ops', () => {
     }
   });
 
+  describe('a contract field a task criterion reads', () => {
+    function capSuite(): CyberneticEvalSuite {
+      return {
+        createdAt: '2026-06-11T00:00:00.000Z',
+        updatedAt: '2026-06-11T00:00:00.000Z',
+        createdBy: 'coach',
+        goalCriteria: [],
+        trajectoryCriteria: [],
+        weights: { goal: 0.4, task: 0.4, trajectory: 0.2 },
+        taskCriteria: {
+          'do-thing': [
+            {
+              type: 'threshold',
+              name: 'unrelated-check',
+              metric: 'score',
+              operator: 'gte',
+              target: 1,
+            },
+            {
+              type: 'threshold',
+              name: 'gross-exposure-within-cap',
+              metric: 'grossExposurePct',
+              operator: 'lte',
+              target: { $campaign: 'maxGrossExposurePct' },
+            },
+          ],
+        },
+      } as CyberneticEvalSuite;
+    }
+    const capManifest = () =>
+      makeManifest({
+        campaign: {
+          fields: {
+            ...CONTRACT.fields,
+            maxGrossExposurePct: { schema: { type: 'number' }, label: 'Gross exposure cap' },
+          },
+        },
+      });
+    const removeField = {
+      op: 'campaign.field.remove',
+      fieldKey: 'maxGrossExposurePct',
+      rationale: 'The campaign holds no cap.',
+    } as StagedChangeOp;
+
+    it('applies when the proposal carries the removal of the criterion reading it', () => {
+      const result = applyOpsToSnapshot({
+        workflow: makeWorkflow(),
+        evalSuites: new Map([['kaggle-opt', capSuite()]]),
+        manifest: capManifest(),
+        ops: [
+          removeField,
+          {
+            op: 'eval.criterion.remove',
+            skillSlug: 'kaggle-opt',
+            criterionId: 'gross-exposure-within-cap',
+            rationale: 'Reads the removed cap.',
+          } as StagedChangeOp,
+        ],
+        targetSlug: 'kaggle-opt',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.candidateManifest?.campaign?.fields['maxGrossExposurePct']).toBeUndefined();
+      const names = (
+        result.candidateEvalSuites.get('kaggle-opt')?.taskCriteria['do-thing'] ?? []
+      ).map((c) => c.name);
+      expect(names).toEqual(['unrelated-check']);
+    });
+
+    it('refuses the removal alone, naming the criterion, its suite and the remedy', () => {
+      const result = applyOpsToSnapshot({
+        workflow: makeWorkflow(),
+        evalSuites: new Map([['kaggle-opt', capSuite()]]),
+        manifest: capManifest(),
+        ops: [removeField],
+        targetSlug: 'kaggle-opt',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failureCode).toBe('campaign_ref:campaign_ref_unknown_field');
+      expect(result.failureDetail).toContain("Eval criterion 'gross-exposure-within-cap'");
+      expect(result.failureDetail).toContain("task 'do-thing'");
+      expect(result.failureDetail).toContain('/evals/kaggle-opt/suite.json');
+      expect(result.failureDetail).toContain('eval.criterion.remove');
+      // The operator reads a sentence, not the validator's code-prefixed string.
+      expect(result.failureDetail.startsWith('campaign_ref_unknown_field')).toBe(false);
+      expect(result.diagnostics?.[0]).toMatchObject({
+        criterionName: 'gross-exposure-within-cap',
+        taskId: 'do-thing',
+        field: 'maxGrossExposurePct',
+      });
+    });
+
+    it('refuses an unrelated eval change on a suite already reading an undeclared field', () => {
+      const result = applyOpsToSnapshot({
+        workflow: makeWorkflow(),
+        evalSuites: new Map([['kaggle-opt', capSuite()]]),
+        manifest: makeManifest(),
+        campaign: { contract: CONTRACT, goal: PARAM_GOAL },
+        ops: [
+          {
+            op: 'eval.criterion.remove',
+            skillSlug: 'kaggle-opt',
+            criterionId: 'unrelated-check',
+            rationale: 'Noise.',
+          } as StagedChangeOp,
+        ],
+        targetSlug: 'kaggle-opt',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failureDetail).toContain("Eval criterion 'gross-exposure-within-cap'");
+      expect(result.failureDetail).toContain('To clear it:');
+    });
+  });
+
   it('returns target_skill_missing when manifest ops are staged but no manifest snapshot', () => {
     const result = applyOpsToSnapshot({
       workflow: makeWorkflow(),

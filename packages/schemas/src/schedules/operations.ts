@@ -6,18 +6,40 @@ import {
   ScheduleKindSchema,
   ScheduleStatusSchema,
   FlowScheduleSchema,
+  SCHEDULE_NAME_MAX_LENGTH,
 } from './schedule.js';
 import { SCHEDULE_RENEWAL_WINDOW } from './renewal.js';
+import { WakeOperationRegistrations } from './wake.js';
 
 // ============================================================================
 // Guardrail constants
 // ============================================================================
 
-/** Hard cap on maxFirings for agent-created schedules */
-export const MAX_FIRINGS_CAP = 50;
+/**
+ * The firing ceiling of an event-driven (onFlowComplete) schedule: the one it
+ * gets where its creator names none, and the highest it may be given. It has
+ * no expiresAt and no minimum interval, and one whose target is its own
+ * source starts itself again each time it ends, so only this ceiling stops
+ * that loop. A cron schedule has neither problem: it fires at most once a
+ * minute and ends at its expiresAt, so it has no ceiling unless one is named.
+ */
+export const EVENT_SCHEDULE_MAX_FIRINGS = 50;
+
+/** Why an event-driven schedule may not take the ceiling it was given. */
+export function eventScheduleCeilingRefusal(maxFirings: number): string {
+  return `maxFirings ${String(maxFirings)} is above ${String(EVENT_SCHEDULE_MAX_FIRINGS)}, the most an onFlowComplete schedule may fire. One whose target is its own source starts itself again each time it ends, and only this ceiling stops it. Name ${String(EVENT_SCHEDULE_MAX_FIRINGS)} or fewer.`;
+}
 
 /** Maximum future horizon for one-shot schedules (90 days) */
 export const ONE_SHOT_MAX_HORIZON_DAYS = 90;
+
+/**
+ * How near an active schedule of the same agent a one-shot for target self may
+ * fire. Two sessions of one agent starting inside it share one folder, so the
+ * create is refused and the caller retimes it. It is never folded into the
+ * existing schedule, which would change what the caller asked for.
+ */
+export const ONE_SHOT_COLLISION_WINDOW_MINUTES = 5;
 
 /** Minimum cron interval in seconds (60s = 1/min) */
 export const MIN_CRON_INTERVAL_SECONDS = 60;
@@ -154,9 +176,9 @@ const RENEWAL_EXCLUDED_FIELDS = [
 ] as const;
 
 /**
- * A renewal is `renews` alone. Checked on the input as sent, before defaults
- * fill `maxFirings` and `timezone`: after them, a value the caller sent and
- * one the schema supplied look the same.
+ * A renewal is `renews` alone. Checked on the input as sent, before the
+ * default fills `timezone`: after it, a value the caller sent and one the
+ * schema supplied look the same.
  */
 function refuseRenewalExtras(raw: unknown, ctx: z.RefinementCtx): unknown {
   if (typeof raw !== 'object' || raw === null || !('renews' in raw)) return raw;
@@ -173,6 +195,28 @@ function refuseRenewalExtras(raw: unknown, ctx: z.RefinementCtx): unknown {
   return raw;
 }
 
+/**
+ * An ISO 8601 datetime with `Z` or a UTC offset, normalised to the UTC
+ * instant. The datetime format admits offsets such as `+24:00` that Date
+ * cannot read; those are reported as a validation issue naming `field`.
+ */
+function utcInstantDatetime(field: string) {
+  return z
+    .string()
+    .datetime({ offset: true })
+    .transform((value, ctx) => {
+      const instant = new Date(value);
+      if (Number.isNaN(instant.getTime())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${field} is not a valid datetime (out-of-range UTC offset)`,
+        });
+        return z.NEVER;
+      }
+      return instant.toISOString();
+    });
+}
+
 const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
   renews: z
     .string()
@@ -182,8 +226,14 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
       `Renew this recurring schedule instead of describing a new one: the successor copies its target, cron, timezone, input, maxFirings and expiresAt, and the schedule it renews expires as the successor takes over. Allowed only within ${String(SCHEDULE_RENEWAL_WINDOW)} firings of its maxFirings while it is active — agent.schedule.get reports renewalDue — and only for the schedule's own creator. A schedule has one successor: renewing it again returns that successor.`,
     ),
 
-  /** Human-readable name (required unless renewing) */
-  name: z.string().min(1).max(200).optional(),
+  name: z
+    .string()
+    .min(1)
+    .max(SCHEDULE_NAME_MAX_LENGTH)
+    .optional()
+    .describe(
+      "The schedule's name, required unless renewing. A schedule is named by its creator, its target, its name, its kind and, for on_completion, its source agent. A create that matches an active schedule of the same creator on all of them replaces that schedule. Schedules of different creators never replace each other, and neither do schedules of different kinds or sources. Give each schedule of one target and kind its own name to keep them side by side.",
+    ),
 
   /** Why this schedule exists */
   description: z.string().max(2000).optional(),
@@ -208,8 +258,8 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
 
   // --- Trigger (exactly one of scheduledAt, cron, or onFlowComplete) ---
 
-  /** One-shot: fire once at this datetime (ISO 8601). */
-  scheduledAt: z.string().datetime().optional(),
+  /** One-shot: fire once at this datetime (ISO 8601, `Z` or a UTC offset), stored as the UTC instant. */
+  scheduledAt: utcInstantDatetime('scheduledAt').optional(),
 
   /** Recurring: cron expression (e.g., '0 9 * * 1-5' = weekdays at 9am). */
   cron: z.string().max(100).optional(),
@@ -253,14 +303,13 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
     .number()
     .int()
     .positive()
-    .max(MAX_FIRINGS_CAP)
-    .default(MAX_FIRINGS_CAP)
+    .optional()
     .describe(
-      `How many times this schedule may fire before it expires. The schedule also expires by time via expiresAt, whichever comes first. Defaults to ${String(MAX_FIRINGS_CAP)}, which comfortably covers a daily cron over a multi-week window — set it lower to cap the run tighter. A one-shot (scheduledAt) always fires exactly once regardless.`,
+      `How many times this schedule may fire before it expires. Omit it and a cron schedule has no firing ceiling: it runs until its expiresAt or until its owner deletes it. An onFlowComplete schedule stops after ${String(EVENT_SCHEDULE_MAX_FIRINGS)} firings without one, and may name at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)}. A one-shot (scheduledAt) always fires exactly once regardless. The conversation that created the schedule is told before a ceiling or an expiresAt ends it.`,
     ),
 
-  /** Auto-expire after this datetime (ISO 8601). Auto-set for recurring schedules if omitted. */
-  expiresAt: z.string().datetime().optional(),
+  /** Auto-expire after this datetime (ISO 8601, `Z` or a UTC offset), stored as the UTC instant. Auto-set for recurring schedules if omitted. */
+  expiresAt: utcInstantDatetime('expiresAt').optional(),
 
   /** Arbitrary metadata */
   metadata: z.record(z.unknown()).optional(),
@@ -343,6 +392,17 @@ const FlowScheduleCreateFieldsSchema = scheduleOpInput('create', {
       path: ['cron'],
     });
   }
+  if (
+    data.onFlowComplete !== undefined &&
+    data.maxFirings !== undefined &&
+    data.maxFirings > EVENT_SCHEDULE_MAX_FIRINGS
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: eventScheduleCeilingRefusal(data.maxFirings),
+      path: ['maxFirings'],
+    });
+  }
 });
 
 export const FlowScheduleCreateInputSchema = z.preprocess(
@@ -356,10 +416,16 @@ export const FlowScheduleCreateOutputSchema = z.object({
   name: z.string(),
   kind: ScheduleKindSchema,
   status: ScheduleStatusSchema,
-  maxFirings: z.number().int().positive(),
+  maxFirings: z.number().int().positive().nullable(),
   nextFireAt: z.string().datetime().nullish(),
   expiresAt: z.string().datetime().nullish(),
   createdAt: z.string().datetime(),
+  replacedScheduleIds: z
+    .array(z.string().uuid())
+    .optional()
+    .describe(
+      'The active schedules of the same creator, target, name, kind and source that this one replaced. They are deleted and no longer fire. Absent when none was replaced.',
+    ),
 });
 export type FlowScheduleCreateOutput = z.infer<typeof FlowScheduleCreateOutputSchema>;
 
@@ -449,20 +515,22 @@ export const FlowScheduleUpdateInputSchema = scheduleOpInput('update', {
     .describe(
       'The whole run input, replacing the stored one. agent.schedule.get returns it under the same name.',
     ),
-  expiresAt: z
-    .string()
-    .datetime()
+  expiresAt: utcInstantDatetime('expiresAt')
     .nullable()
     .optional()
-    .describe('Recurring schedules require an expiry and cannot clear it.'),
+    .describe(
+      'ISO 8601 with Z or a UTC offset, stored as the UTC instant. Recurring schedules require an expiry and cannot clear it.',
+    ),
   maxFirings: z
     .number()
     .int()
     .positive()
     .nullable()
     .optional()
-    .describe('Cron and event-driven schedules require a firing limit and cannot clear it.'),
-  name: z.string().max(200).optional(),
+    .describe(
+      `null clears the firing ceiling of a cron schedule, which then runs until its expiresAt. An event-driven schedule requires a ceiling of at most ${String(EVENT_SCHEDULE_MAX_FIRINGS)} and cannot clear it.`,
+    ),
+  name: z.string().max(SCHEDULE_NAME_MAX_LENGTH).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
 export type FlowScheduleUpdateInput = z.infer<typeof FlowScheduleUpdateInputSchema>;
@@ -549,6 +617,7 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
       'Schedule an agent to run at a specific time, on a cron, or when another agent completes. ' +
       'Choose action: "start_run" (requires target — PersistentAgentTarget or "self") or "resume_run" (requires targetRunId, "self" = current run). ' +
       "The input object is passed as the scheduled run's input. " +
+      'A schedule is named by its creator, its target, its name, its kind and, for on_completion, its source agent. A create that matches an active schedule on all of them replaces it, and replacedScheduleIds names the one replaced. ' +
       'A recurring schedule near its maxFirings is renewed with renews: <scheduleId> alone — one successor per schedule.',
     tags: ['schedule', 'flow', 'automation'],
     idempotency: 'non_idempotent',
@@ -569,8 +638,10 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
       pitfalls: [
         'input is required — use { input: <value>, config?: {...} } format',
         'For agent flows, input.input is a string prompt',
-        `maxFirings is at most ${String(MAX_FIRINGS_CAP)} and defaults to it; a recurring schedule that must outlast it is renewed with renews, which keeps its expiresAt`,
+        'A cron schedule has no firing ceiling unless maxFirings names one. It ends at its expiresAt, 30 days unless set. One given a ceiling is renewed with renews, which keeps its expiresAt',
         "A run that renews the schedule which started it needs that schedule's id: put { $schedule: 'id' } in the schedule's input",
+        'A create with the target, name, kind and source of an active schedule of the same creator replaces it. Arming the next wake under the same name leaves one wake, not two. Another creator keeps their schedule of that name. A cron schedule and an on_completion schedule of one name coexist, and so do on_completion schedules of different source agents. A schedule that must run beside another of the same target and kind needs its own name',
+        `A one-shot with target "self" is refused within ${String(ONE_SHOT_COLLISION_WINDOW_MINUTES)} minutes either side of an active schedule that starts the same agent. The refusal names that schedule and its fire time. Pick a scheduledAt outside the window`,
       ],
       minimalExampleInput: {
         name: 'Check tax reports',
@@ -719,4 +790,5 @@ export const ScheduleOperationRegistrations: OperationRegistration[] = [
     inputZod: SnoozeInputSchema,
     outputZod: SnoozeOutputSchema,
   },
+  ...WakeOperationRegistrations,
 ];

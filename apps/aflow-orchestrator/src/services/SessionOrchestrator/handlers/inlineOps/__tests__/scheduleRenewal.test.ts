@@ -5,7 +5,6 @@ import type { Redis } from 'ioredis';
 import type { AgentScheduleRow, NewAgentScheduleRow } from '@aflow/database';
 import {
   AgentDefinitionSchema,
-  MAX_FIRINGS_CAP,
   SCHEDULE_RENEWAL_WINDOW,
   StepResultMessageSchema,
   skillStarterAgentDefinition,
@@ -25,6 +24,8 @@ import { ENTITY_EVENTS_STREAM_KEY } from '@aflow/redis';
 import type { InlineHandlerArgs } from '../types.js';
 import type { FlowExecutionContext } from '../../../types.js';
 import type { ScheduleRenewalStore } from '../scheduleRenewal.js';
+
+const CAP = 50;
 
 const TENANT = 'a0000000-0000-4000-8000-000000000001' as TenantId;
 const SPACE = 'b0000000-0000-4000-8000-000000000002';
@@ -79,13 +80,14 @@ function shepherdSchedule(overrides: Partial<AgentScheduleRow> = {}): AgentSched
     sourceStatus: null,
     inputTemplate: { input: 'tend', config: { scheduleId: { $schedule: 'id' } } },
     status: 'active',
-    maxFirings: MAX_FIRINGS_CAP,
+    maxFirings: CAP,
     firingCount: 0,
     lastFiredAt: null,
     lastSessionId: null,
     nextFireAt: new Date('2026-10-24T12:05:00Z'),
     expiresAt: new Date('2099-11-23T08:00:00Z'),
     lastError: null,
+    endNoticeKey: null,
     createdBy: null,
     createdBySessionId: null,
     metadata: {},
@@ -100,8 +102,8 @@ function shepherdSchedule(overrides: Partial<AgentScheduleRow> = {}): AgentSched
   };
 }
 
-const nearCap = MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW + 1;
-const withHeadroom = MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW - 1;
+const nearCap = CAP - SCHEDULE_RENEWAL_WINDOW + 1;
+const withHeadroom = CAP - SCHEDULE_RENEWAL_WINDOW - 1;
 
 /**
  * The agent_schedules table as a renewal sees it: rows keyed by primary key,
@@ -245,7 +247,7 @@ describe('renewSchedule: a schedule near its cap is handed to exactly one succes
     expect(successor).toMatchObject({
       status: 'active',
       firingCount: 0,
-      maxFirings: MAX_FIRINGS_CAP,
+      maxFirings: CAP,
       kind: 'cron',
       cronExpression: '*/5 * * * *',
       targetKind: 'custom-agent',

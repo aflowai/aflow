@@ -49,6 +49,10 @@ import { CollapsibleInterimGroup } from './InterimGroup.js';
 import { HarnessStepCard, useHarnessActivityFeeds } from '../harness-activity-card.js';
 import { harnessFeedStepId } from '../workflow-run-surface/workflowRunSurfaceHelpers.js';
 import { RunSeparatorLine } from './RunSeparatorLine.js';
+import {
+  ConversationFailureCard,
+  type ConversationFailureCardProps,
+} from './ConversationFailureCard.js';
 import './chat-messages.css';
 
 const CHAT_AVATAR_SIZE = 28;
@@ -105,6 +109,11 @@ interface ChatMessagesProps {
    */
   seenMessageSeq?: number | null;
   onCancelQueuedSend?: () => void;
+  /**
+   * What a failed conversation's card says and offers. Rendered in place of
+   * the activity row while the run is FAILED.
+   */
+  failure?: ConversationFailureCardProps | null;
 }
 
 /**
@@ -287,6 +296,7 @@ export function ChatMessages({
   queuedMessageId,
   seenMessageSeq,
   onCancelQueuedSend,
+  failure,
 }: ChatMessagesProps) {
   const user = useCurrentUser();
   // Held across renders because every memoized message row receives it.
@@ -409,6 +419,7 @@ export function ChatMessages({
   // The sub-agent is paused waiting on input/approval — show a static "blocked"
   // affordance instead of the spinner so the row reads as waiting, not working.
   const isWaitingOnChild = runStatus === 'WAITING_ON_CHILD';
+  const isFailed = runStatus === 'FAILED';
   const activityRowStyle: CSSProperties = {
     padding: 'var(--space-3) var(--space-5)',
     minHeight: 40,
@@ -540,37 +551,50 @@ export function ChatMessages({
               </Text>
             </Row>
           )}
-          {/* Activity row — always mounted to reserve space and avoid layout shift.
-          Shows spinner + label while RUNNING, empty breathing room when idle/paused.
-          Hidden from assistive tech when invisible so SR users don't hear
-          "Working…" during the suppressed window. */}
-          <Row gap="2" align="start" style={activityRowStyle} aria-hidden={!activityVisible}>
-            {isWaitingOnChild ? <Icon name="pause" size="lg" /> : <Spinner size="lg" />}
-            {/* flex: 1 — the SwapStack trail's lines are absolutely positioned
+          {/* A failed conversation ends on its failure card, never on the
+          activity row: a failure that reads as "Working…" is indistinguishable
+          from a long turn. */}
+          {isFailed && failure ? <ConversationFailureCard {...failure} /> : null}
+          {/* Activity row — mounted in every state but FAILED to reserve space
+          and avoid layout shift. Shows spinner + label while RUNNING, empty
+          breathing room when idle/paused. Hidden from assistive tech when
+          invisible so SR users don't hear "Working…" during the suppressed
+          window. */}
+          {!isFailed && (
+            <Row gap="2" align="start" style={activityRowStyle} aria-hidden={!activityVisible}>
+              {isWaitingOnChild ? <Icon name="pause" size="lg" /> : <Spinner size="lg" />}
+              {/* flex: 1 — the SwapStack trail's lines are absolutely positioned
             (zero intrinsic width), so the column must claim the row's
             remaining width or the trail ellipsizes after a word or two. */}
-            <div
-              style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '2px' }}
-            >
-              <Text variant="muted" size="sm">
-                {isWaitingOnChild ? 'Waiting on sub-agent' : (activity?.label ?? 'Working…')}
-              </Text>
-              {(activity?.delegateRole ||
-                activity?.delegateAgentName ||
-                activity?.delegateWorkflowSlug ||
-                activity?.delegateTaskName) && (
-                <Text variant="mono" size="xs" className="chat-activity-delegate">
-                  {activity.delegateAgentName ??
-                    (activity.delegateRole ? humanizeToken(activity.delegateRole) : 'delegate')}
-                  {activity.delegateWorkflowSlug && ` · ${activity.delegateWorkflowSlug}`}
-                  {activity.delegateTaskName && (
-                    <span style={{ opacity: 0.7 }}>{` › ${activity.delegateTaskName}`}</span>
-                  )}
+              <div
+                style={{
+                  minWidth: 0,
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                }}
+              >
+                <Text variant="muted" size="sm">
+                  {isWaitingOnChild ? 'Waiting on sub-agent' : (activity?.label ?? 'Working…')}
                 </Text>
-              )}
-              <ChatActivityTrail activity={activity} flowName={flowName} />
-            </div>
-          </Row>
+                {(activity?.delegateRole ||
+                  activity?.delegateAgentName ||
+                  activity?.delegateWorkflowSlug ||
+                  activity?.delegateTaskName) && (
+                  <Text variant="mono" size="xs" className="chat-activity-delegate">
+                    {activity.delegateAgentName ??
+                      (activity.delegateRole ? humanizeToken(activity.delegateRole) : 'delegate')}
+                    {activity.delegateWorkflowSlug && ` · ${activity.delegateWorkflowSlug}`}
+                    {activity.delegateTaskName && (
+                      <span style={{ opacity: 0.7 }}>{` › ${activity.delegateTaskName}`}</span>
+                    )}
+                  </Text>
+                )}
+                <ChatActivityTrail activity={activity} flowName={flowName} />
+              </div>
+            </Row>
+          )}
           {runStatus === 'PAUSED' && !isHydrating && blockedOn?.kind === 'needs_write_approval' && (
             <AwaitingApprovalNotice block={blockedOn} onReview={onReviewApproval} />
           )}

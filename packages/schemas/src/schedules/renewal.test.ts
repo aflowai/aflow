@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { FlowScheduleCreateInputSchema, MAX_FIRINGS_CAP } from './operations.js';
+import { FlowScheduleCreateInputSchema } from './operations.js';
 import { resolveInputTemplate } from './inputResolution.js';
 import { isScheduleRenewalDue, SCHEDULE_RENEWAL_WINDOW, scheduleFiringsLeft } from './renewal.js';
 
 const NOW = new Date('2026-10-24T12:00:00Z');
 const SCHEDULE_ID = '5247eee7-0000-4000-8000-000000000001';
+const CAP = 50;
 
 function recurring(firingCount: number) {
   return {
     kind: 'cron' as const,
     status: 'active' as const,
-    maxFirings: MAX_FIRINGS_CAP,
+    maxFirings: CAP,
     firingCount,
     expiresAt: '2026-11-23T12:00:00Z',
   };
@@ -19,34 +20,29 @@ function recurring(firingCount: number) {
 describe('a recurring schedule is due for renewal only within the window of its firing cap', () => {
   it(`is due with ${String(SCHEDULE_RENEWAL_WINDOW)} firings left and after`, () => {
     for (let left = SCHEDULE_RENEWAL_WINDOW; left >= 0; left -= 1) {
-      expect(isScheduleRenewalDue(recurring(MAX_FIRINGS_CAP - left), NOW)).toBe(true);
+      expect(isScheduleRenewalDue(recurring(CAP - left), NOW)).toBe(true);
     }
   });
 
   it(`is not due with ${String(SCHEDULE_RENEWAL_WINDOW + 1)} firings left`, () => {
-    expect(
-      isScheduleRenewalDue(recurring(MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW - 1), NOW),
-    ).toBe(false);
+    expect(isScheduleRenewalDue(recurring(CAP - SCHEDULE_RENEWAL_WINDOW - 1), NOW)).toBe(false);
   });
 
   it('is not due where its owner paused it, or it is deleted or expired', () => {
     for (const status of ['paused', 'deleted', 'expired'] as const) {
-      expect(isScheduleRenewalDue({ ...recurring(MAX_FIRINGS_CAP - 1), status }, NOW)).toBe(false);
+      expect(isScheduleRenewalDue({ ...recurring(CAP - 1), status }, NOW)).toBe(false);
     }
   });
 
   it('is not due for a one-shot or an on-completion schedule', () => {
     for (const kind of ['one_shot', 'on_completion'] as const) {
-      expect(isScheduleRenewalDue({ ...recurring(MAX_FIRINGS_CAP - 1), kind }, NOW)).toBe(false);
+      expect(isScheduleRenewalDue({ ...recurring(CAP - 1), kind }, NOW)).toBe(false);
     }
   });
 
   it('is not due past its expiry: the chain ends at its time bound', () => {
     expect(
-      isScheduleRenewalDue(
-        { ...recurring(MAX_FIRINGS_CAP - 1), expiresAt: '2026-10-24T11:59:59Z' },
-        NOW,
-      ),
+      isScheduleRenewalDue({ ...recurring(CAP - 1), expiresAt: '2026-10-24T11:59:59Z' }, NOW),
     ).toBe(false);
   });
 

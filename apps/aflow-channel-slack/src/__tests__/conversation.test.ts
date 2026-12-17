@@ -58,7 +58,7 @@ import type { RecordingSlack } from './cardFixtures.js';
 import { directMessage, fakeAflow, type FakeAflow } from './conversationFixtures.js';
 import { linkCodeSha256 } from '../../scripts/setup.mjs';
 
-/** A post into a thread of the home space, which opens with the space's name. */
+/** A post into a thread of Trading Joe, which opens with the space's name. */
 const P = (text: string): string => `${PREFIX}${text}`;
 
 const NOW = new Date('2026-11-01T09:00:00.000Z');
@@ -133,7 +133,7 @@ beforeEach(async () => {
 
 describe('the received reaction', () => {
   it('reacts 👀 to the operator’s message before the Helmsman starts on it', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     const started = answerInbound(status, deps());
 
     expect(slack.reactions).toEqual([
@@ -147,7 +147,7 @@ describe('the received reaction', () => {
   });
 
   it('reacts to a reply in a conversation’s thread', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const reply = directMessage(OPERATOR, 'and now?', NOW, { threadTs: status.ts });
     await send(reply);
@@ -157,7 +157,7 @@ describe('the received reaction', () => {
 
   it('still answers the message when Slack refuses the reaction, and logs the refusal', async () => {
     slack.failReactions = new SlackApiError('reactions.add', 'missing_scope', false);
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
 
     expect((await send(status)).outcome).toBe('started');
 
@@ -177,7 +177,7 @@ describe('the received reaction', () => {
     slack.addReaction = () => {
       throw new Error('no socket');
     };
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
 
     expect((await send(status)).outcome).toBe('started');
     expect(aflow.starts).toHaveLength(1);
@@ -186,7 +186,7 @@ describe('the received reaction', () => {
   });
 
   it('adds no reaction for a redelivered event', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
 
     expect((await send(status)).outcome).toBe('duplicate');
@@ -224,7 +224,7 @@ async function tapLate(promptTs: string, actionId: string): Promise<Conversation
 
 describe('a direct message from the linked operator', () => {
   it('reaches the Helmsman, and the Helmsman replies in the message’s thread', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
 
     expect((await send(status)).outcome).toBe('started');
 
@@ -244,7 +244,7 @@ describe('a direct message from the linked operator', () => {
   });
 
   it('continues the same session from a reply in that thread', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const [session] = [...aflow.sessions.values()];
     const pausedAt = session?.pausedStep;
@@ -270,7 +270,7 @@ describe('a direct message from the linked operator', () => {
   });
 
   it('meets the session routes’ rules: mode `api` from a key, and the paused step on a resume', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     await send(directMessage(OPERATOR, 'and now?', NOW, { threadTs: status.ts }));
     await send(directMessage(OPERATOR, 'and then?', NOW, { threadTs: status.ts }));
@@ -286,14 +286,14 @@ describe('a direct message from the linked operator', () => {
   });
 
   it('starts a second conversation from a second direct message, not a reply', async () => {
-    await send(directMessage(OPERATOR, 'status?', NOW, { ageMs: 10_000 }));
-    await send(directMessage(OPERATOR, 'what runs now?', NOW, { ageMs: 5_000 }));
+    await send(directMessage(OPERATOR, '#trading-joe status?', NOW, { ageMs: 10_000 }));
+    await send(directMessage(OPERATOR, '#trading-joe what runs now?', NOW, { ageMs: 5_000 }));
 
     expect(aflow.sessions.size).toBe(2);
   });
 
   it('tells the operator to wait for an answer still on its way, and sends nothing', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const started = await answerInbound(status, deps());
 
@@ -307,7 +307,7 @@ describe('a direct message from the linked operator', () => {
   });
 
   it('says the conversation moved on when its pause changed at Aflow, and answers nothing', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const [session] = [...aflow.sessions.values()];
     aflow.movePause(session?.id ?? '');
@@ -327,7 +327,7 @@ describe('a direct message from the linked operator', () => {
   });
 
   it('says so when the session has ended, and starts nothing', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const thread = store.threadAt(status.channel, status.ts);
     if (thread === undefined) throw new Error('no thread');
@@ -349,7 +349,7 @@ describe('a direct message from the linked operator', () => {
       now: () => NOW,
     });
 
-    const result = await answerInbound(directMessage(OPERATOR, 'status?', NOW), {
+    const result = await answerInbound(directMessage(OPERATOR, '#trading-joe status?', NOW), {
       ...deps(),
       conversations: other,
     });
@@ -393,7 +393,7 @@ describe('a direct message from the linked operator', () => {
 
 describe('a redelivered event', () => {
   it('starts one conversation and posts one answer', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
 
     await send(status);
     expect((await send(status)).outcome).toBe('duplicate');
@@ -404,7 +404,7 @@ describe('a redelivered event', () => {
   });
 
   it('continues once from a redelivered reply', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const reply = directMessage(OPERATOR, 'more', NOW, { threadTs: status.ts });
 
@@ -432,7 +432,7 @@ describe('a redelivered event', () => {
   });
 
   it('posts no answer twice when the app restarts while it waited for one', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     // This app's watch never wakes again, as one whose process stopped.
     const stopped = new Conversations({
@@ -466,7 +466,7 @@ describe('a thread whose watch stopped before the answer came', () => {
   }
 
   it('resumes no pause it has already resumed, so a reply while the Helmsman answers is held', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     expect((await send(status)).outcome).toBe('started');
     aflow.holdAnswers = true;
     // This app's watch fails on its first read, so the thread waits with no pause it holds.
@@ -504,7 +504,7 @@ describe('a thread whose watch stopped before the answer came', () => {
   });
 
   it('starts one session when two messages for one new thread arrive together', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     const reply = directMessage(OPERATOR, 'and the deploy?', NOW, { threadTs: status.ts });
 
     const [first, second] = await Promise.all([
@@ -521,7 +521,7 @@ describe('a thread whose watch stopped before the answer came', () => {
   });
 
   it('keeps watching when the notice that it waits at Aflow fails to post', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     const post = slack.postMessage;
     slack.postMessage = (channel, text, options) =>
       text === WAITS_AT_AFLOW
@@ -558,7 +558,7 @@ describe('a thread whose watch stopped before the answer came', () => {
   });
 
   it('leaves the thread open to a reply when the watch fails', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     const api = deps().api;
     let reads = 0;
     const failing = new Conversations({
@@ -617,7 +617,7 @@ describe('a turn the thread follows to its end', () => {
   it.each(['workflow_run', 'delegation'] as const)(
     'says once that the work runs while the Helmsman waits on a child run (%s)',
     async (kind) => {
-      const status = directMessage(OPERATOR, 'status?', NOW);
+      const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
       aflow.holdAnswers = true;
       const app = following((polls) => {
         if (polls === 1) aflow.pauseOnChildRun(sessionId(), kind);
@@ -638,7 +638,7 @@ describe('a turn the thread follows to its end', () => {
   );
 
   it('keeps watching however long the turn takes, and posts the answer with no reply', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -659,7 +659,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('posts each note the Helmsman writes in the turn, one message per note, before the answer', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const app = following((polls) => {
       if (polls === 1) aflow.writeNote(sessionId(), 'Both plan nodes are open.');
@@ -695,7 +695,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('posts a note and the answer that come in one read in the order they were written', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const app = following((polls) => {
       if (polls !== 1) return;
@@ -709,7 +709,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('posts no note twice when the app restarts during the turn', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let polls = 0;
     // This app posts the first note, and then its watch never wakes again.
@@ -747,7 +747,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('stops after an hour on one pause that needs Aflow, and leaves the thread to a reply', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -784,7 +784,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('counts the hour from the latest pause, so a pause resolved at Aflow stops no running turn', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -805,7 +805,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('watches an idle thread again from a reply when the notice that it looks again fails', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -840,7 +840,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('pages back to a note pushed out of the newest page between two reads', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const app = following((polls) => {
       if (polls !== 1) return;
@@ -855,7 +855,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('tells the thread when notes may lie further back than it pages', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const app = following((polls) => {
       if (polls === 1) {
@@ -876,7 +876,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('stops when the session writes no new event for six hours, and leaves the thread to a reply', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -910,7 +910,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('reads again the notes behind an older page that failed, and says no notes are missing', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const api = deps().api;
     let failOlder = 0;
@@ -956,7 +956,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('leaves an idle thread to pruning', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let clock = NOW.getTime();
     const app = following(
@@ -974,7 +974,7 @@ describe('a turn the thread follows to its end', () => {
   });
 
   it('ends the thread when its session is no longer at Aflow', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const app = following((polls) => {
       if (polls === 1) aflow.sessions.delete(sessionId());
@@ -1022,7 +1022,7 @@ describe('a watch whose reads keep failing', () => {
   }
 
   it('backs off, then stops, says so, and leaves the thread open to a reply', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const waits: number[] = [];
     const app = flaky(() => true, waits);
@@ -1057,7 +1057,7 @@ describe('a watch whose reads keep failing', () => {
   });
 
   it('counts only failed reads in a row', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let reads = 0;
     const waits: number[] = [];
@@ -1076,7 +1076,7 @@ describe('a watch whose reads keep failing', () => {
   });
 
   it('watches again from a reply that comes while the stop notice posts', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     let down = true;
     let noticeHeld: (() => void) | undefined;
@@ -1112,7 +1112,7 @@ describe('a watch whose reads keep failing', () => {
   });
 
   it('is watched again after a restart', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     aflow.holdAnswers = true;
     const started = await answerInbound(status, { ...deps(), conversations: flaky(() => true) });
     if ('watching' in started) expect(await started.watching).toBe('stopped');
@@ -1129,7 +1129,7 @@ describe('a watch whose reads keep failing', () => {
 
 describe('two replies that arrive together on a waiting thread', () => {
   it('resumes the pause with one, and tells the other the Helmsman is still answering', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const [session] = [...aflow.sessions.values()];
     const pausedAt = session?.pausedStep;
@@ -1196,7 +1196,7 @@ describe('a resume whose outcome is unknown', () => {
     slack.posts.filter((post) => post.text === P('The Helmsman answers: go on')).length;
 
   it('says it may have been sent, and relays the answer once when it comes', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     aflow.holdAnswers = true;
     let polls = 0;
@@ -1239,7 +1239,7 @@ describe('a resume whose outcome is unknown', () => {
   });
 
   it('leaves a record a restarted watch picks up, and the answer is posted once', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     aflow.holdAnswers = true;
     // This app's watch never wakes again, as one whose process stopped.
@@ -1275,7 +1275,7 @@ describe('a resume whose outcome is unknown', () => {
 
 describe('a waiting thread whose session ended at Aflow', () => {
   async function waitingThread() {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const [session] = [...aflow.sessions.values()];
     if (session === undefined) throw new Error('no session');
@@ -1320,7 +1320,7 @@ describe('a waiting thread whose session ended at Aflow', () => {
 
 describe('a pause resumed outside this thread', () => {
   it('gets the moved-on notice once, and later replies wait for the answer', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
     const [session] = [...aflow.sessions.values()];
     aflow.holdAnswers = true;
@@ -1355,7 +1355,7 @@ describe('an answer Slack refuses to post', () => {
 
   it('tells the thread the answer was not posted when Slack refused it outright', async () => {
     refuseAnswers([new SlackApiError('chat.postMessage', 'msg_too_long', false)]);
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
 
     const started = await answerInbound(status, deps());
     const watched = 'watching' in started ? await started.watching : undefined;
@@ -1372,7 +1372,7 @@ describe('an answer Slack refuses to post', () => {
   it('posts the answer once more when Slack named the refusal retryable', async () => {
     refuseAnswers([new SlackApiError('chat.postMessage', 'ratelimited', true)]);
 
-    await send(directMessage(OPERATOR, 'status?', NOW));
+    await send(directMessage(OPERATOR, '#trading-joe status?', NOW));
 
     expect(slack.posts.map((post) => post.text)).toEqual([P('The Helmsman answers: status?')]);
   });
@@ -1383,7 +1383,7 @@ describe('an answer Slack refuses to post', () => {
       new SlackApiError('chat.postMessage', 'ratelimited', true),
     ]);
 
-    await send(directMessage(OPERATOR, 'status?', NOW));
+    await send(directMessage(OPERATOR, '#trading-joe status?', NOW));
 
     expect(slack.posts.map((post) => post.text)).toEqual([P(ANSWER_NOT_POSTED)]);
   });
@@ -1391,7 +1391,10 @@ describe('an answer Slack refuses to post', () => {
   it('posts nothing again when the post may have landed', async () => {
     refuseAnswers([new SlackApiError('chat.postMessage', 'request_timeout', true, true)]);
 
-    const started = await answerInbound(directMessage(OPERATOR, 'status?', NOW), deps());
+    const started = await answerInbound(
+      directMessage(OPERATOR, '#trading-joe status?', NOW),
+      deps(),
+    );
 
     if ('watching' in started) await expect(started.watching).rejects.toThrow('request_timeout');
     expect(slack.posts).toEqual([]);
@@ -1503,7 +1506,7 @@ describe('a message held back past the late threshold', () => {
   });
 
   it('runs a message just inside the threshold at once', async () => {
-    const message = directMessage(OPERATOR, 'status?', NOW, { ageMs: 9 * MINUTE });
+    const message = directMessage(OPERATOR, '#trading-joe status?', NOW, { ageMs: 9 * MINUTE });
 
     expect((await send(message)).outcome).toBe('started');
   });
@@ -1524,7 +1527,7 @@ describe('a message from anyone but the linked operator', () => {
   });
 
   it('is refused in the thread of the operator’s conversation too', async () => {
-    const status = directMessage(OPERATOR, 'status?', NOW);
+    const status = directMessage(OPERATOR, '#trading-joe status?', NOW);
     await send(status);
 
     const result = await send(
@@ -1554,5 +1557,5 @@ describe('a message from anyone but the linked operator', () => {
 });
 
 function late2() {
-  return directMessage(OPERATOR, 'restart the deploy', NOW, { ageMs: 11 * MINUTE });
+  return directMessage(OPERATOR, '#trading-joe restart the deploy', NOW, { ageMs: 11 * MINUTE });
 }

@@ -15,7 +15,11 @@ import { z } from 'zod';
 import { coerceJsonObjectArg } from './jsonObjectArg.js';
 
 import { PayloadRefSchema, STORED_PAYLOAD_REF_PATTERN } from '../runtime/payloadRef.js';
-import { DeclaredBrowserProfileIdSchema, EPHEMERAL_BROWSER_PROFILE } from './browserProfile.js';
+import { HostHarnessBrowserSchema } from './hostHarnessBrowser.js';
+import {
+  HOST_HARNESS_BRIDGE_LOG_REF_FIELD,
+  HOST_HARNESS_CAPABILITIES_FIELD,
+} from './hostHarnessBridge.js';
 import {
   harnessPreviewRequestIssue,
   HostFolderUiAnswerSchema,
@@ -526,7 +530,8 @@ export const HostProcessExecInputSchema = z.object({
     'Required with every push and belongs to no other command: the branch on `origin` the ' +
       'push is measured against — the `pushBase` the commit was made with, by its name ' +
       'alone. In the same step, just before git is spawned, `origin/<pushBase>` is fetched ' +
-      'and read, and the push is refused unless it goes to the URL `origin` fetches from.',
+      'and read, and the push is refused unless it goes to the URL `origin` fetches from. ' +
+      'A base only the folder has is refused as local-only, with nothing pushed.',
   ),
   scan: z
     .object({
@@ -725,6 +730,22 @@ export const HostPushChangesSchema = HostChangeCountSchema.extend({
     'where `pushRange` is and the diff could be read.',
 );
 
+/**
+ * The largest diff a run keeps and a patch applies, in bytes of UTF-8. The host
+ * executor takes its ceiling from this, so `patch` and `patchRef` refuse a diff
+ * at the same size.
+ */
+export const HOST_DIFF_CEILING_BYTES = 8 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+const STORED_REF = new RegExp(STORED_PAYLOAD_REF_PATTERN);
+
+/** The size of `text` in bytes of UTF-8, as the executor measures a stored diff. */
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
 export const HostFilePatchInputSchema = z
   .object({
     bindingId: HostBindingRef,
@@ -732,25 +753,44 @@ export const HostFilePatchInputSchema = z
       .string()
       .regex(
         new RegExp(STORED_PAYLOAD_REF_PATTERN),
-        'A stored reference only — the `patchRef` a `host.harness.run` result reports, ' +
-          'verbatim. An `inline:` reference carries the bytes themselves; a diff handed over ' +
-          'as text goes in `patch`.',
+        'A stored reference only — the `patchRef` a `host.harness.run` result reports, as ' +
+          'its literal string. An `inline:` reference is refused. A `$ref` given as ' +
+          '`patchRef` resolves to the diff text, not to the reference, so it is refused too. ' +
+          "A flow holding the run's result in a state variable gives `patch` a `$ref` to " +
+          "that result's `patchRef` instead.",
       )
       .optional()
       .describe(
-        'The whole diff by reference — the `patchRef` a `host.harness.run` result reports. ' +
-          "This is how a commission's change is passed on, whatever its size. Give this or " +
-          '`patch`, never both.',
+        'The whole diff by reference — the `patchRef` a `host.harness.run` result reports, ' +
+          "as its literal string. A publication passes the run's `patchRef` value here as it " +
+          'is, whatever the size of the diff. It is a stored reference, never an `inline:` ' +
+          'one. Never give this a `$ref`, which resolves to the diff text and is refused. ' +
+          'Give this or `patch`, never both.',
       ),
     patch: z
       .string()
       .min(1)
-      .max(4 * 1024 * 1024)
+      // Every UTF-16 code unit is at least one byte of UTF-8, so this never
+      // refuses text the byte refine admits. It is here so the JSON Schema
+      // callers and the catalog read carries a bound. The refine decides.
+      .max(
+        HOST_DIFF_CEILING_BYTES,
+        `The diff is over the ${String(HOST_DIFF_CEILING_BYTES / (1024 * 1024))} MB of UTF-8 ` +
+          'a patch applies, the same ceiling `patchRef` holds.',
+      )
+      .refine(
+        (text) => utf8ByteLength(text) <= HOST_DIFF_CEILING_BYTES,
+        `The diff is over the ${String(HOST_DIFF_CEILING_BYTES / (1024 * 1024))} MB of UTF-8 ` +
+          'a patch applies, the same ceiling `patchRef` holds.',
+      )
       .optional()
       .describe(
-        'A unified diff as text, for a diff the operator hands over. Never the `patch` a ' +
-          'commission returns, which is cut at a cap — pass its `patchRef` instead. Give ' +
-          'this or `patchRef`, never both.',
+        'A unified diff as text, or a stored reference to one, which the executor reads ' +
+          'from the store. For a diff the operator hands over, give the text. In a flow that ' +
+          'holds a `host.harness.run` result in a state variable, give a `$ref` to that ' +
+          "result's `patchRef`, which resolves to the whole stored diff. Never copy the " +
+          '`patch` text a commission returns, which is cut at a cap. Give this or ' +
+          '`patchRef`, never both.',
       ),
     mode: z
       .enum(['clean', 'merge'])
@@ -789,7 +829,9 @@ export const HostFilePatchInputSchema = z
             'name alone — for a commit that is going to be pushed. `origin/<pushBase>` is ' +
             'fetched before anything is made, and the result reports `pushRange`: every commit ' +
             'the push would add, including any of the folder’s own that `origin` does not ' +
-            'have yet. A base `origin` cannot give is refused with nothing made.',
+            'have yet. A base `origin` cannot give is refused with nothing made. A base only ' +
+            'the folder has is refused by name as local-only, because no pull request can be ' +
+            'opened against a base `origin` lacks.',
         ),
         pushAreas: HostPushAreasSchema.optional(),
         mergeFrom: HostCommitShaSchema.optional().describe(
@@ -845,84 +887,31 @@ export const HostFilePatchInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['commit', 'message'],
-        message: '`commit.message` is the commit’s message, and every commit this makes needs one.',
+        message: noDiff
+          ? '`commit.message` is the commit’s message, and every commit this makes needs one.'
+          : '`commit.message` is the commit’s message, and every commit this makes needs one. ' +
+            'A `patchRef` or `patch` is always committed, never dropped for a branch as it ' +
+            'stands. Drop the diff to publish the branch as it stands.',
       });
     }
     if (input.patch !== undefined && input.patchRef !== undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['patch'],
-        message:
-          'Give `patchRef` or `patch`, not both — they would be two diffs. For a ' +
-          "commission's change keep `patchRef` and drop `patch`.",
+        // A stored reference in both is the publication's shape: the run's
+        // `patchRef` value bound into each field. Text in `patch` may be a
+        // flow's resolved `$ref`, so that refusal names both shapes.
+        message: STORED_REF.test(input.patch.trim())
+          ? 'Give `patch` or `patchRef`, not both — they would be two diffs. Both hold a ' +
+            "stored reference, so keep `patchRef`, which takes the run's `patchRef` value as " +
+            'it is, and drop `patch`.'
+          : 'Give `patch` or `patchRef`, not both — they would be two diffs. A publication ' +
+            "that passes the run's `patchRef` value as `patchRef` drops `patch`. A flow that " +
+            "gives `patch` a `$ref` to a result's `patchRef` drops `patchRef`. Never give " +
+            '`patchRef` a `$ref`, which resolves to the diff text.',
       });
     }
   });
-
-export const HostHarnessBrowserSchema = z
-  .object({
-    profile: z
-      .union([z.literal(EPHEMERAL_BROWSER_PROFILE), DeclaredBrowserProfileIdSchema])
-      .describe(
-        '`ephemeral` — the default choice — is a browser made for this run and deleted with ' +
-          'it: no sign-ins, its own Chrome, and it reaches only the hosts this harness may reach ' +
-          'and, on this machine, the loopback port of the preview the executor started for this ' +
-          'run (`preview: true`, at `previewUrl`) — or, on a run without one, the loopback ports ' +
-          'the operator declared for the harness. The harness never starts a server. ' +
-          'A profile id names one the machine declares ' +
-          'and this space may use, with its sign-ins, posture and origin rules; it never ' +
-          "reaches this machine's own servers.",
-      ),
-  })
-  .describe(
-    "A browser for the harness, driven through the operator's Chrome on this machine with the " +
-      'same rules as the `browser.page.*` operations: open, navigate, snapshot, read, ' +
-      'screenshot, act, list and close as tools, and script evaluation on `ephemeral` only. ' +
-      'Ask for one, with `preview: true`, when a UI should be looked at, and leave it out ' +
-      'otherwise. `previewUrl` serves the commit the run started from — for a commission its ' +
-      'base, the app before the change; for a review the committed range, the change as it ' +
-      "will be pushed — and never the harness's own uncommitted edits, which no agent sees " +
-      "through it. The preview runs unconfined, with the operator's reach, by the operator's " +
-      "ruling: a deliberate step beyond the checks' sandbox, because that sandbox cannot listen " +
-      "on loopback on macOS and because the loop's agents already act with the operator's own " +
-      'posture, so a stricter one would only add friction to the review. Absent, the harness ' +
-      'has no browser.',
-  );
-
-/** One browser call a harness made, as `browserLog` records it. Typed text is recorded by length only. */
-export const HarnessBrowserLogRecordSchema = z.object({
-  at: z.string().describe('When the call ended, ISO 8601.'),
-  profile: z.string().describe('`ephemeral`, or the id of the machine profile the run asked for.'),
-  action: z.string().describe('The tool called: open, navigate, act, screenshot, evaluate, …'),
-  pageId: z.string().optional(),
-  origin: z.string().optional().describe('The origin of the page the call ended on.'),
-  element: z
-    .object({ role: z.string(), name: z.string().optional() })
-    .optional()
-    .describe('The element acted on, as the outline named it.'),
-  typedCharacters: z
-    .number()
-    .int()
-    .nonnegative()
-    .optional()
-    .describe('For a `type` action: how many characters were entered. Never the text.'),
-  outcome: z
-    .enum(['performed', 'uncertain_outcome', 'read', 'refused', 'failed', 'abandoned'])
-    .describe(
-      '`performed`: the call changed or opened a page, or ran a script in one, which can. ' +
-        '`read`: it only looked. ' +
-        '`uncertain_outcome`: as the operation reports it. `refused`: a rule, posture or ' +
-        'ownership check stopped it. `failed`: it was allowed and did not complete. ' +
-        '`abandoned`: the run ended with the call still in flight; recorded when the run ' +
-        'ended, its answer reached no one, and a page it opened was closed as soon as it ' +
-        'existed.',
-    ),
-  code: z.string().optional().describe('The refusal or failure code, when there is one.'),
-  screenshot: PayloadRefSchema.optional().describe(
-    'For a screenshot: the image the harness was shown, stored as a payload of its own.',
-  ),
-});
-export type HarnessBrowserLogRecord = z.infer<typeof HarnessBrowserLogRecordSchema>;
 
 const HostHarnessRunInputObjectSchema = z.object({
   bindingId: HostBindingRef,
@@ -1071,6 +1060,7 @@ const HostHarnessRunInputObjectSchema = z.object({
         'bump installs from. A run the boundary refused one of fails, naming the host and how ' +
         'to allow it, rather than returning whatever it managed without it.',
     ),
+  capabilities: HOST_HARNESS_CAPABILITIES_FIELD,
 });
 
 export const HostHarnessRunInputSchema = HostHarnessRunInputObjectSchema.superRefine(
@@ -1204,7 +1194,13 @@ export const HostHarnessRunOutputSchema = z.object({
   patchRef: PayloadRefSchema.optional().describe(
     'The whole diff of what the harness changed, against `baseSha` — or against the merge ' +
       'commit, where `merge` says one was made — stored by reference. ' +
-      'This is what a publication takes — pass it on as `patchRef`, never the `patch` text. ' +
+      'This is what a publication takes. A publication passes this value as its `patchRef`, ' +
+      'as it is. A flow holding this result in a state variable gives the `patch` of its ' +
+      '`host.file.patch` step a `$ref` to this field. That `$ref` resolves to the whole ' +
+      'stored diff. Never pass that `$ref` through a run input of a skill or workflow, which ' +
+      'cannot carry a large diff. A publication does take the `patchRef` value itself as a ' +
+      'run input. Never give `patchRef` a `$ref`, which resolves to the diff text ' +
+      'and is refused. Never copy the `patch` text. ' +
       'Absent when nothing changed, or when the diff was too large to keep, which ' +
       '`boundaryNote` then says. Where nothing changed beside a `merge`, the merge is the ' +
       'whole change, and a publication takes it with `commit.mergeFrom` and no diff.',
@@ -1214,7 +1210,9 @@ export const HostHarnessRunOutputSchema = z.object({
     .optional()
     .describe(
       'The same diff inline, for reading — cut at a cap when `patchTruncated` says so. Never ' +
-        'what a publication takes; that is `patchRef`. Absent when nothing changed.',
+        'copy it into a publication. A publication takes the `patchRef` value as its ' +
+        '`patchRef`. A flow gives the `patch` of its `host.file.patch` step a `$ref` to ' +
+        '`patchRef`, never a run input of a skill or workflow. Absent when nothing changed.',
     ),
   filesChanged: z.number().int().nonnegative(),
   patchTruncated: z
@@ -1242,6 +1240,7 @@ export const HostHarnessRunOutputSchema = z.object({
       'screenshot by the payload holding the image. Present ' +
       'when the run asked for `browser` and the harness used it.',
   ),
+  bridgeLogRef: HOST_HARNESS_BRIDGE_LOG_REF_FIELD,
   ...HOST_HARNESS_PREVIEW_OUTPUT_SHAPE,
   stderr: z
     .string()

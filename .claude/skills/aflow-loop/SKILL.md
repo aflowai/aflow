@@ -54,16 +54,16 @@ has armed it; until then a node moves only when a Helmsman is told to take it.
    `open-pr`. A `hand-fix-round` that succeeded means a fix round is next; the Helmsman
    starts it on its own. Re-arm a watcher on every new run id.
 3. **Read every review**, from the `review-commit` task's `output_ref`. The rounds rule is
-   the operator's: round 1 with a minor or worse gets a fix round; after round 1,
-   minors and nits publish as is; a major or a blocker always gets a fix round; a stream
+   the operator's. A major or a blocker always gets a fix round. Minors and nits publish
+   as is at every round, round 1 included, listed open on the pull request. A stream
    with majors every round stops at the operator's limit, and the branch holds local
    while a design pass settles what the reviews kept re-finding. The publication reads
-   this rule from its table (`ROUNDS_RULE`) with no model asked, so it does not hold
-   minors past round 1. `override` stays for genuine exceptions, and raises a gate only
-   the operator may approve.
-4. **A gate** is read before it is touched (`aflow-operate`, Gates). The one the loop
-   raises most is the override gate; its premise is "minors only" — check the run's own
-   review, not the previous run's, before giving the operator the link.
+   this rule from its table (`ROUNDS_RULE`) with no model asked, so it never holds
+   minors. `override` stays for genuine exceptions over a blocker or a major, and
+   raises a gate only the operator may approve.
+4. **A gate** is read before it is touched (`aflow-operate`, Gates). An override gate
+   sits over a blocker or a major. Check the run's own review, not the previous run's,
+   before giving the operator the link.
 5. **The merge** depends on the folder's merge posture (`host.binding.inspect` shows it).
    Under `never`, the default, the merge is the operator's: report the pull request and
    what its review returned, then wait. Under `when-green`, the shepherd merges
@@ -74,6 +74,11 @@ has armed it; until then a node moves only when a Helmsman is told to take it.
    operator, as before. A `request_changes` verdict holds the head for a fix round. The merge asks the operator only where the
    space's write policy, composed with its autonomy, gates it (Plan 345). Read the
    shepherd's last `decide` output when a green pull request sits under `when-green`.
+   A merge is one line on the note of the node the publication serves:
+   `PR <number> MERGED <time>Z (squash <sha>, publication <runId>, shepherd <passRunId>)`.
+   The shepherd pass writes it as it ends, and links the publication run on the node as a `run`
+   link. Do not link that run by hand. The resident's attested close writes the line where no
+   pass did, without the shepherd clause.
 6. **After the merge**, on the operator's checkout (theirs: fast-forward only, never
    switch its branch — use a worktree for anything else):
    `git fetch origin && git merge --ff-only origin/main`; verify the branch's remote tip
@@ -94,8 +99,6 @@ has armed it; until then a node moves only when a Helmsman is told to take it.
 
 ## What goes wrong, and what to do
 
-- **The publication's decision step holds minors past round 1** — a known inconsistency;
-  one more cheap fix round often beats an override gate the operator must click.
 - **A remedy publication fails and the shepherd answers `wait` forever** — republish the
   branch as it stands (its head as `baseSha`, no `patchRef`, no `commitMessage`, no
   `override`); a re-commission returns an empty patch because the fix is already in the clone.

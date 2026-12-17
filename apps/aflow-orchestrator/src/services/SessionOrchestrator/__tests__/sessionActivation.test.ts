@@ -588,3 +588,41 @@ it('preserves recorded schedule provenance when starting a queued session again'
     trigger: 'schedule',
   });
 });
+
+describe('a session a host starts for one of its chats (Plan 348 slice 3)', () => {
+  async function chatStartFor(chatId: string | undefined): Promise<void> {
+    await lifecycle.startRun({
+      tenantId: TENANT,
+      runId: RUN,
+      target: { kind: 'platform-role', systemRole: 'browsing-agent' as SystemRole },
+      agentVersion: '1',
+      inputRef: EMPTY,
+      traceId: 'trace-start' as TraceId,
+      idempotencyKey: 'start-1' as IdempotencyKey,
+      spaceId: SPACE,
+      trigger: 'api',
+      activatedByPerson: true,
+      ...(chatId === undefined ? {} : { chatId }),
+    });
+  }
+
+  it('keeps the chat from its start and stamps it on its first job', async () => {
+    await chatStartFor('chat-a');
+    expect((await getSessionState(redis, TENANT, RUN))?.chatId).toBe('chat-a');
+    expect(lastJob()['chatId']).toBe('chat-a');
+  });
+
+  it('stamps the same chat on every job after a message resumes it', async () => {
+    await chatStartFor('chat-a');
+    const paused = await pauseOnCurrentStep();
+    await deliverResume(resumeCommand(paused, true));
+
+    expect((await getSessionState(redis, TENANT, RUN))?.chatId).toBe('chat-a');
+    expect(lastJob()['chatId']).toBe('chat-a');
+  });
+
+  it('stamps no chat when the host started it without one', async () => {
+    await chatStartFor(undefined);
+    expect(lastJob()).not.toHaveProperty('chatId');
+  });
+});

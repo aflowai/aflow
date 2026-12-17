@@ -5,30 +5,52 @@
  * binding — a patch is a third way to write files and gets the same gate.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { PayloadAccessError } from '@aflow/executor-runtime';
+import {
+  type PayloadRetriever,
+  resolveRefsRecursive,
+  type RuntimeStateVariables,
+} from '@aflow/input-resolution';
+import {
+  createFilePayloadStore,
+  PayloadPermissionError,
+  type PayloadStore,
+} from '@aflow/payload-store';
 import { hostPushRequestHash } from '@aflow/redis';
-import { HOST_FULL_SHA_PATTERN, HostPushBaseMergeSchema } from '@aflow/schemas';
+import {
+  HOST_FULL_SHA_PATTERN,
+  HostPushBaseMergeSchema,
+  type PayloadRef,
+  type SessionId,
+  type StepExecutionId,
+  type TenantId,
+} from '@aflow/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mergeIntoCheckout } from '../baseMerge.js';
+import { fetchMergeSource, mergeIntoCheckout } from '../baseMerge.js';
 import { PUSH_REQUIRED_OPTIONS } from '../bindings.js';
 import { createHostCommitCheckHandler } from '../handlers/checkHandlers.js';
 import { createHostCommitHandler } from '../handlers/commitHandlers.js';
 import { createHostPatchHandler } from '../handlers/patchHandlers.js';
 import { createHostProcessHandler } from '../handlers/processHandlers.js';
 import { noPushApprovals, pushApprovalsHolding } from './fixtures/pushApprovals.js';
-import { fetchedBranch, fetchHeadSource } from '../pushBase.js';
+import { resolvePushBase } from '../pushBase.js';
 import { issueScanReceipt, type PushApprovalReader } from '../scanReceipt.js';
 import {
   commitIdentityArgs,
+  FETCH_SCRATCH_PREFIX,
+  FETCH_SCRATCH_STALE_MS,
+  fetchBranchCommit,
+  fetchScratchRef,
   INLINE_DIFF_CAP_BYTES,
   prepareWorktree,
   removeWorktree,
+  utf8Prefix,
 } from '../worktree.js';
 
 const run = promisify(execFile);
@@ -999,8 +1021,71 @@ describe('measuring what a push of the commit would add', () => {
     const { result, commit } = await publish({ pushBase: 'main' });
     expect(result.status).toBe('SUCCEEDED');
     expect(commit?.['pushRange']).toBe(`${now}..${String(commit?.['sha'])}`);
-    // The tracking ref never moved: the range came from FETCH_HEAD, not from it.
+    // The tracking ref never moved: the range came from the fetch's own ref, not from it.
     expect((await git(root, 'rev-parse', 'origin/main')).trim()).toBe(stale);
+  }, 30_000);
+
+  it('resolves each of two concurrent fetches in one folder to its own branch', async () => {
+    const mainNow = await pushedElsewhere();
+    const release = join(base, 'release-work');
+    await run('git', ['clone', '-q', origin, release]);
+    await writeFile(join(release, 'r.txt'), 'only on release\n');
+    await git(release, 'add', '-A');
+    await git(release, '-c', 'user.email=u@e.com', '-c', 'user.name=U', 'commit', '-q', '-m', 'r');
+    await git(release, 'push', '-q', 'origin', 'HEAD:release');
+    const releaseNow = (await git(release, 'rev-parse', 'HEAD')).trim();
+    expect(releaseNow).not.toBe(mainNow);
+
+    for (let round = 0; round < 5; round += 1) {
+      const [main, rel] = await Promise.all([
+        resolvePushBase(root, 'main'),
+        resolvePushBase(root, 'release'),
+      ]);
+      expect(main, `round ${String(round)}`).toBe(mainNow);
+      expect(rel, `round ${String(round)}`).toBe(releaseNow);
+    }
+    // Each fetch's own ref is gone once read.
+    expect(await git(root, 'for-each-ref', 'refs/aflow/')).toBe('');
+  }, 60_000);
+
+  it('resolves two concurrent fetches of one branch from one remote, moving no shared ref', async () => {
+    // The default refspec maps `main` to `origin/main`, so a fetch that updated
+    // it opportunistically would race the other fetch on that ref's lock.
+    expect(await git(root, 'config', '--get-all', 'remote.origin.fetch')).toBe(
+      '+refs/heads/*:refs/remotes/origin/*\n',
+    );
+    const stale = (await git(root, 'rev-parse', 'origin/main')).trim();
+    const mainNow = await pushedElsewhere();
+    await run('git', ['--git-dir', origin, 'tag', 'only-on-origin', 'main']);
+    const refsBefore = await git(root, 'for-each-ref', '--format=%(refname) %(objectname)');
+    // The folder's own fetch in `beforeEach` wrote one.
+    await rm(join(root, '.git', 'FETCH_HEAD'));
+
+    for (let round = 0; round < 5; round += 1) {
+      const results = await Promise.all([
+        fetchBranchCommit(root, 'origin', 'main'),
+        fetchBranchCommit(root, 'origin', 'main'),
+      ]);
+      expect(results, `round ${String(round)}`).toEqual([mainNow, mainNow]);
+    }
+    expect((await git(root, 'rev-parse', 'origin/main')).trim()).toBe(stale);
+    expect(await git(root, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(refsBefore);
+    await expect(readFile(join(root, '.git', 'FETCH_HEAD'), 'utf8')).rejects.toThrow();
+  }, 60_000);
+
+  it('sweeps scratch refs older than a day at the next fetch, and leaves recent ones', async () => {
+    const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+    const now = Date.now();
+    const old = fetchScratchRef(now - FETCH_SCRATCH_STALE_MS - 60_000);
+    const recent = fetchScratchRef(now - 60_000);
+    const unnamed = `${FETCH_SCRATCH_PREFIX}no-time`;
+    for (const ref of [old, recent, unnamed]) await git(root, 'update-ref', ref, head);
+
+    await fetchBranchCommit(root, 'origin', 'main');
+
+    expect(
+      (await git(root, 'for-each-ref', '--format=%(refname)', FETCH_SCRATCH_PREFIX)).trim(),
+    ).toBe(recent);
   }, 30_000);
 
   it('refuses a base the remote does not have, with nothing made', async () => {
@@ -1008,6 +1093,33 @@ describe('measuring what a push of the commit would add', () => {
     expect(result.status).toBe('FAILED');
     expect(result.error?.message ?? '').toContain('could not be fetched');
     expect(commit).toBeUndefined();
+    await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
+  }, 30_000);
+
+  it('refuses a local-only base at the commit by name, with nothing made or pushed', async () => {
+    await git(root, 'checkout', '-q', '-b', 'aflow/stacked');
+    await commitLocally('stacked.txt');
+    await git(root, 'checkout', '-q', 'main');
+
+    const { result, commit } = await publish({ pushBase: 'aflow/stacked' });
+    expect(result.status).toBe('FAILED');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('The base branch `aflow/stacked` is local-only');
+    expect(message).toContain('No pull request can be opened against a base `origin` lacks.');
+    expect(message).not.toContain("couldn't find remote ref");
+    expect(commit).toBeUndefined();
+    await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
+    expect((await git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/')).trim()).toBe(
+      'refs/heads/main',
+    );
+  }, 30_000);
+
+  it('refuses a base `origin` cannot be reached for as unreachable, not local-only', async () => {
+    await git(root, 'remote', 'set-url', 'origin', join(base, 'gone.git'));
+    const { result } = await publish({ pushBase: 'main' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.message ?? '').toContain('could not be fetched');
+    expect(result.error?.message ?? '').not.toContain('local-only');
     await expect(git(root, 'rev-parse', '--verify', 'aflow/x')).rejects.toThrow();
   }, 30_000);
 
@@ -1056,18 +1168,19 @@ describe('measuring what a push of the commit would add', () => {
       await git(root, 'remote', 'add', 'other', other);
     });
 
-    it("is not read as origin's base when its fetch is the last FETCH_HEAD holds", async () => {
-      await git(root, 'fetch', '-q', 'origin', 'main');
-      const origins = (await git(root, 'rev-parse', 'FETCH_HEAD')).trim();
-      expect(await fetchedBranch(root, 'origin', 'main')).toBe(origins);
-
-      await git(root, 'fetch', '-q', 'other', 'main');
-      expect((await git(root, 'rev-parse', 'FETCH_HEAD')).trim()).toBe(othersMain);
-      await expect(fetchedBranch(root, 'origin', 'main')).rejects.toThrow(
-        'FETCH_HEAD no longer names it',
-      );
-      expect(await fetchedBranch(root, 'other', 'main')).toBe(othersMain);
-    }, 30_000);
+    it("is not read as origin's base when its fetch runs beside origin's", async () => {
+      const origins = (await git(root, 'ls-remote', 'origin', 'refs/heads/main')).split('\t')[0];
+      expect(origins).not.toBe(othersMain);
+      for (let round = 0; round < 5; round += 1) {
+        const [pushBase, merged] = await Promise.all([
+          resolvePushBase(root, 'main'),
+          fetchMergeSource(root, 'other/main'),
+        ]);
+        expect(pushBase, `round ${String(round)}`).toBe(origins);
+        expect(merged, `round ${String(round)}`).toBe(othersMain);
+      }
+      expect(await git(root, 'for-each-ref', 'refs/aflow/')).toBe('');
+    }, 60_000);
 
     it("measures against origin's base, never the other remote's", async () => {
       const origins = (await git(root, 'ls-remote', 'origin', 'refs/heads/main')).split('\t')[0];
@@ -1076,24 +1189,6 @@ describe('measuring what a push of the commit would add', () => {
       expect(commit?.['pushRange']).toBe(`${origins ?? ''}..${String(commit?.['sha'])}`);
       expect(origins).not.toBe(othersMain);
     }, 30_000);
-  });
-
-  it('names a remote the way FETCH_HEAD records it', () => {
-    for (const [url, recorded] of [
-      ['https://github.com/aflowai/aflow.git', 'https://github.com/aflowai/aflow'],
-      [
-        'https://x-access-token:t0k3n@github.com/aflowai/aflow.git',
-        'https://github.com/aflowai/aflow',
-      ],
-      ['git@github.com:aflowai/aflow.git', 'github.com:aflowai/aflow'],
-      ['ssh://git@github.com/aflowai/aflow.git/', 'ssh://github.com/aflowai/aflow'],
-      ['/srv/repos/app.git/', '/srv/repos/app'],
-      ['/srv/repos/app/.git/', '/srv/repos/app/'],
-      ['/srv/me@host/app', '/srv/me@host/app'],
-      ['https://github.com/a@b/app', 'https://github.com/a@b/app'],
-    ] as const) {
-      expect(fetchHeadSource(url), url).toBe(recorded);
-    }
   });
 
   describe("the push checks origin's base and URL in its own step", () => {
@@ -1191,6 +1286,15 @@ describe('measuring what a push of the commit would add', () => {
       const { result } = await push(range);
       expect(result.status).toBe('SUCCEEDED');
       expect(await pushedBranch()).toBe(sha);
+    }, 30_000);
+
+    it('refuses the push by name where origin has lost the base the folder still has', async () => {
+      const { range } = await measured();
+      await git(origin, 'update-ref', '-d', 'refs/heads/main');
+      const { result, message } = await push(range);
+      expect(result.status).toBe('FAILED');
+      expect(message).toContain('The base branch `main` is local-only');
+      expect(await pushedBranch()).toBeUndefined();
     }, 30_000);
 
     it('refuses a receipt that starts above where origin is, which leaves unread what the push carries', async () => {
@@ -1538,8 +1642,9 @@ describe('measuring what a push of the commit would add', () => {
       const again = await publish({ pushBase: 'main', baseSha: madeAgainst });
       expect(again.result.status).toBe('FAILED');
       expect(again.result.error?.message).toContain(
-        `The patch was made against \`${madeAgainst}\` but \`aflow/x\` is at \`${sha}\``,
+        `\`aflow/x\` is at \`${sha}\`, which already holds this patch on top of \`${madeAgainst}\``,
       );
+      expect(again.result.error?.message).toContain('so the branch is published as it stands');
 
       // With no change, the same base publishes the branch at its head.
       const { result, output } = await asItStands(madeAgainst);
@@ -1696,19 +1801,25 @@ describe('measuring what a push of the commit would add', () => {
 describe("a commission's diff taken by reference", () => {
   const REF = 'gs://file-store/tenants/t_1/runs/r_1/steps/s_1/attempt/1/patch.json';
 
-  /** The job's input at its own ref, and every other ref read from `stored`. */
+  /**
+   * The job's input at its own ref, and every other ref read from `stored`.
+   * Each stored ref fetched whole is recorded in `fetched`.
+   */
   function contextWithStore(
     input: unknown,
     stored: ReadonlyMap<string, unknown>,
     captured: Captured,
+    fetched: string[] = [],
   ): never {
     return {
       ...(contextFor(input, captured) as object),
       readPayload: (ref: string) => {
         if (ref === 'inline:x') return Promise.resolve(input);
+        fetched.push(ref);
         if (!stored.has(ref)) return Promise.reject(new Error(`Payload not found: ${ref}`));
         return Promise.resolve(stored.get(ref));
       },
+      payloadExists: (ref: string) => Promise.resolve(stored.has(ref)),
     } as never;
   }
 
@@ -1757,6 +1868,167 @@ describe("a commission's diff taken by reference", () => {
     expect(committed).toBe(body);
   }, 60_000);
 
+  describe('a fix round publishes its patchRef onto the branch head it was made on', () => {
+    /** A branch one commit ahead of main, its head the fix round's `baseSha`. */
+    async function roundOneBranch(): Promise<string> {
+      await git(root, 'checkout', '-q', '-b', 'aflow/fix');
+      await writeFile(join(root, 'b.txt'), 'round one\n');
+      await git(root, 'add', '-A');
+      await git(root, 'commit', '-qm', 'round one');
+      await git(root, 'checkout', '-q', 'main');
+      return (await git(root, 'rev-parse', 'aflow/fix')).trim();
+    }
+
+    async function publishByRef(commit: Record<string, string>, patch?: string) {
+      const captured: Captured = {};
+      const input = { bindingId: 'hb', ...(patch === undefined ? {} : { patchRef: REF }), commit };
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(input, new Map(patch === undefined ? [] : [[REF, patch]]), captured),
+      );
+      return { result, output: captured.output };
+    }
+
+    it('applies the patch on top of the head and reports appended true with a new head', async () => {
+      const head = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+
+      const { result, output } = await publishByRef(
+        { branch: 'aflow/fix', baseSha: head, message: 'Round two' },
+        patch,
+      );
+      expect(result.status).toBe('SUCCEEDED');
+      expect(output).toMatchObject({ state: 'applied', filesChanged: 1, files: ['b.txt'] });
+      const commit = output?.['commit'] as Record<string, unknown>;
+      expect(commit['appended']).toBe(true);
+      expect(commit['asItStands']).toBeUndefined();
+      expect(commit['baseSha']).toBe(head);
+      const newHead = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+      expect(newHead).not.toBe(head);
+      expect(commit['sha']).toBe(newHead);
+      expect(await git(root, 'show', 'aflow/fix:b.txt')).toBe('round two\n');
+    }, 30_000);
+
+    it('still publishes the branch as it stands for `baseSha` alone, with no patchRef', async () => {
+      const head = await roundOneBranch();
+      const { result, output } = await publishByRef({ branch: 'aflow/fix', baseSha: head });
+      expect(result.status).toBe('SUCCEEDED');
+      expect(output).toMatchObject({ state: 'applied', filesChanged: 0 });
+      expect(output?.['commit']).toMatchObject({ sha: head, appended: false, asItStands: true });
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
+    }, 30_000);
+
+    it('has the input schema refuse a patchRef with no message, so the branch is never published as it stands', async () => {
+      const head = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+
+      const { result, output } = await publishByRef({ branch: 'aflow/fix', baseSha: head }, patch);
+      expect(result.status).toBe('FAILED');
+      // The refusal is HostFilePatchInputSchema's `commit.message` issue. The
+      // handler has no refusal of its own for this call.
+      const message = result.error?.message ?? '';
+      expect(message).toContain('every commit this makes needs one');
+      expect(message).toContain('never dropped for a branch as it stands');
+      expect(output?.['commit']).toBeUndefined();
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(head);
+    }, 30_000);
+
+    it('refuses a patchRef whose commit is already the branch head, naming it as on the branch', async () => {
+      const madeAt = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'b.txt'), 'round two\n');
+      }, 'aflow/fix');
+      const first = await publishByRef(
+        { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+        patch,
+      );
+      expect(first.result.status).toBe('SUCCEEDED');
+      const committed = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+
+      const again = await publishByRef(
+        { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+        patch,
+      );
+      expect(again.result.status).toBe('FAILED');
+      const message = again.result.error?.message ?? '';
+      expect(message).toContain(`\`aflow/fix\` is at \`${committed}\`, which already holds`);
+      expect(message).toContain('The change is already on the branch');
+      expect(message).not.toContain('pushed');
+      expect(message).toContain(
+        `Publish again with no \`patchRef\` or \`patch\`, \`branch\` \`aflow/fix\` and \`baseSha\` \`${committed}\``,
+      );
+      expect(message).not.toContain('commission the fix again');
+      expect(message).not.toContain('Commission the fix again');
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(committed);
+      expect(
+        (await git(root, 'worktree', 'list')).split('\n').filter((l) => l !== ''),
+      ).toHaveLength(1);
+    }, 30_000);
+
+    it('probes a folder connected inside the repository from the top level, where the patch reads whole', async () => {
+      // The commit applies the patch at the clone's top level, `a.txt` included.
+      // Probed from the folder, `git apply` skips `a.txt`, which sits outside
+      // it, and the probe fits on the folder's part of the change alone.
+      const folder = join(root, 'packages', 'app');
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, 'index.ts'), 'export const app = 1;\n');
+      await git(root, 'add', '-A');
+      await git(root, 'commit', '-qm', 'a package');
+      const madeAt = await roundOneBranch();
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'packages', 'app', 'index.ts'), 'export const app = 2;\n');
+        await writeFile(join(d, 'a.txt'), 'one\nOUTSIDE THE FOLDER\nthree\n');
+      }, 'aflow/fix');
+      expect(patch).toContain('a/packages/app/index.ts');
+      expect(patch).toContain('a/a.txt');
+
+      // The branch moved on with the folder's part of the change and not the rest.
+      await git(root, 'checkout', '-q', 'aflow/fix');
+      await writeFile(join(folder, 'index.ts'), 'export const app = 2;\n');
+      await git(root, 'commit', '-qam', 'the folder part only');
+      await git(root, 'checkout', '-q', 'main');
+      const moved = (await git(root, 'rev-parse', 'aflow/fix')).trim();
+
+      const folderPolicy = join(base, 'folder-policy.json');
+      await writeFile(
+        folderPolicy,
+        JSON.stringify({
+          version: 1,
+          bindings: [
+            {
+              id: 'hb_folder',
+              root: folder,
+              mode: 'readwrite',
+              allowsExecution: false,
+              singleFile: false,
+              spaceId: 'space-test',
+            },
+          ],
+        }),
+      );
+      const captured: Captured = {};
+      const input = {
+        bindingId: 'hb_folder',
+        patchRef: REF,
+        commit: { branch: 'aflow/fix', baseSha: madeAt, message: 'Round two' },
+      };
+      const result = await createHostPatchHandler(folderPolicy).execute(
+        contextWithStore(input, new Map([[REF, patch]]), captured),
+      );
+
+      // The branch lacks `a.txt`'s part, so publishing it as it stands would drop it.
+      expect(result.status).toBe('FAILED');
+      const message = result.error?.message ?? '';
+      expect(message).not.toContain('already holds this patch');
+      expect(message).toContain(`\`aflow/fix\` is at \`${moved}\``);
+      expect(message).toContain('Commission the fix again');
+      expect((await git(root, 'rev-parse', 'aflow/fix')).trim()).toBe(moved);
+    }, 30_000);
+  });
+
   it('refuses a call naming neither, saying which to pass', async () => {
     const captured: Captured = {};
     const result = await createHostPatchHandler(policyPath).execute(
@@ -1782,7 +2054,227 @@ describe("a commission's diff taken by reference", () => {
     );
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('validation');
+    expect(result.error?.retryable).toBe(false);
     expect(result.error?.message ?? '').toContain('Commission the change again');
+  });
+
+  it('retries a failed store read of a `patchRef`, and the retry applies it', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nPATCHREF RETRY\nthree\n');
+    });
+    const stored = new Map([[REF, patch]]);
+    let reads = 0;
+    const attempt = (): never => {
+      const captured: Captured = {};
+      const base = contextWithStore({ bindingId: 'hb', patchRef: REF }, stored, captured) as {
+        readPayload: (ref: string) => Promise<unknown>;
+      };
+      return {
+        ...base,
+        readPayload: (ref: string) => {
+          if (ref === REF && reads++ === 0) {
+            return Promise.reject(new Error('connection reset by store'));
+          }
+          return base.readPayload(ref);
+        },
+      } as never;
+    };
+
+    const first = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(first.status).toBe('FAILED');
+    expect(first.error?.classification).toBe('provider');
+    expect(first.error?.retryable).toBe(true);
+    const message = first.error?.message ?? '';
+    expect(message).toContain('The store failed to answer a read of the diff `patchRef` names');
+    expect(message).not.toContain('connection reset by store');
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+
+    const second = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(second.status).toBe('SUCCEEDED');
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toContain('PATCHREF RETRY');
+  });
+
+  it('names a store that fails both the `patchRef` read and the existence query as retryable', async () => {
+    const captured: Captured = {};
+    const context = {
+      ...(contextWithStore({ bindingId: 'hb', patchRef: REF }, new Map(), captured) as object),
+      payloadExists: () => Promise.reject(new Error('store unavailable')),
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('provider');
+    expect(result.error?.retryable).toBe(true);
+    const message = result.error?.message ?? '';
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('store unavailable');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('applies a literal stored diff reference written into `patch`', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nLITERAL REF\nthree\n');
+    });
+    const captured: Captured = {};
+    const fetched: string[] = [];
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore({ bindingId: 'hb', patch: REF }, new Map([[REF, patch]]), captured, fetched),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(captured.output?.['state']).toBe('applied');
+    expect(fetched).toEqual([REF]);
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toContain('LITERAL REF');
+  });
+
+  it('applies a content-addressed diff reference in `patch`', async () => {
+    const content = `gs://file-store/tenants/t_1/content/${'a'.repeat(64)}/patch.json`;
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nBY CONTENT\nthree\n');
+    });
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore(
+        { bindingId: 'hb', patch: content, commit: { branch: 'aflow/content', message: 'c' } },
+        new Map([[content, patch]]),
+        captured,
+      ),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(captured.output?.['state']).toBe('applied');
+    expect(await git(root, 'show', 'aflow/content:a.txt')).toContain('BY CONTENT');
+  });
+
+  it('retries a failed store read of a stored ref in `patch`, and the retry applies it', async () => {
+    const patch = await diffFor(async (d) => {
+      await writeFile(join(d, 'a.txt'), 'one\nAFTER RETRY\nthree\n');
+    });
+    const stored = new Map([[REF, patch]]);
+    let reads = 0;
+    const attempt = (): never => {
+      const captured: Captured = {};
+      const base = contextWithStore({ bindingId: 'hb', patch: REF }, stored, captured) as {
+        readPayload: (ref: string) => Promise<unknown>;
+      };
+      return {
+        ...base,
+        readPayload: (ref: string) => {
+          if (ref === REF && reads++ === 0) {
+            return Promise.reject(new Error('connection reset by store'));
+          }
+          return base.readPayload(ref);
+        },
+      } as never;
+    };
+
+    const first = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(first.status).toBe('FAILED');
+    expect(first.error?.classification).toBe('provider');
+    expect(first.error?.retryable).toBe(true);
+    const message = first.error?.message ?? '';
+    expect(message).toContain('The store failed to answer a read of the diff `patch` names');
+    expect(message).not.toContain('connection reset by store');
+    expect(message).toContain('Retry the call');
+    expect(message).not.toContain('`patchRef`');
+    expect(message).not.toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+
+    const second = await createHostPatchHandler(policyPath).execute(attempt());
+    expect(second.status).toBe('SUCCEEDED');
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toContain('AFTER RETRY');
+  });
+
+  it('names a store that fails both the read and the existence query as retryable', async () => {
+    const captured: Captured = {};
+    const context = {
+      ...(contextWithStore({ bindingId: 'hb', patch: REF }, new Map(), captured) as object),
+      payloadExists: () => Promise.reject(new Error('store unavailable')),
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('provider');
+    expect(result.error?.retryable).toBe(true);
+    expect(result.error?.message ?? '').toContain('Retry the call');
+    expect(result.error?.message ?? '').not.toContain('store unavailable');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it("refuses a stored ref in `patch` to another tenant's diff as a permission", async () => {
+    const captured: Captured = {};
+    const context = {
+      ...(contextWithStore({ bindingId: 'hb', patch: REF }, new Map(), captured) as object),
+      readPayload: (ref: string) =>
+        ref === 'inline:x'
+          ? Promise.resolve({ bindingId: 'hb', patch: REF })
+          : Promise.reject(
+              new PayloadAccessError('Payload reference belongs to another tenant.', {}),
+            ),
+    } as never;
+    const result = await createHostPatchHandler(policyPath).execute(context);
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('permission');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('another tenant');
+    expect(message).not.toContain('stored diffs expire');
+    expect(message).not.toContain('`patchRef`');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('refuses a stored diff ref in `patch` whose content is not a diff', async () => {
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore(
+        { bindingId: 'hb', patch: REF },
+        new Map([[REF, { state: 'applied' }]]),
+        captured,
+      ),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('validation');
+    expect(result.error?.retryable).toBe(false);
+    expect(result.error?.message ?? '').toContain(
+      '`patch` names a stored payload whose content is not a diff',
+    );
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('refuses a stored ref to another kind of payload in `patch`, naming its kind', async () => {
+    const output = REF.replace(/patch\.json$/, 'output.json');
+    const content = `gs://file-store/tenants/t_1/content/${'b'.repeat(64)}/output.json`;
+    for (const ref of [output, content]) {
+      for (const stored of [new Map([[ref, { patchRef: REF }]]), new Map<string, unknown>()]) {
+        const captured: Captured = {};
+        const fetched: string[] = [];
+        const result = await createHostPatchHandler(policyPath).execute(
+          contextWithStore({ bindingId: 'hb', patch: ref }, stored, captured, fetched),
+        );
+        expect(result.status).toBe('FAILED');
+        expect(result.error?.classification).toBe('validation');
+        expect(result.error?.retryable).toBe(false);
+        const message = result.error?.message ?? '';
+        expect(message).toContain('`patch` names a stored `output` payload, which is not a diff');
+        expect(message).toContain('`patch` takes only diff text or a stored reference to a diff');
+        expect(message).not.toContain('still stored');
+        expect(message).not.toContain('Commission the change again');
+        expect(fetched).toEqual([]);
+      }
+    }
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  it('refuses a missing stored ref written into `patch` as an expired diff', async () => {
+    const captured: Captured = {};
+    const result = await createHostPatchHandler(policyPath).execute(
+      contextWithStore({ bindingId: 'hb', patch: REF }, new Map(), captured),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.classification).toBe('validation');
+    expect(result.error?.retryable).toBe(false);
+    const message = result.error?.message ?? '';
+    expect(message).toContain('stored diffs expire');
+    expect(message).toContain('Commission the change again');
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
   it('refuses a ref to something that is not a diff', async () => {
@@ -1829,14 +2321,137 @@ describe("a commission's diff taken by reference", () => {
     expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
   });
 
-  it('refuses an inline ref, which carries the bytes rather than naming them', async () => {
+  it('refuses an inline ref and names the `$ref` a flow gives `patch`', async () => {
     const captured: Captured = {};
     const inline = `inline:${Buffer.from(JSON.stringify('diff --git a/x b/x\n')).toString('base64')}`;
     const result = await createHostPatchHandler(policyPath).execute(
       contextFor({ bindingId: 'hb', patchRef: inline }, captured),
     );
     expect(result.status).toBe('FAILED');
-    expect(result.error?.message ?? '').toContain('A stored reference only');
+    const message = result.error?.message ?? '';
+    expect(message).toContain('A stored reference only');
+    expect(message).toContain(
+      'A `$ref` given as `patchRef` resolves to the diff text, not to the reference',
+    );
+    expect(message).toContain(
+      "A flow holding the run's result in a state variable gives `patch` a `$ref` to that result's `patchRef`",
+    );
+    expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+  });
+
+  /**
+   * The path the refusal names, run end to end: a flow holds a run's result in
+   * a state variable, the orchestrator's ref resolver resolves the call, and
+   * the resolved input reaches the handler. The diff is past the inline cap,
+   * so only the stored copy commits whole.
+   */
+  describe("a flow holding the run's result in a state variable", () => {
+    const OUTPUT_REF = 'gs://file-store/tenants/t_1/runs/r_1/steps/s_1/attempt/1/output.json';
+
+    async function heldRun(): Promise<{
+      body: string;
+      state: RuntimeStateVariables;
+      store: PayloadRetriever;
+      stored: Map<string, unknown>;
+    }> {
+      const lines = Array.from(
+        { length: 45_000 },
+        (_, i) => `line ${String(i)} of a change larger than any inline copy of it`,
+      );
+      const body = `${lines.join('\n')}\n`;
+      const work = await mkdtemp(join(tmpdir(), 'aflow-diffsrc-'));
+      await git(root, 'worktree', 'add', '--detach', work, 'HEAD');
+      await writeFile(join(work, 'large.txt'), body);
+      await git(work, 'add', '-A');
+      const { stdout: patch } = await run('git', ['-C', work, 'diff', '--cached'], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      await git(root, 'worktree', 'remove', '--force', work);
+      expect(Buffer.byteLength(patch, 'utf8')).toBeGreaterThan(INLINE_DIFF_CAP_BYTES);
+      // Shaped as host.harness.run reports it: the whole diff stored, a cut copy inline.
+      const result = {
+        baseSha: (await git(root, 'rev-parse', 'HEAD')).trim(),
+        patchRef: REF,
+        patch: utf8Prefix(patch, INLINE_DIFF_CAP_BYTES),
+        patchTruncated: true,
+        filesChanged: 1,
+      };
+      const stored = new Map<string, unknown>([
+        [REF, patch],
+        [OUTPUT_REF, result],
+      ]);
+      const store: PayloadRetriever = {
+        retrieve: (ref) =>
+          stored.has(ref)
+            ? Promise.resolve(stored.get(ref))
+            : Promise.reject(new Error(`Payload not found: ${ref}`)),
+      };
+      const state = { variables: { commission: { ref: { kind: 'ref', payloadRef: OUTPUT_REF } } } };
+      return { body, state, store, stored };
+    }
+
+    it('commits the whole diff when `patch` is a `$ref` to the result’s `patchRef`', async () => {
+      const { body, state, store, stored } = await heldRun();
+      const call = {
+        bindingId: 'hb',
+        patch: { $ref: 'state.commission/patchRef' },
+        commit: { branch: 'aflow/held', message: 'held' },
+      };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patch']).toBe(stored.get(REF));
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('SUCCEEDED');
+      expect(captured.output?.['state']).toBe('applied');
+      const { stdout: committed } = await run('git', ['-C', root, 'show', 'aflow/held:large.txt'], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      expect(committed).toBe(body);
+    }, 60_000);
+
+    it('refuses `patch` as expired when its `$ref` leaves the stored reference', async () => {
+      const { state, store, stored } = await heldRun();
+      stored.delete(REF);
+      const call = {
+        bindingId: 'hb',
+        patch: { $ref: 'state.commission/patchRef' },
+        commit: { branch: 'aflow/expired', message: 'expired' },
+      };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patch']).toBe(REF);
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('validation');
+      const message = result.error?.message ?? '';
+      expect(message).toContain('stored diffs expire');
+      expect(message).toContain('Commission the change again');
+      expect(message).not.toContain('No valid patches');
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    }, 60_000);
+
+    it('refuses `patchRef` as a `$ref`, which resolves to the diff text', async () => {
+      const { state, store, stored } = await heldRun();
+      const call = { bindingId: 'hb', patchRef: { $ref: 'state.commission/patchRef' } };
+      const resolved = (await resolveRefsRecursive(call, state, store)) as Record<string, unknown>;
+      expect(resolved['patchRef']).toBe(stored.get(REF));
+
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextWithStore(resolved, stored, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.message ?? '').toContain(
+        'A `$ref` given as `patchRef` resolves to the diff text',
+      );
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    }, 60_000);
   });
 
   it("refuses a ref to another tenant's payload as a permission, not a missing diff", async () => {
@@ -1853,5 +2468,184 @@ describe("a commission's diff taken by reference", () => {
     const result = await createHostPatchHandler(policyPath).execute(context);
     expect(result.status).toBe('FAILED');
     expect(result.error?.classification).toBe('permission');
+  });
+
+  describe('a reference the store cannot address is a caller error, not a store fault', () => {
+    /** The job's input at its own ref, and every other ref read through a real file store. */
+    function contextOnStore(input: unknown, store: PayloadStore, captured: Captured): never {
+      return {
+        ...(contextFor(input, captured) as object),
+        readPayload: (ref: string) =>
+          ref === 'inline:x' ? Promise.resolve(input) : store.retrieve(ref as PayloadRef),
+        payloadExists: (ref: string) => store.exists(ref as PayloadRef),
+      } as never;
+    }
+
+    const foreign = REF.replace('gs://file-store/', 'gs://other-bucket/');
+    const cases: readonly { field: 'patch' | 'patchRef'; ref: string }[] = [
+      { field: 'patchRef', ref: foreign },
+      { field: 'patch', ref: foreign },
+      { field: 'patch', ref: 'gs://my-bucket/fix.patch' },
+    ];
+
+    for (const { field, ref } of cases) {
+      it(`refuses ${ref} in \`${field}\` as non-retryable, without telling the caller to retry`, async () => {
+        const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+        const captured: Captured = {};
+        const result = await createHostPatchHandler(policyPath).execute(
+          contextOnStore({ bindingId: 'hb', [field]: ref }, store, captured),
+        );
+        expect(result.status).toBe('FAILED');
+        expect(result.error?.classification).toBe('validation');
+        expect(result.error?.retryable).toBe(false);
+        const message = result.error?.message ?? '';
+        expect(message).toContain(`The store cannot address the reference \`${field}\` carries`);
+        expect(message).not.toContain('names bucket');
+        expect(message).not.toContain('Invalid GCS');
+        expect(message).not.toContain('Retry');
+        expect(message).not.toContain('stored diffs expire');
+        expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+      });
+    }
+
+    it('keeps a failed read of a reference in its own bucket retryable', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'a.txt'), 'one\nIN BUCKET\nthree\n');
+      });
+      const ref = await store.store({
+        tenantId: 't_1' as TenantId,
+        runId: 'r_1' as SessionId,
+        stepExecutionId: 's_1' as StepExecutionId,
+        attempt: 1,
+        kind: 'patch',
+        data: patch,
+      });
+      const failing: PayloadStore = {
+        ...store,
+        retrieve: () => Promise.reject(new Error('connection reset by store')),
+      };
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextOnStore({ bindingId: 'hb', patchRef: ref }, failing, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('provider');
+      expect(result.error?.retryable).toBe(true);
+      const message = result.error?.message ?? '';
+      expect(message).toContain('Retry the call');
+      expect(message).not.toContain('connection reset by store');
+      expect(message).not.toContain('cannot address');
+      expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+    });
+  });
+
+  describe('a read the store names as permanent is refused without a retry', () => {
+    function contextOnStore(input: unknown, store: PayloadStore, captured: Captured): never {
+      return {
+        ...(contextFor(input, captured) as object),
+        readPayload: (ref: string) =>
+          ref === 'inline:x' ? Promise.resolve(input) : store.retrieve(ref as PayloadRef),
+        payloadExists: (ref: string) => store.exists(ref as PayloadRef),
+      } as never;
+    }
+
+    async function storedDiff(store: PayloadStore): Promise<PayloadRef> {
+      const patch = await diffFor(async (d) => {
+        await writeFile(join(d, 'a.txt'), 'one\nSTORED\nthree\n');
+      });
+      return await store.store({
+        tenantId: 't_1' as TenantId,
+        runId: 'r_1' as SessionId,
+        stepExecutionId: 's_1' as StepExecutionId,
+        attempt: 1,
+        kind: 'patch',
+        data: patch,
+      });
+    }
+
+    for (const field of ['patch', 'patchRef'] as const) {
+      it(`refuses a stored diff in \`${field}\` whose bytes do not decode as non-retryable`, async () => {
+        const payloads = join(base, 'payloads');
+        const store = createFilePayloadStore({ rootDir: payloads });
+        const ref = await storedDiff(store);
+        await writeFile(join(payloads, ref.slice('gs://file-store/'.length)), '"diff --git a');
+        const captured: Captured = {};
+        const result = await createHostPatchHandler(policyPath).execute(
+          contextOnStore({ bindingId: 'hb', [field]: ref }, store, captured),
+        );
+        expect(result.status).toBe('FAILED');
+        expect(result.error?.classification).toBe('validation');
+        expect(result.error?.retryable).toBe(false);
+        const message = result.error?.message ?? '';
+        expect(message).toContain(`The store holds the diff \`${field}\` names but cannot read it`);
+        expect(message).toContain('Its stored bytes do not decode as JSON.');
+        expect(message).toContain('Commission the change again for a fresh `patchRef`.');
+        expect(message).not.toContain('operator');
+        expect(message).not.toContain('is not valid JSON');
+        expect(message).not.toContain(payloads);
+        expect(message).not.toContain('Retry');
+        expect(message).not.toContain('stored diffs expire');
+        expect((await git(root, 'status', '--porcelain')).trim()).toBe('');
+      });
+    }
+
+    it('refuses a read the store was denied as non-retryable', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const ref = await storedDiff(store);
+      const denied: PayloadStore = {
+        ...store,
+        retrieve: (r) => Promise.reject(new PayloadPermissionError(r, new Error('EACCES'))),
+      };
+      const captured: Captured = {};
+      const warnings: Record<string, unknown>[] = [];
+      const context = {
+        ...(contextOnStore({ bindingId: 'hb', patchRef: ref }, denied, captured) as object),
+        log: {
+          error: () => undefined,
+          warn: (_message: string, data?: Record<string, unknown>) => warnings.push(data ?? {}),
+          info: () => undefined,
+        },
+      } as never;
+      const result = await createHostPatchHandler(policyPath).execute(context);
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('validation');
+      expect(result.error?.retryable).toBe(false);
+      const message = result.error?.message ?? '';
+      expect(message).toContain('The store was refused read access to it.');
+      expect(message).toContain(
+        "until the executor's credential or file mode is granted read access to it.",
+      );
+      expect(message).toContain('Report it to the operator instead of retrying or commissioning');
+      expect(message).not.toContain('Commission the change again');
+      expect(message).not.toContain('EACCES');
+      expect(message).not.toContain('Retry');
+      expect(warnings).toContainEqual(
+        expect.objectContaining({
+          field: 'patchRef',
+          errorName: 'PayloadPermissionError',
+          error: expect.stringContaining('EACCES') as unknown,
+        }),
+      );
+    });
+
+    // Classification reads the error's type, so an untyped error is a store
+    // fault whatever its words say.
+    it('keeps an untyped failure retryable even when its message reads as permanent', async () => {
+      const store = createFilePayloadStore({ rootDir: join(base, 'payloads') });
+      const ref = await storedDiff(store);
+      const failing: PayloadStore = {
+        ...store,
+        retrieve: () => Promise.reject(new Error('permission denied: invalid JSON')),
+      };
+      const captured: Captured = {};
+      const result = await createHostPatchHandler(policyPath).execute(
+        contextOnStore({ bindingId: 'hb', patch: ref }, failing, captured),
+      );
+      expect(result.status).toBe('FAILED');
+      expect(result.error?.classification).toBe('provider');
+      expect(result.error?.retryable).toBe(true);
+      expect(result.error?.message ?? '').toContain('Retry the call');
+    });
   });
 });

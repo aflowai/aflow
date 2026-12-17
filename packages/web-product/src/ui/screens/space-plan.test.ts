@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PLAN_NODE_APPROVED_HEAD,
   PLAN_NODE_LIVE_CHECK_HEAD,
+  PLAN_NODE_MERGE_WAIT_LINE,
   PLAN_NODE_OPEN_WHY_MAX_CHARS,
   PlanNodeOpenSchema,
   planNodeOperatorLine,
@@ -1823,6 +1824,19 @@ function buttonTexts(scope: Element): string[] {
   return [...scope.querySelectorAll('button')].map(buttonName);
 }
 
+/** The line under a button that says what pressing it does. */
+function consequenceLine(scope: Element, action: string): string | undefined {
+  return scope.querySelector(`[data-plan-consequence="${action}"]`)?.textContent ?? undefined;
+}
+
+/** Each button of `scope` with the consequence line beside it, by the button's name. */
+function buttonConsequences(scope: Element): Array<[string, string | undefined]> {
+  return [...scope.querySelectorAll('button')].map((b) => [
+    buttonName(b),
+    b.parentElement?.querySelector('[data-plan-consequence]')?.textContent ?? undefined,
+  ]);
+}
+
 describe('SpacePlanPage — approve, reopen and order (Plan 332 P2)', () => {
   beforeEach(() => {
     nav.search = `plan=${R331}`;
@@ -1898,7 +1912,9 @@ describe('SpacePlanPage — approve, reopen and order (Plan 332 P2)', () => {
     expect(openForm().querySelector('textarea')?.getAttribute('aria-label')).toBe(
       'Instructions for the work (optional)',
     );
-    expect(openForm().textContent).toContain('Resume starts the work');
+    expect(consequenceLine(openForm(), 'resume')).toBe(
+      'Unblocks the step. The agents start work again, and the brief opens with your instructions.',
+    );
     await type(openForm(), 'Split it: the schema first.');
     await click(button(openForm(), 'Revise'));
     expect(recorded.sent).toEqual([
@@ -1954,7 +1970,9 @@ describe('SpacePlanPage — approve, reopen and order (Plan 332 P2)', () => {
 
     const field = openForm().querySelector('textarea');
     expect(field?.getAttribute('aria-label')).toBe('Instructions for the work (optional)');
-    expect(openForm().textContent).toContain('its brief opens with these words');
+    expect(consequenceLine(openForm(), 'approve')).toBe(
+      'Starts the work. Its brief opens with your instructions.',
+    );
     expect(buttonTexts(openForm())).toEqual(['Approve', 'Revise']);
   });
 
@@ -3526,8 +3544,11 @@ describe('SpacePlanPage — the decision card on the rail (Plan 337 P2)', () => 
     await render({ data: withStatus(ARTICLE, 'blocked') });
     await click(card(ARTICLE));
 
-    expect(openForm().querySelector('[data-plan-approve-hint]')?.textContent).toBe(
-      'Approve starts the work. Its brief opens with the answers, and then with these words. Revise keeps the step blocked and asks the Helmsman to rewrite it from these words.',
+    expect(consequenceLine(openForm(), 'approve_answers')).toBe(
+      'Starts the work. Its brief opens with your answers, then your instructions.',
+    );
+    expect(consequenceLine(openForm(), 'revise')).toBe(
+      'Keeps the step blocked. The Helmsman rewrites it from your instructions.',
     );
   });
 
@@ -3703,5 +3724,286 @@ describe('SpacePlanPage — the decision card on the rail (Plan 337 P2)', () => 
     const shown = rail().querySelector('[data-plan-document]')!;
     expect(shown.querySelector('a')).toBe(null);
     expect(shown.querySelector('[data-plan-document-ref]')?.textContent).toBe(pathRef);
+  });
+});
+
+describe('SpacePlanPage — who a step is for, and what each button does', () => {
+  function audience(): { kind: string | null; label: string; text: string } {
+    const banner = rail().querySelector('[data-plan-audience]');
+    if (!banner) throw new Error('no audience');
+    return {
+      kind: banner.getAttribute('data-plan-audience'),
+      label: banner.querySelector('[data-plan-audience-label]')?.textContent ?? '',
+      text: banner.textContent ?? '',
+    };
+  }
+
+  beforeEach(() => {
+    nav.search = `plan=${R331}`;
+    recorded.mutateAsync.mockResolvedValue({ node: {} });
+    recorded.details[BLOCKED] = detail(
+      fullNode(BLOCKED, 'P1 — the loop takes the next node', {
+        parentId: R331,
+        status: 'blocked',
+        revision: 3,
+        card: ASKING_CARD,
+      }),
+    );
+    recorded.details[UP_A] = detail(fullNode(UP_A, 'P2 — asking', { parentId: R331 }));
+    recorded.details[CLOSED] = detail(
+      fullNode(CLOSED, 'P3 — proposing', {
+        parentId: R331,
+        status: 'done',
+        outcome: 'Merged.',
+        revision: 5,
+        closedAt: at(10, 22),
+      }),
+    );
+    recorded.details[STRANDED] = detail(
+      fullNode(STRANDED, 'P3.a — carried findings', { parentId: CLOSED }),
+    );
+    recorded.details[PHASE] = detail(fullNode(PHASE, 'P6 — non-code roots', { parentId: R331 }));
+  });
+
+  it('says a blocked step that waits on a person needs you, and names the action its card asks', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(BLOCKED));
+
+    const shown = audience();
+    expect(shown.kind).toBe('needs_you');
+    expect(shown.label).toBe('Needs you');
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'You are asked to read and approve a merged design document.',
+    );
+    expect(rail().querySelector('[data-plan-approve-decision]')?.textContent).toBe(
+      WAITS_ON.decision,
+    );
+  });
+
+  it('says a blocked step with no card asks you to act, never FYI', async () => {
+    recorded.details[BLOCKED] = detail(
+      fullNode(BLOCKED, 'P1 — the loop takes the next node', {
+        parentId: R331,
+        status: 'blocked',
+        revision: 3,
+        note: 'FYI only: nothing needed from you.',
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(BLOCKED));
+
+    // The note is an agent's words: the audience comes from the status alone.
+    expect(audience().kind).toBe('needs_you');
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'This step is blocked until you act. Read Now, then choose an action below.',
+    );
+  });
+
+  it('says an active step with no person waiting is FYI', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(UP_A));
+
+    const shown = audience();
+    expect(shown.kind).toBe('fyi');
+    expect(shown.label).toBe('FYI');
+    expect(shown.text).toContain('The agents handle this step. Nothing is needed from you.');
+    expect(rail().querySelector('[data-plan-audience-action]')).toBe(null);
+  });
+
+  it('says an active step waiting on a merge judgement needs you, as the Action Center lists it', async () => {
+    recorded.details[UP_A] = detail(
+      fullNode(UP_A, 'P2 — asking', {
+        parentId: R331,
+        note: `Merged as #412.\n${PLAN_NODE_MERGE_WAIT_LINE}`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(UP_A));
+
+    expect(audience()).toMatchObject({ kind: 'needs_you', label: 'Needs you' });
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'You are asked to judge this merge. Mark the step done once you accept it, or drop it.',
+    );
+  });
+
+  it('says a step a run is on is FYI', async () => {
+    nav.search = `plan=${R322}`;
+    await render();
+    await click(card(BOARD));
+
+    expect(audience().kind).toBe('fyi');
+  });
+
+  it('says a decision needs you, and what Decide does', async () => {
+    nav.search = `plan=${R322}`;
+    recorded.details[DECISION] = detail(
+      fullNode(DECISION, 'Where the decide answer is recorded', { kind: 'decide', revision: 3 }),
+    );
+    await render();
+
+    await click(card(DECISION));
+    expect(audience().kind).toBe('needs_you');
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'Make this decision. Read the card, then record your choice with Decide.',
+    );
+    expect(buttonConsequences(rail())).toContainEqual([
+      'Decide',
+      'Records your choice as the outcome and closes the step.',
+    ]);
+  });
+
+  it('says a dropped step needs nothing', async () => {
+    nav.search = `plan=${R322}&node=${SKETCH}`;
+    recorded.details[SKETCH] = detail(
+      fullNode(SKETCH, 'P3.0 a sketch', { status: 'dropped', closedAt: at(10, 6) }),
+    );
+    await render();
+
+    expect(audience()).toMatchObject({ kind: 'closed', label: 'Dropped' });
+    expect(audience().text).toContain('This step was dropped. Nothing is needed from you.');
+  });
+
+  it('says a step under a closed step needs you to reopen that step or drop this one', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(STRANDED));
+
+    expect(audience().kind).toBe('needs_you');
+    expect(rail().querySelector('[data-plan-audience-action]')?.textContent).toBe(
+      'A step above it is closed, so the agents never reach it. Reopen that step or drop this one.',
+    );
+    expect(buttonConsequences(rail()).filter(([name]) => name !== 'Close')).toEqual([
+      ['Reopen P3', 'Opens the closed step above this one again. The agents then reach this step.'],
+      ['Mark done', 'Closes the step as met, with your outcome. The agents stop work on it.'],
+      ['Drop', 'Closes the step without doing it. The agents stop work on it.'],
+    ]);
+  });
+
+  it('says Reopen of a closed live check above a stranded step waits on a person first', async () => {
+    recorded.details[CLOSED] = detail(
+      fullNode(CLOSED, 'P3 — proposing', {
+        parentId: R331,
+        status: 'done',
+        outcome: 'Read the folder head.',
+        revision: 5,
+        closedAt: at(10, 22),
+        note: `${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person to read the connected folder's head.`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(STRANDED));
+
+    const line =
+      'Opens the closed check above this one again as blocked. The agents reach this step once a person approves the check.';
+    expect(buttonConsequences(rail())).toContainEqual(['Reopen P3', line]);
+    expect(consequenceLine(rail(), 'reopen_above')).toBe(undefined);
+    await click(button(rail(), 'Reopen P3'));
+    expect(consequenceLine(openForm(), 'reopen_above_live_check')).toBe(line);
+  });
+
+  it('puts a consequence line under Mark done and Drop, and under each button of their forms', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(UP_A));
+
+    expect(buttonConsequences(rail()).filter(([name]) => name !== 'Close')).toEqual([
+      ['Mark done', 'Closes the step as met, with your outcome. The agents stop work on it.'],
+      ['Drop', 'Closes the step without doing it. The agents stop work on it.'],
+    ]);
+
+    await click(button(rail(), 'Mark done'));
+    expect(buttonConsequences(rail().querySelector('[data-plan-close="done"]')!)).toEqual([
+      ['Mark done', 'Closes the step as met, with your outcome. The agents stop work on it.'],
+      ['Cancel', 'Closes this form. Nothing changes.'],
+    ]);
+
+    await click(button(rail(), 'Cancel'));
+    await click(button(rail(), 'Drop'));
+    expect(buttonConsequences(rail().querySelector('[data-plan-close="dropped"]')!)).toEqual([
+      ['Drop', 'Closes the step without doing it. The agents stop work on it.'],
+      ['Cancel', 'Closes this form. Nothing changes.'],
+    ]);
+  });
+
+  it('says Drop branch closes the open steps under it too', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(PHASE));
+
+    expect(consequenceLine(rail(), 'drop_branch')).toBe(
+      'Closes the step and every open step under it without doing them. The agents stop work on them.',
+    );
+  });
+
+  it('puts a consequence line under Approve and Revise on a blocked step', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(BLOCKED));
+
+    expect(buttonConsequences(openForm())).toEqual([
+      ['Approve', 'Starts the work. Its brief opens with your instructions.'],
+      ['Revise', 'Keeps the step blocked. The Helmsman rewrites it from your instructions.'],
+    ]);
+  });
+
+  it('says Approve on a live check records the folder read and closes the check', async () => {
+    recorded.details[BLOCKED] = detail(
+      fullNode(BLOCKED, 'P1 — the loop takes the next node', {
+        parentId: R331,
+        status: 'blocked',
+        revision: 3,
+        note: `${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person to read the connected folder's head.`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(BLOCKED));
+
+    expect(consequenceLine(openForm(), 'approve_live_check')).toBe(
+      'Records that you read the folder head, and closes the check as done.',
+    );
+  });
+
+  it('puts a consequence line under Reopen, and under each button of its form', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(CLOSED));
+
+    expect(audience()).toMatchObject({ kind: 'closed', label: 'Done' });
+    expect(audience().text).toContain('This step is done. Nothing is needed from you.');
+    expect(buttonConsequences(rail()).filter(([name]) => name !== 'Close')).toEqual([
+      ['Reopen', 'Opens the step again. The agents start work on it again.'],
+    ]);
+
+    await click(button(rail(), 'Reopen'));
+    expect(buttonConsequences(openForm())).toEqual([
+      ['Reopen', 'Opens the step again. The agents start work on it again.'],
+      ['Cancel', 'Closes this form. Nothing changes.'],
+    ]);
+  });
+
+  it('says Reopen on a closed live check puts it back to wait on a person', async () => {
+    recorded.details[CLOSED] = detail(
+      fullNode(CLOSED, 'P3 — proposing', {
+        parentId: R331,
+        status: 'done',
+        outcome: 'Read the folder head.',
+        revision: 5,
+        closedAt: at(10, 22),
+        note: `${PLAN_NODE_LIVE_CHECK_HEAD}waits on a person to read the connected folder's head.`,
+      }),
+    );
+    await render({ data: P2_PLAN });
+    await click(card(CLOSED));
+
+    const line =
+      'Opens the check again as blocked. It waits for a person to read the folder head again.';
+    expect(buttonConsequences(rail())).toContainEqual(['Reopen', line]);
+    expect(consequenceLine(rail(), 'reopen')).toBe(undefined);
+    await click(button(rail(), 'Reopen'));
+    expect(consequenceLine(openForm(), 'reopen_live_check')).toBe(line);
+  });
+
+  it('says what Discuss with the Helmsman does', async () => {
+    await render({ data: P2_PLAN });
+    await click(card(UP_A));
+
+    expect(consequenceLine(rail(), 'discuss')).toBe(
+      'Opens the space chat about this step. Nothing changes on the step.',
+    );
   });
 });

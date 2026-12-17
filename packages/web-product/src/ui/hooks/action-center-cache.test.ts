@@ -8,12 +8,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import { ACTION_CENTER_LIST_LIMIT } from '@aflow/schemas';
+import { ACTION_CENTER_LIST_LIMIT, actionCenterIdKey } from '@aflow/schemas';
 import type { ActionCenterItem } from './use-action-center-types.js';
 import {
   isWhole,
   itemsStructuralSharing,
   keepWhole,
+  mergeWithheld,
   snapshotPayload,
   withItems,
   type ItemsPayload,
@@ -200,5 +201,97 @@ describe('keepWhole', () => {
   it('returns a write over a list that was not whole as it is', () => {
     const next = { items: itemsOf(2) };
     expect(keepWhole({ items: itemsOf(1) }, next, 1)).toBe(next);
+  });
+});
+
+describe('the withheld list in the Action Center cache', () => {
+  const entry = (id: string) => ({ id, kind: 'human_approval', reason: 'title: too short' });
+
+  it('keeps the withheld list through withItems and drops it when emptied', () => {
+    const snap = snapshotPayload(itemsOf(1), 1, [entry('w1')]);
+    expect(withItems(snap, itemsOf(2)).withheld).toEqual([entry('w1')]);
+    expect(withItems(snap, itemsOf(2), []).withheld).toBeUndefined();
+  });
+
+  it('drops an entry the delta serves as a card, withholds again, or closes', () => {
+    const prev = [entry('served'), entry('again'), entry('closed'), entry('kept')];
+    const next = mergeWithheld(prev, {
+      served: [item('served')],
+      withheld: [{ ...entry('again'), reason: 'newer' }],
+      closedIds: ['closed'],
+    });
+    expect(next).toEqual([entry('kept'), { ...entry('again'), reason: 'newer' }]);
+  });
+
+  const longA = `step:${'a'.repeat(300)}`;
+  const longB = `step:${'b'.repeat(300)}`;
+  const idless = (id: string, reason = 'id: too long') => ({
+    idKey: actionCenterIdKey(id),
+    kind: 'human_approval',
+    reason,
+  });
+
+  it('counts two same-kind id-less items withheld together twice', () => {
+    const list = mergeWithheld(undefined, { withheld: [idless(longA), idless(longB)] });
+    expect(list).toEqual([idless(longA), idless(longB)]);
+  });
+
+  it('counts an id-less item once however many deltas withhold it', () => {
+    let list = mergeWithheld(undefined, { withheld: [idless(longA), idless(longB)] });
+    list = mergeWithheld(list, { withheld: [idless(longA, 'newer')] });
+    list = mergeWithheld(list, { withheld: [idless(longA, 'newer'), idless(longA, 'newer')] });
+    expect(list).toEqual([idless(longB), idless(longA, 'newer')]);
+  });
+
+  it('drops only the id-less entry a resolve names', () => {
+    const prev = [idless(longA), entry('w1'), idless(longB)];
+    expect(mergeWithheld(prev, { closedIds: [longA] })).toEqual([entry('w1'), idless(longB)]);
+    expect(mergeWithheld(prev, { closedIds: [longB] })).toEqual([idless(longA), entry('w1')]);
+    expect(mergeWithheld([idless('')], { closedIds: [''] })).toEqual([]);
+  });
+
+  it('leaves id-less entries alone on a resolve of another id', () => {
+    const prev = [idless(longA), entry('w1')];
+    expect(mergeWithheld(prev, { closedIds: ['w1'] })).toEqual([idless(longA)]);
+    expect(mergeWithheld(prev, { closedIds: ['other', `step:${'c'.repeat(300)}`] })).toEqual(prev);
+  });
+
+  const nameless = (reason = 'id: Required') => ({ kind: 'human_approval', reason });
+
+  it('keeps an entry with neither an id nor an id key through a change of other items', () => {
+    const prev = [nameless(), entry('w1')];
+    const next = mergeWithheld(prev, {
+      served: [item('w1')],
+      withheld: [idless(longA)],
+      closedIds: ['', longB, 'other'],
+    });
+    expect(next).toEqual([nameless(), idless(longA)]);
+  });
+
+  it('counts an entry with neither field once however many deltas withhold it', () => {
+    let list = mergeWithheld(undefined, { withheld: [nameless()] });
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    expect(list).toEqual([nameless()]);
+  });
+
+  it('counts two entries with neither field in one delta twice, and a later delta replaces them', () => {
+    let list = mergeWithheld(undefined, { withheld: [nameless(), nameless()] });
+    expect(list).toEqual([nameless(), nameless()]);
+    list = mergeWithheld(list, { withheld: [nameless()] });
+    expect(list).toEqual([nameless()]);
+  });
+
+  it('replaces, never appends, an entry that carries no identifying field', () => {
+    let list = mergeWithheld(undefined, { withheld: [{ reason: 'first' }] });
+    list = mergeWithheld(list, { withheld: [{ reason: 'second' }] });
+    list = mergeWithheld(list, { withheld: [{ reason: 'third' }] });
+    expect(list).toEqual([{ reason: 'third' }]);
+  });
+
+  it('drops every entry with neither field when the stream closes an item without a string id', () => {
+    const prev = [nameless(), { reason: 'bare' }, entry('w1'), idless(longA)];
+    expect(mergeWithheld(prev, { closedIds: [null] })).toEqual([entry('w1'), idless(longA)]);
+    expect(mergeWithheld(prev, { closedIds: [42] })).toEqual([entry('w1'), idless(longA)]);
   });
 });

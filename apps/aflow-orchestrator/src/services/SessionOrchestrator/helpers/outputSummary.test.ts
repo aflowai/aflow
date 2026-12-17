@@ -220,6 +220,31 @@ describe('buildToolResultSummary', () => {
     expect(summary).not.toContain('To visualize:');
   });
 
+  it('names what a large memory.store.put copied through content.fromPath', () => {
+    const output = {
+      id: '00000000-0000-0000-0000-0000000000bb',
+      path: '/notes/plan.md',
+      version: 1,
+      contentHash: 'h',
+      sizeBytes: 40000,
+      embeddingStatus: 'pending',
+      data: `{"results":[${'{"operationId":"memory.store.put"},'.repeat(1000)}{}]}`,
+      copiedFrom: {
+        fromPath: '/run/outputs/df5cd0c3a8fd49ba8445e7aa8e102c97_0',
+        sourceKind: 'run_output',
+        sourceOperation: 'catalog.tool.search',
+        sourceToolCallId: 'df5cd0c3a8fd49ba8445e7aa8e102c97_0',
+        firstLine: '{"results":[{"operationId":"memory.store.put"},…',
+      },
+    };
+    const summary = buildToolResultSummary(output, 'put-1', 'memory.store.put');
+    expect(summary).toContain('[Memory /notes/plan.md');
+    expect(summary).toContain(
+      'the output of tool call df5cd0c3a8fd49ba8445e7aa8e102c97_0 (catalog.tool.search)',
+    );
+    expect(summary).toContain('First line: "{\\"results\\"');
+  });
+
   it('shows outputFiles with virtual filesystem paths (base64-encoded content)', () => {
     // outputFiles content is always base64-encoded by the compute executor
     const csvContent = Buffer.from('Id,SalePrice\n1461,120000').toString('base64');

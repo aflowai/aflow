@@ -31,7 +31,11 @@ import {
 } from './helpers.js';
 import { notifyWaiters } from './waiters.js';
 import { releaseScheduleCreates } from '../../SessionOrchestrator/handlers/inlineOps/scheduleCreateBudget.js';
-import { linkEndedRunToPlanNode, wakeResidentOnRunEnd } from './planLinks.js';
+import {
+  linkEndedRunToPlanNode,
+  recordShepherdMergeOnPlanNode,
+  wakeResidentOnRunEnd,
+} from './planLinks.js';
 import { armPullRequestOnPublication } from '../../pullRequestEvents/arm.js';
 import type { HarnessDeps } from './types.js';
 
@@ -432,6 +436,23 @@ export async function completeRun(
     } catch (err) {
       log.warn(
         `[completeRun] linking the run to plan node ${run.planNodeId ?? '(none)'} failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    try {
+      const recorded = await recordShepherdMergeOnPlanNode(deps, tenantIdStr, run);
+      if (
+        typeof recorded !== 'string' &&
+        (!['appended', 'recorded'].includes(recorded.outcome) ||
+          recorded.publicationRun === 'node_not_found')
+      ) {
+        log.warn(
+          `[completeRun] the merge of shepherd pass ${runId} was not fully recorded on its publication's plan node: ${JSON.stringify(recorded)}`,
+        );
+      }
+    } catch (err) {
+      log.warn(
+        `[completeRun] recording the merge of shepherd pass ${runId} on its publication's plan node failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
 

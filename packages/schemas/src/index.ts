@@ -42,6 +42,8 @@ export * from './guardrails/index.js';
 
 export * from './interop/index.js';
 
+export * from './client/index.js';
+
 export * from './surface/index.js';
 
 export * from './schedules/index.js';

@@ -59,7 +59,7 @@ describe('describeRunWakeup', () => {
       waiterId: 'w1',
       cancellation: {
         cancelledBy: 'operator',
-        retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+        retryPolicy: 'cancel_ends_this_run_only',
       },
     });
     expect(describeRunWakeup('cancelled', envelope)).toMatchObject({

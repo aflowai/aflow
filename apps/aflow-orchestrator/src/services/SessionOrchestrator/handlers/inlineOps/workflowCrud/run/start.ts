@@ -15,6 +15,7 @@ import type {
   SessionId,
   WorkflowResumeContract,
   WorkflowRunStartInput,
+  WorkflowTask,
 } from '@aflow/schemas';
 import {
   normalizeInstructionsForStorage,
@@ -27,7 +28,6 @@ import {
   recordRunStart,
   listActiveRunsForWorkflowWithLiveness,
   deriveRunLivenessFromCounts,
-  listRecentRuns,
   getRunStatistics,
   selectFirstTaskForParentInputs,
   validateParentTaskInputs,
@@ -55,7 +55,10 @@ import {
   resolveSessionDryRun,
   type SessionDryRun,
 } from '@aflow/cybernetic-runtime';
-import { getOrchestratorLogger } from '../../../../../../lib/orchestratorLogger.js';
+import {
+  getOrchestratorLogger,
+  logOrchestratorError,
+} from '../../../../../../lib/orchestratorLogger.js';
 import type { InlineHandlerArgs } from '../../types.js';
 import { emitStepError, emitStepSuccess, parkInlineStepForWorkflowWait } from '../../helpers.js';
 import { requireSpaceId } from '../../spaceScope.js';
@@ -74,6 +77,7 @@ import {
 } from '../../../../helpers/workflowRunStartupPause.js';
 import { getRepos, workflowPath } from '../shared.js';
 import { wakeParkedStepWithFailure } from './wakeParked.js';
+import { liftPlanNodeIdFromInputs } from './planNodeInputs.js';
 
 export async function handleWorkflowRunStart(
   args: InlineHandlerArgs,
@@ -145,27 +149,6 @@ export async function handleWorkflowRunStart(
     return;
   }
 
-  // A run started by a task serves the node its parent serves unless it names
-  // one, so a publication's review shows under the publication's node. A dry
-  // run serves no node: every plan read that counts a node's runs, its spend or
-  // its in-flight work then omits it without a filter of its own.
-  const planNodeId = dryRun ? undefined : (input.planNodeId ?? parentRun?.planNodeId);
-  if (
-    input.planNodeId !== undefined &&
-    !(await createPlanNodeStore(db, args.context.tenantId).find(spaceId, input.planNodeId))
-  ) {
-    await emitStepError(
-      args,
-      'PLAN_NODE_NOT_FOUND',
-      `No plan node "${input.planNodeId}" in this space for "${slug}" to serve. The attention block lists the open plan; plan.node.list finds the rest. Nothing was started.`,
-      startTime,
-      'validation',
-      false,
-      { planNodeId: input.planNodeId },
-    );
-    return;
-  }
-
   // Before the workflow is resolved, so a run starts on the version the
   // catalog moved to where the space follows it (Plan 345 B3).
   await followStoreCatalogBeforeUse({
@@ -231,43 +214,13 @@ export async function handleWorkflowRunStart(
     }
   }
 
-  // Resolve the skill once (reused for campaign resolution below) — its
-  // manifest carries the campaign contract that scopes the operator-cancel gate.
+  // Resolve the skill once (reused for campaign resolution below). A start never
+  // reads how earlier runs ended: a cancel is terminal for its own run only, so
+  // it cannot hold back the next scheduled or manual start.
   const skill = await resolveSkillForWorkflow(
     { db, tenantId: args.context.tenantId, spaceId },
     slug,
   );
-
-  // The operator-cancel restart gate applies ONLY to campaign-contracted skills:
-  // a deliberate stop of an iterating campaign must not auto-restart it. Transient
-  // meta-workflows (compose-skill, bind-capability) and any non-campaign skill have
-  // no continuing identity — each run is an independent invocation, so a prior
-  // operator cancel must not block the next one.
-  if (!input.acknowledgeOperatorCancel && skill?.manifest.campaign !== undefined) {
-    const [mostRecentRun] = await listRecentRuns(db, args.context.tenantId, spaceId, slug, {
-      limit: 1,
-    });
-    if (mostRecentRun?.status === 'cancelled' && mostRecentRun.cancelledBy === 'operator') {
-      await emitStepError(
-        args,
-        'OPERATOR_CANCEL_RESTART_BLOCKED',
-        `Run ${mostRecentRun.runId} of "${slug}" was cancelled by the operator` +
-          (mostRecentRun.cancelReason ? ` (reason: ${mostRecentRun.cancelReason})` : '') +
-          `. An operator cancel is a deliberate stop, not a transient failure — do NOT auto-restart. ` +
-          `Check with the user: ask why they stopped it and what they want to change. ` +
-          `Only once the user has EXPLICITLY asked to run it again, retry with acknowledgeOperatorCancel: true.`,
-        startTime,
-        'validation',
-        false,
-        {
-          lastRunId: mostRecentRun.runId,
-          cancelledBy: mostRecentRun.cancelledBy,
-          ...(mostRecentRun.cancelReason ? { cancelReason: mostRecentRun.cancelReason } : {}),
-        },
-      );
-      return;
-    }
-  }
 
   const { materializedTasks, validity } = materializeAndValidateSkillConfig({
     tasks: workflow.tasks,
@@ -330,6 +283,32 @@ export async function handleWorkflowRunStart(
     }
   }
 
+  const served = liftPlanNodeIdFromInputs(input, materializedTasks);
+  if (!served.ok) {
+    await emitStepError(args, served.code, served.message, startTime, 'validation', false);
+    return;
+  }
+  // A run started by a task serves the node its parent serves unless it names
+  // one, so a publication's review shows under the publication's node. A dry
+  // run serves no node: every plan read that counts a node's runs, its spend or
+  // its in-flight work then omits it without a filter of its own.
+  const planNodeId = dryRun ? undefined : (served.planNodeId ?? parentRun?.planNodeId);
+  if (
+    served.planNodeId !== undefined &&
+    !(await createPlanNodeStore(db, args.context.tenantId).find(spaceId, served.planNodeId))
+  ) {
+    await emitStepError(
+      args,
+      'PLAN_NODE_NOT_FOUND',
+      `No plan node "${served.planNodeId}" in this space for "${slug}" to serve. The attention block lists the open plan; plan.node.list finds the rest. Nothing was started.`,
+      startTime,
+      'validation',
+      false,
+      { planNodeId: served.planNodeId },
+    );
+    return;
+  }
+
   const contractArtifactHash = hashWorkflowConfig(workflow.tasks, workflow.stateVariables);
 
   const tenantIdStr = args.context.tenantId as string;
@@ -338,13 +317,27 @@ export async function handleWorkflowRunStart(
   // Retained for the P3c coding-run connection pin: the resolved campaign's
   // `config.repo` coordinate is what the GitHub connection is resolved from.
   let campaign: Campaign | undefined;
-  {
+  try {
     const rawGoal = skill?.manifest.goal;
     const campaignContract = skill?.manifest.campaign;
     // Campaigns track a NUMERIC goal (the Kaggle bar) OR an OBJECTIVE goal (a
     // process campaign scored on completion). A subjective goal — and a skill
     // with no goal — has nothing to campaign over, so no campaign machinery runs.
     const goal = rawGoal !== undefined && rawGoal.type !== 'subjective' ? rawGoal : undefined;
+    // Staging refuses this pair, but a skill stored before that rule still
+    // carries it: its runs would start with no campaign and fail at the first
+    // campaign_input. It stops here instead, in one sentence.
+    if (campaignContract !== undefined && goal === undefined) {
+      await emitStepError(
+        args,
+        'CAMPAIGN_GOAL_NOT_NUMERIC_OR_OBJECTIVE',
+        campaignUnbindableSentence(slug, 'it declares a campaign contract on a subjective goal'),
+        startTime,
+        'validation',
+        false,
+      );
+      return;
+    }
     // A contract makes campaign membership mandatory for EVERY run; an explicit
     // campaignId also routes through the create-on-identity / select-active path.
     // Both numeric and objective go through it — only the score columns differ
@@ -490,6 +483,44 @@ export async function handleWorkflowRunStart(
         campaignId = ensured.campaignId;
       }
     }
+  } catch (err) {
+    logOrchestratorError(`[handleWorkflowRunStart] campaign binding for "${slug}" threw`, err, {
+      tenantId: tenantIdStr,
+      spaceId,
+      slug,
+    });
+    await emitStepError(
+      args,
+      'CAMPAIGN_BIND_FAILED',
+      campaignUnbindableSentence(
+        slug,
+        `its campaign could not be read or created (${firstLine(err)})`,
+      ),
+      startTime,
+      'transient',
+      true,
+    );
+    return;
+  }
+
+  // A campaign_input binding resolves from the run's campaign at dispatch. A
+  // run that bound none would start and fail at the first such task, so the
+  // binding itself decides here, whatever the goal or contract say.
+  const campaignInput = firstCampaignInputBinding(materializedTasks);
+  if (campaignId === undefined && campaignInput !== undefined) {
+    await emitStepError(
+      args,
+      'CAMPAIGN_INPUT_UNBOUND',
+      campaignUnbindableSentence(
+        slug,
+        `task "${campaignInput.taskId}" binds campaign_input.${campaignInput.path} and no campaign is bound to the run`,
+      ),
+      startTime,
+      'validation',
+      false,
+      { taskId: campaignInput.taskId, bindAs: campaignInput.bindAs },
+    );
+    return;
   }
 
   // Plan 222 P3c — resolve + PIN the GitHub connection for a coding/campaign run.
@@ -744,7 +775,7 @@ export async function handleWorkflowRunStart(
   // with a naming error, not started only to fail deep at task resolution
   // (`run_input.topic` unavailable). `materializedTasks` is the array actually
   // dispatched, so the entry task and its bindings match what executes.
-  const providedInputs = input.inputs ?? {};
+  const providedInputs = served.inputs ?? {};
   const declaresRequiredRunInput = (workflow.runInputs ?? []).some((r) => r.required);
   if (Object.keys(providedInputs).length > 0 || declaresRequiredRunInput) {
     const entryTaskSelection = selectFirstTaskForParentInputs({
@@ -1149,6 +1180,31 @@ export async function handleWorkflowRunStart(
   }
 
   await launch();
+}
+
+/** A run refused because it cannot bind its campaign is told why in one sentence. */
+function campaignUnbindableSentence(slug: string, why: string): string {
+  return `Run of "${slug}" did not start because ${why}.`;
+}
+
+function firstCampaignInputBinding(
+  tasks: readonly WorkflowTask[],
+): { taskId: string; bindAs: string; path: string } | undefined {
+  for (const task of tasks) {
+    for (const [bindAs, binding] of Object.entries(task.inputBindings ?? {})) {
+      if (binding.kind === 'campaign_input') {
+        return { taskId: task.taskId, bindAs, path: binding.path };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The first line of a thrown value's message, without its trailing period, so it fits one sentence. */
+function firstLine(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const line = text.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return line.replace(/\.+$/, '') || 'no reason given';
 }
 
 async function resolveCallerDryRun(args: InlineHandlerArgs, db: Database): Promise<SessionDryRun> {

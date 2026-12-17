@@ -76,6 +76,7 @@ export type ExecutorPayloadKind =
   | 'patch'
   | 'logs'
   | 'preview_log'
+  | 'bridge_log'
   | 'screenshot';
 
 // ============================================================================
@@ -158,6 +159,9 @@ export interface ExecutorContext {
 
   /** Read a payload from the store */
   readonly readPayload: <T = unknown>(ref: PayloadRef) => Promise<T>;
+
+  /** Whether a payload is stored, asked of the store without fetching its bytes. */
+  readonly payloadExists: (ref: PayloadRef) => Promise<boolean>;
 
   /**
    * Write a payload to the store. A `Buffer` is stored as bytes under the
@@ -458,6 +462,7 @@ export function getDefaultPendingTimeoutMs(stepType: StepType): number {
     case 'channel':
     case 'plan':
     case 'model':
+    case 'session':
       return PENDING_TIMEOUT_MS_DEFAULT;
   }
 }

@@ -132,6 +132,8 @@ export interface DispatchResumeRequest {
   traceId: TraceId;
   actorContext?: ActorContext;
   voiceMode?: boolean;
+  /** The stored host context the message carried (Plan 348 §5.2). */
+  hostContextRef?: string;
   clientMessageId?: string;
   /**
    * Decided by whoever dispatches: only a request authenticated as an
@@ -174,6 +176,7 @@ export async function dispatchResume(
     requestedAtMs: Date.now(),
     ...(request.actorContext ? { actorContext: request.actorContext } : {}),
     ...(request.voiceMode !== undefined ? { voiceMode: request.voiceMode } : {}),
+    ...(request.hostContextRef ? { hostContextRef: request.hostContextRef } : {}),
     ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
     ...(request.activatedByPerson !== undefined
       ? { activatedByPerson: request.activatedByPerson }

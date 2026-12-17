@@ -383,9 +383,10 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
       'packages/redis/src/hotState/step.ts',
       'packages/redis/src/hotState/session.ts',
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/timers.ts',
+      'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
       'packages/redis/src/hotState/stepStallCandidates.ts',
     ],
-    note: 'Reads one bounded, due-ordered slice of the deadline index per cycle, so cost tracks steps past their earliest reapable instant rather than how many sessions hold Redis state. The score is a lower bound on when to look and never a verdict — classifyStepCompletionPath reads the executor in-flight key at examination time and is the only thing that may conclude a step is unreachable. Still piggybacks the timer tick rather than holding its own runner, self-gated to the cadence above.',
+    note: 'Reads one bounded, due-ordered slice of the deadline index per cycle, so cost tracks steps past their earliest reapable instant rather than how many sessions hold Redis state. The score is a lower bound on when to look and never a verdict — classifyStepCompletionPath reads the executor in-flight key at examination time and is the only thing that may conclude a step is unreachable. Still piggybacks the timer tick rather than holding its own runner, self-gated to the cadence above. A candidate whose current step has finished is dropped, unless the session is half-paused: RUNNING with a pause type over an agent turn that paused for input, by deciding pause_for_input or, for an assistant, complete. That one is moved back to PAUSED by a compare-and-set, once it has been quiet for HALF_PAUSED_SESSION_GRACE_MS. The compare-and-set also compares the current step and the candidate score, and a failed one leaves the candidate and the event stream alone. A transition that moves a session to RUNNING without putting a step in flight arms one look at it, inside the pipeline it already issues. Each shard acquisition runs the orphan recovery scan, which arms a look at each stranded session the index missed. A look inside the grace moves to the grace’s end only when the session’s current step, its lastUpdatedAt and the candidate score are unchanged since the read.',
   },
   {
     id: 'orchestrator.orphan_recovery',
@@ -413,9 +414,12 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
       'packages/redis/src/hotState/atomic.ts',
       'packages/redis/src/hotState/step.ts',
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/recovery.ts',
+      'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
+      'apps/aflow-orchestrator/src/services/RecoveryService.ts',
       'packages/redis/src/hotState/stepStallCandidates.ts',
+      { path: 'packages/redis/src/shard.ts', discovery: ['full-set-read'] },
     ],
-    note: 'Boot-only, so it has no cadence and no idle cost. Shares the step-deadline index and the completion-path predicate with the stall watchdog, differing only in cadence, batch ceiling, and its willingness to pause a SCHEDULED agent step rather than fail it.',
+    note: 'Its candidate pass is boot-only, so it has no cadence and no idle cost. Shares the step-deadline index and the completion-path predicate with the stall watchdog, differing only in cadence, batch ceiling, and its willingness to pause a SCHEDULED agent step rather than fail it. Its half-paused scan runs on every shard acquisition, at boot and after it, once shard recovery has rewritten the shard’s hot state. The scan reads the active runs of the acquired shards and arms a look at each half-paused session the index does not hold. A paused run keeps its active-run membership, so that set is bounded by the active runs and holds every stranded session. Boot acquires its shards before this pass peeks the index, so a session armed at boot is due in it. The repair itself is the stall watchdog’s, with the same shape check and compare-and-set. A failed scan is logged and does not fail the acquisition. It is retried with backoff, from 5 s up to 5 min, while this instance owns the shard, until a scan succeeds. A retry arms only what the index lacks, so a repeated scan is idempotent and a healthy shard costs nothing idle.',
   },
   {
     id: 'orchestrator.active_run_reconcile',
@@ -747,7 +751,7 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
     service: 'orchestrator',
     ownerDomain: 'cybernetic',
     purpose:
-      'Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait.',
+      'Wake each waiter of the wait primitive when its event arrives or its window closes, and tell it which ended the wait. A conversation’s own wake (agent.schedule.wake) is a wait whose window is its due time, and arrives with the input it was armed with.',
     invariant:
       'A declared wait ends exactly once: by its event, or by its window closing with no event. A wait that catches up on an event already recorded is woken at once by its own declaration.',
     criticality: 'feature',
@@ -770,6 +774,7 @@ const DEFINITIONS: readonly BackgroundTaskDefinitionInput[] = [
     sites: [
       'apps/aflow-orchestrator/src/services/waits/waitDelivery.ts',
       'packages/cybernetic-runtime/src/waits.ts',
+      'packages/cybernetic-runtime/src/wakes.ts',
       'packages/redis/src/waits.ts',
       'packages/redis/src/entityEvents.ts',
     ],
@@ -1506,13 +1511,13 @@ const SCAN_EXCEPTIONS: readonly BackgroundScanExceptionInput[] = [
       'One interval per popup, started when the window opens and cleared when it closes or the component unmounts; nothing about its cost scales with anything this fleet holds.',
   },
   {
-    site: 'packages/web-product/src/ui/hooks/session-events-broker.ts',
+    site: 'packages/agent-client/src/sidecar/sessionEventsBroker.ts',
     discovery: [{ rule: 'recursive-timer', count: 2 }],
     owner: 'web',
     reason:
-      "A browser reconnect backoff, not background work on a server. It exists only while a tab holds a session open, and the registry above bounds processes — a timer in someone else's browser is bounded by that tab, not by this fleet.",
+      "A client's reconnect backoff, not background work on a server. It exists only while a tab or a host app holds a session open, and the registry above bounds processes — a timer in someone else's client is bounded by that client, not by this fleet.",
     bound:
-      'Armed only by a transport error or a reconcile, cleared on connect, and capped at MAX_RECONNECT_ATTEMPTS; one entry per session the tab is watching, torn down when the last subscriber releases it.',
+      'Armed only by a transport error or a reconcile, cleared on connect, and capped at MAX_RECONNECT_ATTEMPTS; one entry per session the client is watching, torn down when the last subscriber releases it.',
   },
   {
     site: 'packages/web-product/src/ui/hooks/use-session-presence.ts',
@@ -1542,13 +1547,13 @@ const SCAN_EXCEPTIONS: readonly BackgroundScanExceptionInput[] = [
       'Three widening delays per wave and then it gives up; a later task completing or a manual refresh starts a new one. Armed only while a mounted run has a terminal task whose usage is still missing.',
   },
   {
-    site: 'packages/web-product/src/ui/lib/realtimeClient.ts',
+    site: 'packages/agent-client/src/sidecar/realtimeClient.ts',
     discovery: ['setInterval'],
     owner: 'web',
     reason:
-      'The socket heartbeat a browser keeps while a tab is open. Same reasoning as the broker beside it: this is a client holding its own connection, not a process discovering work.',
+      'The socket heartbeat a client keeps while a tab or a host app holds its socket open. Same reasoning as the broker beside it: this is a client holding its own connection, not a process discovering work.',
     bound:
-      'One interval per tab, started with the socket and cleared when it closes; its cost does not grow with sessions, spaces, or anything the tab subscribes to.',
+      'One interval per socket, started with the socket and cleared when it closes; its cost does not grow with sessions, spaces, or anything the client subscribes to.',
   },
   {
     site: 'packages/redis/src/streams/shardTimers.ts',

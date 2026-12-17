@@ -332,11 +332,18 @@ describe('applyOpTaskOutputContract — projection', () => {
     const failed = await run(bare.deps, opTaskDef({ outputProjection: PROJECTION }));
     expect(failed.kind).toBe('failed');
     if (failed.kind !== 'failed') return;
-    expect(failed.failureReason).toContain('HTTP 403');
-    expect(failed.failureReason).toContain('You must accept the rules for this competition');
-    // The projection detail still follows — the refusal leads, it does not
-    // replace what could not resolve.
-    expect(failed.failureReason).toContain('status');
+    expect(failed.failureReason).toBe(
+      'The call failed with HTTP 403: You must accept the rules for this competition.',
+    );
+    // A refused call carries none of the projected fields, so the refusal is
+    // the account: the fields stay in the error payload, out of the reason.
+    expect(failed.failureReason).not.toContain('PROJECTION_FAILED');
+    const errorPayload = bare.stored.find((s) => s.kind === 'error')!.data as {
+      message: string;
+      failures: Array<{ field: string }>;
+    };
+    expect(errorPayload.message).toBe(failed.failureReason);
+    expect(errorPayload.failures[0]!.field).toBe('status');
 
     // Resolvable shape → the same reading leads the resume prompt.
     const safe = makeDeps({ [RAW_REF]: raw });
@@ -348,9 +355,73 @@ describe('applyOpTaskOutputContract — projection', () => {
     const contract = safe.stored.find((s) => s.kind === 'output')!.data as { resumePrompt: string };
     expect(contract.resumePrompt).toContain('HTTP 403');
     expect(contract.resumePrompt).toContain('You must accept the rules for this competition');
+    expect(contract.resumePrompt).not.toContain('outputProjection could not resolve');
   });
 
-  it("carries the task's own failure instruction between the op's failure and the projection detail", async () => {
+  it("fails Local Publish's open-pr on GitHub's refusal, in GitHub's words and status, not on prNumber", async () => {
+    const openPr = getSkillCatalogEntry('publish-local-changes')?.bundle.workflow.tasks.find(
+      (t) => t.taskId === 'open-pr',
+    );
+    expect(openPr).toBeDefined();
+    const refused = {
+      statusCode: 422,
+      apiId: 'github',
+      endpointId: 'createPullRequest',
+      data: {
+        message: 'Validation Failed',
+        errors: [
+          {
+            resource: 'PullRequest',
+            code: 'custom',
+            field: 'body',
+            message: 'body is too long (maximum is 65536 characters)',
+          },
+        ],
+        documentation_url: 'https://docs.github.com/rest/pulls/pulls#create-a-pull-request',
+        status: '422',
+      },
+    };
+    const expected =
+      'The call failed with HTTP 422: Validation Failed — body is too long (maximum is 65536 characters).';
+
+    const failing = makeDeps({ [RAW_REF]: refused });
+    const failed = await run(failing.deps, openPr as WorkflowTask, { dryRun: true });
+    expect(failed.kind).toBe('failed');
+    if (failed.kind !== 'failed') return;
+    expect(failed.failureReason).toBe(expected);
+    expect(failed.failureReason).not.toContain('prNumber');
+    expect(failed.failureReason).not.toContain('PROJECTION_FAILED');
+
+    // A live run pauses on it, as before, and the pause says the same.
+    const pausing = makeDeps({ [RAW_REF]: refused });
+    const paused = await run(pausing.deps, openPr as WorkflowTask);
+    expect(paused.kind).toBe('paused');
+    const contract = pausing.stored.find((s) => s.kind === 'output')!.data as {
+      resumePrompt: string;
+    };
+    expect(contract.resumePrompt.startsWith(expected)).toBe(true);
+    expect(contract.resumePrompt).not.toContain('prNumber');
+  });
+
+  it('lists the reasons a refusal names by resource, field and code where it gives no message', async () => {
+    const { deps } = makeDeps({
+      [RAW_REF]: {
+        statusCode: 422,
+        data: {
+          message: 'Validation Failed',
+          errors: [{ resource: 'PullRequest', field: 'head', code: 'invalid' }],
+        },
+      },
+    });
+    const failed = await run(deps, opTaskDef({ outputProjection: PROJECTION }));
+    expect(failed.kind).toBe('failed');
+    if (failed.kind !== 'failed') return;
+    expect(failed.failureReason).toBe(
+      'The call failed with HTTP 422: Validation Failed — PullRequest head invalid.',
+    );
+  });
+
+  it("carries the task's own failure instruction after the op's failure", async () => {
     const instruction = 'The credential bound to this space cannot see the resource.';
     const { deps } = makeDeps({ [RAW_REF]: { statusCode: 404, data: { message: 'Not Found' } } });
     const failed = await run(
@@ -359,12 +430,7 @@ describe('applyOpTaskOutputContract — projection', () => {
     );
     expect(failed.kind).toBe('failed');
     if (failed.kind !== 'failed') return;
-    expect(
-      failed.failureReason?.startsWith(
-        `The call failed with HTTP 404: Not Found. ${instruction} PROJECTION_FAILED: `,
-      ),
-      failed.failureReason,
-    ).toBe(true);
+    expect(failed.failureReason).toBe(`The call failed with HTTP 404: Not Found. ${instruction}`);
   });
 
   it("fails Local Publish's repository read naming the credential when GitHub answers 404", async () => {

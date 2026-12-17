@@ -278,6 +278,9 @@ async function resolveOneBinding(
     case 'run_id':
       return ctx.run.runId;
 
+    case 'literal':
+      return binding.value as ResolvedBindingPayload;
+
     case 'space_autonomy': {
       if (!ctx.resolveSpaceAutonomy) {
         throw new TaskInputResolutionError(

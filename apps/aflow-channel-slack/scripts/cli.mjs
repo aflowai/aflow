@@ -1,9 +1,10 @@
 /**
- * `yarn channel:slack <setup | start>`.
+ * `yarn channel:slack <setup | start | measure>`.
  *
  * `start` runs the app from its source under the `ts-source` condition, as the
  * host executor's own commands run, and without the stack's environment: the
- * app reads its Redis credential from its own file.
+ * app reads its Redis credential from its own file. `measure` runs P0 of
+ * docs/dev/slack-thread-routing.md the same way.
  */
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -24,10 +25,17 @@ if (command === 'setup') {
     console.error(`\x1b[31m[channel:slack setup]\x1b[0m ${message}`);
     process.exit(1);
   });
-} else if (command === 'start') {
+} else if (command === 'start' || command === 'measure') {
+  const entry = command === 'start' ? 'index.ts' : 'measureMain.ts';
   const child = spawn(
     process.execPath,
-    ['--conditions=ts-source', '--import', 'tsx', join(APP_DIR, 'src', 'index.ts')],
+    [
+      '--conditions=ts-source',
+      '--import',
+      'tsx',
+      join(APP_DIR, 'src', entry),
+      ...process.argv.slice(3),
+    ],
     { stdio: 'inherit', cwd: APP_DIR },
   );
   for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -37,6 +45,8 @@ if (command === 'setup') {
     process.exit(code ?? (signal === null ? 1 : 0));
   });
 } else {
-  console.error('Usage: yarn channel:slack setup | start');
+  console.error(
+    'Usage: yarn channel:slack setup | start | measure [--space <slug> --agent <slug>]',
+  );
   process.exit(1);
 }

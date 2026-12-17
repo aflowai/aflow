@@ -17,6 +17,7 @@ import { REVIEW_SEVERITY_ONTOLOGY } from './reviewLocalChanges.js';
  */
 export const AFTER_CHECK_MIN_CONFIDENCE = 0.8;
 export const AFTER_REVIEW_MIN_CONFIDENCE = 0.8;
+export const REVIEW_FAILURE_MIN_CONFIDENCE = 0.8;
 
 export const AFTER_CHECK_ROUTES = [
   'recheck_on_timeout',
@@ -52,7 +53,8 @@ export const AFTER_CHECK_QUESTION = {
  * The cases the measurement asks it of: a review that did not approve,
  * whatever it found, and an approving one with a minor or worse among its
  * findings. The skill asks it only of a case the rounds rule's table leaves
- * open, each of which is a review that did not approve. Its wording is
+ * open. The table covers every finished review today, so the skill asks it of
+ * none until a row is narrowed. Its wording is
  * unchanged from when the skill first asked it, so a new measurement compares
  * with the old.
  */
@@ -65,4 +67,28 @@ export const AFTER_REVIEW_QUESTION = {
     publish_as_is:
       'They are narrow enough to merge as they stand and be fixed later, if at all; the pull request records them.',
   },
+} as const satisfies z.input<typeof DecisionChoiceQuestionSchema>;
+
+/** Where what stopped a review that could not judge its range lies: the answers its question offers. */
+export const REVIEW_FAILURE_ROUTES = ['change', 'environment'] as const;
+export type ReviewFailureRoute = (typeof REVIEW_FAILURE_ROUTES)[number];
+
+export const REVIEW_FAILURE_QUESTION_NAME = 'failure_lies';
+
+/**
+ * Asked only of a review that finished without approving and named no defect
+ * of the change. The publication's own rules read the answer beside the
+ * checks that ran, and decide the push, a fix round or a hold from both.
+ */
+export const REVIEW_FAILURE_QUESTION = {
+  type: 'choice',
+  instructions:
+    "This review of a branch about to be published finished without approving and named no defect of the change, so it could not judge the range. Its summary says which checks it ran and how each ended. The folder's own checks ran on the same commit, and their account is beside it. From both, say where what stopped the review lies.",
+  options: {
+    change:
+      'In the change itself: a build, a type check, a test or a lint the review ran fails on code the range changes. A fix on the branch can put it right.',
+    environment:
+      "Outside the change: a tool, a dependency, a service, a permission or the machine failed the review's checks, its harness stopped, or its turn budget ran out first. Nothing it read points at the change.",
+  },
+  minConfidence: REVIEW_FAILURE_MIN_CONFIDENCE,
 } as const satisfies z.input<typeof DecisionChoiceQuestionSchema>;

@@ -820,6 +820,112 @@ describe('Plan 203 — optimization archetype coherence', () => {
   });
 });
 
+describe('a campaign-bound skill with a subjective goal is refused at staging', () => {
+  const contract = {
+    fields: { topic: { schema: { type: 'string' }, identity: true, label: 'Topic' } },
+  };
+  const subjective = { type: 'subjective', rubric: ['Reads well.'] } as const;
+
+  it('refuses a campaign contract on a subjective goal', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: { contract, goal: subjective, outcomes: [] },
+    });
+    expect(validity.status).toBe('invalid');
+    const refused = validity.diagnostics.find(
+      (d) => d.code === 'campaign_contract_subjective_goal',
+    );
+    expect(refused).toBeDefined();
+    expect(refused!.severity).toBe('error');
+    expect(refused!.fixHint).toContain('manifest.campaign');
+  });
+
+  it('accepts a subjective goal with no contract', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: { goal: subjective, outcomes: [] },
+    });
+    expect(validity.diagnostics.map((d) => d.code)).not.toContain(
+      'campaign_contract_subjective_goal',
+    );
+  });
+
+  it('accepts a contract on an objective goal', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [agent('write')],
+      mode: 'process',
+      campaign: {
+        contract,
+        goal: { type: 'objective', criteria: [{ id: 'done', description: 'Done.' }] },
+        outcomes: [],
+      },
+    });
+    expect(validity.diagnostics.map((d) => d.code)).not.toContain(
+      'campaign_contract_subjective_goal',
+    );
+  });
+
+  it('refuses a campaign_input binding on a subjective goal with no contract, naming the goal as the reason', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [
+        agent('write', { inputBindings: { topic: { kind: 'campaign_input', path: 'topic' } } }),
+      ],
+      mode: 'process',
+      campaign: { goal: subjective, outcomes: [] },
+    });
+    expect(validity.status).toBe('invalid');
+    const codes = validity.diagnostics.map((d) => d.code);
+    expect(codes).toEqual(['campaign_input_subjective_goal']);
+    const refused = validity.diagnostics[0]!;
+    expect(refused).toMatchObject({ severity: 'error', taskId: 'write', field: 'topic' });
+    expect(refused.detail).toContain('subjective goal');
+    expect(refused.fixHint).toContain('"kind": "literal"');
+  });
+
+  it('names every campaign_input binding, beside the contract, when both are present', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [
+        agent('write', { inputBindings: { topic: { kind: 'campaign_input', path: 'topic' } } }),
+        agent('edit', {
+          dependsOn: ['write'],
+          inputBindings: { topic: { kind: 'campaign_input', path: 'topic' } },
+        }),
+      ],
+      mode: 'process',
+      campaign: { contract, goal: subjective, outcomes: [] },
+    });
+    const codes = validity.diagnostics.map((d) => d.code).sort();
+    expect(codes).toEqual([
+      'campaign_contract_subjective_goal',
+      'campaign_input_subjective_goal',
+      'campaign_input_subjective_goal',
+    ]);
+  });
+
+  it('keys on the binding, not on prose: a subjective goal whose rubric names a campaign stages fine', () => {
+    const { validity } = materializeAndValidateSkillConfig({
+      tasks: [
+        agent('write', {
+          goal: 'Write the campaign_input for this campaign.',
+          inputBindings: {
+            topic: { kind: 'run_input', path: 'topic' },
+            tone: { kind: 'literal', value: 'plain' },
+          },
+        }),
+      ],
+      runInputs: [{ id: 'topic', required: true }],
+      mode: 'process',
+      campaign: {
+        goal: { type: 'subjective', rubric: ['Reads like the campaign brief.'] },
+        outcomes: [],
+      },
+    });
+    expect(validity.status).toBe('valid');
+  });
+});
+
 describe('Plan 301 — a declared run input a caller cannot pass', () => {
   const skill = (runInputs: { id: string; required: boolean }[]) => ({
     tasks: [

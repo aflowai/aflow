@@ -83,6 +83,13 @@ const ACTIVATION_WRITERS: readonly Writer[] = [
     why: 'The QUEUED child state and its start_run carry the value bound above.',
   },
   {
+    file: `${SO}/handlers/inlineOps/agentLinkAsk.ts`,
+    write: 'activatedByPerson: false',
+    times: 3,
+    acts: 'nothing',
+    why: 'agent.link.ask (Plan 351 D5, P5): the linked session runs as the target space and asks no person, so nobody is present for it, whoever started the caller. The QUEUED state and its start_run carry it, and so does the resume_run of a follow-up.',
+  },
+  {
     file: `${SO}/handlers/inlineOps/resume.ts`,
     write: 'activatedByPerson: attendedAsActingRun(actingRun)',
     acts: 'run',

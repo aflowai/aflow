@@ -163,6 +163,28 @@ export const UserApprovalResumePayloadSchema = z.object({
 });
 export type UserApprovalResumePayload = z.infer<typeof UserApprovalResumePayloadSchema>;
 
+/**
+ * Resume payload that ends a user.interaction pause without an answer: the
+ * operator dismissed the question, or the conversation asking it was
+ * cancelled. It sits outside the question's own input schema on purpose, so
+ * a question whose schema is a required enum can still be refused rather
+ * than answered with one of its choices. The paused step fails with
+ * `questionDeclined`, which the asking agent reads as a refusal.
+ */
+export const UserDeclinedResumePayloadSchema = z.object({
+  declined: z.literal(true),
+  /** The operator's own words, when they gave any. */
+  reason: z.string().max(2000).optional(),
+  declinedAt: z.string().datetime(),
+  /** User who declined; absent where the decline came from a cancellation. */
+  declinedBy: z.string().optional(),
+});
+export type UserDeclinedResumePayload = z.infer<typeof UserDeclinedResumePayloadSchema>;
+
+export function isDeclinedResumePayload(value: unknown): value is UserDeclinedResumePayload {
+  return UserDeclinedResumePayloadSchema.safeParse(value).success;
+}
+
 // ============================================================================
 
 export const UserListEmailsInputSchema = z.object({

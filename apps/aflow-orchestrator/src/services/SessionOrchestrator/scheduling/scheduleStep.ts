@@ -6,7 +6,6 @@ import {
   type IdempotencyKey,
   type AflowError,
   errorContext,
-  getOperation,
   type GrantEnforcementResult,
   SNOOZE_OPERATION_ID,
   resolveSnoozeDelayMs,
@@ -39,7 +38,7 @@ import { serializeOverlay, readInlineVar } from '../helpers/runtimeState.js';
 import { persistAgentTurnToolSurface } from '../helpers/persistToolSurface.js';
 import { resolveConfigRecursive } from '../helpers/configResolution.js';
 import { resolveConfigRecursiveWithReport } from '../helpers/configResolution.js';
-import { decideHarnessBrowserGating, decideStepGating } from '../../gates/decideStepGating.js';
+import { decideHarnessBrowserGating, decideStepGrant } from '../../gates/decideStepGating.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import { describeEnqueueFailure, enqueueFailureResultError } from '../../../lib/enqueueFailure.js';
 import { dispatchOrWaitOnExecutor } from './executorWait.js';
@@ -51,6 +50,7 @@ import { getStepDefinition } from '../helpers/flowDefinition.js';
 import { isInlineOperation } from '../helpers/inlineOperations.js';
 import { ensureAgentChatInputOverlay, seedTurn0ChatInput } from '../helpers/inputPause.js';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
+import { readLinkedSessionContext } from '../handlers/linkedSessionTurnCeiling.js';
 import { gateSessionStepInDryRun } from '../handlers/dryRunHold.js';
 import { buildStepScheduledRecoveryEvent } from '../helpers/recoveryEmitter.js';
 
@@ -58,7 +58,16 @@ import { createBuildAgentFlowContextDetails } from '../helpers/agentFlowContext.
 import type { AgentTurnStepRecord } from '../helpers/agentTurn.js';
 import { createRelayWorkflowTaskActivity } from './relayWorkflowTaskActivity.js';
 import { extractStepDetail } from './stepDetail.js';
+import { readHostContext } from '../helpers/hostContext.js';
 import { preferredHarnessFor } from '../../hostHarnessPreference.js';
+import {
+  HOST_HARNESS_RUN_OPERATION_ID,
+  readHarnessRunParent,
+} from '../../gates/harnessBridgeGating.js';
+import {
+  bridgeHarnessStepAtDispatch,
+  harnessBridgeRefusalError,
+} from '../../harnessBridge/dispatch.js';
 
 const STATE_REF = /^\$\{state\.([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
@@ -173,25 +182,11 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         }
       }
 
-      const opDesc = getOperation(stepDef.operation);
-      const opMutates = opDesc?.mutates ?? false;
-      const opPrivileged = opDesc?.privileged ?? false;
-      const opCapabilityGroupId =
-        opDesc?.capabilityGroupId ?? stepDef.operation.split('.').slice(0, -1).join('.');
-      const opAccessMode = opDesc?.accessMode ?? (opMutates ? 'write' : 'read');
-      const opRiskModifiers = opDesc?.riskModifiers ?? [];
-
-      const grantResult: GrantEnforcementResult = decideStepGating({
+      const grantResult: GrantEnforcementResult = decideStepGrant(
         stepDef,
-        opDesc,
         grant,
-        opMutates,
-        opPrivileged,
-        opCapabilityGroupId,
-        opAccessMode,
-        opRiskModifiers,
-        allSteps: context.agentDefinition.steps,
-      });
+        context.agentDefinition.steps,
+      );
 
       // The appliance's half of a host binding. The machine checks its own half
       // on every operation; this is the one that could otherwise never refuse,
@@ -293,7 +288,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
           context.tenantId,
           context.runId,
           stepState,
-          { currentStepId: stepId, currentStepExecutionId: stepExecutionId, status: 'RUNNING' },
+          params.bridgeChild
+            ? {}
+            : { currentStepId: stepId, currentStepExecutionId: stepExecutionId, status: 'RUNNING' },
           stepEvent,
         );
 
@@ -414,6 +411,11 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
     const sessionParticipants = isAgentTurnStep
       ? await loadSessionRoster(db, context.tenantId, context.runId)
       : [];
+    const hostContext = isAgentTurnStep
+      ? await readHostContext(payloadStore, runState?.hostContextRef)
+      : undefined;
+    const linkedSession =
+      isAgentTurnStep && runState ? await readLinkedSessionContext(redis, runState) : undefined;
     const agentFlowContextDetails =
       isAgentTurnStep && runState?.target
         ? await buildAgentFlowContextDetails({
@@ -424,10 +426,15 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
             // Who the agent is addressing on THIS turn. In a shared room that
             // is whoever last spoke, not whoever opened the session — telling
             // the agent otherwise makes it answer a second participant by the
-            // first one's name.
-            ...(currentActorUserId ? { createdBy: currentActorUserId } : {}),
+            // first one's name. A linked session addresses the calling agent
+            // its header names, never the space owner it runs as.
+            ...(currentActorUserId && runState.linkCallerJson === undefined
+              ? { createdBy: currentActorUserId }
+              : {}),
             ...(runState.trigger ? { trigger: runState.trigger } : {}),
+            ...(linkedSession ? { linkedSession } : {}),
             ...(runState.voiceMode === true ? { voiceMode: true } : {}),
+            ...(hostContext ? { hostContext } : {}),
             ...(sessionParticipants.length > 0 ? { participants: sessionParticipants } : {}),
           })
         : undefined;
@@ -560,11 +567,13 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         : {}),
     };
 
-    const runUpdates: Partial<SessionHotState> = {
-      currentStepId: stepId,
-      currentStepExecutionId: stepExecutionId,
-      status: 'RUNNING',
-    };
+    const runUpdates: Partial<SessionHotState> = params.bridgeChild
+      ? {}
+      : {
+          currentStepId: stepId,
+          currentStepExecutionId: stepExecutionId,
+          status: 'RUNNING',
+        };
 
     const stepEvent: SessionEvent = {
       eventId: generateEventId(),
@@ -587,6 +596,9 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
     }
     if (stepDef.tags.includes('virtual_tool')) {
       stepEvent.metadata!['dispatchWrapper'] = true;
+    }
+    if (params.bridgeChild && params.parentStepExecutionId) {
+      stepEvent.metadata!['parentStepExecutionId'] = params.parentStepExecutionId;
     }
 
     const schedRecoveryEvents = await buildStepScheduledRecoveryEvent(
@@ -744,8 +756,60 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
         inputRef: resolvedInputRef,
         traceId: context.traceId,
         dueAtMs: now + delayMs,
+        ...(stepDef.operation === HOST_HARNESS_RUN_OPERATION_ID
+          ? { harnessStepTags: [...stepDef.tags] }
+          : {}),
       });
     } else {
+      // Judged on the resolved input, which carries the `capabilities` a flow
+      // step names in its config, and opened as the step is dispatched: the
+      // token lives from here until the step's terminal transition revokes it.
+      const bridgeDispatch = await bridgeHarnessStepAtDispatch(
+        { redis, payloadStore },
+        {
+          tenantId: context.tenantId,
+          sessionId: context.runId,
+          harnessStepExecutionId: stepExecutionId,
+          stepDef,
+          readInput: async () => await payloadStore.retrieve(resolvedInputRef),
+          grant,
+          spaceId: context.spaceId ?? runState?.spaceId,
+          runtimeState,
+          parent: await readHarnessRunParent(
+            redis,
+            context.tenantId,
+            stepDef,
+            params.parentStepExecutionId,
+          ),
+          harnessIntegrations: context.agentDefinition.harnessIntegrations,
+          allSteps: context.agentDefinition.steps,
+        },
+      );
+      if (bridgeDispatch.kind === 'refused') {
+        console.warn(`[SessionOrchestrator] Denied step ${stepId}: ${bridgeDispatch.reason}`);
+        const refusal = harnessBridgeRefusalError(bridgeDispatch.reason);
+        await bindings.applyResult({
+          result: {
+            messageVersion: 1,
+            tenantId: context.tenantId,
+            sessionId: context.runId,
+            stepExecutionId,
+            stepId,
+            stepType: stepDef.stepType,
+            operationId: stepDef.operation,
+            attempt,
+            idempotencyKey,
+            status: 'FAILED',
+            errorRef: refusal.errorRef,
+            error: refusal.error,
+            traceId: context.traceId,
+            finishedAtMs: Date.now(),
+          },
+          messageId: `synthetic:grant-denied:${stepExecutionId}`,
+        });
+        return stepExecutionId;
+      }
+      const bridge = bridgeDispatch.kind === 'open' ? bridgeDispatch.bridge : undefined;
       let failure: AflowError | undefined;
       let thrown: unknown;
       try {
@@ -773,9 +837,11 @@ export function createScheduleStep(bindings: SessionOrchestratorBindings) {
           spaceId: context.spaceId ?? runState?.spaceId,
           ...(callerModel !== undefined ? { callerModel } : {}),
           ...(preferredHarness !== undefined ? { preferredHarness } : {}),
+          ...(bridge !== undefined ? { bridge } : {}),
           ...(runState?.activatedByPerson !== undefined
             ? { activatedByPerson: runState.activatedByPerson }
             : {}),
+          ...(runState?.chatId !== undefined ? { chatId: runState.chatId } : {}),
           // Stamped at dispatch, where the generation's calls are known as a
           // set. An executor answering one of them can only see the peers that
           // have already committed, so anything it counted for itself would be

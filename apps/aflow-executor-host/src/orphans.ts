@@ -252,6 +252,8 @@ export function discardNow(path: string): void {
 /** One process as a lister read it. A field it could not read is absent. */
 export interface ListedProcess {
   readonly pid: number;
+  /** Its parent: 1 once the process that started it has gone. */
+  readonly ppid?: number;
   readonly pgid?: number;
   readonly cwd?: string;
   readonly command?: string;
@@ -278,10 +280,10 @@ async function outputOf(program: string, args: readonly string[]): Promise<strin
   }
 }
 
-/** `lsof -a -d cwd -F pgn`: a `p` line opens each process, its `g` and `n` lines follow. */
+/** `lsof -a -d cwd -R -F pgRn`: a `p` line opens each process, its `g`, `R` and `n` lines follow. */
 export function parseLsofCwd(text: string): ListedProcess[] {
   const listed: ListedProcess[] = [];
-  let current: { pid: number; pgid?: number; cwd?: string } | undefined;
+  let current: { pid: number; ppid?: number; pgid?: number; cwd?: string } | undefined;
   for (const line of text.split('\n')) {
     const field = line.slice(0, 1);
     const value = line.slice(1);
@@ -292,6 +294,9 @@ export function parseLsofCwd(text: string): ListedProcess[] {
     } else if (current !== undefined && field === 'g') {
       const pgid = Number(value);
       if (Number.isInteger(pgid) && pgid > 0) current.pgid = pgid;
+    } else if (current !== undefined && field === 'R') {
+      const ppid = Number(value);
+      if (Number.isInteger(ppid) && ppid >= 0) current.ppid = ppid;
     } else if (current !== undefined && field === 'n' && value !== '') {
       current.cwd = value;
     }
@@ -300,13 +305,16 @@ export function parseLsofCwd(text: string): ListedProcess[] {
   return listed;
 }
 
-/** `ps -o pid=,pgid=,command=`, one process per line. */
+/** `ps -o pid=,ppid=,pgid=,command=`, one process per line. */
 export function parsePsCommands(text: string): ListedProcess[] {
   const listed: ListedProcess[] = [];
   for (const line of text.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) continue;
-    listed.push({ pid: Number(match[1]), pgid: Number(match[2]), command: match[3] });
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    const [, pid, ppid, pgid, command] = match ?? [];
+    if (pid === undefined || ppid === undefined || pgid === undefined || command === undefined) {
+      continue;
+    }
+    listed.push({ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), command });
   }
   return listed;
 }
@@ -321,9 +329,25 @@ async function listDarwinProcesses(): Promise<ListedProcess[]> {
   const uid = process.getuid?.();
   if (uid === undefined) return [];
   const byPid = new Map<number, ListedProcess>();
-  const cwds = await outputOf('lsof', ['-w', '-a', '-d', 'cwd', '-u', String(uid), '-F', 'pgn']);
+  const cwds = await outputOf('lsof', [
+    '-w',
+    '-a',
+    '-d',
+    'cwd',
+    '-u',
+    String(uid),
+    '-R',
+    '-F',
+    'pgRn',
+  ]);
   for (const listed of parseLsofCwd(cwds)) byPid.set(listed.pid, listed);
-  const commands = await outputOf('ps', ['-ww', '-U', String(uid), '-o', 'pid=,pgid=,command=']);
+  const commands = await outputOf('ps', [
+    '-ww',
+    '-U',
+    String(uid),
+    '-o',
+    'pid=,ppid=,pgid=,command=',
+  ]);
   for (const listed of parsePsCommands(commands)) {
     byPid.set(listed.pid, { ...listed, ...byPid.get(listed.pid) });
   }
@@ -342,12 +366,15 @@ async function listLinuxProcesses(): Promise<ListedProcess[]> {
       const stat = await readFile(`${at}/stat`, 'utf8').catch(() => undefined);
       // The name in the second field may hold spaces and parentheses, so the
       // fields are counted from its closing parenthesis: state, parent, group.
-      const pgid = Number(stat?.slice(stat.lastIndexOf(')') + 2).split(' ')[2]);
+      const fields = stat?.slice(stat.lastIndexOf(')') + 2).split(' ') ?? [];
+      const ppid = Number(fields[1]);
+      const pgid = Number(fields[2]);
       const command = rawCommand?.replaceAll('\0', ' ').trim();
       return {
         pid,
+        ...(Number.isInteger(ppid) && ppid >= 0 ? { ppid } : {}),
         ...(Number.isInteger(pgid) && pgid > 0 ? { pgid } : {}),
-        ...(cwd !== undefined ? { cwd } : {}),
+        ...(cwd !== undefined ? { cwd: cwd.replace(/ \(deleted\)$/, '') } : {}),
         ...(command !== undefined && command !== '' ? { command } : {}),
       };
     }),
@@ -380,22 +407,18 @@ export function namesPath(command: string, root: string): boolean {
   return false;
 }
 
-export interface SweepSpare {
-  /** Never these processes. */
-  readonly pids: ReadonlySet<number>;
-  /** Never a member of these groups: each is one this executor still holds. */
-  readonly groups: ReadonlySet<number>;
-}
-
-/** The processes whose working directory or command line names one of `roots`. */
+/**
+ * The orphans whose working directory or command line names one of `roots`.
+ * A process whose parent is alive is skipped: something still holds it, and an
+ * operator's shell opened in the directory is one.
+ */
 export function escapeesOf(
   listed: readonly ListedProcess[],
   roots: readonly string[],
-  spare: SweepSpare,
+  spare: ReadonlySet<number>,
 ): ListedProcess[] {
   return listed.filter((entry) => {
-    if (entry.pid <= 1 || spare.pids.has(entry.pid) || spare.groups.has(entry.pid)) return false;
-    if (entry.pgid !== undefined && spare.groups.has(entry.pgid)) return false;
+    if (entry.pid <= 1 || entry.ppid !== 1 || spare.has(entry.pid)) return false;
     return roots.some(
       (root) =>
         (entry.cwd !== undefined && isWithin(entry.cwd, root)) ||
@@ -404,24 +427,34 @@ export function escapeesOf(
   });
 }
 
-/** A process that forks while the table is being read is found by the next pass. */
-const SWEEP_PASSES = 3;
+/** Each pass takes the orphans the last one made, once their parent has gone. */
+const SWEEP_PASSES = 5;
+const SWEEP_PAUSE_MS = 50;
+const SWEEP_GONE_WAIT_MS = 2_000;
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
- * End every process still working in a harness run's own scratch directory,
- * once the run's group has been killed. These are the processes that left the
- * group — a new session, a daemon — and were reparented out of reach of
- * `kill(-pgid)`. A load generator an agent started and never stopped is one.
+ * Kill every process reparented to PID 1 that still works in a harness run's
+ * own scratch directory, once the run's group has been killed, and return the
+ * pids killed. These are the processes that left the group — a new session, a
+ * daemon — and so are out of reach of `kill(-pgid)`. A load generator an agent
+ * started and never stopped is one.
  *
  * Nothing broader is ever swept. The directory must be one `makeScratch` made
  * with the harness prefix, and a process matches only by naming that exact
- * directory, in either spelling the temp root has. A process in a group this
- * executor still holds — a preview, a browser — is spared, since a later turn
- * of the same run may use it.
+ * directory, in either spelling the temp root has.
  */
 export async function sweepRunWorkdir(
   workdir: string,
-  options: { readonly spareGroups?: Iterable<number>; readonly list?: ProcessLister } = {},
+  options: { readonly list?: ProcessLister } = {},
 ): Promise<number[]> {
   if (!isAbsolute(workdir) || workdir.endsWith('/')) return [];
   const name = basename(workdir);
@@ -431,25 +464,27 @@ export async function sweepRunWorkdir(
   if (!(await isMarkedScratch(workdir))) return [];
   const resolved = await realpath(workdir).catch(() => workdir);
   const roots = [...new Set([workdir, resolved])];
-  const spare: SweepSpare = {
-    pids: new Set([process.pid, process.ppid]),
-    groups: new Set(options.spareGroups ?? []),
-  };
+  const spare = new Set([process.pid, process.ppid]);
   const list = options.list ?? listProcesses;
-  const ended: number[] = [];
+  const killed = new Set<number>();
   for (let pass = 0; pass < SWEEP_PASSES; pass += 1) {
-    const found = escapeesOf(await list(), roots, spare);
+    const found = escapeesOf(await list().catch(() => []), roots, spare);
     if (found.length === 0) break;
     for (const entry of found) {
       try {
         // A leader of its own group takes the group with it: every member was
         // forked from it, whatever directory it has moved to since.
         process.kill(entry.pgid === entry.pid ? -entry.pid : entry.pid, 'SIGKILL');
-        ended.push(entry.pid);
+        killed.add(entry.pid);
       } catch {
         // Gone already, or not this user's to signal.
       }
     }
+    await new Promise((resolve) => setTimeout(resolve, SWEEP_PAUSE_MS));
   }
-  return ended;
+  const deadline = Date.now() + SWEEP_GONE_WAIT_MS;
+  while ([...killed].some(alive) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, SWEEP_PAUSE_MS));
+  }
+  return [...killed];
 }

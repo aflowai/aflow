@@ -43,6 +43,7 @@ export const StepTypeSchema = z.enum([
   'plan',
   'model', // 323: the model runtime on this computer, local edition only
   'channel', // 327: messages to the operator, served by an optional channel app
+  'session', // a session's recorded turns, read inline by the orchestrator
 ]);
 
 export type StepType = z.infer<typeof StepTypeSchema>;

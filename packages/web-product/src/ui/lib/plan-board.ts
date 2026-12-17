@@ -77,15 +77,6 @@ export function planCards(
   return rootCard !== undefined ? [rootCard, ...planBoardCards(root)] : planBoardCards(root);
 }
 
-/** Each reason a step waits on the operator, as the rail names it above Approve. */
-export const WAIT_REASON_LABEL: Record<PlanNodeWaitsOn['reason'], string> = {
-  design_decision: 'a design decision',
-  design_approval: 'a merged design document to read and approve',
-  decision_change: 'a change to a plan’s decision',
-  authority: 'policy, egress, write authority or confinement',
-  operator_question: 'a question for you',
-};
-
 /**
  * The label of the rail's open control on a blocked step, and the decision the
  * step asks where its card names one. The control is the same on every label:

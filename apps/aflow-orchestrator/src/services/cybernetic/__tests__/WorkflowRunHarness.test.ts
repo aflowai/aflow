@@ -3586,14 +3586,13 @@ describe('cancelRun — Plan 132v2 §Phase 4 (4.5c replay-safe)', () => {
     });
   });
 
-  it('operator cancel — terminal state carries cancelledBy=operator and the waiter wake-up envelope marks the deliberate stop', async () => {
-    // Operator-cancel legibility: an operator cancel must reach the parked
-    // Helmsman as INTENT ("stop, don't auto-retry, ask the user"), not as a
-    // generic failure. Two assertions:
+  it('operator cancel — terminal state carries cancelledBy=operator and the waiter wake-up envelope says the cancel ends this run only', async () => {
+    // An operator cancel reaches the parked Helmsman as the end of this run
+    // only. The workflow's next start runs normally. Two assertions:
     //   (a) the terminal CAS receives cancellation.cancelledBy='operator'
     //       (→ workflow_runs.cancelled_by);
     //   (b) the synthetic wake-up envelope carries the cancellation block
-    //       with retryPolicy 'do_not_restart_without_explicit_user_instruction'.
+    //       with retryPolicy 'cancel_ends_this_run_only'.
     mockLoadRunById.mockResolvedValue(buildRunDetail([], 'running'));
     mockListCompletionPendingForRun.mockResolvedValueOnce([]);
     mockCancelNonTerminalTasksForRun.mockResolvedValueOnce({
@@ -3654,7 +3653,7 @@ describe('cancelRun — Plan 132v2 §Phase 4 (4.5c replay-safe)', () => {
     expect(envelope?.['cancellation']).toEqual({
       cancelledBy: 'operator',
       reason: 'operator stopped the run',
-      retryPolicy: 'do_not_restart_without_explicit_user_instruction',
+      retryPolicy: 'cancel_ends_this_run_only',
     });
   });
 

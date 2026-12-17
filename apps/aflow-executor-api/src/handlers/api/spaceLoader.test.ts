@@ -25,6 +25,7 @@ function stores(): ApiHandlerStores {
     },
     catalogGrantStore: new Map(),
     spaceWritePolicyStore: new Map(),
+    spaceLocalServersStore: new Map(),
     simulationStore: new Map(),
     simulationLoadPromises: new Map(),
     simulationSnapshotStore: new Map(),
@@ -282,5 +283,43 @@ describe('the space write policy reaches the handler write-approval gate', () =>
 
     expect(spacesRead).toEqual([['writePolicy']]);
     expect(result.status).toBe('PAUSED');
+  });
+});
+
+describe("the space's Local servers setting", () => {
+  function settingDb(readSpaces: RelationReader): unknown {
+    return fakeDb((relation, columns) =>
+      relation === 'spaces' ? readSpaces(relation, columns) : [],
+    );
+  }
+
+  it('is loaded with the space slice', async () => {
+    const s = stores();
+    await ensureSpaceLoaded(
+      s,
+      { db: settingDb(() => [{ allowLocalServers: true }]) },
+      TENANT_ID,
+      SPACE_ID,
+    );
+    expect(s.spaceLocalServersStore.get(spaceScopeKey(TENANT_ID, SPACE_ID))).toBe(true);
+  });
+
+  it('reads as off where the schema has no such column, and the load still completes', async () => {
+    const s = stores();
+    await ensureSpaceLoaded(
+      s,
+      {
+        db: settingDb((_relation, columns) => {
+          if (columns.includes('allowLocalServers')) {
+            throw driverError('column "allow_local_servers" does not exist', '42703');
+          }
+          return [{ writePolicy: null, autonomyPolicy: null }];
+        }),
+      },
+      TENANT_ID,
+      SPACE_ID,
+    );
+    expect(s.spaceLocalServersStore.get(spaceScopeKey(TENANT_ID, SPACE_ID))).toBe(false);
+    expect(s.loadedAtMs.has(spaceScopeKey(TENANT_ID, SPACE_ID))).toBe(true);
   });
 });

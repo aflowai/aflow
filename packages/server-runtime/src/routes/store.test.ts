@@ -931,6 +931,7 @@ function updatePreviewResponse() {
         },
       ],
     },
+    evalCriterionRemovals: [],
   };
 }
 

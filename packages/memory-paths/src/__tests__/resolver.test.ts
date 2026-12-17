@@ -55,6 +55,8 @@ describe('resolveMemoryPath — virtual paths', () => {
     const result = await resolveMemoryPath('/run/outputs/call_1/data', ctx);
     expect(result.content).toBe('hello world');
     expect(result.sourceType).toBe('runOutput');
+    expect(result.sourceOperation).toBe('api.http.call');
+    expect(result.sourceToolCallId).toBe('call_1');
   });
 
   it('resolves from legacy (string) index entries', async () => {

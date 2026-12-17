@@ -75,6 +75,7 @@ function schedule(id: string, overrides: Partial<AgentScheduleRow>): AgentSchedu
     nextFireAt: null,
     expiresAt: null,
     lastError: null,
+    endNoticeKey: null,
     createdBy: null,
     createdBySessionId: ARMING_SESSION,
     metadata: {},

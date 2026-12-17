@@ -11,6 +11,7 @@ import {
   McpCredentialBlockSchema,
   StepJobMessageSchema,
   RunTriggerSchema,
+  ChatIdSchema,
 } from '@aflow/schemas';
 
 /** Default TTL for hot state (24 hours) */
@@ -147,6 +148,22 @@ export const SessionHotStateSchema = z.object({
   // Stored as string 'true'/'false' in Redis, deserialized to boolean by deserializeFromHash
   voiceMode: z.boolean().optional(),
 
+  /**
+   * The host context of the reply cycle in progress (Plan 348 §5.4), as a
+   * payload ref. A resume of an agent turn writes the message's ref or clears
+   * the field, and every agent turn of the cycle renders it as untrusted data.
+   * Engine plumbing, not a state variable: `${state.*}` cannot read it.
+   */
+  hostContextRef: z.string().optional(),
+
+  /**
+   * The host's chat this session belongs to (Plan 348 slice 3), set in the
+   * create literal from the start command or inherited from the delegating
+   * session, and never changed. Every job the session schedules carries it.
+   * Engine plumbing, not a state variable: `${state.*}` cannot read it.
+   */
+  chatId: ChatIdSchema.optional(),
+
   actorContextJson: z.string().optional(),
 
   /**
@@ -222,11 +239,58 @@ export const SessionHotStateSchema = z.object({
    */
   dryRunTaskId: z.string().optional(),
 
+  /**
+   * Who asked, on a session the platform started to answer a question over an
+   * agent link (Plan 351 D4): an `AgentLinkCaller`, stamped from the calling
+   * session's own state in the create literal and never changed. Its presence
+   * makes the session a linked one: it asks no person, holds no links of its
+   * own, and a write its space's policy gates is refused rather than parked.
+   * A session it delegates to inherits it. Engine plumbing, not a state
+   * variable: `${state.*}` cannot read it.
+   */
+  linkCallerJson: z.string().optional(),
+  /**
+   * The model turns each question over a link may take (Plan 351 D9's
+   * `budget_limit`), set by `agent.link.ask` in the create literal. Each
+   * question counts its own turns from its `turnsBase` (P5). A session the
+   * linked session delegates to inherits it with `linkTurnsOf`, so its turns
+   * count against the question too.
+   */
+  linkTurnBudget: z.number().int().positive().optional(),
+  /**
+   * The linked session whose turn ledger this session's turns count against
+   * (`countAgentLinkTurn`). The linked session names itself, and a session it
+   * delegates to inherits it.
+   */
+  linkTurnsOf: z.string().optional(),
+  /**
+   * The conversation this linked session holds (Plan 351 P5): a JSON
+   * `{ rootRunId, halfId }`. Present only on the linked session itself, never
+   * on a session it delegates to. With it, an answer leaves the session
+   * resting for the next question instead of ending it.
+   */
+  linkConversationJson: z.string().optional(),
+  /**
+   * The question the linked session answers now: a JSON
+   * `{ continued, turnsBase, tokensBase, costUsdBase, turnCeilingReached?, messageVersionBase? }`,
+   * written by `agent.link.ask` on each call. The answer reports its cost from
+   * these bases, and the turn ceiling counts the question's turns from them.
+   */
+  linkQuestionJson: z.string().optional(),
+  /**
+   * The call whose answer the resting linked session holds: the
+   * `parentStepExecutionId` it answered, written with the rest (P5). A follow-up
+   * points the session at its own call before its resume lands, so a rest that
+   * names an earlier call holds no answer to the call it names now.
+   */
+  linkAnsweredStepExecutionId: z.string().optional(),
+
   usageSummary: RunUsageSummarySchema.optional(),
 
   spaceContextJson: z.string().optional(),
   spaceContextBuiltAt: z.number().optional(), // epoch ms
   spaceContextGen: z.number().optional(), // per-space generation at build time
+  spaceContextShape: z.string().optional(), // fingerprint of the SpaceContext schema it was built in
 
   coreAgentMetasJson: z.string().optional(),
 
@@ -343,6 +407,7 @@ export const SessionEventSchema = z.object({
     'SessionCancelled',
     'SessionResumed',
     'SessionRetried',
+    'SessionContinued',
     'ControlRejected',
     'RoomMessage',
     'WorkflowRunWakeup',

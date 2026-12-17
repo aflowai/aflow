@@ -260,6 +260,7 @@ export const builtInModels: ModelDefinition[] = [
     pricing: { promptPer1M: 0.02, completionPer1M: 0, embeddingPer1M: 0.02, currency: 'USD' },
     traits: { speed: 5, cost: 1, outputType: 'embedding' },
     embeddingDimensions: 1536,
+    embeddingMeasuredOn: '2026-10-18',
   },
   {
     id: 'text-embedding-3-large',
@@ -284,6 +285,26 @@ export const builtInModels: ModelDefinition[] = [
     pricing: { promptPer1M: 0.15, completionPer1M: 0, embeddingPer1M: 0.15, currency: 'USD' },
     traits: { speed: 4, cost: 2, outputType: 'embedding' },
     embeddingDimensions: 1536,
+    embeddingMeasuredOn: '2026-10-18',
+  },
+  {
+    // Unmeasured: no Fireworks key reached the machine that added it, so the
+    // id, the width it returns when asked for 1536 and the price are the
+    // vendor's word. No embeddingMeasuredOn, so memory never defaults to it.
+    // A space may still choose it. The embedder refuses a vector of another
+    // width, so a wrong width fails documents rather than the index.
+    id: 'accounts/fireworks/models/qwen3-embedding-8b',
+    provider: 'fireworks',
+    displayName: 'Qwen3 Embedding 8B (Fireworks, unmeasured)',
+    description:
+      'Fireworks-hosted embedding model for semantic search, requested at 1536 dimensions. Unmeasured.',
+    contextWindow: 8192,
+    maxOutputTokens: 0,
+    capabilities: embeddingCapabilities,
+    pricing: { promptPer1M: 0.1, completionPer1M: 0, embeddingPer1M: 0.1, currency: 'USD' },
+    traits: { speed: 5, cost: 1, outputType: 'embedding' },
+    embeddingDimensions: 1536,
+    aliases: ['qwen-embedding'],
   },
 
   // ============================================================================
@@ -364,6 +385,7 @@ export const builtInModels: ModelDefinition[] = [
       samplingTemperature: false,
       forcedToolChoice: false,
       structuredOutputs: true,
+      cacheBreakpoints: true,
     },
     pricing: { promptPer1M: 10, cachedPromptPer1M: 0.25, completionPer1M: 50, currency: 'USD' },
     traits: { speed: 2, cost: 5, intelligence: 5, outputType: 'text' },
@@ -385,6 +407,7 @@ export const builtInModels: ModelDefinition[] = [
       samplingTemperature: false,
       forcedToolChoice: false,
       structuredOutputs: true,
+      cacheBreakpoints: true,
     },
     pricing: { promptPer1M: 4, cachedPromptPer1M: 0.2, completionPer1M: 20, currency: 'USD' },
     traits: { speed: 2, cost: 4, intelligence: 5, outputType: 'text' },
@@ -407,6 +430,7 @@ export const builtInModels: ModelDefinition[] = [
       samplingTemperature: false,
       forcedToolChoice: false,
       structuredOutputs: true,
+      cacheBreakpoints: true,
     },
     pricing: { promptPer1M: 2, cachedPromptPer1M: 0.2, completionPer1M: 10, currency: 'USD' },
     traits: { speed: 3, cost: 3, intelligence: 5, outputType: 'text' },
@@ -424,6 +448,7 @@ export const builtInModels: ModelDefinition[] = [
       ...defaultCapabilities,
       vision: true,
       structuredOutputs: true,
+      cacheBreakpoints: true,
     },
     pricing: { promptPer1M: 1, cachedPromptPer1M: 0.1, completionPer1M: 5, currency: 'USD' },
     traits: { speed: 4, cost: 2, intelligence: 3, outputType: 'text' },

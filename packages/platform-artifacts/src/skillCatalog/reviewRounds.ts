@@ -6,7 +6,7 @@ import {
 import { COMMISSION_BRIEF_MAX_LENGTH, COMMISSION_CHANGE } from './commissionChange.js';
 import { bind, ctx, out, runInput, SKIP, text } from './localPrShepherdWiring.js';
 import { entryContract } from './localBrowserRule.js';
-import { aboveMinorRules, minorRules } from './publishLocalChangesAfterReview.js';
+import { aboveMinorRules, minorOrNitRules } from './publishLocalChangesAfterReview.js';
 import { COMMISSION_RUN_ID_SCHEMA } from './publishLocalChangesMessage.js';
 import { REVIEW_LOCAL_CHANGES, REVIEW_SUMMARY_MAX_LENGTH } from './reviewLocalChanges.js';
 
@@ -30,7 +30,7 @@ import { REVIEW_LOCAL_CHANGES, REVIEW_SUMMARY_MAX_LENGTH } from './reviewLocalCh
  *   round's decision records the verdict, the findings and the head they are
  *   for, and the run appends every record to `rounds`.
  * - The decision is `workflow.run.decide` over the publication's own rule
- *   builders (`aboveMinorRules`, `minorRules`) and its decision names
+ *   builders (`aboveMinorRules`, `minorOrNitRules`) and its decision names
  *   (`fix_before_merge`, `publish_as_is`), ordered to the operator's rule. No
  *   model is asked.
  * - A fix round is Commission Change on the branch, briefed from the brief
@@ -73,26 +73,22 @@ export const RECORD_STOP_TASK_ID = 'record-stop';
 export const MAJOR_ALWAYS_REASON =
   'The review found a blocker or a major. Under the rounds rule a major always takes its fix round, whatever the round.';
 export const LATER_ROUND_REASON =
-  'A fix round has run, and the review found no blocker or major. Under the rounds rule the patch is taken as it stands, its minors and nits recorded open.';
+  'A fix round has run, and the review found no blocker or major. Under the rounds rule the patch is taken as it stands, its findings recorded open.';
+export const MINORS_REASON =
+  'The review found only minors or nits. Under the rounds rule the patch is taken as it stands at any round, its findings recorded open.';
 export const NOT_APPROVED_FIRST_REASON =
-  'The first review did not approve. Under the rounds rule a first review short of approve takes a fix round.';
-export const FIRST_ROUND_MINOR_REASON =
-  'The first review found a minor. Under the rounds rule a minor or worse in the first round takes a fix round.';
-export const NITS_ONLY_FIRST_REASON =
-  'The first review approved with nits alone, or with nothing. Under the rounds rule the rounds end and the patch is taken as it stands.';
+  'The first review did not approve and named no finding of the change. Under the rounds rule it takes a fix round.';
+export const APPROVED_NOTHING_FIRST_REASON =
+  'The first review approved and found nothing. Under the rounds rule the rounds end and the patch is taken as it stands.';
 
 /**
  * The rounds rule as the operator set it: a blocker or a major takes a fix
- * round in every round. After the first round, minors and nits are taken as
- * they stand. In the first round a review short of approve, or a minor, takes
- * a fix round. A `needs_setup` finding counts as none, as in the publication.
- * The publication reads the same rule from its table (`ROUNDS_RULE`), and
- * differs in the cases no row of it covers, which it asks a decision model:
- *
- * - A first review short of approve that names nothing above a nit. Here it
- *   takes a fix round.
- * - A later review short of approve that names nothing. Here it is taken as
- *   it stands.
+ * round in every round. Minors and nits are taken as they stand in every
+ * round, the first included. A `needs_setup` finding counts as none, as in the
+ * publication. Wherever a row of the publication's table (`ROUNDS_RULE`)
+ * covers the case, this decides as that row does. A review short of approve
+ * that names nothing is the publication's own decision, and differs here: a
+ * first one takes a fix round, and a later one is taken as it stands.
  */
 export const REVIEW_ROUNDS_RULES: readonly WorkflowRunDecideRule[] = [
   ...aboveMinorRules(MAJOR_ALWAYS_REASON),
@@ -101,17 +97,17 @@ export const REVIEW_ROUNDS_RULES: readonly WorkflowRunDecideRule[] = [
     decision: 'publish_as_is',
     reason: LATER_ROUND_REASON,
   },
+  ...minorOrNitRules(MINORS_REASON),
   {
     when: { expression: "state.verdict != 'approve'" },
     decision: 'fix_before_merge',
     reason: NOT_APPROVED_FIRST_REASON,
   },
-  ...minorRules(FIRST_ROUND_MINOR_REASON),
 ];
 
 export const REVIEW_ROUNDS_OTHERWISE = {
   decision: 'publish_as_is',
-  reason: NITS_ONLY_FIRST_REASON,
+  reason: APPROVED_NOTHING_FIRST_REASON,
 };
 
 /**
@@ -404,7 +400,7 @@ function decideTask(round: number) {
   return {
     taskId: decideTaskId(round),
     name: `Decide round ${String(round)} by the rounds rule`,
-    goal: `Decide by the rounds rule over round ${String(round)}'s verdict and the severities of its findings: a blocker or a major takes a fix round in every round. In the first round a review short of approve, or a minor, takes one too. Otherwise the patch is taken as it stands. A \`needs_setup\` finding counts as none. No model is asked.${round === REVIEW_ROUNDS_MAX ? ' This is the last round the limit allows, so a fix decided here ends the rounds at the limit.' : ''}`,
+    goal: `Decide by the rounds rule over round ${String(round)}'s verdict and the severities of its findings: a blocker or a major takes a fix round in every round. Minors and nits are taken as they stand in every round. In the first round a review short of approve that names nothing takes a fix round. Otherwise the patch is taken as it stands. A \`needs_setup\` finding counts as none. No model is asked.${round === REVIEW_ROUNDS_MAX ? ' This is the last round the limit allows, so a fix decided here ends the rounds at the limit.' : ''}`,
     type: 'operation' as const,
     operation: 'workflow.run.decide',
     dependsOn: [commit, review],
@@ -737,7 +733,7 @@ const REVIEW_ROUNDS_PITFALLS: string[] = [
 
 const REVIEW_ROUNDS: SkillCatalogEntry = {
   catalogId: 'review-rounds',
-  version: 1,
+  version: 2,
   name: 'Review Rounds',
   tagline:
     "Review a commission's patch in rounds and fix it by the rounds rule, on a local branch, with nothing pushed.",

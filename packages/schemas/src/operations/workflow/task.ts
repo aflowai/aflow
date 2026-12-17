@@ -57,7 +57,12 @@ function staticRunDeriverName(task: {
  */
 const PredicateExpressionSchema = z.string().min(1).max(500);
 
-const PredicateExpressionListSchema = z.array(PredicateExpressionSchema).min(1).max(10);
+/**
+ * A storage ceiling, not a style limit. A guard generated over a rule set —
+ * one comparison per rule that hands a case over, as the Local PR Shepherd's
+ * does — has to fit under it whole.
+ */
+const PredicateExpressionListSchema = z.array(PredicateExpressionSchema).min(1).max(20);
 
 const OnMissingRefSchema = z
   .enum(['skip', 'error'])
@@ -72,6 +77,13 @@ const OnMissingRefSchema = z
  * first and what declining leaves behind runs to several paragraphs.
  */
 export const PAUSE_INSTRUCTION_MAX_CHARS = 4000;
+
+/**
+ * The stored ceiling of a task's goal. Compose-skill and the platform's own
+ * skills use the goal as the runner's whole system prompt, which runs past
+ * 11,000 characters, so every surface that writes a goal takes this much.
+ */
+export const TASK_GOAL_MAX_CHARS = 12000;
 
 /**
  * Marks a guard that materialization derived from a source task's routes. A
@@ -165,8 +177,13 @@ export function describePredicate(predicate: PredicateSpec): string {
  */
 export const WorkflowWhenViewSchema = z.object({
   mode: z.enum(['single', 'any', 'all']),
-  /** One comparison per entry, with the leading `tasks.` namespace stripped. */
-  clauses: z.array(z.string().max(500)).min(1).max(10),
+  /**
+   * One comparison per entry, with the leading `tasks.` namespace stripped.
+   * Uncapped on purpose: this projects a stored guard that
+   * `PredicateExpressionListSchema` already bounded on write, so a cap here
+   * only fails the read of a run the platform itself wrote.
+   */
+  clauses: z.array(z.string().max(500)).min(1),
   onMissingRef: z.enum(['skip', 'error']),
 });
 export type WorkflowWhenView = z.infer<typeof WorkflowWhenViewSchema>;
@@ -654,9 +671,7 @@ export const WorkflowTaskSchema = z
   .object({
     taskId: z.string().min(1).max(64),
     name: z.string().min(1).max(120),
-    // System-authored cybernetic workflows (compose-skill, bind-capability) use
-    // `goal` as the runner's full system prompt — already past 4000 chars
-    goal: z.string().min(1).max(12000),
+    goal: z.string().min(1).max(TASK_GOAL_MAX_CHARS),
 
     agent: z.string().optional(),
     operation: z.string().optional(),

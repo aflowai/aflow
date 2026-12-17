@@ -32,6 +32,8 @@ import {
   type PlanNodeRead,
 } from './PlanNodeCloseControl.js';
 import { planCardApproveWhy } from '../../lib/plan-card.js';
+import type { PlanNodeAction } from '../../lib/plan-node-guide.js';
+import { WithConsequence } from './PlanNodeGuide.js';
 
 /** What the operator asks of one node: back to active, against the revision they read. */
 export type PlanNodeOpenRequest = PlanNodeOpen & { nodeId: string };
@@ -55,6 +57,7 @@ export function PlanNodeOpenControl({
   nodeId,
   verb,
   label,
+  action,
   read,
   onOpen,
   onRevise,
@@ -64,6 +67,8 @@ export function PlanNodeOpenControl({
   verb: 'approve' | 'reopen';
   /** The button: **Approve**, **Resume**, **Reopen**, or **Reopen** and the step it names. */
   label: string;
+  /** What the button does, said on the line under it. */
+  action: PlanNodeAction;
   read: PlanNodeRead;
   onOpen: PlanNodeOpener;
   /** On an approve: **Revise**, the same words sent back as a request to rewrite. */
@@ -87,15 +92,17 @@ export function PlanNodeOpenControl({
   if (!opening) {
     return (
       <Row gap="xs" align="center" data-plan-open={verb}>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            setOpening(true);
-          }}
-        >
-          {label}
-        </Button>
+        <WithConsequence action={action}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setOpening(true);
+            }}
+          >
+            {label}
+          </Button>
+        </WithConsequence>
       </Row>
     );
   }
@@ -252,14 +259,6 @@ export function PlanNodeOpenControl({
             {field}
           </Text>
           {words}
-          <Text size="xs" variant="muted" data-plan-approve-hint>
-            {(questions.length > 0
-              ? `${label} starts the work. Its brief opens with the answers, and then with these words.`
-              : `${label} starts the work, and its brief opens with these words.`) +
-              (onRevise !== undefined
-                ? ' Revise keeps the step blocked and asks the Helmsman to rewrite it from these words.'
-                : '')}
-          </Text>
         </>
       )}
       <Input
@@ -286,40 +285,48 @@ export function PlanNodeOpenControl({
           {error}
         </Text>
       )}
-      <Row gap="xs" align="center">
-        <Button
-          size="sm"
-          variant="primary"
-          loading={pending}
-          disabled={blocked || openNow !== undefined}
-          onClick={() => {
-            void submit();
-          }}
+      <Row gap="sm" align="start" wrap>
+        <WithConsequence
+          action={action === 'approve' && questions.length > 0 ? 'approve_answers' : action}
         >
-          {label}
-        </Button>
-        {onRevise !== undefined && (
           <Button
             size="sm"
-            variant="secondary"
-            disabled={
-              pending ||
-              shown === undefined ||
-              wordsTooLong ||
-              why.length === 0 ||
-              shown.status !== 'blocked'
-            }
+            variant="primary"
+            loading={pending}
+            disabled={blocked || openNow !== undefined}
             onClick={() => {
-              void revise();
+              void submit();
             }}
           >
-            Revise
+            {label}
           </Button>
+        </WithConsequence>
+        {onRevise !== undefined && (
+          <WithConsequence action="revise">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={
+                pending ||
+                shown === undefined ||
+                wordsTooLong ||
+                why.length === 0 ||
+                shown.status !== 'blocked'
+              }
+              onClick={() => {
+                void revise();
+              }}
+            >
+              Revise
+            </Button>
+          </WithConsequence>
         )}
         {verb !== 'approve' && (
-          <Button size="sm" variant="ghost" disabled={pending} onClick={reset}>
-            Cancel
-          </Button>
+          <WithConsequence action="cancel">
+            <Button size="sm" variant="ghost" disabled={pending} onClick={reset}>
+              Cancel
+            </Button>
+          </WithConsequence>
         )}
       </Row>
     </Column>

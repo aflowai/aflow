@@ -226,7 +226,53 @@ export function createResultConsumer(
 
         const results = [...pending, ...fresh];
 
-        for (const { id, shardId, result } of results) {
+        for (const entry of results) {
+          const { id, shardId } = entry;
+          if ('unreadable' in entry) {
+            // Written by a host executor and unparseable: left pending it would
+            // be read again on every drain.
+            log.warn(`Dropping an unreadable harness bridge call ${id}: ${entry.unreadable}`);
+            await ackShardStepResult(redis, shardId, id);
+            continue;
+          }
+          if ('bridgeCall' in entry) {
+            const call = entry.bridgeCall;
+            enqueueForRun(call.sessionId, id, async () => {
+              const callShardId = shardFor(call.sessionId);
+              const expectedToken = shardManager.fencingToken(callShardId);
+              if (
+                expectedToken === 0 ||
+                !(await validateShardOwnership(redis, callShardId, consumerName, expectedToken))
+              ) {
+                shardManager.revokeShard(callShardId);
+                return;
+              }
+              try {
+                await executionService.handleHarnessBridgeCall(call);
+                await ackShardStepResult(redis, shardId, id);
+                messageRetries.delete(id);
+              } catch (error) {
+                const retryCount = (messageRetries.get(id) ?? 0) + 1;
+                messageRetries.set(id, retryCount);
+                log.error(
+                  `Error processing harness bridge call ${id} ` +
+                    `(attempt ${String(retryCount)}/${String(MAX_RESULT_RETRIES)})`,
+                  error instanceof Error ? error : undefined,
+                  errorContextFromUnknown(error, {
+                    tenantId: call.tenantId,
+                    sessionId: call.sessionId,
+                    stepExecutionId: call.harnessStepExecutionId,
+                  }),
+                );
+                if (retryCount >= MAX_RESULT_RETRIES) {
+                  await ackShardStepResult(redis, shardId, id);
+                  messageRetries.delete(id);
+                }
+              }
+            });
+            continue;
+          }
+          const { result } = entry;
           if (result.workflowExecution !== undefined) {
             const harnessRunId = result.workflowExecution.runId;
             enqueueForRun(harnessRunId, id, async () => {

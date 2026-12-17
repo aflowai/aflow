@@ -117,7 +117,7 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    the commission's run id as `commission`, the branch — the repository and the base
    branch are the folder's own `origin` and default branch, so `owner`, `repo` and `base`
    are passed only to publish elsewhere — the findings of the review rounds before it as `findings` — each as the
-   review named it, marked `closed` or `open` — and what the commissions reported they left
+   review named it, marked `open`, or `closed` with its `closure` and `reason` — and what the commissions reported they left
    undone or could not verify as `gaps`, started with `wait: 'none'` and the same
    `planNodeId`, and the run id reported back. The pull request's title and body are
    composed from the branch as a whole: the slice's title, the subject of its first commit,
@@ -145,19 +145,26 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    decides by the rounds rule, records, and gates its push on (Plan 315 D22).
    `rule-after-review` looks the case up in the rounds rule's table (`ROUNDS_RULE`,
    `@aflow/schemas`) over the round, the severest finding and the verdict, with no model
-   asked. A blocker or a major is `fix_before_merge` at any round. On the slice's first
-   publication a minor under `approve` or `comment` is `fix_before_merge`. Once its fix
-   round has run, minors and nits alone are `publish_as_is`. An `approve` over nothing, or
-   over nits on the first publication, is `publish_as_is`. Only a case no row covers
+   asked. A blocker or a major is `fix_before_merge` at any round. Minors and nits alone
+   are `publish_as_is` at any round, the slice's first publication included, under every
+   verdict. An `approve` over nothing is `publish_as_is`. Only a case no row covers
    reaches `decide-after-review`, the space's decision model, and an answer below its bar
    holds the branch. `settle-after-review` records the decision. The round is the
    publication's `round` input, 1 by default, which you pass one higher on each
    publication of a fix round. The run's `afterReview` and its pull request record the decision, and
    `decide-push` follows it — `fix_before_merge` pushes nothing and completes the run,
    `publish_as_is` pushes on its own over minor findings and nits but pauses at
-   `approve-push` over a blocker or a major, over a review that found nothing and did
-   not approve (only an override makes that `publish_as_is`), and where the review and
-   its one retry both ended without a result. Follow the decision; set it aside
+   `approve-push` over a blocker or a major. A review that could not finish never
+   pauses: one that found nothing and did not approve, or one whose retry ended without a
+   result too. The publication decides it itself, by
+   `decide-incomplete-review`: `push` on the folder's passed checks where the failure lies
+   outside the change, `fix` where it lies in the change, and `hold` where the evidence
+   does not decide. Its `incompleteReview` and `incompleteReviewReason`, and the pull
+   request's body, record the decision and why, and a pushed head merges only once CI
+   passes. A review the platform refused still pauses: a start it refused, an edited copy
+   of Local Code Review or a capability the run lacks among the reasons, or a review that
+   stopped for what only an operator can supply. So does a review a person cancelled.
+   Follow the decision; set it aside
    only on one of three authorities, passing `override` with its `by` and a reason to the
    next publication, which verifies it from what it reads itself:
    - `operator`, the operator's recorded word — taken only from the operator, as their
@@ -184,22 +191,31 @@ its outcome as it is marked done, and no firing commissions it (`wait`, `awaitin
    position. Then
    publish the branch again — `patchRef` and `baseSha` the fix commission's, so the patch
    lands on the branch's head as one more commit and nothing is reset — passing the run's
-   `findings`, with those the fix closed marked `closed`. That list is for the pull request's record
-   only: the latest review's open findings, bounded to fit the next publication's inputs,
-   with `findingsLeftOut` counting what the bound left out. A publication never starts a
+   `findings`, with those the fix closed marked `closed` and `closure: 'fixed'`, each with a
+   `reason` naming the commit that fixed it. A finding the operator ruled out of scope, or a
+   round recorded as out of scope, is marked `closure: 'out_of_scope'`, its `reason` naming
+   whose ruling it is. That list is for the pull request's
+   record and the next review's context: the latest review's open findings, then the earlier
+   rounds' closed ones, bounded to fit the next publication's inputs, with `findingsLeftOut`
+   counting what the bound left out. The bound drops `fixed` closures first, then rulings, then open ones, and
+   it cuts a closed one's reason before its claim. The publication's review re-checks each `fixed`
+   closure against the range. It raises one again, at its original severity, where the range
+   still holds its defect, whatever its reason says, and the re-raised finding replaces the
+   closure in what the publication hands on. An `out_of_scope` ruling holds across rounds: no
+   review raises it again, and each pull request lists it under its own heading. A publication never starts a
    commission or another publication.
 
 3. **The publication runs the folder's checks.** `hb_aflow` declares
    `node scripts/verify-commit.mjs` (`aflow harness checks hb_aflow -- node
 scripts/verify-commit.mjs`), and Local Publish runs it after the commit and before the
    scan, the review and the push, in a detached checkout of the commit with the folder's
-   dependencies linked, under the folder's sandbox posture (below). The script reads what changed from
+   dependencies copied in, under the folder's sandbox posture (below). The script reads what changed from
    `AFLOW_CHECK_BASE...AFLOW_CHECK_SHA` and runs, each step named as it starts
    (`building @aflow/schemas`) and ended in one line, stopping at the
    first failure: the two CI guards; a build of every package the touched workspaces
    or the workspaces reading a touched package reference or import, since a checkout builds
    nothing, every time — no build outlives the check that made it; `tsc -p` per touched
-   workspace (and `web-product`'s `src/ui`); the touched tests through the test runner on half the machine's cores, each test given 30 s unless it
+   workspace (and `web-product`'s `src/ui`); the touched tests through the test runner on the machine's cores over its heavy-job slots (`scripts/heavy-job-gate.mjs`), each test given 30 s unless it
    declares its own time (`scripts/check-tests.mjs`), reporting only failures and the
    summary, with every test of the touched workspaces and of each workspace that reads a
    touched package whose imports reach a touched file, so a contract change meets its
@@ -218,7 +234,14 @@ scripts/verify-commit.mjs`), and Local Publish runs it after the commit and befo
    and named in the same line as the tests imports reach. The script names the step
    that failed in its report, and the check's summary carries it. A machine runs one check
    at a time (`maxConcurrentChecks` in its host policy, 1 unless the operator set another),
-   beside its coding agents and outside their count. A run lost only to running out of
+   beside its coding agents and outside their count. The script, every test-runner mode,
+   `yarn typecheck` and `yarn build` also take one of the machine's heavy-job slots
+   (`scripts/heavy-job-gate.mjs`, `HEAVY_JOB_SLOTS`, 2 by default), shared with every
+   checkout and repository that keeps the same protocol in the same temp directory. A third
+   job prints one `gate:` line naming the slots' owners and waits. The wait comes before
+   any test starts, so no test's time limit counts it. The folder's `checksTimeoutMs`
+   counts it, because it times the whole script. A run whose TMPDIR is a sandbox scratch
+   directory of its own takes its slots there and is gated only against itself. A run lost only to running out of
    time — tests, hooks or the test run's own workers, a named test or not — is run again
    by the publication itself as `recheck-commit`, with no retry from the conversation. That
    second run first waits until the one-minute load average is below the core count, ten
@@ -228,7 +251,11 @@ scripts/verify-commit.mjs`), and Local Publish runs it after the commit and befo
    and nothing pushed, which is the conversation's to take up: read whether the change or
    the machine failed, then commission the fix onto the branch or put the machine right.
    No decision is made on a failed check until its measurement has labelled cases (Plan 316
-   §7). The pull request's CI remains the proof. By
+   §7). The review is handed the check that counts as `publicationCheck`, with the commit
+   it cleared as `sha`. Where that is the commit the review stands on, `decide-checks` puts
+   the result in its brief as data, and the review reports it as reused and runs no suite
+   again. It may still run a narrower check of its own. A check of another commit, or a
+   folder that declares none, leaves the review running its own checks. The pull request's CI remains the proof. By
    hand, from a checkout, it measures `HEAD` against `origin/main`.
 4. **The operator merges** — or, under the merge posture `when-green` (`aflow harness merge-posture hb_aflow when-green`), the PR Shepherd merges by squash once the required checks pass on the head, the publication's review returned `approve` for that head, or `comment` where the space's autonomy is `full`, and no person requests changes (Plan 321 D6, Plan 345 A). A `request_changes` verdict holds the head for a fix round. The merge asks the operator only where the space's write policy, composed with its autonomy, gates it. A merge lands on the dev stack only when the stream that runs it
    merges `origin/main` into `live` (below).
@@ -289,6 +316,9 @@ with `action: 'start_run'`, target `{ kind: 'platform-role', systemRole:
 stream's root node and its attempt budget, and nothing else. The interval and the stream are
 the operator's knobs, set when the schedule is created and changed on it; the plan picks no
 default for either. `maxFirings` is at most 50, and the operator renews the schedule.
+Each stream's schedule carries a distinct `name`, the stream's own name. A create with the
+same creator, target, name and kind replaces the active pending schedule, so two streams under one
+name leave only the second waking.
 
 Each firing is a Helmsman run whose first call is `plan.node.next` (discoverable, not pinned).
 It walks from the root, by position, into the first open child and on, stopping at a node with

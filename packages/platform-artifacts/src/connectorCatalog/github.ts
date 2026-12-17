@@ -50,12 +50,12 @@ const runIdParam = {
 
 export const GITHUB_CONNECTOR: ConnectorCatalogEntry = {
   catalogId: 'github',
-  version: 8,
+  version: 9,
   name: 'GitHub',
   tagline: 'Open pull requests, poll CI checks, read failing jobs, merge, and close PRs.',
   description:
     'GitHub REST API. Create, read and rewrite pull requests, poll commit check-runs for CI status, ' +
-    "read a failing Actions run's jobs and the end of a job's log, re-run the jobs that failed, " +
+    "read a failing Actions run's jobs and the end of a job's log, re-run the jobs that failed and read the run again, " +
     'read pull-request reviews and review comments, post and edit status/handoff comments, merge a ' +
     'pull request, and close one. Authenticated with a GitHub token sent as a bearer token.',
   tags: ['developer-tools', 'version-control', 'pull-requests', 'ci', 'github'],
@@ -441,6 +441,16 @@ export const GITHUB_CONNECTOR: ConnectorCatalogEntry = {
         method: 'POST',
         writeRiskTier: 'low',
         pathTemplate: '/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs',
+        params: [ownerParam, repoParam, runIdParam],
+        tags: ['ci', 'actions'],
+      },
+      {
+        endpointId: 'getWorkflowRun',
+        name: 'Get a workflow run',
+        description:
+          'Read one GitHub Actions workflow run as it stands: its attempt (run_attempt) and its status. A re-run of its failed jobs that started shows as an attempt past the first that has not completed.',
+        method: 'GET',
+        pathTemplate: '/repos/{owner}/{repo}/actions/runs/{run_id}',
         params: [ownerParam, repoParam, runIdParam],
         tags: ['ci', 'actions'],
       },

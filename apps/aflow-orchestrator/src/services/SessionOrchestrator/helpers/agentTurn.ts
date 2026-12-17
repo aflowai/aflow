@@ -1,4 +1,5 @@
 import { wouldGrantAllowOperation } from '@aflow/schemas';
+import { isAgentLinkToolId, type IntegrationSourceKind } from '@aflow/schemas';
 import { bundleForOperation } from '@aflow/schemas';
 import { estimateToolSchemaTokens, MAX_CAPABILITY_SCHEMA_TOKENS } from '@aflow/schemas';
 import type {
@@ -17,6 +18,8 @@ import type {
   RunAccessGrant,
   RunTrigger,
   WorkflowRunWakeupEntry,
+  HostContext,
+  AgentLinkCaller,
 } from '@aflow/schemas';
 import {
   buildSessionParticipantsBlock,
@@ -25,6 +28,7 @@ import {
   type RosterParticipant,
 } from './sessionRoster.js';
 import { resolveHelmsmanCapabilities } from './helmsmanCapabilities.js';
+import { buildOnDemandIdIndex } from './onDemandIdIndex.js';
 
 export { buildSessionParticipantsBlock, resolveSteeringAuthor } from './sessionRoster.js';
 import {
@@ -47,6 +51,7 @@ import {
 } from '@aflow/schemas';
 import { applyToolAccess, type ToolAccessContext } from './toolAccess.js';
 import { resolveTurnToolSurface, type CoreAgentMeta } from './turnToolSurface.js';
+import { buildIntegrationScopeFilter } from './integrationScope.js';
 export type { CoreAgentMeta };
 import {
   MAX_TOTAL_TOOLS,
@@ -68,11 +73,25 @@ import type { SpaceContext, EntityDirectives, DirectiveCapabilityDiscovery } fro
 import type { ToolResultSummary } from '../types.js';
 import { resolveConfigRecursive } from './configResolution.js';
 import { readInlineVar } from './runtimeState.js';
-import { loopVarKeys } from '../handlers/callSignature.js';
+import { spaceContextBlockForTurn } from './spaceContextFold.js';
+import { readUnrunToolResults } from './unrunToolCalls.js';
+import { loopVarKeys, toolCallCounts } from '../handlers/callSignature.js';
 import { type ParsedApiGrant, type ParsedMcpGrant } from './capabilityGrantsToCatalog.js';
 import { getOrchestratorLogger, logOrchestratorError } from '../../../lib/orchestratorLogger.js';
-import { fitToolsToSchemaBudget, measureSchemaBudget, SCHEMA_BUDGET_VAR } from './schemaBudget.js';
+import {
+  assertCoreMcpSchemaBudget,
+  fitCountedPins,
+  fitToolsToSchemaBudget,
+  measureSchemaBudget,
+  SCHEMA_BUDGET_VAR,
+} from './schemaBudget.js';
 import { encodeTaskInput } from '../../../lib/encodeTaskInput.js';
+import {
+  buildOnDemandMcpAwareness,
+  resolveOnDemandMcpBindings,
+  withOnDemandPromotion,
+  type OnDemandMcpBinding,
+} from './onDemandMcp.js';
 import {
   isCyberneticHelmsman,
   isHelmsmanDefinition,
@@ -89,7 +108,7 @@ import {
   resolveRoleModel,
   resolveRoleReasoning,
 } from '@aflow/schemas';
-import { resolveHelmsmanBaseSurface } from '@aflow/platform-artifacts';
+import { resolveHelmsmanBaseSurface, withCountedPins } from '@aflow/platform-artifacts';
 
 function formatDelegationFieldForPrompt(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -107,6 +126,13 @@ export interface FlowScheduleSummary {
   nextFireAt?: string;
 }
 
+/** The link a linked session answers over, as its turn carries it. */
+export interface LinkedSessionContext {
+  caller: AgentLinkCaller;
+  turnBudget: number;
+  turnsRemaining: number;
+}
+
 export interface AgentFlowContextDetails {
   tenantId?: string;
   space?: {
@@ -120,8 +146,21 @@ export interface AgentFlowContextDetails {
   env?: 'production' | 'development';
   runId?: string;
   trigger?: RunTrigger;
+  /**
+   * The session answers a question asked over an agent link (Plan 351 D5, D9):
+   * it asks no person, and the question open now has `turnsRemaining` of its
+   * `turnBudget` turns left. Read fresh for every turn, and absent where the
+   * session is not linked.
+   */
+  linkedSession?: LinkedSessionContext;
   /** Whether the user is currently interacting via voice (mutable per-turn) */
   voiceMode?: boolean;
+  /**
+   * What the user is looking at, as the host app sent it with the message that
+   * started this reply cycle (Plan 348 §5). The turn hands it to the executor
+   * as a field of its own, which renders it as untrusted data.
+   */
+  hostContext?: HostContext;
   /** Everyone who has spoken in this session, insertion-ordered (hot-state roster). */
   participants?: RosterParticipant[];
   schedules?: FlowScheduleSummary[];
@@ -143,11 +182,155 @@ export interface AgentFlowContextDetails {
 /** Virtual tool entry stored in ai.agent._virtualTools state variable */
 export interface VirtualToolEntry {
   discoveredAtTurn: number;
+  /** The last turn that called the tool or promoted it again. */
   lastUsedAtTurn?: number;
 }
 
 /** Maximum number of *discovered* (agent-promoted) virtual tools per session. */
 export const MAX_VIRTUAL_TOOLS = 20;
+
+/**
+ * A promoted tool unused for this many turns leaves the surface (Plan 352
+ * §3.3). It is twice the executor's `RECENT_TURNS_FLOOR` of 8
+ * (`retentionPolicy.ts`), which this app does not import: a tool leaves only
+ * once its last call has been out of the verbatim history for 8 turns.
+ */
+export const PROMOTED_TOOL_IDLE_TURNS = 16;
+
+/** Turns since the tool was last called or promoted, as of `turnNumber`. */
+export function promotedToolIdleTurns(entry: VirtualToolEntry, turnNumber: number): number {
+  return turnNumber - (entry.lastUsedAtTurn ?? entry.discoveredAtTurn);
+}
+
+/** The promoted tools unused for `PROMOTED_TOOL_IDLE_TURNS` turns or more. */
+export function idlePromotedToolIds(
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined,
+  turnNumber: number,
+): string[] {
+  return Object.entries(virtualToolsState ?? {})
+    .filter(([, entry]) => promotedToolIdleTurns(entry, turnNumber) >= PROMOTED_TOOL_IDLE_TURNS)
+    .map(([vtId]) => vtId);
+}
+
+/**
+ * Whether a turn's tool ids differ from the previous turn's. The executor
+ * emits declarations sorted by tool id, so order is no change. A turn with no
+ * previous surface counts as a change.
+ */
+export function toolSurfaceChanges(
+  previous: readonly string[] | undefined,
+  next: readonly string[],
+): boolean {
+  if (!previous) return true;
+  const before = new Set(previous);
+  const after = new Set(next);
+  return before.size !== after.size || [...after].some((toolId) => !before.has(toolId));
+}
+
+/** The id a promoted tool carries on the surface, which differs for a discovered agent. */
+export function promotedToolSurfaceId(vtId: string): string {
+  if (isAgentLinkToolId(vtId) || !vtId.startsWith('agent:')) return vtId;
+  return discoveredAgentToolSpec(vtId.slice('agent:'.length)).toolId;
+}
+
+/**
+ * The promoted-tool record after a decision: each promoted tool the decision
+ * calls records the turn, and each idle tool the turn's surface left out is
+ * dropped. A tool leaves the surface only on a turn whose tool ids change
+ * anyway (`buildAgentTurnInput`), so dropping it from the record then costs
+ * no schema change of its own. Returns `undefined` when nothing changed.
+ */
+export function settlePromotedToolRecord(
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined,
+  params: {
+    turnNumber: number;
+    calledToolIds: readonly string[];
+    turnSurface: readonly string[] | undefined;
+  },
+): Record<string, VirtualToolEntry> | undefined {
+  if (!virtualToolsState) return undefined;
+  const called = new Set(params.calledToolIds);
+  const surface = params.turnSurface ? new Set(params.turnSurface) : undefined;
+  const idle = new Set(idlePromotedToolIds(virtualToolsState, params.turnNumber));
+  const next: Record<string, VirtualToolEntry> = {};
+  let changed = false;
+  for (const [vtId, entry] of Object.entries(virtualToolsState)) {
+    const surfaceId = promotedToolSurfaceId(vtId);
+    if (idle.has(vtId) && surface && !surface.has(surfaceId)) {
+      changed = true;
+      continue;
+    }
+    if (
+      called.has(surfaceId) &&
+      (entry.lastUsedAtTurn ?? entry.discoveredAtTurn) < params.turnNumber
+    ) {
+      next[vtId] = { ...entry, lastUsedAtTurn: params.turnNumber };
+      changed = true;
+      continue;
+    }
+    next[vtId] = entry;
+  }
+  return changed ? next : undefined;
+}
+
+/**
+ * Build a turn's tools, leaving out every idle promoted tool when the tool
+ * ids change anyway. The comparison runs on the surface built with the idle
+ * tools kept, so a demotion never turns an unchanged surface into a changed
+ * one, and the prompt cache misses no more often than it would without it.
+ */
+export function buildToolsDemotingIdle(params: {
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined;
+  turnNumber: number;
+  previousSurface: readonly string[] | undefined;
+  build: (virtualToolsState: Record<string, VirtualToolEntry> | undefined) => AgentToolSpec[];
+}): {
+  tools: AgentToolSpec[];
+  virtualToolsState: Record<string, VirtualToolEntry> | undefined;
+  demoted: string[];
+} {
+  const tools = params.build(params.virtualToolsState);
+  const idle = idlePromotedToolIds(params.virtualToolsState, params.turnNumber);
+  if (
+    !params.virtualToolsState ||
+    idle.length === 0 ||
+    !toolSurfaceChanges(
+      params.previousSurface,
+      tools.map((tool) => tool.toolId),
+    )
+  )
+    return { tools, virtualToolsState: params.virtualToolsState, demoted: [] };
+  const kept = { ...params.virtualToolsState };
+  for (const vtId of idle) delete kept[vtId];
+  return { tools: params.build(kept), virtualToolsState: kept, demoted: idle };
+}
+
+/**
+ * The reminder a turn carries when it demoted promoted tools, as a volatile
+ * block, so it reaches the model as the appended attention update of Plan 352
+ * §5.1. It names each id as `catalog.tool.promote` takes it. Undefined when
+ * the turn demoted nothing.
+ */
+export function demotedToolsReminder(demoted: readonly string[]):
+  | {
+      key: 'DemotedTools';
+      cacheHint: 'volatile';
+      content: { removedToolIds: string[]; idleTurns: number; guidance: string };
+    }
+  | undefined {
+  if (demoted.length === 0) return undefined;
+  return {
+    key: 'DemotedTools',
+    cacheHint: 'volatile',
+    content: {
+      removedToolIds: [...demoted],
+      idleTurns: PROMOTED_TOOL_IDLE_TURNS,
+      guidance:
+        `These promoted tools left your tool list on this turn, after ${String(PROMOTED_TOOL_IDLE_TURNS)} turns without a call. ` +
+        'Each is one catalog.tool.promote call away.',
+    },
+  };
+}
 
 /**
  * The spec a promoted `agent:{agentId}` carries. The surface has no cached
@@ -219,6 +402,10 @@ export function buildAvailableTools(
   appletToolSpecs?: AgentToolSpec[],
   access?: ToolAccessContext,
   connectionToolSpecs?: AgentToolSpec[],
+  coreMcpToolIds?: ReadonlySet<string>,
+  onDemandOperationIds?: ReadonlySet<string>,
+  discoveredAgentLinkToolSpecs?: AgentToolSpec[],
+  countedOperationIds?: ReadonlySet<string>,
 ): AgentToolSpec[] {
   const agentStep = agentDef.steps.find((s) => s.stepId === agentStepId);
   if (!agentStep) return [];
@@ -267,11 +454,16 @@ export function buildAvailableTools(
     );
   }
 
-  // 2. Core virtual tools (from catalog.coreOperations)
+  // 2. Core virtual tools (from catalog.coreOperations). A pin added by a call
+  // count waits until the rest of the pinned tier is known, then takes only
+  // the room left (Plan 352 §3.1).
+  const countedSpecs: Array<{ opId: string; spec: AgentToolSpec }> = [];
   if (catalogConfig?.coreOperations) {
     for (const opId of catalogConfig.coreOperations) {
       const spec = buildCoreToolSpec(opId);
-      if (spec) tools.push(spec);
+      if (!spec) continue;
+      if (countedOperationIds?.has(opId)) countedSpecs.push({ opId, spec });
+      else tools.push(spec);
     }
   }
 
@@ -337,23 +529,40 @@ export function buildAvailableTools(
   // operator a connection's tools rather than every turn in the space. Whole
   // connections are dropped, never part of one — half an API's endpoints is a
   // surface nobody chose.
-  const admittedConnections = admitConnectionsWithinCap(tools.length, connectionToolSpecs);
+  // A core MCP server's tools do not count against the cap. No provider limit
+  // or measurement backs MAX_TOTAL_TOOLS, and a host app's full ops surface has
+  // to reach its agent. Their schema size is bounded instead, by the Helmsman's
+  // pinned budget or by MAX_CORE_MCP_SCHEMA_TOKENS for every other agent. Only
+  // the coreMcpServers tier is exempt, with the search and promote tools the
+  // turn added only to reach the space's other MCP bindings. A Runner grant's
+  // MCP tools and a connected machine's local servers arrive in the same list
+  // and still count.
+  const coreMcpToolSpecs = (mcpToolSpecs ?? []).filter((s) => coreMcpToolIds?.has(s.toolId));
+  const coreMcpCount = coreMcpToolSpecs.length;
+  const onDemandOpCount = onDemandOperationIds
+    ? tools.filter((t) => t.source === 'core' && onDemandOperationIds.has(t.toolId)).length
+    : 0;
+  const uncappedCount = coreMcpCount + onDemandOpCount;
+  const admittedConnections = admitConnectionsWithinCap(
+    tools.length - uncappedCount,
+    connectionToolSpecs,
+  );
   for (const spec of admittedConnections) tools.push(spec);
 
-  const pinnedCount = tools.length;
-  if (pinnedCount > MAX_TOTAL_TOOLS) {
-    // Build a per-source breakdown so the operator-facing message points
-    // them at the actual culprit. The classifier (TOOL_BUDGET_EXCEEDED)
-    // turns the technical message below into a friendly UI string; the
-    // breakdown still surfaces in server logs.
-    const mcpCount = mcpToolSpecs?.length ?? 0;
+  const cappedCount = tools.length - uncappedCount;
+  if (cappedCount > MAX_TOTAL_TOOLS) {
+    // The classifier (TOOL_BUDGET_EXCEEDED) reads both numbers out of this
+    // message, so the operator-facing refusal names them. The breakdown stays
+    // in the server log.
+    const mcpCount = (mcpToolSpecs?.length ?? 0) - coreMcpCount;
     const apiCount = apiToolSpecs?.length ?? 0;
     const appletCount = appletToolSpecs?.length ?? 0;
     const connectionCount = admittedConnections.length;
-    const coreOpsCount = catalogConfig?.coreOperations?.length ?? 0;
+    const coreOpsCount =
+      (catalogConfig?.coreOperations?.length ?? 0) - onDemandOpCount - countedSpecs.length;
     const coreAgentsCount = coreAgentMetas?.length ?? 0;
     const graphCount =
-      pinnedCount -
+      cappedCount -
       mcpCount -
       apiCount -
       appletCount -
@@ -363,19 +572,38 @@ export function buildAvailableTools(
     const breakdown =
       `MCP=${String(mcpCount)}, API=${String(apiCount)}, applet=${String(appletCount)}, ` +
       `connections=${String(connectionCount)}, coreOps=${String(coreOpsCount)}, ` +
-      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}`;
+      `coreAgents=${String(coreAgentsCount)}, graph=${String(graphCount)}, ` +
+      `uncappedCoreMCP=${String(coreMcpCount)}, uncappedOnDemand=${String(onDemandOpCount)}`;
     const msg =
-      `Pinned tool count (${String(pinnedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
-      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / coreMcpServers ` +
-      `tools, or tighten binding.toolAccessPolicy.allow. (pinned_tool_cap_exceeded)`;
+      `Pinned tool count (${String(cappedCount)}) exceeds MAX_TOTAL_TOOLS=${String(MAX_TOTAL_TOOLS)} ` +
+      `[${breakdown}]. Reduce coreOperations / coreAgents / coreApis endpoints / applet tools / ` +
+      `graph steps / granted or local MCP tools. Pinned connections past the cap were left on ` +
+      `demand. Core MCP server tools do not count. (pinned_tool_cap_exceeded)`;
     logOrchestratorError(`[buildAvailableTools] ${msg}`, new Error('pinned_tool_cap_exceeded'), {});
     throw new Error(msg);
   }
+  if (!isHelmsmanDefinition(agentDef.metadata)) assertCoreMcpSchemaBudget(coreMcpToolSpecs);
+
+  const admittedCounted = new Set(
+    fitCountedPins(
+      tools,
+      countedSpecs.map((c) => c.spec),
+      MAX_TOTAL_TOOLS - cappedCount,
+    ),
+  );
+  for (const spec of admittedCounted) tools.push(spec);
+  const pinnedCount = tools.length;
 
   // 5. Session-discovered virtual tools (from ai.agent._virtualTools state var)
   if (virtualToolsState) {
-    // Collect core operation IDs and agent IDs to avoid double-promoting
-    const coreOpIds = new Set(catalogConfig?.coreOperations ?? []);
+    // Collect core operation IDs and agent IDs to avoid double-promoting. A
+    // counted pin left off the pinned tier may still load as a promoted tool.
+    const trimmedCounted = new Set(
+      countedSpecs.filter((c) => !admittedCounted.has(c.spec)).map((c) => c.opId),
+    );
+    const coreOpIds = new Set(
+      (catalogConfig?.coreOperations ?? []).filter((id) => !trimmedCounted.has(id)),
+    );
     const coreAgentIds = new Set((catalogConfig?.coreAgents ?? []).map((id) => `agent:${id}`));
 
     // Sort discovered tools by lastUsedAtTurn (most recently used first) for LRU
@@ -394,7 +622,8 @@ export function buildAvailableTools(
     // ops). That meant `currentVirtualCount >= 20` was already true
     // before the loop body ran, so every promoted MCP / API tool was
     // dropped on the floor before it could enter the agent's surface.
-    // MAX_TOTAL_TOOLS still bounds pinned tools separately above.
+    // MAX_TOTAL_TOOLS still bounds pinned tools other than core MCP
+    // server tools separately above.
     //
     // We use an explicit counter rather than `tools.filter(...)` because
     // the specs pushed inside this loop carry mixed `source` tags
@@ -409,6 +638,19 @@ export function buildAvailableTools(
       if (admittedDiscovered >= MAX_VIRTUAL_TOOLS) {
         droppedAtCap ??= [];
         droppedAtCap.push(vtId);
+        continue;
+      }
+
+      if (isAgentLinkToolId(vtId)) {
+        // A link's tool, carded from the peer's row this turn (Plan 351 D3).
+        // Checked before the delegation branch: both ids start `agent:`. A
+        // pinned link already sits on the surface, so its promotion adds none.
+        if (tools.some((t) => t.toolId === vtId)) continue;
+        const fromLinks = discoveredAgentLinkToolSpecs?.find((s) => s.toolId === vtId);
+        if (fromLinks) {
+          tools.push(stampToolProvenance(fromLinks, entry));
+          admittedDiscovered++;
+        }
         continue;
       }
 
@@ -903,20 +1145,30 @@ export async function buildAgentTurnInput(
   )?.space?.directives;
   const isHelmsman = isCyberneticHelmsman(agentDef.metadata, spaceDirectivesForDiscovery);
 
+  let countedOperationIds: ReadonlySet<string> | undefined;
   if (catalogConfig && isHelmsmanDefinition(agentDef.metadata)) {
-    const composed = resolveHelmsmanBaseSurface(
-      processEditionDescriptor(),
-      isHelmsman
-        ? (
-            spaceDirectivesForDiscovery as
-              { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
-          )?.capabilityDiscovery
-        : undefined,
-      {
+    // The basics follow the conversation's call counts (Plan 352 §3.1). The
+    // count reads the operator's placements, so an operator pin is never a
+    // counted pin. An on_demand or off placement still applies after the
+    // count. The assembler admits a counted pin only while the pinned tier
+    // has room.
+    const operatorDiscovery = isHelmsman
+      ? (
+          spaceDirectivesForDiscovery as
+            { capabilityDiscovery?: DirectiveCapabilityDiscovery } | undefined
+        )?.capabilityDiscovery
+      : undefined;
+    const composed = withCountedPins(
+      resolveHelmsmanBaseSurface(processEditionDescriptor(), operatorDiscovery, {
         coreOperations: catalogConfig.coreOperations ?? [],
         promotableOperations: catalogConfig.discovery?.allowedOperationIds ?? [],
-      },
+      }),
+      toolCallCounts(
+        readInlineVar(runtimeState, loopVarKeys(stepDef.stepId).recentSignatures, [] as string[]),
+      ),
+      operatorDiscovery,
     );
+    countedOperationIds = new Set(composed.countedOperations);
     catalogConfig = {
       ...catalogConfig,
       coreOperations: composed.coreOperations,
@@ -945,15 +1197,30 @@ export async function buildAgentTurnInput(
   let resolvedDiscoveryScope: DiscoveryScope | undefined;
   if (catalogConfig) {
     resolvedDiscoveryScope = resolveDiscoveryScope(catalogConfig, parsedMcpGrants, promotableOps);
-    if (resolvedDiscoveryScope) {
-      runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-      // Also write per-step scope for future multi-agent-step support
-      runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
-        ref: { kind: 'inline', value: resolvedDiscoveryScope },
-      };
-    }
+  }
+
+  // The Helmsman already carries search and promote, under its own budgets.
+  const turnSpaceId = flowContextDetails?.space?.id ?? spaceContext?.space.id;
+  const onDemandMcp = isHelmsmanDefinition(agentDef.metadata)
+    ? []
+    : await resolveOnDemandMcpBindings(tenantId, turnSpaceId, runtimeState, resolvedDiscoveryScope);
+  let onDemandOperationIds: ReadonlySet<string> = new Set();
+  if (catalogConfig && resolvedDiscoveryScope && onDemandMcp.length > 0) {
+    const onDemand = withOnDemandPromotion(catalogConfig);
+    catalogConfig = onDemand.catalogConfig;
+    onDemandOperationIds = new Set(onDemand.added);
+    if (onDemand.added.length > 0)
+      resolvedDiscoveryScope = { ...resolvedDiscoveryScope, mcpOnlyOperationIds: onDemand.added };
+  }
+
+  if (resolvedDiscoveryScope) {
+    runtimeState.variables[DISCOVERY_SCOPE_VAR] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
+    // Also write per-step scope for future multi-agent-step support
+    runtimeState.variables[`${DISCOVERY_SCOPE_VAR}.${stepDef.stepId}`] = {
+      ref: { kind: 'inline', value: resolvedDiscoveryScope },
+    };
   }
 
   const virtualToolsVar = runtimeState.variables['ai.agent._virtualTools'] as
@@ -988,8 +1255,10 @@ export async function buildAgentTurnInput(
     discoveredApiToolSpecs,
     mergedMcpToolSpecs,
     discoveredMcpToolSpecs,
+    discoveredAgentLinkToolSpecs,
     appletToolSpecs,
     connectionToolSpecs,
+    coreMcpToolIds,
   } = await resolveTurnToolSurface({
     catalogConfig,
     runtimeState,
@@ -997,24 +1266,60 @@ export async function buildAgentTurnInput(
     parsedMcpGrants,
     tenantId,
     runId,
-    spaceId: flowContextDetails?.space?.id ?? spaceContext?.space.id,
+    spaceId: turnSpaceId,
     pinnedConnections,
+    // A linked session holds no links (Plan 351 D9), and an agent reaches a
+    // link only through a scope that names `agent`, pinned or promoted.
+    readsAgentLinks:
+      buildIntegrationScopeFilter(
+        resolvedDiscoveryScope,
+        false,
+        false,
+        flowContextDetails?.linkedSession === undefined,
+      ).sourceKinds?.includes('agent') === true,
+    promotedToolIds: Object.keys(virtualToolsState ?? {}),
   });
 
-  const availableTools = buildAvailableTools(
-    agentDef,
-    stepDef.stepId,
-    catalogConfig,
+  // Turn tracking from runtime state
+  const turnVar = runtimeState.variables[`ai.agent.turnNumber.${stepDef.stepId}`] as
+    { ref?: { kind: string; value?: unknown } } | undefined;
+  const turnNumber =
+    turnVar?.ref?.kind === 'inline' && typeof turnVar.ref.value === 'number'
+      ? turnVar.ref.value
+      : 0;
+
+  const surface = buildToolsDemotingIdle({
     virtualToolsState,
-    coreAgentMetas,
-    mergedApiToolSpecs,
-    discoveredApiToolSpecs,
-    mergedMcpToolSpecs,
-    discoveredMcpToolSpecs,
-    appletToolSpecs,
-    { grant: grant ?? null },
-    connectionToolSpecs,
-  );
+    turnNumber,
+    previousSurface: readStoredToolSurface(runtimeState, stepDef.stepId),
+    build: (promotedState) =>
+      buildAvailableTools(
+        agentDef,
+        stepDef.stepId,
+        catalogConfig,
+        promotedState,
+        coreAgentMetas,
+        mergedApiToolSpecs,
+        discoveredApiToolSpecs,
+        mergedMcpToolSpecs,
+        discoveredMcpToolSpecs,
+        appletToolSpecs,
+        { grant: grant ?? null },
+        connectionToolSpecs,
+        coreMcpToolIds,
+        onDemandOperationIds,
+        discoveredAgentLinkToolSpecs,
+        countedOperationIds,
+      ),
+  });
+  const availableTools = surface.tools;
+  // The decision that ends this turn drops the demoted tools from the stored
+  // record (`settlePromotedToolRecord`).
+  const promotedToolsState = surface.virtualToolsState;
+  if (promotedToolsState)
+    runtimeState.variables['ai.agent._virtualTools'] = {
+      ref: { kind: 'inline', value: promotedToolsState },
+    };
 
   // Persist this turn's exact tool surface. The virtual-tool lowering
   // (applyAgentDecision) admits only toolIds recorded here — the model's
@@ -1028,14 +1333,6 @@ export async function buildAgentTurnInput(
     runtimeState.variables[SCHEMA_BUDGET_VAR] = {
       ref: { kind: 'inline', value: measureSchemaBudget(availableTools) },
     };
-
-  // Turn tracking from runtime state
-  const turnVar = runtimeState.variables[`ai.agent.turnNumber.${stepDef.stepId}`] as
-    { ref?: { kind: string; value?: unknown } } | undefined;
-  const turnNumber =
-    turnVar?.ref?.kind === 'inline' && typeof turnVar.ref.value === 'number'
-      ? turnVar.ref.value
-      : 0;
 
   // Prompt from config (for top-level metadata, not for user message)
   const prompt = ((rc['prompt'] ?? rc['goal'] ?? '') as string) || '';
@@ -1070,6 +1367,7 @@ export async function buildAgentTurnInput(
   const policies = resolveAgentPoliciesFromConfig(rc, {
     agentRoleOverride: configAgentRole,
     trigger: flowContextDetails?.trigger,
+    ...(flowContextDetails?.linkedSession !== undefined ? { linked: true } : {}),
   });
 
   const allowComplete = policies.completionPolicy !== 'open_ended';
@@ -1088,12 +1386,17 @@ export async function buildAgentTurnInput(
   // Pass the MERGED catalog config (runner_tools + auto-granted promote +
   // read floor), not the raw authored one — the awareness block dedups
   // against the agent's real tool surface.
-  const { markdown: catalogMarkdown, summary: discoverableSummary } = buildCatalogForAgent(
+  const {
+    markdown: catalogMarkdown,
+    summary: discoverableSummary,
+    promotableOperationIds,
+  } = buildCatalogForAgent(
     catalogConfig,
     runtimeState,
     runId,
     resolvedDiscoveryScope,
     grant ?? null,
+    onDemandMcp,
   );
 
   // Resolve context blocks from config
@@ -1103,7 +1406,7 @@ export async function buildAgentTurnInput(
     cacheHint?: 'stable' | 'run_stable' | 'volatile';
   }> = [];
   const activeIds = new Set(availableTools.map((tool) => tool.toolId));
-  const unloaded = Object.keys(virtualToolsState ?? {}).filter((id) => !activeIds.has(id));
+  const unloaded = Object.keys(promotedToolsState ?? {}).filter((id) => !activeIds.has(id));
   if (unloaded.length)
     contextBlocks.push({
       key: 'ToolAvailability',
@@ -1123,6 +1426,8 @@ export async function buildAgentTurnInput(
           'These promoted tools are not callable on this turn because they exceed the active count or schema budget, or are no longer authorized. Only the active tool surface is callable. Promote a smaller working set; if pinned schemas leave too little room, the operator must move capabilities to on demand.',
       },
     });
+  const demotedReminder = demotedToolsReminder(surface.demoted);
+  if (demotedReminder) contextBlocks.push(demotedReminder);
   const resolvedContext = rc['context'] as Record<string, unknown> | undefined;
   if (resolvedContext) {
     for (const [k, v] of Object.entries(resolvedContext)) {
@@ -1178,6 +1483,7 @@ export async function buildAgentTurnInput(
         severity?: 'warning' | 'final_warning';
         message?: string;
         instruction?: string;
+        recentToolsOffSurface?: { withinTurns: number; toolIds: string[] };
       } | null,
     );
     if (!loopWarning) return [];
@@ -1194,12 +1500,42 @@ export async function buildAgentTurnInput(
           ...(loopWarning.repeatedActionSignature
             ? { repeatedActionSignature: loopWarning.repeatedActionSignature }
             : {}),
+          ...(loopWarning.recentToolsOffSurface
+            ? { recentToolsOffSurface: loopWarning.recentToolsOffSurface }
+            : {}),
         },
       },
     ];
   });
-  finalContextBlocks.splice(1, 0, ...loopWarningBlocks);
-  const afterLoopWarnings = 1 + loopWarningBlocks.length;
+  // What the guard found when it last stopped this agent, for the one turn
+  // after a pause or a retry restarted its windows.
+  const loopFinding = readInlineVar(runtimeState, loopKeys.finding, '');
+  const loopFindingBlocks = loopFinding
+    ? [{ key: 'LoopGuardFinding', cacheHint: 'volatile' as const, content: loopFinding }]
+    : [];
+  const linkedSession = flowContextDetails?.linkedSession;
+  const linkedSessionBlocks = linkedSession
+    ? [
+        {
+          key: 'LinkedSession',
+          cacheHint: 'volatile' as const,
+          content: {
+            caller: linkedSession.caller,
+            turnBudget: linkedSession.turnBudget,
+            turnsRemaining: linkedSession.turnsRemaining,
+          },
+        },
+      ]
+    : [];
+  finalContextBlocks.splice(
+    1,
+    0,
+    ...linkedSessionBlocks,
+    ...loopWarningBlocks,
+    ...loopFindingBlocks,
+  );
+  const afterLoopWarnings =
+    1 + linkedSessionBlocks.length + loopWarningBlocks.length + loopFindingBlocks.length;
 
   const wasInterrupted = readInlineVar(
     runtimeState,
@@ -1334,9 +1670,12 @@ export async function buildAgentTurnInput(
     );
   }
 
-  const newToolResults = lastToolResults
-    ? buildToolResultEnvelopes(lastToolResults, Date.now())
-    : undefined;
+  const toolResults = [
+    ...readUnrunToolResults(runtimeState, stepDef.stepId),
+    ...(lastToolResults ?? []),
+  ];
+  const newToolResults =
+    toolResults.length > 0 ? buildToolResultEnvelopes(toolResults, Date.now()) : undefined;
 
   // ── State-variable-first: read user input from canonical state variable ──
   const chatInputVarKey = `ai.agent.chatInput.${stepDef.stepId}`;
@@ -1479,7 +1818,7 @@ export async function buildAgentTurnInput(
   }
 
   if (cyberneticOverrides) {
-    finalContextBlocks.push(cyberneticOverrides.attentionContextBlock);
+    finalContextBlocks.push(...cyberneticOverrides.attentionContextBlocks);
     if (stepRecord && cyberneticOverrides.attentionItemIds.length > 0) {
       stepRecord.attentionItemIds = cyberneticOverrides.attentionItemIds;
     }
@@ -1496,12 +1835,22 @@ export async function buildAgentTurnInput(
     // no governance at all, so stripping it here would leave the turn with no
     // statement of the space's mandate anywhere.
     const governanceIsInThePrompt = role !== 'helmsman' || cyberneticOverrides !== undefined;
+    // The cached object keeps `space.directives` — the orchestrator reads it
+    // for Helmsman detection, the discovery override and model resolution.
+    // Only the copy handed to the model is projected, and then folded.
+    const projected = projectSpaceContextForModel(
+      spaceContext,
+      governanceIsInThePrompt ? role : 'other',
+    );
     finalContextBlocks.splice(afterLoopWarnings, 0, {
       key: 'SpaceContext',
-      // The cached object keeps `space.directives` — the orchestrator reads it
-      // for Helmsman detection, the discovery override and model resolution.
-      // Only the copy handed to the model is projected.
-      content: projectSpaceContextForModel(spaceContext, governanceIsInThePrompt ? role : 'other'),
+      content: await spaceContextBlockForTurn({
+        helmsman: role === 'helmsman',
+        payloadStore,
+        tenantId,
+        runtimeState,
+        projected,
+      }),
     });
   }
 
@@ -1548,11 +1897,18 @@ export async function buildAgentTurnInput(
 
   applySubmitOutputToolSchema(availableTools, finalOutputSchema);
 
-  // Cap pressure for the inspector: promoted (virtual) tools carry provenance;
-  // everything else counts against the pinned budget.
+  // Cap pressure for the inspector, counted as the cap counts: promoted tools
+  // carry provenance, and the core MCP tier sits outside the pinned cap: a
+  // core MCP server's tools and the search and promote tools added for it.
   const virtualUsed = availableTools.filter((t) => t.discoveredAtTurn !== undefined).length;
+  const coreMcpUsed = availableTools.filter(
+    (t) =>
+      t.discoveredAtTurn === undefined &&
+      (coreMcpToolIds.has(t.toolId) || (t.source === 'core' && onDemandOperationIds.has(t.toolId))),
+  ).length;
   const toolScope: ToolSurfaceScope = {
-    pinnedUsed: availableTools.length - virtualUsed,
+    pinnedUsed: availableTools.length - virtualUsed - coreMcpUsed,
+    ...(coreMcpUsed > 0 ? { coreMcpUsed } : {}),
     schemaTokensUsed: availableTools.reduce((n, tool) => n + estimateToolSchemaTokens(tool), 0),
     ...(isHelmsmanDefinition(agentDef.metadata)
       ? { schemaTokensMax: MAX_CAPABILITY_SCHEMA_TOKENS }
@@ -1572,12 +1928,15 @@ export async function buildAgentTurnInput(
     completionPolicy: policies.completionPolicy,
     ...(finalOutputSchema ? { finalOutputSchema } : {}),
     ...(completionPrompt ? { completionPrompt } : {}),
+    ...(flowContextDetails?.linkedSession !== undefined ? { answersLinkedQuestion: true } : {}),
     systemPrompt,
     prompt,
     availableTools,
     toolSurfaceContext,
+    ...(promotableOperationIds.length > 0 ? { promotableOperationIds } : {}),
     conversationStateRef,
     ...(newUserInput ? { newUserInput } : {}),
+    ...(flowContextDetails?.hostContext ? { hostContext: flowContextDetails.hostContext } : {}),
     ...(newRoomMessages.length > 0 ? { newRoomMessages } : {}),
     ...(newRunWakeups.length > 0 ? { newRunWakeups } : {}),
     ...(newToolResults && newToolResults.length > 0 ? { newToolResults } : {}),
@@ -1621,6 +1980,11 @@ export async function buildAgentTurnInput(
     turnNumber,
     totalToolCallsSoFar,
     turnTimestamp: await resolveTurnTimestamp(tenantId, runId),
+    // With the SpaceContext block, not in it: that block is stable and these
+    // move on every firing, so the tail note carries them (Plan 352 §4).
+    ...(spaceContext?.triggerTimes && contextProfile !== 'minimal'
+      ? { triggerTimes: spaceContext.triggerTimes }
+      : {}),
     ...(lastTurnCompletedAtMs !== undefined ? { lastTurnCompletedAtMs } : {}),
     ...(agentName ? { agentName } : {}),
     ...(agentDescription ? { agentDescription } : {}),
@@ -1720,6 +2084,17 @@ export const DISCOVERY_SCOPE_VAR = 'ai.agent._discoveryScope';
  */
 export const TOOL_SURFACE_VAR = 'ai.agent._toolSurface';
 
+/** The tool ids stored for an agent step's last built turn, if any. */
+export function readStoredToolSurface(
+  runtimeState: NonNullable<SessionHotState['runtimeState']>,
+  agentStepId: string,
+): string[] | undefined {
+  const entry = runtimeState.variables[`${TOOL_SURFACE_VAR}.${agentStepId}`] as
+    { ref?: { kind: string; value?: unknown } } | undefined;
+  if (entry?.ref?.kind !== 'inline' || !Array.isArray(entry.ref.value)) return undefined;
+  return (entry.ref.value as unknown[]).filter((t): t is string => typeof t === 'string');
+}
+
 export interface DiscoveryMcpScopeEntry {
   serverId: string;
   bindingId?: string;
@@ -1738,11 +2113,23 @@ export interface DiscoveryScope {
   allowedAgents?: boolean;
   allowedMcpServerIds?: string[];
   mcpServers?: DiscoveryMcpScopeEntry[];
+  /**
+   * The agent's `coreMcpServers`. Their tools are held on every turn, so
+   * search leaves them out and the on-demand listing does not repeat them.
+   */
+  heldMcpServerIds?: string[];
+  /**
+   * Catalog tools the turn gained only to reach on-demand MCP bindings, which
+   * the agent did not author. Each reaches MCP tools and nothing else: the
+   * authored agent and platform-operation scope belongs to the tools the
+   * author listed.
+   */
+  mcpOnlyOperationIds?: string[];
   integrations?: {
     mode: 'none' | 'bound' | 'allowlist';
-    sourceKinds?: Array<'api' | 'mcp'>;
+    sourceKinds?: IntegrationSourceKind[];
     allowed?: Array<{
-      sourceKind: 'api' | 'mcp';
+      sourceKind: IntegrationSourceKind;
       integrationId: string;
       bindingId?: string;
       toolNames?: string[];
@@ -1799,7 +2186,11 @@ export function resolveDiscoveryScope(
     }
   }
 
-  const hasIntegrations = discovery?.integrations !== undefined;
+  const heldMcpServerIds = [...new Set(catalogConfig.coreMcpServers ?? [])];
+  const integrations = discovery?.integrations
+    ? stripUndefinedIntegrationScope(discovery.integrations)
+    : onDemandMcpIntegrationScope(heldMcpServerIds, discovery, mcpGrants);
+  const hasIntegrations = integrations !== undefined;
 
   if (!hasStepTypes && !hasOpIds && mcpEntries.length === 0 && !hasIntegrations) return undefined;
 
@@ -1824,16 +2215,33 @@ export function resolveDiscoveryScope(
         : {}),
     ...(allowedMcpServerIds.length > 0 ? { allowedMcpServerIds } : {}),
     ...(mcpEntries.length > 0 ? { mcpServers: mcpEntries } : {}),
-    ...(discovery?.integrations
-      ? {
-          integrations: stripUndefinedIntegrationScope(discovery.integrations),
-        }
-      : {}),
+    ...(heldMcpServerIds.length > 0 ? { heldMcpServerIds } : {}),
+    ...(integrations ? { integrations } : {}),
     ...(discovery?.excludeOperationIds
       ? { excludeOperationIds: discovery.excludeOperationIds }
       : {}),
     ...(discovery?.excludeGroupIds ? { excludeGroupIds: discovery.excludeGroupIds } : {}),
   };
+}
+
+/**
+ * Plan 324 D8: an agent that holds core MCP servers can promote the tools of
+ * the space's other enabled MCP bindings on demand. A host app splits its
+ * server into an everyday binding it lists in `coreMcpServers` and bindings
+ * for situational groups of tools. The agent reaches those through
+ * catalog.tool.search and catalog.tool.promote. An authored
+ * `discovery.integrations` or `discovery.allowedMcpServerIds` stays the
+ * authority, and a task's MCP grant is never widened past what it names.
+ */
+function onDemandMcpIntegrationScope(
+  heldMcpServerIds: readonly string[],
+  discovery: CatalogConfig['discovery'],
+  mcpGrants: readonly ParsedMcpGrant[] | undefined,
+): NonNullable<DiscoveryScope['integrations']> | undefined {
+  if (heldMcpServerIds.length === 0) return undefined;
+  if (discovery?.allowedMcpServerIds !== undefined) return undefined;
+  if (mcpGrants && mcpGrants.length > 0) return undefined;
+  return { mode: 'bound', sourceKinds: ['mcp'] };
 }
 
 /**
@@ -1924,6 +2332,8 @@ interface CatalogForAgent {
   markdown: string | undefined;
   /** Compact ids + counts for the inspector's discoverable tier. */
   summary: ToolSurfaceDiscoverable | undefined;
+  /** The platform operation ids catalog.tool.promote admits for this agent. */
+  promotableOperationIds: string[];
 }
 
 function buildCatalogForAgent(
@@ -1932,9 +2342,51 @@ function buildCatalogForAgent(
   runId: string,
   resolvedScope?: DiscoveryScope,
   grant: RunAccessGrant | null = null,
+  onDemandMcp: readonly OnDemandMcpBinding[] = [],
+): CatalogForAgent {
+  const platform = buildPlatformCatalogForAgent(
+    catalogConfigRaw,
+    runtimeState,
+    runId,
+    resolvedScope,
+    grant,
+  );
+  // A promote that reaches only MCP bindings admits no platform operation.
+  if (resolvedScope?.mcpOnlyOperationIds?.includes(CATALOG_PROMOTE_OPERATION_ID) === true) {
+    platform.promotableOperationIds = [];
+  }
+  // An agent that holds core MCP servers is counted by what it can promote:
+  // its held servers are on the surface already.
+  if (!resolvedScope?.heldMcpServerIds?.length) return platform;
+  const onDemandMarkdown = buildOnDemandMcpAwareness(onDemandMcp);
+  const markdown =
+    [platform.markdown, onDemandMarkdown].filter((m) => m && m.length > 0).join('\n\n') ||
+    undefined;
+  const base = platform.summary ?? {
+    operationIds: [],
+    operationCount: 0,
+    apiBindingCount: 0,
+    mcpServerCount: 0,
+  };
+  const summary = { ...base, mcpServerCount: onDemandMcp.length };
+  const empty =
+    summary.operationCount === 0 && summary.apiBindingCount === 0 && summary.mcpServerCount === 0;
+  return {
+    markdown,
+    summary: empty ? undefined : summary,
+    promotableOperationIds: platform.promotableOperationIds,
+  };
+}
+
+function buildPlatformCatalogForAgent(
+  catalogConfigRaw: unknown,
+  runtimeState: NonNullable<SessionHotState['runtimeState']>,
+  runId: string,
+  resolvedScope: DiscoveryScope | undefined,
+  grant: RunAccessGrant | null,
 ): CatalogForAgent {
   if (!catalogConfigRaw || typeof catalogConfigRaw !== 'object')
-    return { markdown: undefined, summary: undefined };
+    return { markdown: undefined, summary: undefined, promotableOperationIds: [] };
 
   const catalogConfig = catalogConfigRaw as CatalogConfig;
 
@@ -1945,7 +2397,8 @@ function buildCatalogForAgent(
   // scope when it has one (task promotable ops don't live on catalogConfig,
   // so re-resolving here would miss them).
   const discoveryScope = resolvedScope ?? resolveDiscoveryScope(catalogConfig);
-  if (!discoveryScope) return { markdown: undefined, summary: undefined };
+  if (!discoveryScope)
+    return { markdown: undefined, summary: undefined, promotableOperationIds: [] };
 
   // Op-level scope: the awareness block lists exactly the allowed operations
   // (this is how the agent learns what it can promote). Step types are
@@ -1985,25 +2438,39 @@ function buildCatalogForAgent(
       ? new Set(discoveryScope.excludeGroupIds)
       : undefined;
 
-  // Step 4: Filter to discoverable-minus-core remainder
+  // Step 4: Filter to discoverable-minus-core remainder. A scope naming no
+  // step type and no operation reaches no platform operation: search clamps
+  // it to none and promotion refuses each one. The catalog fetch reads an
+  // empty step-type list as every operation, so it cannot answer this.
+  const reachesNoOperation =
+    !opLevel &&
+    (discoveryScope.allowedOperationIds !== undefined ||
+      discoveryScope.allowedStepTypes.length === 0);
   const filteredOps = rawCatalog.operations.filter((op) => {
+    if (reachesNoOperation) return false;
     if (!wouldGrantAllowOperation(grant, op.operationId)) return false;
     if (opLevel && !opLevel.has(op.operationId)) return false;
     if (excludeOpSet.has(op.operationId)) return false;
     if (excludeGrpSet?.has(op.groupId)) return false;
     return true;
   });
+  // The ids promotion admits, as checkPlatformOpScope decides: the scoped
+  // remainder less every task-only operation. The not-loaded refusal teaches
+  // promotion only for these.
+  const promotableOperationIds = filteredOps
+    .map((op) => op.operationId)
+    .filter((id) => getOperation(id)?.opTaskOnly !== true);
 
   // Awareness verbosity for an op-level scope depends on whether the agent can
   // SEARCH — not on the scope's size. Two shapes:
   //  - No search tool (the Runner promotable tier: only catalog.tool.promote is
   //    auto-surfaced): the awareness block is the ONLY channel to learn the
   //    promotable ids, so list them (`promotable`). These sets are small.
-  //  - Has search (Helmsman-style discovery): keep the compact step-type
-  //    rollup + search guidance even when the op-level ceiling is LARGE — the
-  //    agent discovers within it via catalog.tool.search (op-level-clamped at
-  //    search + promote time), so a big pre-allowed ceiling never floods the
-  //    default prompt. Plan 233.
+  //  - Has search (Helmsman-style discovery): list the ids by group with no
+  //    descriptions (`compact`), so the agent promotes by id with no search
+  //    (Plan 352 S4). A ceiling whose index would pass the awareness budget
+  //    falls back to the step-type rollup + search guidance, so a big
+  //    pre-allowed ceiling never floods the default prompt. Plan 233.
   const canSearch = (catalogConfig.coreOperations ?? []).includes(CATALOG_SEARCH_OPERATION_ID);
   const format = opLevel
     ? filteredOps.length === 0
@@ -2031,7 +2498,7 @@ function buildCatalogForAgent(
       : undefined;
 
   // Steps 5+6: 'none' = no awareness block (all relevant ops are core tools or zero remainder)
-  if (format === 'none') return { markdown: undefined, summary };
+  if (format === 'none') return { markdown: undefined, summary, promotableOperationIds };
 
   // Build a config hash to detect changes (${state.*} refs may resolve differently)
   const configHash = JSON.stringify({
@@ -2053,7 +2520,7 @@ function buildCatalogForAgent(
       getOrchestratorLogger().debug(
         `agentTurn: using cached catalog (hash=${configHash.slice(0, 40)}...)`,
       );
-      return { markdown: cached.markdown, summary };
+      return { markdown: cached.markdown, summary, promotableOperationIds };
     }
   }
 
@@ -2063,15 +2530,18 @@ function buildCatalogForAgent(
   } else if (format === 'detailed') {
     markdown = buildDetailedCatalog(filteredOps);
   } else if (format === 'compact') {
-    // Ultra-compact step-type-level summary (~200 tokens)
+    // The id index by group (~700 tokens for the Helmsman's preset), or the
+    // step-type rollup when a widened ceiling would pass the awareness budget.
     const coreToolCount = coreToolIds.size;
-    markdown = buildCompactAwareness(filteredOps, coreToolCount, bundleForOperation);
+    markdown =
+      buildOnDemandIdIndex(filteredOps, coreToolCount) ??
+      buildCompactAwareness(filteredOps, coreToolCount, bundleForOperation);
   } else {
     // 'summary': Full operation one-liner listing
     markdown = buildSummaryCatalog(filteredOps);
   }
 
-  if (!markdown) return { markdown: undefined, summary };
+  if (!markdown) return { markdown: undefined, summary, promotableOperationIds };
 
   // Cache in runtime state for subsequent turns
   runtimeState.variables[CATALOG_CACHE_VAR] = {
@@ -2082,7 +2552,7 @@ function buildCatalogForAgent(
     `agentTurn: built catalog (format=${format}, ${String(filteredOps.length)} ops, ${String(markdown.length)} chars)`,
   );
 
-  return { markdown, summary };
+  return { markdown, summary, promotableOperationIds };
 }
 
 function appendTrailingContextBlocks(

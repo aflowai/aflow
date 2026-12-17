@@ -8,12 +8,14 @@ import type { OutlineNode } from '@aflow/memory-paths';
 import {
   AiMediaOutputSchema,
   MEMORY_READ_OPERATION_ID,
+  MemoryPutCopiedFromSchema,
   MemoryReadRangeMetaSchema,
   RUN_OUTPUT_READ_OPERATION_ID,
   TOOL_RESULT_INLINE_MAX_CHARS,
   getOperation,
   stubStepImages,
   type AiMediaOutput,
+  type MemoryPutCopiedFrom,
   type MemoryReadRangeMeta,
 } from '@aflow/schemas';
 
@@ -54,6 +56,7 @@ interface MemoryShape {
   type: 'memory';
   data: unknown;
   stat: { path?: string; sizeBytes?: number; mimeType?: string };
+  copiedFrom?: MemoryPutCopiedFrom;
   truncated?: boolean;
   originalSizeBytes?: number;
 }
@@ -136,6 +139,7 @@ function detectShape(output: unknown): OutputShape {
     typeof obj['sizeBytes'] === 'number' &&
     'data' in obj
   ) {
+    const copiedFrom = MemoryPutCopiedFromSchema.safeParse(obj['copiedFrom']);
     return {
       type: 'memory',
       data: obj['data'],
@@ -144,6 +148,7 @@ function detectShape(output: unknown): OutputShape {
         sizeBytes: obj['sizeBytes'],
       },
       truncated: 'dataRef' in obj,
+      ...(copiedFrom.success ? { copiedFrom: copiedFrom.data } : {}),
     };
   }
 
@@ -289,6 +294,18 @@ function buildApiSummary(shape: ApiShape, toolCallId: string): string {
   return lines.join('\n');
 }
 
+function copiedFromLine(c: MemoryPutCopiedFrom): string {
+  const source =
+    c.sourceKind === 'memory_doc'
+      ? `memory document ${c.fromPath}`
+      : `output of tool call ${c.sourceToolCallId ?? c.fromPath} (${c.sourceOperation ?? 'unknown'})`;
+  return (
+    `Copied from content.fromPath "${c.fromPath}": the ${source}. ` +
+    `First line: ${JSON.stringify(c.firstLine)}. ` +
+    'If that is not what you meant to store, send your text as content.inlineText.'
+  );
+}
+
 function buildMemorySummary(shape: MemoryShape, toolCallId: string): string {
   const dataStr = stringify(shape.data);
   const path = shape.stat.path ?? '(unknown path)';
@@ -299,6 +316,7 @@ function buildMemorySummary(shape: MemoryShape, toolCallId: string): string {
 
   const lines: string[] = [];
   lines.push(`[Memory ${path} — ${size}${mime ? ` ${mime}` : ''} — ${String(lc)} lines]`);
+  if (shape.copiedFrom) lines.push(copiedFromLine(shape.copiedFrom));
 
   const isBinary =
     mime.startsWith('image/') ||

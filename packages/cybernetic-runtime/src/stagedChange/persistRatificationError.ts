@@ -5,7 +5,7 @@ import {
   type TenantContext,
 } from '@aflow/database';
 import type { StagedChange, TenantId } from '@aflow/schemas';
-import { StagedChangeSchema } from '@aflow/schemas';
+import { RATIFICATION_ERROR_DETAIL_MAX, StagedChangeSchema } from '@aflow/schemas';
 import { proposalPath } from './resolveProposalRoute.js';
 import type { RatificationApplyError } from './applyRatifiedOps.js';
 import { getCyberneticLogger } from '../logger.js';
@@ -41,12 +41,15 @@ export async function persistRatificationError(
     const path = proposalPath(sc.resolutionRoute, sc.id);
 
     // Clamp before validation: `StagedChangeSchema` caps `op` at 120 chars
-    // and `detail` at 500. Real RatificationApplyError sites emit full Zod
+    // and `detail` at RATIFICATION_ERROR_DETAIL_MAX. Real RatificationApplyError sites emit full Zod
     // messages / graph-validation details that easily blow past those
     // limits — pre-clamping is essential so the snapshot doesn't get
     // silently dropped on parse failure.
     const clampedOp = err.op.length > 120 ? `${err.op.slice(0, 117)}...` : err.op;
-    const clampedDetail = err.detail.length > 500 ? `${err.detail.slice(0, 497)}...` : err.detail;
+    const clampedDetail =
+      err.detail.length > RATIFICATION_ERROR_DETAIL_MAX
+        ? `${err.detail.slice(0, RATIFICATION_ERROR_DETAIL_MAX - 3)}...`
+        : err.detail;
 
     const updated: StagedChange = {
       ...sc,

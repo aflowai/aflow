@@ -77,3 +77,29 @@ export function mapGrantedEndpointsToToolSpecs(
 
   return specs;
 }
+
+/** The columns of an API binding row the readiness rule reads. */
+export interface ApiBindingReadinessRow {
+  enabled: number;
+  scopeJson: unknown;
+}
+
+/**
+ * Whether a grant's binding may back tools in this space: it exists, is
+ * enabled, and is scoped to the space or to the whole tenant. A binding scoped
+ * to a flow is left to the executor, which knows the resolved flow; here only
+ * a space-scope conflict could refuse it. The rule an agent's grant tools
+ * pass, and the one a harness's bridge surface passes.
+ */
+export function apiBindingReadyInSpace(
+  binding: ApiBindingReadinessRow,
+  spaceId: string | undefined,
+): boolean {
+  if (binding.enabled !== 1) return false;
+  const scope = binding.scopeJson as Record<string, unknown> | null;
+  const scopeFlow = scope?.['flowId'] as string | undefined;
+  const scopeSpace = scope?.['spaceId'] as string | undefined;
+  if (scopeFlow) return true;
+  if (scopeSpace && spaceId && scopeSpace === spaceId) return true;
+  return !scopeSpace && !scopeFlow;
+}

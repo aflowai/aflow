@@ -4,7 +4,7 @@
  * (Plan 339 D1). The settle reads it as unread.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { WAIT_OUTCOME_ACTOR_ID } from '@aflow/schemas';
+import { SCHEDULE_NOTICE_ACTOR_ID, WAIT_OUTCOME_ACTOR_ID } from '@aflow/schemas';
 
 const rows: Array<{ eventType: string; envelope: unknown }> = [];
 vi.mock('@aflow/database', () => ({
@@ -65,6 +65,14 @@ describe('hasUnreadWaitOutcomes', () => {
         TURN_INPUT,
       ),
     ).toBe(false);
+  });
+
+  it("reads a schedule's end notice the last turn was not handed as unread", async () => {
+    rows.push(posted(2, SCHEDULE_NOTICE_ACTOR_ID), posted(1, 'person-1'));
+
+    expect(
+      await hasUnreadWaitOutcomes({} as never, turnRead(1), 'tenant-1' as never, 's', TURN_INPUT),
+    ).toBe(true);
   });
 
   it('wakes for no message a person posted', async () => {

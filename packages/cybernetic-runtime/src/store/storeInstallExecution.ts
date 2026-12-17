@@ -74,6 +74,7 @@ import {
   type StoreProvenanceSkips,
 } from './storeDerivations.js';
 import { publishMemorySeedEmbedJobs } from '../stagedChange/bundleInstallContent.js';
+import { invalidateSpaceContextForStoreWrites } from '../stagedChange/spaceContextInvalidation.js';
 import { dispatchAppletInstall } from './appletInstall.js';
 import { askGithubForSpace, type GithubAnswers } from './readinessReaders.js';
 import { bundleReadsGithub } from '../stagedChange/bundleInstallManifest.js';
@@ -659,6 +660,12 @@ export async function publishStoreInstallInvalidations(
   publishInvalidations(redis, tenantId, spaceId, invalidations);
   if (invalidations.kind === 'bundle') {
     await publishMemorySeedEmbedJobs(redis, invalidations.result.pendingEmbedJobs);
+    await invalidateSpaceContextForStoreWrites(redis, tenantId, spaceId, {
+      agents: invalidations.result.installedAgentSlugs.length,
+      skills:
+        invalidations.result.installedSkillCatalogIds.length +
+        invalidations.result.repairedProjectionSkillCatalogIds.length,
+    });
   }
 }
 

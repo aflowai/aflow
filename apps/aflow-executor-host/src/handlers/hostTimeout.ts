@@ -23,7 +23,16 @@ import {
 import { loadHostPolicy } from '../bindings.js';
 import { checksOf } from '../folderChecks.js';
 
-/** Silence tolerated on a streaming host job; a harness thinks longer than it talks. */
+/**
+ * Silence tolerated on a streaming host job; a harness thinks longer than it talks.
+ *
+ * A heavy command the harness runs can first wait for a machine-wide slot
+ * (`scripts/heavy-job-gate.mjs` in the Aflow repository). The harness emits
+ * nothing while that tool call waits, so this window counts the wait as
+ * silence, and the run's `timeoutMs` counts it as well. The run's sandbox
+ * gives it a TMPDIR of its own, so its gate holds slots there and waits only
+ * behind the run's own heavy commands.
+ */
 export const HOST_STREAM_IDLE_MS = positiveMsEnv('HOST_STREAM_IDLE_TIMEOUT_MS', 900_000);
 
 /** Room for the handler's own kill to report before the executor reaps the step. */
@@ -64,6 +73,11 @@ export function hostPreviewMarginMs(preview: HostFolderPreview | undefined): num
  * window and still be working, so silence says nothing about it. Only the
  * folder's `checksTimeoutMs` stops it, and the handler's own kill at that time
  * reports it as the check's timeout before this deadline is reached.
+ *
+ * A wait for a heavy-job slot (`scripts/heavy-job-gate.mjs`) happens inside
+ * the folder's command, so `checksTimeoutMs` counts it, unlike the quiet wait
+ * below. The check's sandbox gives it a TMPDIR of its own, and the commands it
+ * nests run in the one slot the script holds, so it waits behind nothing there.
  */
 async function checkDeadlineMs(raw: unknown, policyPath: string): Promise<number | undefined> {
   const parsed = HostCommitCheckInputSchema.safeParse(raw);

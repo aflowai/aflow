@@ -19,6 +19,7 @@ import {
 } from './bundleInstallContent.js';
 import { applyArtifactSeeds } from './applyArtifactSeeds.js';
 import { applyBundledAgents } from './applyBundledAgents.js';
+import { invalidateSpaceContextForStoreWrites } from './spaceContextInvalidation.js';
 import { generatePostInstallManifest } from './bundleInstallManifest.js';
 import type { GithubAnswers } from '../store/readinessReaders.js';
 import { validateBundleInstallPreconditions } from './bundleInstallValidator.js';
@@ -345,6 +346,12 @@ export async function installSkillBundle(
       installedMcpBindingIds: txOutcome.mcpBindingResult.installedMcpBindingIds,
     });
     await publishMemorySeedEmbedJobs(opts.redis, txOutcome.memorySeedResult.pendingEmbedJobs);
+    await invalidateSpaceContextForStoreWrites(opts.redis, ctx.tenantId, ctx.spaceId, {
+      agents: txOutcome.agentResult.installedAgentSlugs.length,
+      skills:
+        txOutcome.loopResult.installedSkillCatalogIds.length +
+        txOutcome.loopResult.repairedProjectionSkillCatalogIds.length,
+    });
   }
 
   // Compute setup intent (post-commit decision).

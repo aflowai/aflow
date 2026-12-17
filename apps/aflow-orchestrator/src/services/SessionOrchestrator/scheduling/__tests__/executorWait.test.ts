@@ -304,7 +304,18 @@ function scheduledStep(job: StepJobMessage): void {
 
 function makeBindings(applyResult = vi.fn()): SessionOrchestratorBindings {
   return {
-    deps: { redis: {} as never, payloadStore: {} as never, consumerName: 'test', db: {} as never },
+    deps: {
+      redis: {} as never,
+      // A harness run's retry reads its input, to judge its bridge again.
+      payloadStore: {
+        retrieve: (ref: string) =>
+          Promise.resolve(
+            JSON.parse(Buffer.from(ref.slice('inline:'.length), 'base64').toString()) as unknown,
+          ),
+      } as never,
+      consumerName: 'test',
+      db: {} as never,
+    },
     // Never due: the watchdog's own sweep is another suite's.
     stallWatchdog: { lastStepStallScanMs: Number.MAX_SAFE_INTEGER },
     forceCompleteInFlightStep: vi.fn(),

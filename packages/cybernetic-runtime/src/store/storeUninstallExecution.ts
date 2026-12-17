@@ -30,6 +30,7 @@ import { archiveSkill, SkillLifecycleError } from '../skillLifecycle.js';
 import { invalidateArtifactBindingCache } from '../artifactBindingResolver.js';
 import { bumpAttentionGeneration } from '../attentionCache.js';
 import { tryAcquireStoreMutationLock } from '../stagedChange/storeMutationLock.js';
+import { invalidateSpaceContextForStoreWrites } from '../stagedChange/spaceContextInvalidation.js';
 import { removeAppletArtifact } from './appletInstall.js';
 import {
   deleteApiIntegration,
@@ -37,6 +38,7 @@ import {
   disableApiBinding,
   disableMcpBinding,
 } from './connectorUninstall.js';
+import { forgetUnreachableMarks } from '../mcpIntegrationAdmin.js';
 import { deleteStoreInstallClaim, deleteStoreInstallRecords } from './storeInstallProvenance.js';
 import { buildStoreUninstallPlan, type StoreUninstallExecutionPlan } from './storeUninstallPlan.js';
 
@@ -148,7 +150,7 @@ async function performUninstall(
   tx: Database,
   plan: StoreUninstallExecutionPlan,
   ids: { tenantId: TenantId; spaceId: string; actorUserId: string },
-): Promise<ArchivedAppletInstanceRef[]> {
+): Promise<PerformedUninstall> {
   const blocked = plan.skillsToArchive.find((skill) => skill.activeRunIds.length > 0);
   if (blocked) {
     throw new StoreUninstallError(409, {
@@ -191,15 +193,17 @@ async function performUninstall(
     `);
   }
 
+  const deletedMcpBindingIds: string[] = [];
   for (const integration of plan.integrations) {
     if (integration.deletable) {
       if (integration.sourceKind === 'api') {
         await deleteApiIntegration(tx, ids.spaceId, integration.integrationId);
       } else {
-        await deleteMcpIntegration(tx, ids.spaceId, integration.integrationId, {
+        const removed = await deleteMcpIntegration(tx, ids.spaceId, integration.integrationId, {
           actorId: ids.actorUserId,
           actorKind: 'human',
         });
+        deletedMcpBindingIds.push(...removed.bindingIds);
       }
     } else {
       for (const bindingId of integration.bindingIds) {
@@ -254,13 +258,18 @@ async function performUninstall(
   for (const entry of plan.removedEntries) {
     await deleteStoreInstallRecords(tx, ids.spaceId, entry);
   }
-  return archivedInstances;
+  return { archivedInstances, deletedMcpBindingIds };
 }
 
-interface UninstallTxOutcome {
-  plan: StoreUninstallExecutionPlan;
+interface PerformedUninstall {
   /** Instances the applet teardown archived — attention bumps happen post-commit. */
   archivedInstances: ArchivedAppletInstanceRef[];
+  /** MCP bindings deleted with their server, whose reachability marks are dropped post-commit. */
+  deletedMcpBindingIds: string[];
+}
+
+interface UninstallTxOutcome extends PerformedUninstall {
+  plan: StoreUninstallExecutionPlan;
 }
 
 async function runStoreUninstall(
@@ -286,8 +295,8 @@ async function runStoreUninstall(
   if (!plan) {
     throw new StoreUninstallError(404, notInstalledBody(catalogId));
   }
-  const archivedInstances = await performUninstall(tx, plan, ids);
-  return { plan, archivedInstances };
+  const performed = await performUninstall(tx, plan, ids);
+  return { plan, ...performed };
 }
 
 // ============================================================================
@@ -394,10 +403,15 @@ export async function executeStoreUninstall(
     }
     throw err;
   }
-  const { plan, archivedInstances } = outcome;
+  const { plan, archivedInstances, deletedMcpBindingIds } = outcome;
 
   if (redis) {
     publishUninstallInvalidations(redis, tenantId, spaceId, plan);
+    await forgetUnreachableMarks(redis, tenantId, spaceId, deletedMcpBindingIds);
+    await invalidateSpaceContextForStoreWrites(redis, tenantId, spaceId, {
+      agents: plan.agentsToArchive.length,
+      skills: plan.skillsToArchive.length,
+    });
     for (const affectedSpaceId of new Set(archivedInstances.map((ref) => ref.spaceId))) {
       await bumpAttentionGeneration(redis, tenantId, affectedSpaceId);
     }

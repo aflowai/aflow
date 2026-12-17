@@ -26,6 +26,62 @@ export const WaitEventKindSchema = z.enum(WAIT_EVENT_KINDS);
 export type WaitEventKind = z.infer<typeof WaitEventKindSchema>;
 
 /**
+ * A conversation's own wake (`agent.schedule.wake`). No event ever fires on
+ * it, so only its window closing ends it, and its subject is its own wait id.
+ * It is no event kind: `workflow.wait` cannot declare it.
+ */
+export const WAKE_DUE_KIND = 'wake.due';
+
+/** What a stored wait may be registered on: an event kind, or a wake. */
+export const WAIT_KINDS = [...WAIT_EVENT_KINDS, WAKE_DUE_KIND] as const;
+export const WaitKindSchema = z.enum(WAIT_KINDS);
+export type WaitKind = z.infer<typeof WaitKindSchema>;
+
+/** The longest a wake's input may be, as text or as serialised JSON. */
+export const WAKE_INPUT_MAX_CHARS = 16_000;
+
+/**
+ * What a wake arrives with. Text the agent wrote for its next turn, or a JSON
+ * object it reads there.
+ */
+export const WakeInputSchema = z
+  .union([z.string().trim().min(1), z.record(z.unknown())])
+  .refine(
+    (input) =>
+      (typeof input === 'string' ? input : JSON.stringify(input)).length <= WAKE_INPUT_MAX_CHARS,
+    {
+      message: `A wake's input holds at most ${String(WAKE_INPUT_MAX_CHARS)} characters, as text or as JSON. Store a larger body in memory and name its path here.`,
+    },
+  );
+export type WakeInput = z.infer<typeof WakeInputSchema>;
+
+/**
+ * A conversation holds one wake for each key. Arming a key it holds already
+ * supersedes the wake armed there.
+ */
+export const WakeKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9_.:-]+$/, 'A wake key is letters, digits, and . _ : -');
+
+export const WAKE_DEFAULT_KEY = 'next';
+
+/** The wake a stored wait carries: the key it holds, and the input it arrives with. */
+export const WakeSchema = z.object({
+  key: WakeKeySchema,
+  input: WakeInputSchema,
+});
+export type Wake = z.infer<typeof WakeSchema>;
+
+/**
+ * The author of a wake's room message. Unlike a wait's outcome, the chat shows
+ * it whole: its input is what the agent asked to be told.
+ */
+export const WAKE_ACTOR_ID = '00000000-0000-4000-8000-00000000a1a3';
+
+/**
  * Which change a `pull_request.changed` event names. `checks_failed` fires
  * when a check run on a head concludes failure, once while the head stays red.
  * A stopped run or a failed commit status fires nothing: a shepherd pass waits
@@ -77,7 +133,7 @@ export const WaitRegistrationSchema = z.object({
   waitId: z.string().uuid(),
   tenantId: z.string().min(1),
   spaceId: z.string().uuid(),
-  kind: WaitEventKindSchema,
+  kind: WaitKindSchema,
   subject: WaitSubjectSchema,
   /** The conversation the wait wakes. */
   sessionId: z.string().min(1),
@@ -108,6 +164,12 @@ export const WaitRegistrationSchema = z.object({
       onEvent: z.string().min(1).max(2000),
     })
     .optional(),
+  /**
+   * Set where the conversation armed this wait as its own wake. Its delivery
+   * posts the wake's input, and only while the conversation still holds it
+   * under its key.
+   */
+  wake: WakeSchema.optional(),
 });
 export type WaitRegistration = z.infer<typeof WaitRegistrationSchema>;
 

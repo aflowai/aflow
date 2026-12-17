@@ -13,6 +13,7 @@ export * from './attentionList.js';
 export * from './runsByInput.js';
 export * from './dryRunSession.js';
 export {
+  CONVERSATION_ENDED_STATUSES,
   endsConversationOwnership,
   isActingConversation,
   isLiveConversation,
@@ -130,6 +131,7 @@ export {
   type StagedChangeParseResult,
 } from './stagedChange/tryParseStagedChangeDoc.js';
 export * from './stagedChange/readStagedChange.js';
+export * from './stagedChange/listStagedChanges.js';
 export * from './stagedChange/proposalValidations.js';
 export * from './stagedChange/loadCapabilitySnapshot.js';
 export * from './operationTaskApiRefs.js';
@@ -216,6 +218,7 @@ export * from './workflowRunProgress.js';
 export * from './runEvents.js';
 export * from './entityEvents.js';
 export * from './waits.js';
+export * from './wakes.js';
 
 // Phase 3 — attention cache
 export * from './attentionCache.js';
@@ -297,3 +300,5 @@ export {
 } from './skillDiscovery.js';
 
 export { restrictedPlanWriteAuthority } from './plan/writeAuthority.js';
+
+export * from './sessionEvents/index.js';

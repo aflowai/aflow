@@ -13,6 +13,7 @@ import { useSpaceFromRoute } from '../providers.js';
 import { spaceRoute } from '../../lib/space-routes.js';
 import {
   describeProposalProvenance,
+  proposalCardAnchor,
   type ProposalProvenance,
 } from '../../lib/proposal-provenance.js';
 
@@ -274,6 +275,7 @@ export function ProposalCard({
   };
   const spaceSlug = useSpaceFromRoute()?.slug;
   const provenanceLines = describeProposalProvenance({
+    id: proposal.id,
     provenance: merged.provenance,
     rationale: merged.rationale,
     proposedAt: merged.proposedAt,
@@ -304,7 +306,10 @@ export function ProposalCard({
   }, [isPending]);
 
   return (
-    <Card style={{ backgroundColor: 'var(--color-accent-bg)' }}>
+    <Card
+      id={proposalCardAnchor(proposal.id)}
+      style={{ backgroundColor: 'var(--color-accent-bg)' }}
+    >
       <CardBody>
         <Column
           gap="lg"

@@ -11,6 +11,7 @@ import { DEFAULT_AI_MODELS } from '@aflow/lib';
 import { AGENT_SIGNAL_BLOCKED_OPERATION_ID } from '../catalog/operationId.js';
 import { TEXT_MODELS } from '../operations/enums.js';
 import { AgentToolErrorSchema } from './errors.js';
+import { IntegrationSourceKindSchema } from '../integrations/sourceKind.js';
 import { SummaryTemplateSchema } from './aiPrompt.js';
 
 // ============================================================================
@@ -171,7 +172,8 @@ export const IntegrationDiscoveryModeSchema = z.enum(['none', 'bound', 'allowlis
 export type IntegrationDiscoveryMode = z.infer<typeof IntegrationDiscoveryModeSchema>;
 
 export const IntegrationDiscoveryAllowEntrySchema = z.object({
-  sourceKind: z.enum(['api', 'mcp']),
+  /** `agent` names a link: the peer space id as `integrationId`, the half id as `bindingId`. */
+  sourceKind: IntegrationSourceKindSchema,
   integrationId: z.string().min(1).max(128),
   bindingId: z.string().min(1).max(128).optional(),
   toolNames: z.array(z.string().min(1).max(256)).max(50).optional(),
@@ -180,8 +182,11 @@ export type IntegrationDiscoveryAllowEntry = z.infer<typeof IntegrationDiscovery
 
 export const IntegrationDiscoveryConfigSchema = z.object({
   mode: IntegrationDiscoveryModeSchema,
-  /** Restrict to specific source kinds. Defaults to both when omitted. */
-  sourceKinds: z.array(z.enum(['api', 'mcp'])).optional(),
+  /**
+   * Restrict to specific source kinds. Omitted, `api` and `mcp`: an agent
+   * reaches the space's agent links only when this names `agent`.
+   */
+  sourceKinds: z.array(IntegrationSourceKindSchema).optional(),
   /** Required when mode='allowlist'; ignored otherwise. */
   allowed: z.array(IntegrationDiscoveryAllowEntrySchema).max(50).optional(),
   /** Soft cap per source-kind in search results. */
@@ -451,12 +456,24 @@ export const AgentTurnInputSchema = z.object({
     .max(4000)
     .optional()
     .describe('Explicit finish instructions appended near end of prompt (subagent)'),
+  answersLinkedQuestion: z
+    .boolean()
+    .optional()
+    .describe(
+      'The session answers a question asked over an agent link (Plan 351). Its complete function offers the unknown outcome with lookedIn.',
+    ),
   availableTools: z
     .array(AgentToolSpecSchema)
     .describe('Tools the agent can invoke (derived from connected steps)'),
   toolSurfaceContext: ToolSurfaceContextSchema.optional().describe(
     'Orchestrator-resolved cap pressure + discoverable tier; the executor echoes it onto AgentTurnOutput.toolSurface (observability only).',
   ),
+  promotableOperationIds: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Platform operation ids catalog.tool.promote admits for this agent. The refusal of a call to a tool that is not loaded teaches promotion only for these.',
+    ),
   historyRef: z.string().describe('Reference to conversation history').optional(),
   contextRef: z.string().describe('Reference to context snapshot').optional(),
   lastToolResults: z
@@ -1063,8 +1080,8 @@ export function buildVirtualToolSpec(params: {
   description: string;
   inputSchema: Record<string, unknown>;
   source: 'core' | 'discovered' | 'api' | 'mcp' | 'applet';
-  /** Override the default lowering ('run_step'). Use 'delegate' for agent virtual tools, 'api_call' for API tools, 'mcp_call' for MCP tools. */
-  lowering?: 'run_step' | 'delegate' | 'api_call' | 'mcp_call';
+  /** Override the default lowering ('run_step'). Use 'delegate' for agent virtual tools, 'api_call' for API tools, 'mcp_call' for MCP tools, 'agent_link' for a link's tool. */
+  lowering?: 'run_step' | 'delegate' | 'api_call' | 'mcp_call' | 'agent_link';
   /** Override the default toolId (the operationId). Applet tools carry a per-action toolId over the shared ui.applet.act operation. */
   toolId?: string;
   /** Override the default callName (derived from operationId). */

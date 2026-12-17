@@ -10,15 +10,18 @@ import {
   type TokenBreakdown,
 } from '../../conversationStateStore.js';
 import { ConversationHistoryHydrationError } from '../../historyHydrationError.js';
+import { dropInterruptedTurnOutput } from '../../interruptedTurnOutput.js';
 import { appendRunWakeups } from '../../runWakeupsInTurn.js';
 import type { ReasoningContinuityResetReason } from '../../reasoningContinuity.js';
 import { ESTIMATED_CHARS_PER_TOKEN } from '../../tokenEstimate.js';
 import type { AgentTurnInput } from '../schema.js';
-import type { ToolSurface } from '@aflow/schemas';
+import { appendHostContextMessage, renderUntrustedData, type ToolSurface } from '@aflow/schemas';
 import type { HandlerDeps } from './types.js';
 import {
   aiMessageToChatMessage,
   mergeConsecutiveMessages,
+  flagStoredHistoryEnd,
+  confineHistoryBreakpoint,
   chatMessageToAiMessage,
 } from './agentMessageConversion.js';
 import {
@@ -39,14 +42,42 @@ export interface PreparedAgentRequest {
   modelMessagesSnapshot: Array<ReturnType<typeof chatMessageToAiMessage>>;
   tokenBreakdown: TokenBreakdown;
   toolSurface: ToolSurface;
-  /** Leading system blocks worth a cache breakpoint — see `AssembledRequest`. */
-  cacheableSystemBlockCount: number;
+  /** The system block counts that end a cached tier — see `AssembledRequest`. */
+  cacheTierEnds: number[];
   /** Provider-native reasoning retained into this request (Plan 259), if any. */
   reasoningContinuityStats?: {
     stateBytes: number;
     stateItems: number;
     resetReason?: ReasoningContinuityResetReason;
   };
+}
+
+function utcSeconds(iso: string): string {
+  return iso.slice(0, 19).replace('T', ' '); // "2026-04-07 13:42:56"
+}
+
+/**
+ * The tail note: the clock, then each trigger's next and last firing. The
+ * trigger times sit here, not in the space context, because that block is in
+ * the stable tier and these times move on every firing (Plan 352 §4).
+ */
+export function renderCurrentTimeNote(
+  turnTimestamp: string | undefined,
+  triggerTimes: AgentTurnInput['triggerTimes'],
+): string | undefined {
+  const lines: string[] = [];
+  if (turnTimestamp) lines.push(`[Current time: ${utcSeconds(turnTimestamp)} UTC]`);
+  const triggerLines = (triggerTimes ?? []).flatMap((trigger) => {
+    const times = [
+      ...(trigger.nextFireAt ? [`next ${utcSeconds(trigger.nextFireAt)}`] : []),
+      ...(trigger.lastFiredAt ? [`last ${utcSeconds(trigger.lastFiredAt)}`] : []),
+    ];
+    return times.length > 0 ? [`- ${trigger.name} (${trigger.id}): ${times.join(', ')}`] : [];
+  });
+  if (triggerLines.length > 0) {
+    lines.push(`[Trigger times, UTC:\n${triggerLines.join('\n')}]`);
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined;
 }
 
 export async function prepareAgentRequest(
@@ -57,6 +88,10 @@ export async function prepareAgentRequest(
     useNativeFC: boolean;
     provider: string;
     model: string;
+    /** The model's catalog `assistantPrefill` capability. */
+    acceptsAssistantPrefill: boolean;
+    /** The model's catalog `cacheBreakpoints` capability: flag the end of stored history. */
+    cacheBreakpoints: boolean;
     continuity?: ReasoningContinuityContext;
   },
 ): Promise<PreparedAgentRequest> {
@@ -82,6 +117,27 @@ export async function prepareAgentRequest(
     },
     params.conversationStateRef,
   );
+
+  const droppedOutput = await dropInterruptedTurnOutput(
+    store.getState(),
+    deps.payloadStore,
+    params.turnNumber,
+  );
+  for (const dropped of droppedOutput) {
+    ctx.log.warn('agent_turn_interrupted_output_dropped', {
+      tenantId: ctx.job.tenantId,
+      runId: ctx.runId,
+      stepExecutionId: ctx.job.stepExecutionId,
+      turnNumber: params.turnNumber,
+      interruptedTurnNumber: dropped.interruptedTurnNumber,
+      atomId: dropped.atomId,
+      sourceId: dropped.sourceId,
+      sourceKind: dropped.sourceKind,
+      ref: dropped.ref,
+      textBytes: dropped.textBytes,
+      toolCallNames: dropped.toolCallNames,
+    });
+  }
 
   const fullSystemPrompt = options.useNativeFC
     ? buildNativeFCSystemPrompt({
@@ -123,6 +179,9 @@ export async function prepareAgentRequest(
     store.appendUserInput(params.newUserInput);
   }
 
+  // Last, so it sits after the newest message (Plan 352 §5.1).
+  store.appendAttentionUpdate(contextBlocks);
+
   try {
     const assembledRequest = await store.assembleRequest(
       fullSystemPrompt,
@@ -138,14 +197,27 @@ export async function prepareAgentRequest(
         turnNumber: params.turnNumber,
       });
     }
-    const messages: ChatMessage[] = assembledRequest.messages.map(aiMessageToChatMessage);
+    // Plan 348 §5.5: a user-role message after the history, never a system
+    // block, so the host's words gain no instruction-level authority. Never
+    // committed as an atom, so each turn of the cycle renders it afresh and
+    // the next cycle carries none.
+    const messages: ChatMessage[] = appendHostContextMessage(
+      flagStoredHistoryEnd(
+        assembledRequest.messages.map(aiMessageToChatMessage),
+        options.cacheBreakpoints ? assembledRequest.storedHistoryEndIndex : undefined,
+      ),
+      params.hostContext,
+    );
+    const hostContextBlock = params.hostContext
+      ? renderUntrustedData('host_context', params.hostContext)
+      : undefined;
 
-    if (params.turnTimestamp && params.newUserInput) {
-      const ts = params.turnTimestamp.slice(0, 19).replace('T', ' '); // "2026-04-07 13:42:56"
-      messages.push({
-        role: 'user' as const,
-        content: `[Current time: ${ts} UTC]`,
-      });
+    // On every turn, not only one with a new message: no block before history
+    // carries a time that moves (Plan 352 §5.1), so this note is the turn's
+    // clock. Never stored, so it moves without breaking the prefix.
+    const currentTimeNote = renderCurrentTimeNote(params.turnTimestamp, params.triggerTimes);
+    if (currentTimeNote) {
+      messages.push({ role: 'user' as const, content: currentTimeNote });
     }
 
     const deliveryMode = options.useNativeFC ? 'native_fc' : 'generate_json';
@@ -165,18 +237,24 @@ export async function prepareAgentRequest(
       deliveryMode === 'generate_json'
         ? Math.ceil(Math.max(0, fullSystemPrompt.length - toolsChars) / ESTIMATED_CHARS_PER_TOKEN)
         : raw.system;
+    const contextTokens =
+      raw.context +
+      (hostContextBlock ? Math.ceil(hostContextBlock.length / ESTIMATED_CHARS_PER_TOKEN) : 0);
     const tokenBreakdown: TokenBreakdown = {
       system: systemTokens,
-      context: raw.context,
+      context: contextTokens,
       history: raw.history,
       tools: toolsTokens,
-      total: systemTokens + raw.context + raw.history + toolsTokens,
+      total: systemTokens + contextTokens + raw.history + toolsTokens,
     };
 
     const merged = mergeConsecutiveMessages(messages);
     const stats = emptySanitizationStats();
     const sanitized = convertOrphanToolMessages(merged, stats);
-    const patched = enforceToolResultAdjacency(sanitized, stats);
+    const patched = endOnUserTurn(
+      confineHistoryBreakpoint(sanitized, enforceToolResultAdjacency(sanitized, stats)),
+      options.acceptsAssistantPrefill,
+    );
 
     if (
       stats.orphanToUserConversions > 0 ||
@@ -208,7 +286,7 @@ export async function prepareAgentRequest(
       modelMessagesSnapshot: patched.map(chatMessageToAiMessage),
       tokenBreakdown,
       toolSurface: surface,
-      cacheableSystemBlockCount: assembledRequest.cacheableSystemBlockCount,
+      cacheTierEnds: assembledRequest.cacheTierEnds,
       ...(assembledRequest.reasoningContinuity
         ? { reasoningContinuityStats: assembledRequest.reasoningContinuity }
         : {}),
@@ -226,4 +304,23 @@ export async function prepareAgentRequest(
     }
     throw err;
   }
+}
+
+/** What a model that takes no assistant prefill reads after a reply nothing has answered. */
+export const NO_NEW_MESSAGE_NOTE =
+  '[No new message has arrived since your last reply. Continue from where it left off.]';
+
+/**
+ * A request for a model without `assistantPrefill` must end on a user turn: the
+ * provider refuses one that ends on the assistant's, and every retry replays
+ * the same list. The assistant message stays, because it is a finished reply.
+ */
+export function endOnUserTurn(
+  messages: ChatMessage[],
+  acceptsAssistantPrefill: boolean,
+): ChatMessage[] {
+  if (acceptsAssistantPrefill || messages[messages.length - 1]?.role !== 'assistant') {
+    return messages;
+  }
+  return [...messages, { role: 'user', content: NO_NEW_MESSAGE_NOTE }];
 }

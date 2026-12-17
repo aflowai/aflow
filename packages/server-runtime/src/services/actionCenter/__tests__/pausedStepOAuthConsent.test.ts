@@ -5,7 +5,7 @@
  * The discriminator is `payload.kind`:
  *   - 'oauth_consent' → a `needs_oauth_consent` launch card (allowedActions
  *     ['connect'], a typed `extension`, no resolutionSchema).
- *   - 'input'         → 'human_input'    (allowedActions ['submit']).
+ *   - 'input'         → 'human_input'    (allowedActions ['submit', 'dismiss']).
  *   - 'approval'      → 'human_approval' (allowedActions ['approve','reject']).
  *
  * A regression that mis-discriminates would either drop the consent card or
@@ -201,7 +201,11 @@ describe('pausedStepSource — OAuth consent item (Plan 185 §9.3 Plane A)', () 
     ]);
     const item = (await createPausedStepSource(deps).listOpen(ctx()))[0]!;
     expect(item.kind).toBe('human_input');
-    expect(projectActionCenterItem(ctx(), item).allowedActions).toEqual(['submit', 'reassign']);
+    expect(projectActionCenterItem(ctx(), item).allowedActions).toEqual([
+      'submit',
+      'dismiss',
+      'reassign',
+    ]);
     expect(item.extension).toBeUndefined();
   });
 

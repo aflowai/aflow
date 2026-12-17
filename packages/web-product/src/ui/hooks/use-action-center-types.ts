@@ -242,6 +242,8 @@ export interface ActionCenterItem {
   /** Who it is currently being asked of, when someone routed it. Attention, never authority. */
   assignee?: string;
   status: 'open' | 'resolving' | 'resolved' | 'expired' | 'cancelled';
+  /** Present when the work behind the item has ended: it no longer claims attention. */
+  stale?: { reason: string };
   resolvedAt?: string;
   resolvedBy?: string;
   resolutionError?: {
@@ -250,6 +252,8 @@ export interface ActionCenterItem {
     detail?: string;
     attempts: number;
   };
+  /** Paths the server cut to fit the item schema. The card shows less than its source. */
+  clampedFields?: readonly string[];
 }
 
 export interface ActionCenterFocusEvent {

@@ -115,14 +115,12 @@ export function classifyOrchestratorError(
     );
   }
 
-  if (raw.includes('pinned_tool_cap_exceeded') || raw.includes('exceeds MAX_TOTAL_TOOLS')) {
-    return result(
-      'TOOL_BUDGET_EXCEEDED',
-      'Too many tools are available to this agent. Narrow the tool access policy on the contributing connections (Integrations → MCP servers → Edit connection → Tool permissions → Allow only these tools), or remove some core operations.',
-      'configuration',
-      false,
-      raw,
-    );
+  if (
+    raw.includes('pinned_tool_cap_exceeded') ||
+    raw.includes('exceeds MAX_TOTAL_TOOLS') ||
+    raw.includes('core_mcp_schema_budget_exceeded')
+  ) {
+    return result('TOOL_BUDGET_EXCEEDED', toolBudgetMessage(raw), 'configuration', false, raw);
   }
 
   // ── Run state corrupt ──────────────────────────────────────────────────
@@ -209,6 +207,70 @@ export function classifyOrchestratorError(
     'internal',
     false,
     raw,
+  );
+}
+
+const TOOL_BUDGET_COUNTS = /Pinned tool count \((\d+)\) exceeds MAX_TOTAL_TOOLS=(\d+)/;
+const CORE_MCP_SCHEMA_SIZES =
+  /Core MCP server schemas \((\d+) tokens\) exceed MAX_CORE_MCP_SCHEMA_TOKENS=(\d+)(?: \[([^\]]*)\])?(?: \[largest: ([^\]]*)\])?/;
+const CORE_MCP_SERVER_ENTRY = /^(.+)=(\d+) tools\/(\d+) tokens$/;
+const CORE_MCP_TOOL_ENTRY = /^(.+)=(\d+) tokens$/;
+
+function listEntries(list: string | undefined, entry: RegExp): RegExpExecArray[] {
+  if (!list) return [];
+  return list
+    .split(', ')
+    .map((part) => entry.exec(part.trim()))
+    .filter((m): m is RegExpExecArray => m !== null);
+}
+
+/**
+ * Name what to narrow: the largest tools with their sizes and, where more than
+ * one server contributes, the largest server. The assembler lists both largest
+ * first.
+ */
+function coreMcpNarrowingHint(servers: string | undefined, largest: string | undefined): string {
+  const tools = listEntries(largest, CORE_MCP_TOOL_ENTRY).map(
+    (m) => `${m[1] ?? '?'} (${m[2] ?? '?'} tokens)`,
+  );
+  const serverEntries = listEntries(servers, CORE_MCP_SERVER_ENTRY);
+  let hint = '';
+  if (tools.length > 0) hint += `The largest tools are ${tools.join(', ')}. `;
+  const top = serverEntries[0];
+  if (serverEntries.length > 1 && top)
+    hint += `The largest server is ${top[1] ?? '?'}, with ${top[2] ?? '?'} tools and ${top[3] ?? '?'} tokens. `;
+  return hint;
+}
+
+/**
+ * The refusal names the count offered and the cap in force, read from the
+ * assembler's message, so an app can filter to a known number. A pinned
+ * connection never causes it: the assembler leaves one past the cap on demand.
+ * The core MCP refusal also names the largest tools, and the largest server
+ * where several contribute, so the operator knows what to narrow.
+ */
+function toolBudgetMessage(raw: string): string {
+  const sizes = CORE_MCP_SCHEMA_SIZES.exec(raw);
+  if (sizes) {
+    return (
+      `The core MCP server tools this agent holds need about ${sizes[1] ?? '?'} schema tokens, ` +
+      `over the budget of ${sizes[2] ?? '?'}. ` +
+      coreMcpNarrowingHint(sizes[3], sizes[4]) +
+      'Keep the everyday tools in the binding listed in coreMcpServers. ' +
+      'Move the rest to other enabled MCP bindings, which the agent searches and promotes on demand.'
+    );
+  }
+  const counts = TOOL_BUDGET_COUNTS.exec(raw);
+  const remedy =
+    'Core operations, delegated agents, API endpoints, applet tools and authored tool steps count against the cap. ' +
+    "MCP tools from a Runner's capability grant or from a connected machine's local servers count too. " +
+    'Move some to on demand or remove them. ' +
+    'A pinned connection past the cap is left on demand rather than failing the turn. ' +
+    'Core MCP server tools do not count against the cap.';
+  if (!counts) return `This agent is offered more pinned tools than the cap allows. ${remedy}`;
+  return (
+    `This agent is offered ${counts[1] ?? '?'} pinned tools, over the cap of ${counts[2] ?? '?'}. ` +
+    remedy
   );
 }
 

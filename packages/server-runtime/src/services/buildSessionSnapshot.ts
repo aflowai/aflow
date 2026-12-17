@@ -1,7 +1,14 @@
 import type { Database } from '@aflow/database';
 import type { Redis } from 'ioredis';
 import type { PayloadStore } from '@aflow/payload-store';
-import type { ApiSessionEvent, TenantId, SessionId, WorkflowRunDetailOutput } from '@aflow/schemas';
+import type {
+  AflowError,
+  ApiSessionEvent,
+  TenantId,
+  SessionId,
+  SnapshotStep,
+  WorkflowRunDetailOutput,
+} from '@aflow/schemas';
 import { buildWorkflowRunDetail } from '@aflow/cybernetic-runtime';
 import { getSessionStateSafe, type SessionHotState } from '@aflow/redis';
 import type { RunViewState } from '@aflow/run-view';
@@ -10,6 +17,7 @@ import { foldEventsToSnapshot } from './foldSessionEvents.js';
 import { hydrateSnapshotRuns } from './hydrateSnapshotRuns.js';
 import { readSimulatedBindings } from './readSimulatedBindings.js';
 import { createSessionTailService } from './sessionTail.js';
+import { failedRunDisplay, projectSnapshotSteps } from './snapshotSteps.js';
 import { buildSessionCatchupEvents } from './workflowRunCatchup.js';
 
 /**
@@ -23,6 +31,11 @@ import { buildSessionCatchupEvents } from './workflowRunCatchup.js';
  * to 30–60 messages — the window a reader opens into — and holds the response
  * under 250 KB on every one of them, including a media-heavy session that
  * reaches 1 MB by 800 events.
+ *
+ * That budget was measured on the fold. The page's `steps` add their own
+ * fields and, across all of them, at most `SNAPSHOT_STEPS_OUTPUT_MAX_CHARS`
+ * (32,000 characters) of output. An older step's output past that bound is
+ * replaced by its size and type.
  */
 export const SNAPSHOT_PAGE_EVENTS = 200;
 
@@ -44,6 +57,13 @@ export const SNAPSHOT_MAX_PAGE_EVENTS = SNAPSHOT_PAGE_EVENTS * 10;
 
 export interface SessionSnapshot {
   snapshot: RunViewState;
+  /**
+   * The steps the page's events name, each with its status, its output and its
+   * error. The conversation shows only the outputs a step displays, so a flow
+   * whose steps display nothing is read here. Kept beside `snapshot` rather
+   * than in `RunViewState`, which the web product and the client fold as well.
+   */
+  steps: SnapshotStep[];
   /**
    * Opaque position of the newest event folded, for resuming the live tail —
    * `?after=` on the SSE stream, or the realtime subscribe cursor. `null` when
@@ -131,6 +151,82 @@ export function overlayBlockedOnFromHotState(
     return snapshot;
   }
   return { ...snapshot, blockedOn: derived };
+}
+
+const UNSETTLED_STATUSES: ReadonlySet<string> = new Set([
+  'QUEUED',
+  'RUNNING',
+  'PAUSED',
+  'WAITING_ON_CHILD',
+]);
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Show a session hot state records as FAILED as failed, whatever its events say.
+ *
+ * The chat folds status from events alone, so a failure written to hot state
+ * without its SessionFailed event folds as still running, and the chat says
+ * "Working…" for good. Hot state is the authority on status, so where it says
+ * FAILED and the fold has not settled, the failure and its stored error win.
+ * A retry writes hot state before its SessionRetried event, so the reverse
+ * disagreement is the event lagging, and the fold is left alone there.
+ */
+export function overlayFailureFromHotState(
+  snapshot: RunViewState,
+  hotState: Pick<SessionHotState, 'status'> | null,
+  storedError: unknown,
+): RunViewState {
+  if (hotState?.status !== 'FAILED') return snapshot;
+  if (snapshot.status !== null && !UNSETTLED_STATUSES.has(snapshot.status)) return snapshot;
+  const top = plainRecord(storedError);
+  const source = plainRecord(top?.['error']) ?? top;
+  const code = typeof source?.['code'] === 'string' ? source['code'] : undefined;
+  const message = typeof source?.['message'] === 'string' ? source['message'] : undefined;
+  const classification =
+    typeof source?.['classification'] === 'string'
+      ? (source['classification'] as AflowError['classification'])
+      : undefined;
+  const retryable = source?.['retryable'];
+  const details = plainRecord(source?.['details']);
+  const display =
+    message !== undefined
+      ? failedRunDisplay({
+          code: code ?? 'SESSION_FAILED',
+          message,
+          classification,
+          retryable: typeof retryable === 'boolean' ? retryable : false,
+        })
+      : { errorMessage: null, userError: null };
+  return {
+    ...snapshot,
+    status: 'FAILED',
+    requiredInput: null,
+    blockedOn: null,
+    errorMessage: display.errorMessage,
+    userError: display.userError,
+    errorDetail: {
+      ...(code !== undefined ? { errorCode: code } : {}),
+      ...(typeof retryable === 'boolean' ? { retryable } : {}),
+      ...(details ? { failureDetails: details } : {}),
+    },
+  };
+}
+
+async function readStoredError(
+  payloadStore: Pick<PayloadStore, 'retrieve'>,
+  errorRef: string | undefined,
+): Promise<unknown> {
+  if (!errorRef) return undefined;
+  try {
+    return await payloadStore.retrieve(errorRef);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -233,8 +329,20 @@ export async function buildSessionSnapshot(
     Date.now(),
   );
 
+  const failedUnfolded =
+    hotState?.status === 'FAILED' &&
+    (withRuns.status === null || UNSETTLED_STATUSES.has(withRuns.status));
+  const storedError = failedUnfolded
+    ? await readStoredError(deps.payloadStore, hotState.errorRef)
+    : undefined;
+
   return {
-    snapshot: overlayBlockedOnFromHotState(withRuns, hotState),
+    snapshot: overlayFailureFromHotState(
+      overlayBlockedOnFromHotState(withRuns, hotState),
+      hotState,
+      storedError,
+    ),
+    steps: projectSnapshotSteps(page.events),
     tailCursor: page.nextCursor === '' ? null : page.nextCursor,
     olderCursor: page.olderCursor ?? null,
     hasOlder: page.hasOlder,

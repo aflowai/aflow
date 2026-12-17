@@ -20,7 +20,8 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
       .config.catalog.coreOperations;
     expect(core).toContain('catalog.tool.promote');
     expect(core).toContain('catalog.tool.search');
-    expect(core).toContain('catalog.tool.list');
+    // The awareness block's id index replaces the browser (Plan 352 §3.2).
+    expect(core).not.toContain('catalog.tool.list');
   });
 
   it('integration.registry.lookup + list are discoverable, not pinned (context injects the inventory)', () => {
@@ -49,7 +50,7 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
     expect(core).not.toContain('capability.registry.lookup');
   });
 
-  it('configures discovery.integrations.mode = "bound" for api + mcp', () => {
+  it('configures discovery.integrations.mode = "bound" for api, mcp and agent links', () => {
     const helmsman = findHelmsman();
     const step = helmsman.steps.find((s) => s.operation === 'ai.agent.turn');
     const discovery = (
@@ -57,14 +58,16 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
         config: {
           catalog: {
             discovery?: {
-              integrations?: { mode: string; sourceKinds?: Array<'api' | 'mcp'> };
+              integrations?: { mode: string; sourceKinds?: Array<'api' | 'mcp' | 'agent'> };
             };
           };
         };
       }
     ).config.catalog.discovery;
     expect(discovery?.integrations?.mode).toBe('bound');
-    expect(discovery?.integrations?.sourceKinds).toEqual(['api', 'mcp']);
+    // Plan 351: the Helmsman is a space's default agent, so it reaches the
+    // space's live agent links on demand, as it reaches bound integrations.
+    expect(discovery?.integrations?.sourceKinds).toEqual(['api', 'mcp', 'agent']);
   });
 
   it('keeps platform-op discovery separate from integration scope — op-level allow-list has no api/mcp ops (Plan 233 Part 3)', () => {
@@ -129,13 +132,20 @@ describe('Helmsman config — Plan 155 §11 integration contract', () => {
     }
   });
 
-  it('ships the Plan 156 human.* HITL tools in coreOperations', () => {
+  it('reaches the Plan 156 human.* HITL tools on demand (Plan 352 §3.2)', () => {
     const helmsman = findHelmsman();
     const step = helmsman.steps.find((s) => s.operation === 'ai.agent.turn');
-    const core = (step as unknown as { config: { catalog: { coreOperations: string[] } } }).config
-      .catalog.coreOperations;
-    expect(core).toContain('human.chat.ask');
-    expect(core).toContain('human.action_center.focus');
+    const catalog = (
+      step as unknown as {
+        config: {
+          catalog: { coreOperations: string[]; discovery?: { allowedOperationIds?: string[] } };
+        };
+      }
+    ).config.catalog;
+    for (const op of ['human.chat.ask', 'human.action_center.focus']) {
+      expect(catalog.coreOperations).not.toContain(op);
+      expect(catalog.discovery?.allowedOperationIds).toContain(op);
+    }
   });
 });
 

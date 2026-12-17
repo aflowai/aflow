@@ -37,6 +37,8 @@ import type {
   StepUsageBreakdown,
 } from '@aflow/schemas';
 import {
+  AGENT_LINK_ASK_OPERATION_ID,
+  agentLinkHalfIdOf,
   AgentTurnOutputSchema,
   DECISION_MESSAGE_MAX,
   DECISION_REASONING_MAX,
@@ -51,12 +53,18 @@ import { wakeForRunWakeupsAtSettle } from './settleRunWakeups.js';
 import { pauseForGuardrailEscalation } from './guardrailEscalationPause.js';
 import type { ResolveCallOperation } from './callSignature.js';
 import { applyLoopTurn } from './loopTurnState.js';
+import { lastMatchingResult, readTargetOperation, type LoopFinding } from './loopFinding.js';
+import { pauseForLoopFinding } from './loopGuardPause.js';
+import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
+import { stopAtLinkedQuestionTurnCeiling } from './linkedSessionTurnCeiling.js';
+import { restLinkedSessionAfterAnswer } from './linkedConversation.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
 import {
   accumulateUsageSummary,
+  ASSISTANT_MESSAGE_VAR_KEY,
   getVariableVersion,
   parseOverlay,
   serializeOverlay,
@@ -73,6 +81,7 @@ import type { RequiredVariable } from '../../StepService/index.js';
 import { createMessage } from '@aflow/schemas';
 import { loadOrCreateConversation, storeConversation } from '../helpers/aiHistory.js';
 import { getClearedDelegationStatePatch } from '../helpers/delegationState.js';
+import { unrunToolResultsVarKey } from '../helpers/unrunToolCalls.js';
 import {
   enqueuePendingAndReconcile,
   isDelegationUpsertFailure,
@@ -85,25 +94,18 @@ import {
   resolveCompletionSuccessor,
 } from './completionResultContract.js';
 
-/**
- * A step id carrying a name this platform did not choose.
- *
- * `StepId` is lowercase letters, digits, `_` and `-`. A tool's name comes from
- * whoever wrote the server — camel case, a space, a slash are all ordinary
- * there — so interpolating it produces an id the schema rejects, and the
- * agent's call cannot be scheduled at all. Replacing only dots covered the
- * names that happened to be seen first.
- */
-function stepIdSlug(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-}
-
 export { resolveCompletionSuccessor } from './completionResultContract.js';
 import { applyStepSucceeded } from './applyStepSucceeded.js';
 import { persistToolCallIdByStepExecutionMap } from '../helpers/resolveToolCallId.js';
-import { TOOL_SURFACE_VAR } from '../helpers/agentTurn.js';
+import {
+  readStoredToolSurface,
+  settlePromotedToolRecord,
+  TOOL_SURFACE_VAR,
+  type VirtualToolEntry,
+} from '../helpers/agentTurn.js';
 import { PINNED_CONNECTION_TOOLS_VAR } from '../helpers/pinnedConnectionTools.js';
-import { LOCAL_MCP_TOOLS_VAR } from '../helpers/turnToolSurface.js';
+import { resolveMcpCallTarget } from '../helpers/mcpCallTarget.js';
+import { lowerIntegrationToolCall } from '../helpers/lowerIntegrationToolCall.js';
 import { normalizeDecisionForRole } from './decisionRoleNormalization.js';
 import {
   buildAppletActInput,
@@ -318,6 +320,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     agentOutput,
     runHotState.agentRoleOverride,
     runHotState.trigger,
+    runHotState.linkCallerJson !== undefined,
   );
   const normalizedDecision = normalizeDecisionForRole({
     decision,
@@ -488,6 +491,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
   const chatInputKey = agentChatInputVarId(result.stepId);
   const newVariables = { ...currentRuntimeState.variables };
   delete newVariables[chatInputKey];
+  delete newVariables[unrunToolResultsVarKey(result.stepId)];
 
   const interruptVarKey = `ai.agent.wasInterrupted.${result.stepId}`;
   delete newVariables[interruptVarKey];
@@ -504,11 +508,33 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     version: turnNumber,
   });
 
-  if (decision.message) {
-    const msgVarKey = `chat.assistant_message`;
-    writeInlineVar(newVariables, msgVarKey, decision.message, {
+  // A call records its turn, and a tool this turn's surface demoted leaves the
+  // record, so the next turn does not offer it again (Plan 352 §3.3).
+  const virtualToolsKey = 'ai.agent._virtualTools';
+  const promotedToolRecord = settlePromotedToolRecord(
+    readInlineVar<Record<string, VirtualToolEntry>>(currentRuntimeState, virtualToolsKey, {}),
+    {
+      turnNumber: agentOutput.turnNumber,
+      calledToolIds:
+        decision.action === 'invoke_step'
+          ? [decision.toolId]
+          : decision.action === 'invoke_steps'
+            ? decision.calls.map((call) => call.toolId)
+            : [],
+      turnSurface: readStoredToolSurface(currentRuntimeState, result.stepId),
+    },
+  );
+  if (promotedToolRecord)
+    writeInlineVar(newVariables, virtualToolsKey, promotedToolRecord, {
       ...varMeta,
-      version: getVariableVersion(currentRuntimeState.variables[msgVarKey]) + 1,
+      version: getVariableVersion(currentRuntimeState.variables[virtualToolsKey]) + 1,
+    });
+
+  // A whitespace-only message is no message: it must not hide the question's earlier text.
+  if (decision.message !== undefined && decision.message.trim().length > 0) {
+    writeInlineVar(newVariables, ASSISTANT_MESSAGE_VAR_KEY, decision.message, {
+      ...varMeta,
+      version: getVariableVersion(currentRuntimeState.variables[ASSISTANT_MESSAGE_VAR_KEY]) + 1,
     });
   }
 
@@ -518,6 +544,25 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     version: currentRuntimeState.version + 1,
     updatedAtMs: now,
   };
+
+  if (
+    await stopAtLinkedQuestionTurnCeiling({
+      redis,
+      payloadStore,
+      result,
+      runHotState,
+      stepUpdates,
+      stepName: stepDef?.name ?? result.stepId,
+      runtimeState: currentRuntimeState,
+      usageSummary: updatedUsageSummary,
+      agentMessage: decision.message,
+      stepUsage,
+      now,
+      decision,
+    })
+  ) {
+    return true;
+  }
 
   const budgetHints = stepDef?.config['turnPolicy'] as
     | {
@@ -614,6 +659,13 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
         pauseType: 'budget_exceeded',
       },
     );
+
+    try {
+      const { forwardEventToParent } = await import('./forwardChildEvent.js');
+      await forwardEventToParent(redis, result.tenantId, result.sessionId, budgetEvent);
+    } catch {
+      // Best-effort forwarding
+    }
 
     return true;
   }
@@ -728,6 +780,26 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           scheduleStep,
           ...(guardrailGate ? { guardrailGate } : {}),
         });
+        return true;
+      }
+
+      // A linked session answers and rests for the next question over its
+      // link (Plan 351 P5).
+      if (
+        await restLinkedSessionAfterAnswer({
+          redis,
+          result,
+          runHotState,
+          stepUpdates,
+          stepName: stepDef?.name ?? result.stepId,
+          runtimeState: currentRuntimeState,
+          usageSummary: updatedUsageSummary,
+          finalOutputRef,
+          agentMessage: decision.message,
+          stepUsage,
+          now,
+        })
+      ) {
         return true;
       }
 
@@ -1018,6 +1090,13 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
 
     await wakeForRunWakeupsAtSettle({ db, redis, payloadStore }, result);
 
+    try {
+      const { forwardEventToParent } = await import('./forwardChildEvent.js');
+      await forwardEventToParent(redis, result.tenantId, result.sessionId, stepSucceededEvent);
+    } catch {
+      // Best-effort forwarding
+    }
+
     if (decision.message) {
       try {
         const { forwardEventToParent } = await import('./forwardChildEvent.js');
@@ -1068,10 +1147,17 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       verdict: loopTurn,
       variables: newVarsWithSig,
       warningLogs,
-    } = applyLoopTurn(currentRuntimeState, result.stepId, sigCalls, resolveCallOperation, {
-      nowMs: varMeta.nowMs,
-      stepExecutionId: varMeta.stepExecutionId,
-    });
+    } = applyLoopTurn(
+      currentRuntimeState,
+      result.stepId,
+      sigCalls,
+      resolveCallOperation,
+      {
+        nowMs: varMeta.nowMs,
+        stepExecutionId: varMeta.stepExecutionId,
+      },
+      readStoredToolSurface(currentRuntimeState, result.stepId),
+    );
     for (const { label, detail } of warningLogs) {
       console.warn(`[SessionOrchestrator] ${label} for run ${result.sessionId}: ${detail}`);
     }
@@ -1081,11 +1167,52 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
     };
 
     if (loopTurn.failure !== undefined) {
+      const { rule, count, call } = loopTurn.failure;
       const loopFailureMessage = loopTurn.failure.message;
+      const loopFailureDetails = { rule, count };
+      const repeatedOperation = rule === 'same_target' ? readTargetOperation(call) : undefined;
+      const repeatedToolIds = new Set(sigCalls.map((c) => c.toolId));
+      let lastResult: string | undefined;
+      try {
+        lastResult = lastMatchingResult(
+          await payloadStore.retrieve(stepState.inputRef),
+          (envelope) =>
+            repeatedOperation !== undefined
+              ? (envelope.operationId ?? resolveCallOperation(envelope.toolName)) ===
+                repeatedOperation
+              : repeatedToolIds.has(envelope.toolName),
+        );
+      } catch {
+        // The finding names the call and its count without the result.
+      }
+      const finding: LoopFinding = {
+        rule,
+        count,
+        call,
+        ...(lastResult !== undefined ? { lastResult } : {}),
+      };
+      const interactive =
+        agentRoleConfig.agentRole === 'assistant' && agentRoleConfig.requestInputPolicy !== 'never';
       console.warn(
-        `[SessionOrchestrator] ${loopTurn.failure.rule === 'identical_call' ? 'Loop' : 'Same-target read loop'} ` +
-          `detected for run ${result.sessionId}: ${loopTurn.failure.logDetail}`,
+        `[SessionOrchestrator] ${rule === 'identical_call' ? 'Loop' : 'Same-target read loop'} ` +
+          `detected for run ${result.sessionId}: ${loopTurn.failure.logDetail} ` +
+          (interactive ? 'Pausing for input.' : 'Failing run.'),
       );
+
+      if (interactive) {
+        await pauseForLoopFinding({
+          redis,
+          payloadStore,
+          result,
+          finding,
+          agentDef,
+          stepDef: stepDef ?? fallbackStepDef(result),
+          runHotState,
+          currentRuntimeState,
+          now,
+        });
+        return true;
+      }
 
       const loopErrorRef = `inline:${Buffer.from(
         JSON.stringify({
@@ -1093,6 +1220,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           message: loopFailureMessage,
           classification: 'loop',
           retryable: false,
+          details: finding,
           timestamp: new Date().toISOString(),
         }),
       ).toString('base64')}`;
@@ -1118,40 +1246,24 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
           classification: 'budget',
           retryable: false,
           runStateUpdates: { status: 'FAILED' as const, errorRef: loopErrorRef },
+          failureDetails: loopFailureDetails,
         },
       );
       return true;
     }
 
-    const MAX_CONSECUTIVE_TOOL_FAILURES = 5;
-    const MAX_TOTAL_TOOL_FAILURES = 12;
-    const failuresVarKey = `ai.agent.toolFailures.${result.stepId}`;
-    const totalFailuresVarKey = `ai.agent.toolTotalFailures.${result.stepId}`;
-    const toolFailures = readInlineVar<Record<string, number>>(
+    const failingTools = toolsOverFailureCap(
       currentRuntimeState,
-      failuresVarKey,
-      {},
-    );
-    const toolTotalFailures = readInlineVar<Record<string, number>>(
-      currentRuntimeState,
-      totalFailuresVarKey,
-      {},
-    );
-    const requestedToolIds = sigCalls.map((c) => c.toolId);
-    // A tool is "failing" if it hit the consecutive-identical-error limit OR the
-    // total-failure limit (guards against cycling between a set of distinct errors).
-    const failingTools = requestedToolIds.filter(
-      (toolId) =>
-        (toolFailures[toolId] ?? 0) >= MAX_CONSECUTIVE_TOOL_FAILURES ||
-        (toolTotalFailures[toolId] ?? 0) >= MAX_TOTAL_TOOL_FAILURES,
+      result.stepId,
+      sigCalls.map((c) => c.toolId),
     );
     if (failingTools.length > 0) {
       const toolList = failingTools
-        .map((t) => {
-          const consec = toolFailures[t] ?? 0;
-          const total = toolTotalFailures[t] ?? 0;
-          return `"${t}" (${String(consec)} consecutive, ${String(total)} total)`;
-        })
+        .map(
+          (t) =>
+            `"${t.toolId}" (${String(t.consecutive)} consecutive, ` +
+            `${String(t.live)} since its last success)`,
+        )
         .join(', ');
       console.warn(
         `[applyAgentDecision] Tool failure limit reached for run ${result.sessionId}: ${toolList}. ` +
@@ -1249,29 +1361,11 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
         ...(agentInvokePatch.changed.length > 0 ? { runtimeStatePatch: agentInvokePatch } : {}),
         eventMeta: invokeMetadata,
         ...(stepUsage ? { usage: stepUsage } : {}),
+        // The turn's own StepSucceeded carries its message, usage and invoked
+        // tools, so the parent's stream records every turn of this child.
+        forwardToParent: true,
       },
     );
-
-    if (decision.message) {
-      try {
-        const { forwardEventToParent } = await import('./forwardChildEvent.js');
-        // Construct a StepSucceeded-like event for forwarding
-        const agentMsgEvent: SessionEvent = {
-          eventId: evtId(),
-          eventType: 'StepSucceeded',
-          timestamp: now,
-          sessionId: result.sessionId,
-          stepId: result.stepId,
-          stepExecutionId: result.stepExecutionId,
-          stepType: result.stepType,
-          attempt: result.attempt,
-          metadata: { agentMessage: decision.message },
-        };
-        await forwardEventToParent(redis, result.tenantId, result.sessionId, agentMsgEvent);
-      } catch {
-        // Best-effort forwarding
-      }
-    }
 
     if (runHotState.interruptRequested) {
       const iNow = Date.now();
@@ -1517,43 +1611,22 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               if (gov?.['opTaskOnly'] === true) bindingOpTaskOnly = true;
             }
 
-            const apiCallInputData = {
-              apiId,
-              endpointId,
-              ...(bindingId ? { bindingId } : {}),
-              params: argsData,
-            };
-            const apiCallInputRef = `inline:${Buffer.from(JSON.stringify(apiCallInputData)).toString('base64')}`;
-
-            // stepIds must match StepIdSchema (^[a-z][a-z0-9_-]*$). Endpoint ids
-            // can be dotted (`charges.create`) OR camelCase (github
-            // `getPullRequest`), so lowercase + collapse any non-alphanumeric run
-            // to `_` — a bare `.replace(/\./g, '_')` left camelCase uppercase in
-            // the id and the child step failed to enqueue.
-            const syntheticStepId =
-              `virtual_api_${stepIdSlug(apiId)}_${stepIdSlug(endpointId)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
-            const syntheticApiCallDef: StepDefinition = {
-              stepId: syntheticStepId,
-              stepType: 'api',
-              operation: 'api.http.call' as OperationId,
-              name: `↪ API ${apiId}.${endpointId}${bindingId ? ` (${bindingId})` : ''}`,
-              config: {},
-              tags: [
-                'dynamic',
-                'virtual_api_tool',
-                `parent:${agentStepDef.stepId}`,
-                `_toolId:${call.toolId}`,
-                `_toolCallId:${compactCallId}`,
-                `_apiId:${apiId}`,
-                `_endpointId:${endpointId}`,
-                ...(bindingId ? [`_bindingId:${bindingId}`] : []),
-                ...(bindingOpTaskOnly ? ['_opTaskOnly'] : []),
-              ],
-              optional: false,
-              outputOptions: { displayToUser: true },
-              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-            };
+            const { stepDef: syntheticApiCallDef, inputRef: apiCallInputRef } =
+              lowerIntegrationToolCall({
+                kind: 'api',
+                toolId: call.toolId,
+                parentStepId: agentStepDef.stepId,
+                loweredBy: 'virtual',
+                markerTags: ['virtual_api_tool'],
+                callTags: [`_toolCallId:${compactCallId}`],
+                next: [{ stepId: agentStepDef.stepId, priority: 50 }],
+                apiId,
+                endpointId,
+                ...(bindingId ? { bindingId } : {}),
+                opTaskOnly: bindingOpTaskOnly,
+                params: argsData,
+              });
+            const syntheticStepId = syntheticApiCallDef.stepId;
 
             agentDef.steps.push(syntheticApiCallDef);
 
@@ -1576,121 +1649,33 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               parentStepExecutionId: result.stepExecutionId as StepExecutionId,
             });
           } else if (call.toolId.startsWith('mcp:') && onSurface) {
-            const mcpToolIdBody = call.toolId.slice('mcp:'.length);
-            const slashIdx = mcpToolIdBody.indexOf('/');
-            const toolName = slashIdx >= 0 ? mcpToolIdBody.slice(slashIdx + 1) : '';
+            // A host binding id sends the call to the operator's machine. The tool
+            // is otherwise the same tool, with the same name and the same schema.
+            const {
+              serverId,
+              toolName,
+              bindingId,
+              hostBindingId,
+              opTaskOnly: bindingOpTaskOnly,
+            } = resolveMcpCallTarget(call.toolId, currentRuntimeState.variables);
 
-            let serverId = '';
-            let bindingId: string | undefined;
-            // Set when the server runs on the operator's machine, which decides
-            // which lane the call is lowered onto — the tool is otherwise the
-            // same tool, with the same name and the same schema.
-            let hostBindingId: string | undefined;
-            const cachedMcpGrantSpecs = currentRuntimeState.variables[
-              'ai.agent._grantMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpCoreSpecs = currentRuntimeState.variables[
-              'ai.agent._coreMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpDiscoveredSpecs = currentRuntimeState.variables[
-              'ai.agent._discoveredMcpToolSpecs'
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedMcpPinnedConnectionSpecs = currentRuntimeState.variables[
-              PINNED_CONNECTION_TOOLS_VAR
-            ] as { ref?: { kind: string; value?: unknown } } | undefined;
-            const cachedLocalMcpSpecs = currentRuntimeState.variables[LOCAL_MCP_TOOLS_VAR] as
-              { ref?: { kind: string; value?: unknown } } | undefined;
-            const allCachedMcpSpecs = [
-              ...(cachedLocalMcpSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedLocalMcpSpecs.ref.value)
-                ? (cachedLocalMcpSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpGrantSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpGrantSpecs.ref.value)
-                ? (cachedMcpGrantSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpPinnedConnectionSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpPinnedConnectionSpecs.ref.value)
-                ? (cachedMcpPinnedConnectionSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpCoreSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpCoreSpecs.ref.value)
-                ? (cachedMcpCoreSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-              ...(cachedMcpDiscoveredSpecs?.ref?.kind === 'inline' &&
-              Array.isArray(cachedMcpDiscoveredSpecs.ref.value)
-                ? (cachedMcpDiscoveredSpecs.ref.value as Array<Record<string, unknown>>)
-                : []),
-            ];
-            const matchedMcpSpec = allCachedMcpSpecs.find((s) => s['toolId'] === call.toolId);
-            let bindingOpTaskOnly = false;
-            if (
-              matchedMcpSpec &&
-              typeof matchedMcpSpec['mcpMeta'] === 'object' &&
-              matchedMcpSpec['mcpMeta']
-            ) {
-              const meta = matchedMcpSpec['mcpMeta'] as Record<string, unknown>;
-              if (typeof meta['serverId'] === 'string') serverId = meta['serverId'];
-              if (typeof meta['bindingId'] === 'string') bindingId = meta['bindingId'];
-              if (typeof meta['hostBindingId'] === 'string') hostBindingId = meta['hostBindingId'];
-              const gov = matchedMcpSpec['governance'] as Record<string, unknown> | undefined;
-              if (gov?.['opTaskOnly'] === true) bindingOpTaskOnly = true;
-            }
-            if (!serverId) {
-              // Fallback: if no spec match (stale cache?), assume toolId prefix is serverId.
-              // The executor will still verify via its tenant-loaded binding store.
-              serverId = slashIdx >= 0 ? mcpToolIdBody.slice(0, slashIdx) : mcpToolIdBody;
-            }
-
-            const mcpStepId =
-              `virtual_mcp_${stepIdSlug(serverId)}_${stepIdSlug(toolName)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
-
-            // A server on the operator's machine is reached by the host lane,
-            // which is where the process, its sandbox and its binding live. The
-            // tool the model called is the same either way; only the step that
-            // carries it out differs, so this is the one place that branches.
-            const isLocal = hostBindingId !== undefined;
-
-            const mcpCallInputData = isLocal
-              ? {
-                  bindingId: hostBindingId,
-                  serverId,
-                  toolName,
-                  arguments: argsData,
-                }
-              : {
-                  serverId,
-                  toolName,
-                  ...(bindingId ? { bindingId } : {}),
-                  arguments: argsData,
-                };
-            const mcpCallInputRef = `inline:${Buffer.from(JSON.stringify(mcpCallInputData)).toString('base64')}`;
-
-            const syntheticMcpStep: StepDefinition = {
-              stepId: mcpStepId,
-              stepType: isLocal ? 'host' : 'mcp',
-              operation: (isLocal ? 'host.mcp.call' : 'mcp.tool.call') as OperationId,
-              name: isLocal
-                ? `↪ ${serverId}.${toolName} (this computer)`
-                : `↪ MCP ${serverId}.${toolName}${bindingId ? ` (${bindingId})` : ''}`,
-              config: {},
-              tags: [
-                'dynamic',
-                'virtual_mcp_tool',
-                `parent:${agentStepDef.stepId}`,
-                `_toolId:${call.toolId}`,
-                `_toolCallId:${compactCallId}`,
-                `_serverId:${serverId}`,
-                `_toolName:${toolName}`,
-                ...(bindingId ? [`_bindingId:${bindingId}`] : []),
-                ...(hostBindingId ? [`_hostBindingId:${hostBindingId}`] : []),
-                ...(bindingOpTaskOnly ? ['_opTaskOnly'] : []),
-              ],
-              optional: false,
-              outputOptions: { displayToUser: true },
-              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
-            };
+            const { stepDef: syntheticMcpStep, inputRef: mcpCallInputRef } =
+              lowerIntegrationToolCall({
+                kind: 'mcp',
+                toolId: call.toolId,
+                parentStepId: agentStepDef.stepId,
+                loweredBy: 'virtual',
+                markerTags: ['virtual_mcp_tool'],
+                callTags: [`_toolCallId:${compactCallId}`],
+                next: [{ stepId: agentStepDef.stepId, priority: 50 }],
+                serverId,
+                toolName,
+                ...(bindingId ? { bindingId } : {}),
+                ...(hostBindingId ? { hostBindingId } : {}),
+                opTaskOnly: bindingOpTaskOnly,
+                args: argsData,
+              });
+            const mcpStepId = syntheticMcpStep.stepId;
 
             agentDef.steps.push(syntheticMcpStep);
 
@@ -1710,6 +1695,54 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               },
               stepId: mcpStepId,
               inputRef: mcpCallInputRef,
+              parentStepExecutionId: result.stepExecutionId as StepExecutionId,
+            });
+          } else if (agentLinkHalfIdOf(call.toolId) !== null && onSurface) {
+            // A question over an agent link (Plan 351 D7). The half comes from
+            // the tool id the surface recorded, never from the arguments, which
+            // carry the question alone.
+            const halfId = agentLinkHalfIdOf(call.toolId)!;
+            const linkInputData = { question: argsData['question'], halfId };
+            const linkInputRef = `inline:${Buffer.from(JSON.stringify(linkInputData)).toString('base64')}`;
+            const linkStepId =
+              `virtual_link_${halfId.replaceAll('-', '').slice(0, 12)}_${crypto.randomUUID().slice(0, 8)}` as StepId;
+            const syntheticLinkStep: StepDefinition = {
+              stepId: linkStepId,
+              stepType: 'agent',
+              operation: AGENT_LINK_ASK_OPERATION_ID as OperationId,
+              name: `↪ ${call.toolId}`,
+              config: {},
+              tags: [
+                'dynamic',
+                'virtual_agent_link',
+                `parent:${agentStepDef.stepId}`,
+                `_toolId:${call.toolId}`,
+                `_toolCallId:${compactCallId}`,
+              ],
+              optional: false,
+              outputOptions: { displayToUser: true },
+              onSuccess: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
+              onFailure: { next: [{ stepId: agentStepDef.stepId, priority: 50 }] },
+            };
+
+            agentDef.steps.push(syntheticLinkStep);
+
+            await persistDynamicStep(
+              redis,
+              result.tenantId as TenantId,
+              result.sessionId as SessionId,
+              syntheticLinkStep,
+            );
+
+            await scheduleStep({
+              context: {
+                tenantId: result.tenantId as TenantId,
+                runId: result.sessionId as SessionId,
+                agentDefinition: agentDef,
+                traceId: result.traceId as TraceId,
+              },
+              stepId: linkStepId,
+              inputRef: linkInputRef,
               parentStepExecutionId: result.stepExecutionId as StepExecutionId,
             });
           } else if (appletSpec?.appletMeta) {
@@ -1981,6 +2014,7 @@ function resolveAgentPoliciesFromStep(
   _agentOutput: AgentTurnOutput,
   agentRoleOverride?: 'assistant' | 'subagent',
   trigger?: string,
+  linked?: boolean,
 ): AgentRoleConfig {
   // The orchestrator assembles agentRole into the AgentTurnInput payload.
   // At decision time, we re-derive from the step config.
@@ -1994,6 +2028,7 @@ function resolveAgentPoliciesFromStep(
   const policies = resolveAgentPoliciesFromConfig(config, {
     agentRoleOverride,
     trigger,
+    ...(linked === true ? { linked: true } : {}),
   });
 
   return {

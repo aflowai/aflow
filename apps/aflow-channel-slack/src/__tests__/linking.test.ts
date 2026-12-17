@@ -54,6 +54,7 @@ const slack: SlackClient = {
   },
   updateMessage: () => Promise.resolve(),
   addReaction: () => Promise.resolve(),
+  parentOf: () => Promise.resolve(undefined),
   openSocketModeUrl: () => Promise.resolve('wss://example.invalid'),
 };
 
@@ -170,6 +171,7 @@ describe('the store', () => {
       '0004-thread-notes',
       '0005-posted-threads',
       '0006-current-spaces',
+      '0007-no-current-space',
     ]);
   });
 

@@ -4,6 +4,10 @@ Resolves `/run/outputs/<toolCallId>/<field>` virtual paths and persistent memory
 (`resolver.ts`). Consumed by memory `get`/`put` (`content.fromPath`), compute `inputPaths`,
 and the orchestrator output summaries (`outputSummary.ts`).
 
+A run-output result names its source: `sourceOperation` and `sourceToolCallId`.
+`memory.store.put` reports them with the first line of the copied content in `copiedFrom`.
+A model that names the wrong output id then sees which call it copied at write time.
+
 ## Invariant — one payload-aware reference semantics (Plan 186)
 
 A reference to a large value must resolve to the **full** value regardless of which syntax

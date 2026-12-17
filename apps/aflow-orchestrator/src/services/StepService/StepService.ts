@@ -12,7 +12,12 @@
  */
 import type { AflowError, SessionBlockedOn, StepUsageBreakdown } from '@aflow/schemas';
 import { getOrchestratorLogger } from '../../lib/orchestratorLogger.js';
-import { toUserFacingError, fromUnknownError } from '@aflow/schemas';
+import {
+  toUserFacingError,
+  fromUnknownError,
+  toFailedRunDisplay,
+  toFailedRunDisplayFromUnknown,
+} from '@aflow/schemas';
 import {
   atomicCompleteStep,
   type SessionHotState,
@@ -327,6 +332,9 @@ export async function waitForInput(
         },
       );
 
+  // The step's terminal status and the session's PAUSED status and pause type
+  // are one transaction. Written apart, a restart between them leaves a session
+  // RUNNING over a turn that has already finished, which no resume accepts.
   await atomicCompleteStep(
     deps.redis,
     ctx.tenantId,
@@ -364,6 +372,12 @@ export async function completeStep(
     additionalEvents?: SessionEvent[];
     eventMeta?: Record<string, unknown>;
     usage?: StepUsageBreakdown;
+    /**
+     * Forward the StepSucceeded to the parent session, as failStep forwards
+     * its StepFailed. A child agent turn sets it so the parent's stream holds
+     * the turn's usage and invoked tools.
+     */
+    forwardToParent?: boolean;
   },
 ): Promise<void> {
   const now = Date.now();
@@ -424,6 +438,15 @@ export async function completeStep(
     undefined,
     recoveryEvents,
   );
+
+  if (opts?.forwardToParent !== true) return;
+  try {
+    const { forwardEventToParent } =
+      await import('../SessionOrchestrator/handlers/forwardChildEvent.js');
+    await forwardEventToParent(deps.redis, ctx.tenantId, ctx.runId, stepSucceededEvent);
+  } catch {
+    // Best-effort forwarding
+  }
 }
 
 // ============================================================================
@@ -436,7 +459,11 @@ export async function completeStep(
  * This is the ONLY way to fail a step. It:
  *   1. Marks the step as FAILED in hot state
  *   2. Emits StepFailed event
- *   3. Optionally emits FlowRunFailed if this is a terminal failure
+ *   3. Emits SessionFailed when `runStateUpdates` fails the session, unless the
+ *      caller supplied its own in `additionalEvents`
+ *
+ * The chat folds a session's status from its events, never from hot state, so
+ * a session failed here without SessionFailed reads as running for good.
  */
 export async function failStep(
   deps: StepServiceDeps,
@@ -453,6 +480,11 @@ export async function failStep(
     eventMeta?: Record<string, unknown>;
     /** What the step spent before it failed; it is billed, so it counts toward the run. */
     usage?: StepUsageBreakdown;
+    /**
+     * Facts the failing guard recorded, carried on the SessionFailed this
+     * emits so the chat can name the reason (a loop guard's `rule` and `count`).
+     */
+    failureDetails?: Record<string, unknown>;
   },
 ): Promise<void> {
   const now = Date.now();
@@ -503,7 +535,30 @@ export async function failStep(
     },
   };
 
-  const allEvents: SessionEvent[] = [...(opts?.additionalEvents ?? []), stepFailedEvent];
+  const failsSession = opts?.runStateUpdates?.status === 'FAILED';
+  const callerFailedSession = (opts?.additionalEvents ?? []).some(
+    (event) => event.eventType === 'SessionFailed',
+  );
+  if (failsSession && opts.runStateUpdates?.endedAt === undefined) {
+    runUpdates.endedAt = now;
+  }
+  const sessionFailedEvents: SessionEvent[] =
+    failsSession && !callerFailedSession
+      ? [
+          buildSessionFailedEvent(ctx, error, now, {
+            ...(opts.errorRef ? { errorRef: opts.errorRef } : {}),
+            ...(opts.classification ? { classification: opts.classification } : {}),
+            ...(opts.retryable !== undefined ? { retryable: opts.retryable } : {}),
+            ...(opts.failureDetails ? { failureDetails: opts.failureDetails } : {}),
+          }),
+        ]
+      : [];
+
+  const allEvents: SessionEvent[] = [
+    ...(opts?.additionalEvents ?? []),
+    stepFailedEvent,
+    ...sessionFailedEvents,
+  ];
 
   // Build recovery events for step failure
   // Check if run status is changing (terminal failure)
@@ -582,11 +637,17 @@ export async function applyOutputAndComplete(
       currentRuntimeState,
       ctx.agentDef,
       ctx.stepDef.stepId,
-      ctx.stepExecutionId,
+      {
+        tenantId: ctx.tenantId,
+        sessionId: ctx.runId,
+        stepExecutionId: ctx.stepExecutionId,
+        attempt: ctx.attempt,
+      },
       opts?.outputRef,
       opts?.isTerminalStep ?? false,
       now,
     );
+    if (result.unreadOutput) throw result.unreadOutput;
     updatedState = result.updatedState;
     patch = result.patch;
   }
@@ -606,6 +667,59 @@ export async function applyOutputAndComplete(
 // ============================================================================
 // buildUserError — construct a UserFacingError from available error info
 // ============================================================================
+
+function buildSessionFailedEvent(
+  ctx: StepContext,
+  error: { code: string; message: string },
+  now: number,
+  failure: {
+    errorRef?: string;
+    classification?: AflowError['classification'];
+    retryable?: boolean;
+    failureDetails?: Record<string, unknown>;
+  },
+): SessionEvent {
+  const context = {
+    runId: ctx.runId,
+    traceId: ctx.traceId,
+    stepId: ctx.stepDef.stepId,
+    attempt: ctx.attempt,
+    includeDebug: true,
+  };
+  const display = failure.classification
+    ? toFailedRunDisplay(
+        {
+          code: error.code,
+          message: error.message,
+          classification: failure.classification,
+          retryable: failure.retryable ?? false,
+          timestamp: new Date(now).toISOString(),
+        },
+        context,
+      )
+    : toFailedRunDisplayFromUnknown(new Error(error.message), context);
+  return {
+    eventId: generateEventId(),
+    eventType: 'SessionFailed',
+    timestamp: now,
+    sessionId: ctx.runId,
+    stepId: ctx.stepDef.stepId,
+    stepExecutionId: ctx.stepExecutionId,
+    stepType: ctx.stepDef.stepType,
+    attempt: ctx.attempt,
+    ...(failure.errorRef ? { errorRef: failure.errorRef } : {}),
+    metadata: {
+      stepName: ctx.stepDef.name ?? ctx.stepDef.stepId,
+      operationId: ctx.stepDef.operation,
+      errorCode: error.code,
+      errorMessage: display.errorMessage,
+      ...(failure.classification ? { errorClassification: failure.classification } : {}),
+      ...(failure.retryable !== undefined ? { retryable: failure.retryable } : {}),
+      ...(failure.failureDetails ? { failureDetails: failure.failureDetails } : {}),
+      ...(display.userError ? { userError: display.userError } : {}),
+    },
+  };
+}
 
 function buildUserError(
   error: { code: string; message: string },

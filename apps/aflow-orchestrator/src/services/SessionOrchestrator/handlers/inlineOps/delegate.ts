@@ -352,6 +352,18 @@ export async function handleDelegateInline(args: InlineHandlerArgs): Promise<voi
       // Propagate actorContext so child run has it for nested subflows
       ...(parentState?.actorContextJson ? { actorContextJson: parentState.actorContextJson } : {}),
       activatedByPerson,
+      // A sub-agent works for the same chat, so its tool calls carry it too.
+      ...(parentState?.chatId !== undefined ? { chatId: parentState.chatId } : {}),
+      // A session a linked session delegates to works for the same question,
+      // so it asks no person and parks no write either (Plan 351 D5).
+      ...(parentState?.linkCallerJson !== undefined
+        ? { linkCallerJson: parentState.linkCallerJson }
+        : {}),
+      // Its turns count against the question's ceiling too (Plan 351 D9,
+      // P5), so delegating cannot widen the 12 turns a question carries.
+      ...(parentState?.linkTurnBudget !== undefined && parentState.linkTurnsOf !== undefined
+        ? { linkTurnBudget: parentState.linkTurnBudget, linkTurnsOf: parentState.linkTurnsOf }
+        : {}),
       // A session a dry run's session delegates to holds its writes too.
       ...(parentDryRun.kind === 'dry_run'
         ? {

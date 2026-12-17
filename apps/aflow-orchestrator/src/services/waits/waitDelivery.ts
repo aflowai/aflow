@@ -20,8 +20,11 @@ import {
 import {
   claimEndedWaits,
   describeWaitOutcome,
+  describeWake,
   isLiveConversation,
   rehydratePausedRunIfAbsent,
+  settleWake,
+  takeWake,
 } from '@aflow/cybernetic-runtime';
 import {
   backgroundWorkVerboseLogsEnabled,
@@ -34,6 +37,7 @@ import {
   backgroundTaskControlPlane,
   holdsPlanNodeWait,
   WAIT_OUTCOME_ACTOR_ID,
+  WAKE_ACTOR_ID,
   type TenantId,
 } from '@aflow/schemas';
 import { queueMessageForNextTurn } from '../SessionOrchestrator/helpers/queuedMessage.js';
@@ -55,8 +59,10 @@ export const WAIT_DELIVERY_TASK_ID = 'orchestrator.wait_delivery';
  * `renewed` is an owner's wait whose window closed: nothing is posted, and the
  * next one is declared. `not_owner` is a wait kept for a conversation that no
  * longer owns its pull request: nothing is posted, and none is declared.
+ * `superseded` is a wake cancelled or replaced under its key: nothing is posted.
  */
-export type WaitDelivery = 'woke' | 'told' | 'session_gone' | 'retry' | 'renewed' | 'not_owner';
+export type WaitDelivery =
+  'woke' | 'told' | 'session_gone' | 'retry' | 'renewed' | 'not_owner' | 'superseded';
 
 /**
  * Where the next owner wait counts from. After an event, just past the last
@@ -112,6 +118,7 @@ async function deliverOwnerWait(deps: HarnessDeps, ended: EndedWait): Promise<Wa
  * its next turn.
  */
 export async function deliverEndedWait(deps: HarnessDeps, ended: EndedWait): Promise<WaitDelivery> {
+  if (ended.registration.wake !== undefined) return deliverWake(deps, ended);
   if (ended.registration.owner === undefined) return deliverToWaiter(deps, ended);
   return ended.registration.kind === PLAN_NODE_STATUS_CHANGED
     ? deliverPlanNodeHold(deps, ended)
@@ -149,10 +156,36 @@ async function deliverPlanNodeHold(deps: HarnessDeps, ended: EndedWait): Promise
   return deliverToWaiter(deps, ended, body);
 }
 
+/**
+ * A conversation's own wake came due. It is delivered only where it still
+ * holds its slot, so a cancelled or superseded wake posts nothing. One taken
+ * is committed: its retry still delivers it.
+ *
+ * A wake whose conversation has ended has no next turn to start. It is
+ * `session_gone`, and the cycle logs it as undelivered with its key.
+ */
+async function deliverWake(deps: HarnessDeps, ended: EndedWait): Promise<WaitDelivery> {
+  const { registration } = ended;
+  if (!(await takeWake(deps.redis, registration))) return 'superseded';
+  const delivered = (await isLiveConversation(
+    deps.db,
+    registration.tenantId,
+    registration.sessionId,
+  ))
+    ? await deliverToWaiter(deps, ended, describeWake(registration, ended.outcome), WAKE_AUTHOR)
+    : 'session_gone';
+  if (delivered !== 'retry') await settleWake(deps.redis, registration);
+  return delivered;
+}
+
+const WAIT_AUTHOR = { actorUserId: WAIT_OUTCOME_ACTOR_ID, actorDisplayName: 'Wait' };
+const WAKE_AUTHOR = { actorUserId: WAKE_ACTOR_ID, actorDisplayName: 'Wake' };
+
 async function deliverToWaiter(
   deps: HarnessDeps,
   ended: EndedWait,
   body: string = describeWaitOutcome(ended.registration, ended.outcome),
+  author: { actorUserId: string; actorDisplayName: string } = WAIT_AUTHOR,
 ): Promise<WaitDelivery> {
   const { registration } = ended;
   const tenantId = registration.tenantId as TenantId;
@@ -161,8 +194,7 @@ async function deliverToWaiter(
       tenantId,
       sessionId: registration.sessionId,
       deliveryKey: `wait:${registration.waitId}`,
-      actorUserId: WAIT_OUTCOME_ACTOR_ID,
-      actorDisplayName: 'Wait',
+      ...author,
       body,
     });
   let posted = await post();
@@ -228,7 +260,16 @@ export async function runWaitDeliveryCycle(
       }
       await settleEndedWait(redis, wait.registration.waitId);
       processed++;
-      if (delivery === 'session_gone' || backgroundWorkVerboseLogsEnabled()) {
+      const { wake } = wait.registration;
+      if (wake !== undefined && delivery === 'session_gone') {
+        deps.logger.warn('[wait-delivery] wake undelivered: its conversation has ended', {
+          waitId: wait.registration.waitId,
+          tenantId: wait.registration.tenantId,
+          sessionId: wait.registration.sessionId,
+          key: wake.key,
+          dueAt: new Date(wait.registration.closesAt).toISOString(),
+        });
+      } else if (delivery === 'session_gone' || backgroundWorkVerboseLogsEnabled()) {
         deps.logger.info('[wait-delivery] wait ended', {
           waitId: wait.registration.waitId,
           kind: wait.registration.kind,

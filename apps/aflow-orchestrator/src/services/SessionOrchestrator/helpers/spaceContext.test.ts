@@ -2,21 +2,28 @@ import { describe, it, expect } from 'vitest';
 import {
   SpaceContextMemorySectionSchema,
   SpaceContextHostFoldersSectionSchema,
+  SpaceContextSchema,
+  projectSpaceContextForModel,
+  type SpaceContext,
 } from '@aflow/schemas';
 import type { MemoryDerivation } from '@aflow/database';
 import {
   buildIndexNoteSection,
+  buildTriggersSection,
   COMPUTE_GUIDANCE,
   hostFolderEntry,
   HOST_FOLDERS_GUIDANCE,
   MEMORY_GUIDANCE,
   mergeHostHarnesses,
   readCachedSpaceContext,
-  stepTypeInvalidatesSpaceContext,
+  stepResultInvalidatesSpaceContext,
   type IndexNoteRow,
+  type TriggerScheduleRow,
+  type TriggerWebhookRow,
 } from './spaceContext.js';
+import { spaceContextShape } from './spaceContextShape.js';
 
-describe('stepTypeInvalidatesSpaceContext', () => {
+describe('stepResultInvalidatesSpaceContext', () => {
   it('invalidates for every step type that mutates space-visible state', () => {
     // A memory/api/workflow step writes docs/integrations/skills; a compute
     // workspace flush writes memory docs (possibly /index.md) yet completes as
@@ -25,13 +32,41 @@ describe('stepTypeInvalidatesSpaceContext', () => {
     // instantiate/act) changes the applets section's installed set and
     // live-instance counts, so it invalidates as well.
     for (const st of ['memory', 'api', 'workflow', 'compute', 'ui']) {
-      expect(stepTypeInvalidatesSpaceContext(st)).toBe(true);
+      expect(stepResultInvalidatesSpaceContext({ stepType: st, operationId: 'x.y.z' })).toBe(true);
     }
   });
 
-  it('does not invalidate for step types that never mutate space-visible state', () => {
+  it('invalidates for an agent create, update or archive, so the agents section stays whole', () => {
+    for (const op of ['agent.manage.create', 'agent.manage.update', 'agent.manage.delete']) {
+      expect(stepResultInvalidatesSpaceContext({ stepType: 'agent', operationId: op })).toBe(true);
+    }
+  });
+
+  it('invalidates for a skill install, update or archive an agent step makes, so the skills section stays whole', () => {
+    // A skill is a memory document under /workflows, so each step that writes
+    // one is a workflow or memory step. store.listing.install and
+    // store.listing.update move the generation inside the Store execution.
+    for (const [stepType, operationId] of [
+      ['workflow', 'workflow.manage.put'],
+      ['workflow', 'workflow.manage.patch'],
+      ['memory', 'memory.store.put'],
+      ['memory', 'memory.store.delete'],
+    ] as const) {
+      expect(stepResultInvalidatesSpaceContext({ stepType, operationId })).toBe(true);
+    }
+  });
+
+  it('does not invalidate for results that never mutate space-visible state', () => {
     for (const st of ['agent', 'user', 'code', 'unknown']) {
-      expect(stepTypeInvalidatesSpaceContext(st)).toBe(false);
+      expect(stepResultInvalidatesSpaceContext({ stepType: st, operationId: 'x.y.z' })).toBe(false);
+    }
+    for (const op of [
+      'agent.manage.get',
+      'agent.manage.list',
+      'agent.manage.validate',
+      'agent.control.delegate',
+    ]) {
+      expect(stepResultInvalidatesSpaceContext({ stepType: 'agent', operationId: op })).toBe(false);
     }
   });
 });
@@ -284,6 +319,85 @@ describe('buildIndexNoteSection — reads the projection column, marks resolutio
   });
 });
 
+describe('buildTriggersSection — no firing time in the stable tier (Plan 352 §4)', () => {
+  const schedule = (fired: { next: string; last?: string }): TriggerScheduleRow => ({
+    id: 'sched-1',
+    name: 'Nightly report',
+    kind: 'cron',
+    cronExpression: '0 2 * * *',
+    timezone: 'UTC',
+    nextFireAt: new Date(fired.next),
+    lastFiredAt: fired.last ? new Date(fired.last) : null,
+    status: 'active',
+    targetSystemRole: 'runner',
+    targetAgentId: null,
+    createdBySessionId: null,
+  });
+  const hook = (lastReceivedAt: string | null): TriggerWebhookRow => ({
+    id: 'hook-1',
+    name: 'Inbound order',
+    status: 'active',
+    lastReceivedAt: lastReceivedAt ? new Date(lastReceivedAt) : null,
+    targetSystemRole: null,
+    targetAgentId: 'agent-1',
+  });
+  const contextFrom = (section: ReturnType<typeof buildTriggersSection>): SpaceContext =>
+    SpaceContextSchema.parse({
+      version: 1,
+      space: { id: '00000000-0000-4000-8000-000000000001', slug: 's', name: 'S' },
+      ...(section.triggers ? { triggers: section.triggers } : {}),
+      ...(section.triggerTimes ? { triggerTimes: section.triggerTimes } : {}),
+    });
+  // The executor renders an object block as this exact JSON in the stable tier.
+  const renderedBlock = (context: SpaceContext, role: 'helmsman' | 'runner') =>
+    JSON.stringify(projectSpaceContextForModel(context, role));
+
+  const beforeFiring = buildTriggersSection(
+    [schedule({ next: '2026-12-15T02:00:00Z' })],
+    [hook(null)],
+  );
+  const afterFiring = buildTriggersSection(
+    [schedule({ next: '2026-12-16T02:00:00Z', last: '2026-12-15T02:00:03Z' })],
+    [hook('2026-12-15T09:14:00Z')],
+  );
+
+  it('changes no byte of the rendered SpaceContext block when a trigger fires', () => {
+    for (const role of ['helmsman', 'runner'] as const) {
+      expect(renderedBlock(contextFrom(afterFiring), role)).toBe(
+        renderedBlock(contextFrom(beforeFiring), role),
+      );
+    }
+  });
+
+  it('keeps each trigger name, schedule and target in the block, and no time', () => {
+    const block = renderedBlock(contextFrom(afterFiring), 'helmsman');
+    expect(block).toContain('Nightly report');
+    expect(block).toContain('0 2 * * * (UTC)');
+    expect(block).toContain('"target":"runner"');
+    expect(block).toContain('Inbound order');
+    expect(block).not.toMatch(/nextFireAt|lastFiredAt|triggerTimes|2026-12-1/);
+  });
+
+  it('carries the times apart from the section, for the tail note', () => {
+    expect(afterFiring.triggerTimes).toEqual([
+      {
+        id: 'sched-1',
+        name: 'Nightly report',
+        nextFireAt: '2026-12-16T02:00:00.000Z',
+        lastFiredAt: '2026-12-15T02:00:03.000Z',
+      },
+      { id: 'hook-1', name: 'Inbound order', lastFiredAt: '2026-12-15T09:14:00.000Z' },
+    ]);
+    expect(beforeFiring.triggerTimes).toEqual([
+      { id: 'sched-1', name: 'Nightly report', nextFireAt: '2026-12-15T02:00:00.000Z' },
+    ]);
+  });
+
+  it('builds nothing for a space with no triggers', () => {
+    expect(buildTriggersSection([], [])).toEqual({});
+  });
+});
+
 describe('readCachedSpaceContext — generation freshness', () => {
   const cached = (gen?: number) => ({
     spaceContextJson: JSON.stringify({
@@ -291,11 +405,22 @@ describe('readCachedSpaceContext — generation freshness', () => {
       space: { id: '00000000-0000-4000-8000-000000000001', slug: 's', name: 'S' },
     }),
     spaceContextBuiltAt: Date.now(),
+    spaceContextShape: spaceContextShape(),
     ...(gen !== undefined ? { spaceContextGen: gen } : {}),
   });
 
   it('reuses the cache when the cached gen matches the current gen', () => {
     expect(readCachedSpaceContext(cached(3), 3)).toBeDefined();
+  });
+
+  it('rebuilds a cache built in another shape, though it parses and is fresh', () => {
+    // A context built before a deploy added a section parses as the current
+    // schema, because each section is optional. Only the shape tells them apart.
+    const before = { ...cached(3), spaceContextShape: 'shape-before-deploy' };
+    expect(SpaceContextSchema.safeParse(JSON.parse(before.spaceContextJson)).success).toBe(true);
+    expect(readCachedSpaceContext(before, 3)).toBeUndefined();
+    const { spaceContextShape: _shape, ...unstamped } = cached(3);
+    expect(readCachedSpaceContext(unstamped, 3)).toBeUndefined();
   });
 
   it('rebuilds a cached skill inventory that does not satisfy the current context schema', () => {

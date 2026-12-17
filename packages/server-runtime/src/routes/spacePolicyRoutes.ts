@@ -1,6 +1,6 @@
 /**
- * Space policy endpoints — rules, compute, coding lane, write approval and
- * autonomy.
+ * Space policy endpoints — rules, compute, coding lane, write approval, local
+ * servers and autonomy.
  *
  * Each policy is one column on `spaces` behind an identical read/replace pair,
  * so the routes are generated from a single definition per policy.
@@ -25,7 +25,7 @@ import {
   SpaceWriteApprovalPolicySchema,
 } from '@aflow/schemas';
 import { readComputeAvailability } from '../services/computeAvailability.js';
-import { ErrorSchema } from './spacesShared.js';
+import { ErrorSchema, LOCAL_SERVERS_EDITION_REFUSAL } from './spacesShared.js';
 import type { EditionDescriptor } from '@aflow/schemas';
 
 type TenantId = Parameters<typeof createTenantContext>[0];
@@ -291,6 +291,32 @@ export const spacePolicyRoutes: FastifyPluginAsync = async (fastify) => {
         .set({ writePolicy: value, updatedAt: new Date() })
         .where(eq(spaces.id, spaceId))
         .returning({ writePolicy: spaces.writePolicy }),
+  });
+
+  registerPolicy({
+    path: '/:spaceId/local-servers',
+    field: 'allowLocalServers',
+    readSummary: "Get whether the space's API integrations may call servers on this machine",
+    writeSummary: "Set whether the space's API integrations may call servers on this machine",
+    value: z.boolean(),
+    body: z.boolean(),
+    // Loopback is the operator's own machine only in the local edition; in the
+    // hosted one it is the platform's processes and the executor never honours
+    // the setting. Turning it off is accepted everywhere.
+    guard: (value, edition) =>
+      value && edition.edition !== 'community-local' ? LOCAL_SERVERS_EDITION_REFUSAL : null,
+    select: (tx, spaceId) =>
+      tx
+        .select({ allowLocalServers: spaces.allowLocalServers })
+        .from(spaces)
+        .where(eq(spaces.id, spaceId))
+        .limit(1),
+    update: (tx, spaceId, value) =>
+      tx
+        .update(spaces)
+        .set({ allowLocalServers: value, updatedAt: new Date() })
+        .where(eq(spaces.id, spaceId))
+        .returning({ allowLocalServers: spaces.allowLocalServers }),
   });
 
   registerPolicy({

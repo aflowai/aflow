@@ -243,6 +243,21 @@ export const AiUserInputOriginSchema = z.enum(['run_wakeup', 'room_message']);
 export type AiUserInputOrigin = z.infer<typeof AiUserInputOriginSchema>;
 
 /**
+ * Where an atom came from. `attention_update` is the volatile tier appended
+ * after the newest message as a marked user-role message (Plan 352 §5.1). It is
+ * neither a request nor a reply, so nothing that reads `user_input` counts it.
+ */
+export const AiAtomSourceKindSchema = z.enum([
+  'user_input',
+  'assistant_turn',
+  'tool_result',
+  'cleared_summary',
+  'compaction_restore',
+  'attention_update',
+]);
+export type AiAtomSourceKind = z.infer<typeof AiAtomSourceKindSchema>;
+
+/**
  * An atomic message unit stored in the conversation state.
  * Each atom has a stable sourceId for idempotent append.
  */
@@ -255,13 +270,7 @@ export const AiMessageAtomV1Schema = z.object({
   /** Stable idempotency key for this atom */
   sourceId: z.string(),
   /** Classification of the source */
-  sourceKind: z.enum([
-    'user_input',
-    'assistant_turn',
-    'tool_result',
-    'cleared_summary',
-    'compaction_restore',
-  ]),
+  sourceKind: AiAtomSourceKindSchema,
   /** Set only on a `user_input` atom that is not a direct request. */
   inputOrigin: AiUserInputOriginSchema.optional(),
   /** The actual message content */
@@ -370,15 +379,7 @@ export const AiConversationStateV1Schema = z.object({
             ref: z.string(),
             /** Denormalized role for quick filtering */
             role: AiRoleSchema,
-            sourceKind: z
-              .enum([
-                'user_input',
-                'assistant_turn',
-                'tool_result',
-                'cleared_summary',
-                'compaction_restore',
-              ])
-              .optional(),
+            sourceKind: AiAtomSourceKindSchema.optional(),
             /** Denormalized from the atom, so retention finds the current run from refs alone. */
             inputOrigin: AiUserInputOriginSchema.optional(),
             /** Content hash for dedup/diffing */
@@ -394,6 +395,19 @@ export const AiConversationStateV1Schema = z.object({
     .default({ atoms: [], maxAtomsStructural: MAX_ATOMS_STRUCTURAL }),
 
   clearing: AiClearingStateV1Schema.optional(),
+
+  /**
+   * The volatile tier as last appended to history (Plan 352 §5.1): each item's
+   * key and the hash of its text, and the compaction count at that copy. The
+   * next copy holds only the items that appeared, changed or went, unless a
+   * compaction has run since, when it holds the whole tier again.
+   */
+  attentionCopy: z
+    .object({
+      compactionCount: z.number().int().nonnegative(),
+      items: z.array(z.object({ key: z.string(), hash: z.string() })),
+    })
+    .optional(),
 
   /** Tracks progressive summarization compaction cycles. */
   compaction: z
@@ -440,6 +454,16 @@ export const PinnedStateSchema = z.object({
         variableKey: z.string(),
         ref: z.string().optional(),
         summary: z.string().optional(),
+      }),
+    )
+    .optional(),
+  /** Memory documents the agent wrote with memory.store.put in a compacted range — from the put receipt. */
+  notesWritten: z
+    .array(
+      z.object({
+        path: z.string(),
+        firstLine: z.string().optional(),
+        fromTurn: z.number().int(),
       }),
     )
     .optional(),

@@ -4,7 +4,7 @@ import { SkillBundleSchema, STORE_DESCRIPTION_MAX_CHARS } from '../cybernetic/sk
 import {
   ConnectorCatalogEntrySchema,
   ConnectorHonestyLabelSchema,
-  IntegrationSourceKindSchema,
+  ConnectorSourceKindSchema,
   McpConnectorCatalogEntrySchema,
 } from '../integrations/index.js';
 import { IconRefSchema } from './iconRef.js';
@@ -168,7 +168,7 @@ export type CatalogSpaceEntry = z.infer<typeof CatalogSpaceEntrySchema>;
 // enforced by the union's superRefine through CatalogConnectorEntrySchema.
 const CatalogConnectorEntryMemberSchema = CatalogEntryEnvelopeSchema.extend({
   kind: z.literal('connector'),
-  sourceKind: IntegrationSourceKindSchema,
+  sourceKind: ConnectorSourceKindSchema,
   payload: z.union([ConnectorCatalogEntrySchema, McpConnectorCatalogEntrySchema]),
 });
 

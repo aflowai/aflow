@@ -12,12 +12,15 @@
  * 3. Is it a reply under a card? The card answers it, and free text approves
  *    nothing.
  * 4. Otherwise it is the conversation's: a late message asks first, a new one
- *    starts a Helmsman conversation, and a reply in its thread continues it.
+ *    that names a space starts a Helmsman conversation there, one that names
+ *    none goes to the decision step, which starts it or asks which space it
+ *    is for, and a reply in its thread continues it.
  *
  * A message that reaches 3 or 4 gets a 👀 reaction first, so the operator sees
  * it has arrived. A redelivered event stops at 1 and gets none.
  *
- * A tap is a late message's **Run it now** or **Discard**, or a card's button.
+ * A tap is on **Not this one** or its select, on a held message's question,
+ * late or asking for a space, or on a card's button.
  */
 import { answerCardReply, answerCardTap, type CardOutcome, type CardTap } from './cardActions.js';
 import type { ChannelSlackConfig } from './config.js';
@@ -26,6 +29,7 @@ import type { AflowApi } from './aflowApi.js';
 import { LINK_REPLIES, linkOnMessage } from './linking.js';
 import type { SlackClient } from './slack.js';
 import type { DirectMessage, SocketModeLog } from './socketMode.js';
+import { isPickAction } from './spacePick.js';
 import type { ChannelStore } from './store.js';
 
 export interface InboundDeps {
@@ -110,6 +114,7 @@ export async function answerTap(
   tap: CardTap,
   deps: Pick<InboundDeps, 'store' | 'slack' | 'api' | 'conversations'>,
 ): Promise<CardOutcome | ConversationResult> {
-  if (deps.conversations.isLateQuestion(tap)) return deps.conversations.answerLateTap(tap);
+  if (isPickAction(tap.actionId)) return deps.conversations.answerPickTap(tap);
+  if (deps.conversations.isHeldQuestion(tap)) return deps.conversations.answerQuestionTap(tap);
   return answerCardTap(tap, { store: deps.store, slack: deps.slack, api: deps.api });
 }

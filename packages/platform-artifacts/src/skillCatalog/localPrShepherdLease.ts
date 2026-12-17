@@ -45,6 +45,7 @@ const LEASED_WORK = [
   'read-failure-log-3',
   'classify-failure',
   'rerun-jobs',
+  'read-rerun',
   ...COMMISSIONS,
   'publish',
   // The claim on a head is written before any merge is asked for.

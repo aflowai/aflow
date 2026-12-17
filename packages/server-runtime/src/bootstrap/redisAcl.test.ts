@@ -10,6 +10,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  harnessBridgeBindingKey,
+  harnessBridgeCallKey,
+  harnessBridgeCallsKey,
   writeApprovalSpentKey,
   browserAskKey,
   browserHandoffKey,
@@ -24,6 +27,31 @@ const acl = renderRedisAcl({
   hostPassword: 'h'.repeat(32),
 });
 const hostLine = acl.split('\n').find((l) => l.startsWith('user hostexec')) ?? '';
+
+/** The host's key patterns by what they admit: `~` and `%RW~` both ways, `%R~` and `%W~` one. */
+const keyRules = hostLine
+  .split(' ')
+  .filter((rule) => rule.startsWith('~') || rule.startsWith('%'))
+  .map((rule) => {
+    const [access = '', pattern = ''] = rule.startsWith('~')
+      ? ['RW', rule.slice(1)]
+      : rule.slice(1).split('~');
+    return { access, pattern };
+  });
+
+/** Redis glob matching for the `*` the grant's patterns use. */
+function globMatches(pattern: string, key: string): boolean {
+  const source = pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${source.join('.*')}$`).test(key);
+}
+
+function readable(key: string): boolean {
+  return keyRules.some((rule) => rule.access.includes('R') && globMatches(rule.pattern, key));
+}
+
+function writable(key: string): boolean {
+  return keyRules.some((rule) => rule.access.includes('W') && globMatches(rule.pattern, key));
+}
 
 describe('redis acl', () => {
   it('gives the appliance services a password where they previously had none', () => {
@@ -46,6 +74,31 @@ describe('redis acl', () => {
     // minted; a credential that could write one could approve its own push.
     const patterns = hostLine.split(' ').filter((rule) => rule.includes('aflow:write-approval'));
     expect(patterns).toEqual(['%R~aflow:write-approval:*']);
+  });
+
+  it("reads a bridged call's answer and cannot write one", () => {
+    // A harness reads the orchestrator's answer to each call it made through
+    // its bridge. A credential that could write the record could forge that
+    // answer, so the family is read-only.
+    const rules = hostLine.split(' ');
+    expect(rules.filter((rule) => rule.includes('harness-bridge'))).toEqual([
+      '%R~aflow:harness-bridge:*',
+    ]);
+    expect(rules).not.toContain('~aflow:harness-bridge:*');
+    expect(rules).not.toContain('%W~aflow:harness-bridge:*');
+    expect(rules).not.toContain('%RW~aflow:harness-bridge:*');
+    const record = harnessBridgeCallKey('t', 'step', 'hbc_x');
+    expect(writable(record)).toBe(false);
+    expect(readable(record)).toBe(true);
+  });
+
+  it("reaches neither the step token's hash nor the surface it is checked against", () => {
+    // Read-only would still let a stolen host credential read the token's hash
+    // and the judged surface, so they sit in a family no host pattern matches.
+    for (const key of [harnessBridgeBindingKey('t', 'step'), harnessBridgeCallsKey('t', 'step')]) {
+      expect(readable(key)).toBe(false);
+      expect(writable(key)).toBe(false);
+    }
   });
 
   it('writes the records beside a browser approval, which sit outside the grant family', () => {

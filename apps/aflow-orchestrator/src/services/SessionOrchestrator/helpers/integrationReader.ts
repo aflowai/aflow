@@ -5,12 +5,18 @@ import {
   apiDefinitions,
   createTenantContext,
   getDatabase,
+  listAgentLinkHalves,
   oauthTokens,
   mcpServerBindings,
   mcpServerDefinitions,
   withTenantSchema,
 } from '@aflow/database';
 import {
+  agentLinkCallName,
+  agentLinkCard,
+  agentLinkLiveness,
+  agentLinkToolInputSchema,
+  AGENT_LINK_TOOL_NAME,
   applyToolFilter,
   buildIntegrationToolId,
   isSimulatedFulfillment,
@@ -69,7 +75,26 @@ interface McpIntegrationRow {
   bindingsForDefinition: number;
 }
 
-type IntegrationRow = ApiIntegrationRow | McpIntegrationRow;
+/**
+ * One link half the space holds (Plan 351). The peer space is the definition,
+ * and the half is the binding: `integrationId` is the peer space id and
+ * `bindingId` the half id.
+ */
+interface AgentLinkIntegrationRow {
+  sourceKind: 'agent';
+  peerSpaceId: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  binding: {
+    bindingId: string;
+    ask: boolean;
+    /** The peer's half naming this space, or null when it has bound none. */
+    peerHalf: { ask: boolean; answer: boolean } | null;
+  };
+}
+
+type IntegrationRow = ApiIntegrationRow | McpIntegrationRow | AgentLinkIntegrationRow;
 
 export interface IntegrationScopeFilter {
   /** When provided, only include these source kinds. */
@@ -104,7 +129,10 @@ export interface IntegrationToolDiagnostic {
     | 'binding_disabled'
     | 'credential_missing'
     | 'credential_expired'
-    | 'unpinned';
+    | 'unpinned'
+    | 'link_ask_off'
+    | 'awaiting_peer'
+    | 'peer_answer_off';
   detail: string;
 }
 
@@ -129,8 +157,52 @@ export async function readIntegrations(
   spaceId: string,
   filter: IntegrationScopeFilter = {},
 ): Promise<IntegrationReadResult> {
-  const rows = await loadIntegrationRows(tenantId, spaceId);
-  return buildResult(rows, filter);
+  // Links are read only for a caller that names `agent`: every other reader
+  // reports API and MCP integrations to a contract that knows no other kind.
+  const readsLinks = filter.sourceKinds?.includes('agent') === true;
+  const [rows, linkRows] = await Promise.all([
+    loadIntegrationRows(tenantId, spaceId),
+    readsLinks ? loadAgentLinkRows(tenantId, spaceId) : Promise.resolve([]),
+  ]);
+  return buildResult([...rows, ...linkRows], filter);
+}
+
+async function loadAgentLinkRows(
+  tenantId: TenantId,
+  spaceId: string,
+): Promise<AgentLinkIntegrationRow[]> {
+  const halves = await listAgentLinkHalves(getDatabase(), tenantId, spaceId);
+  return halves.map(({ half, peer, peerHalf }) => ({
+    sourceKind: 'agent',
+    peerSpaceId: peer.id,
+    name: peer.name,
+    slug: peer.slug,
+    description: peer.description,
+    binding: {
+      bindingId: half.id,
+      ask: half.ask,
+      peerHalf: peerHalf ? { ask: peerHalf.ask, answer: peerHalf.answer } : null,
+    },
+  }));
+}
+
+/** An API or MCP descriptor, as the readers that report those two kinds alone take it. */
+export type ApiOrMcpDescriptor = IntegrationDescriptor & {
+  sourceKind: 'api' | 'mcp';
+  status: Exclude<IntegrationStatus, 'awaiting_peer'>;
+};
+
+/**
+ * The API and MCP descriptors of a read. A reader that names no `agent` in its
+ * filter gets no link from `readIntegrations`, so this drops nothing there. It
+ * states in the type what that reader's output contract holds.
+ */
+export function apiAndMcpDescriptors(
+  descriptors: readonly IntegrationDescriptor[],
+): ApiOrMcpDescriptor[] {
+  return descriptors.filter(
+    (d): d is ApiOrMcpDescriptor => d.sourceKind !== 'agent' && d.status !== 'awaiting_peer',
+  );
 }
 
 // ============================================================================
@@ -390,7 +462,7 @@ export function buildResult(
   for (const row of rows) {
     if (sourceKindFilter && !sourceKindFilter.has(row.sourceKind)) continue;
 
-    const integrationId = row.sourceKind === 'api' ? row.apiId : row.serverId;
+    const integrationId = integrationIdOf(row);
 
     // Resolve the allow decision once per row. `toolFilter` is the per-tool
     // narrowing (null = no narrowing). When `allowIndex` is set and this row
@@ -421,7 +493,7 @@ export function buildResult(
     // need to emit IntegrationToolDescriptors for the bound case.
     const toolNames = listToolNames(row);
 
-    const useQualifiedName = row.bindingsForDefinition > 1;
+    const useQualifiedName = row.sourceKind !== 'agent' && row.bindingsForDefinition > 1;
     const allowedToolFilter = allow.toolFilter;
 
     const visibleToolNames =
@@ -432,7 +504,11 @@ export function buildResult(
       integrationId,
       ...(row.binding ? { bindingId: row.binding.bindingId } : {}),
       name: row.name,
-      ...(row.description ? { description: row.description } : {}),
+      ...(row.sourceKind === 'agent'
+        ? { description: agentLinkCard(row) }
+        : row.description
+          ? { description: row.description }
+          : {}),
       status,
       toolCount: status === 'bound' ? visibleToolNames.length : 0,
       ...(credentialStatus ? { credentialStatus } : {}),
@@ -452,7 +528,20 @@ export function buildResult(
 
     if (status !== 'bound' || !row.binding) continue;
 
-    if (row.sourceKind === 'api') {
+    if (row.sourceKind === 'agent') {
+      // One tool per live link, carded from the peer space's own row (D3).
+      tools.push({
+        sourceKind: 'agent',
+        integrationId: row.peerSpaceId,
+        bindingId: row.binding.bindingId,
+        toolName: AGENT_LINK_TOOL_NAME,
+        callName: agentLinkCallName(row.slug),
+        toolId: buildIntegrationToolId('agent', row.binding.bindingId, AGENT_LINK_TOOL_NAME),
+        name: agentLinkCallName(row.slug),
+        description: agentLinkCard(row),
+        inputSchema: agentLinkToolInputSchema(),
+      });
+    } else if (row.sourceKind === 'api') {
       for (const endpoint of row.endpoints) {
         if (allowedToolFilter && !allowedToolFilter.has(endpoint.endpointId)) continue;
         const namePrefix = useQualifiedName ? row.binding.bindingId : row.apiId;
@@ -499,11 +588,40 @@ export function buildResult(
   return { descriptors, tools, toolDiagnostics, definitionOnlyCount };
 }
 
+function integrationIdOf(row: IntegrationRow): string {
+  if (row.sourceKind === 'api') return row.apiId;
+  if (row.sourceKind === 'mcp') return row.serverId;
+  return row.peerSpaceId;
+}
+
 function diagnoseNonBoundBinding(
   row: IntegrationRow,
-  binding: NonNullable<ApiIntegrationRow['binding'] | McpIntegrationRow['binding']>,
+  binding: NonNullable<IntegrationRow['binding']>,
 ): Pick<IntegrationToolDiagnostic, 'cause' | 'detail'> {
-  const integrationId = row.sourceKind === 'api' ? row.apiId : row.serverId;
+  if (row.sourceKind === 'agent') {
+    const liveness = agentLinkLiveness(
+      { ask: row.binding.ask, answer: true },
+      row.binding.peerHalf,
+    );
+    const label = `the link to the space ${row.name}`;
+    if (!liveness.live && liveness.reason === 'awaiting_peer') {
+      return {
+        cause: 'awaiting_peer',
+        detail: `${label}: ${row.name} has not bound its half of the link, so it takes no questions yet`,
+      };
+    }
+    if (!liveness.live && liveness.reason === 'peer_answer_off') {
+      return {
+        cause: 'peer_answer_off',
+        detail: `${label}: ${row.name}'s half has answer switched off`,
+      };
+    }
+    return { cause: 'link_ask_off', detail: `${label}: this space's half has ask switched off` };
+  }
+  if (!('definitionEnabled' in row) || !('enabled' in binding)) {
+    throw new Error('unreachable: an API or MCP row');
+  }
+  const integrationId = integrationIdOf(row);
   const label = `${row.sourceKind} binding "${binding.bindingId}" (${integrationId})`;
   if (!row.definitionEnabled) {
     return { cause: 'definition_disabled', detail: `${label}: the definition is disabled` };
@@ -538,6 +656,14 @@ function deriveStatus(row: IntegrationRow): {
   status: IntegrationStatus;
   credentialStatus?: IntegrationCredentialStatus;
 } {
+  if (row.sourceKind === 'agent') {
+    const liveness = agentLinkLiveness(
+      { ask: row.binding.ask, answer: true },
+      row.binding.peerHalf,
+    );
+    if (liveness.live) return { status: 'bound' };
+    return { status: liveness.reason === 'awaiting_peer' ? 'awaiting_peer' : 'disabled' };
+  }
   if (!row.definitionEnabled) return { status: 'disabled' };
   if (!row.binding) return { status: 'definition-only' };
   if (!row.binding.enabled) return { status: 'disabled' };
@@ -557,6 +683,7 @@ function deriveStatus(row: IntegrationRow): {
 }
 
 function listToolNames(row: IntegrationRow): string[] {
+  if (row.sourceKind === 'agent') return [AGENT_LINK_TOOL_NAME];
   if (row.sourceKind === 'api') {
     return row.endpoints.map((e) => e.endpointId);
   }
@@ -718,4 +845,4 @@ export function deriveMcpCredentialStatus(
 }
 
 // Internal types exported for tests.
-export type { ApiIntegrationRow, McpIntegrationRow, IntegrationRow };
+export type { ApiIntegrationRow, McpIntegrationRow, AgentLinkIntegrationRow, IntegrationRow };

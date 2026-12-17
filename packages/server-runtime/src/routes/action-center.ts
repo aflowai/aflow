@@ -9,9 +9,11 @@ import {
   ActionCenterItemSchema,
   ActionCenterResolveRequestSchema,
   PostInstallTaskSchema,
+  WithheldActionCenterItemSchema,
   type ActionCenterItem,
   type ActionCenterItemOrigin,
   type TenantId,
+  type WithheldActionCenterItem,
 } from '@aflow/schemas';
 import {
   ActionCenterAuthzError,
@@ -22,6 +24,12 @@ import { publishActionCenterWake } from '@aflow/redis';
 import type { ActionCenterContext } from '../services/actionCenter/types.js';
 import { isInteractiveUser, isPersonPrincipal } from '../utils/interactiveUser.js';
 import { projectActionCenterItem } from '../services/actionCenter/authz.js';
+import {
+  fitActionCenterItem,
+  fitActionCenterItems,
+  WITHHELD_LIST_MAX_ENTRIES,
+  WITHHELD_LIST_MAX_REASON_CHARS,
+} from '../services/actionCenter/responseGuard.js';
 
 const ErrorSchema = z.object({
   error: z.string(),
@@ -33,13 +41,15 @@ const ErrorSchema = z.object({
  * Errors that hand back the item as it now stands, so the client can re-render
  * without another round trip. Declared wherever `latestItem` is sent —
  * serialization strips fields the response schema does not name, so a branch
- * answering with the plain error shape would drop it silently.
+ * answering with the plain error shape would drop it silently. An item the
+ * response schema cannot carry is named in `withheld` in its place.
  */
 const StaleErrorSchema = z.object({
   error: z.string(),
   message: z.string(),
   detail: z.string().optional(),
   latestItem: ActionCenterItemSchema.optional(),
+  withheld: WithheldActionCenterItemSchema.optional(),
 });
 
 export interface ActionCenterRoutesOptions {
@@ -94,7 +104,11 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
             .optional(),
         }),
         response: {
-          200: z.object({ items: z.array(ActionCenterItemSchema) }),
+          200: z.object({
+            items: z.array(ActionCenterItemSchema),
+            withheld: z.array(WithheldActionCenterItemSchema).optional(),
+            withheldOmitted: z.number().int().min(1).optional(),
+          }),
           401: ErrorSchema,
           503: ErrorSchema,
         },
@@ -108,8 +122,16 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
       const ctx = await resolveActorContext(request, tenant.tenantId, spaceId, db!);
       let items = await aggregator.list(ctx);
       if (kind) items = items.filter((i) => i.kind === kind);
-      if (items.length > limit) items = items.slice(0, limit);
-      return { items };
+      const fitted = fitActionCenterItems(items, limit, {
+        entries: WITHHELD_LIST_MAX_ENTRIES,
+        reasonChars: WITHHELD_LIST_MAX_REASON_CHARS,
+      });
+      warnUnfit(request, spaceId, fitted.clamped, fitted.withheld, fitted.withheldOmitted);
+      return {
+        items: fitted.items,
+        ...(fitted.withheld.length > 0 ? { withheld: fitted.withheld } : {}),
+        ...(fitted.withheldOmitted > 0 ? { withheldOmitted: fitted.withheldOmitted } : {}),
+      };
     },
   );
 
@@ -139,6 +161,7 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
           200: ActionCenterItemSchema,
           404: ErrorSchema,
           401: ErrorSchema,
+          422: ErrorSchema,
           503: ErrorSchema,
         },
       },
@@ -152,7 +175,15 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
       if ('notFound' in read) {
         return reply.status(404).send({ error: 'NOT_FOUND', message: read.notFound });
       }
-      return read.item;
+      const guarded = guardItem(request, spaceId, read.item);
+      if ('withheld' in guarded) {
+        return reply.status(422).send({
+          error: 'ACTION_CENTER_ITEM_WITHHELD',
+          message: `Action Center item ${itemId} does not fit the response schema.`,
+          detail: guarded.withheld.reason,
+        });
+      }
+      return guarded.item;
     },
   );
 
@@ -181,7 +212,9 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
         body: ActionCenterResolveRequestSchema,
         response: {
           200: z.object({
-            item: ActionCenterItemSchema,
+            /** Absent only when the resolved item does not fit, and `withheld` says why. */
+            item: ActionCenterItemSchema.optional(),
+            withheld: WithheldActionCenterItemSchema.optional(),
             setupChecklist: z.array(PostInstallTaskSchema).optional(),
             carrierFailure: z.string().optional(),
           }),
@@ -212,7 +245,7 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
         return reply.status(409).send({
           error: 'STALE_ACTION_CENTER_ITEM',
           message: `Origin CAS mismatch for ${itemId} — reload before resolving.`,
-          latestItem: current,
+          ...latestItemFields(request, spaceId, current),
         });
       }
 
@@ -229,8 +262,11 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
             ...(current.origin.type === 'settings' ? {} : { spaceId }),
           });
         }
+        // The decision is committed by now, so an item that does not fit must
+        // not turn its answer into a 500.
+        const guarded = guardItem(request, spaceId, result.item);
         return {
-          item: result.item,
+          ...guarded,
           ...(result.carrierFailure ? { carrierFailure: result.carrierFailure } : {}),
           ...(result.setupChecklist !== undefined ? { setupChecklist: result.setupChecklist } : {}),
         };
@@ -245,7 +281,7 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
               message: err.message,
               ...(err.detail ? { detail: err.detail } : {}),
               ...(err.latestItem
-                ? { latestItem: projectActionCenterItem(ctx, err.latestItem) }
+                ? latestItemFields(request, spaceId, projectActionCenterItem(ctx, err.latestItem))
                 : {}),
             });
           }
@@ -264,7 +300,7 @@ export const actionCenterRoutes: FastifyPluginAsync<ActionCenterRoutesOptions> =
               message: err.message,
               ...(err.detail ? { detail: err.detail } : {}),
               ...(err.latestItem
-                ? { latestItem: projectActionCenterItem(ctx, err.latestItem) }
+                ? latestItemFields(request, spaceId, projectActionCenterItem(ctx, err.latestItem))
                 : {}),
             });
           }
@@ -302,6 +338,50 @@ async function readItem(
     }
     throw err;
   }
+}
+
+function warnUnfit(
+  request: FastifyRequest,
+  spaceId: string,
+  clamped: readonly ActionCenterItem[],
+  withheld: readonly WithheldActionCenterItem[],
+  withheldOmitted = 0,
+): void {
+  if (clamped.length === 0 && withheld.length === 0 && withheldOmitted === 0) return;
+  request.log.warn(
+    {
+      spaceId,
+      clamped: clamped.map((i) => ({ id: i.id, fields: i.clampedFields })),
+      withheld,
+      ...(withheldOmitted > 0 ? { withheldOmitted } : {}),
+    },
+    'Action Center items exceeded the response schema',
+  );
+}
+
+/** One item fitted to the response schema, as every route that returns one sends it. */
+function guardItem(
+  request: FastifyRequest,
+  spaceId: string,
+  item: ActionCenterItem,
+): { item: ActionCenterItem } | { withheld: WithheldActionCenterItem } {
+  const fitted = fitActionCenterItem(item);
+  if (fitted.fit === 'withheld') {
+    warnUnfit(request, spaceId, [], [fitted.withheld]);
+    return { withheld: fitted.withheld };
+  }
+  if (fitted.fit === 'clamped') warnUnfit(request, spaceId, [fitted.item], []);
+  return { item: fitted.item };
+}
+
+/** The `latestItem` of an error answer, or `withheld` where the item does not fit. */
+function latestItemFields(
+  request: FastifyRequest,
+  spaceId: string,
+  item: ActionCenterItem,
+): { latestItem: ActionCenterItem } | { withheld: WithheldActionCenterItem } {
+  const guarded = guardItem(request, spaceId, item);
+  return 'withheld' in guarded ? guarded : { latestItem: guarded.item };
 }
 
 function notLive(reply: FastifyReply): FastifyReply {

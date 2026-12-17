@@ -8,6 +8,7 @@ import type {
   QueryEmbedding,
 } from '@aflow/database';
 import type { MemoryQueryInput } from '@aflow/schemas';
+import { isContentRefusal, type EmbeddingCallOutcome } from '@aflow/credential-resolver';
 import { isVirtualPath, listVirtualOutputs } from '@aflow/memory-paths';
 import { canonicalizeTarget, INDEX_NOTE_PATH } from '@aflow/memory-store';
 import type { MemoryLinkRepository } from '@aflow/database';
@@ -197,6 +198,25 @@ async function finalizeSearch(
   });
 }
 
+/** Recording a provider outcome must never fail the search that observed it. */
+async function reportEmbeddingOutcome(
+  ctx: ExecutorContext,
+  deps: MemoryHandlerDeps,
+  space: { tenantId: string; spaceId: string },
+  modelId: string,
+  outcome: EmbeddingCallOutcome,
+): Promise<void> {
+  try {
+    await deps.embedding?.reportOutcome(space, modelId, outcome);
+  } catch (error) {
+    ctx.log.warn('Could not record the embedding provider outcome', {
+      modelId,
+      outcome,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function handleQuery(
   ctx: ExecutorContext,
   repo: MemoryDocRepository,
@@ -347,29 +367,9 @@ export async function handleQuery(
       return await failureWithError(ctx, validationError('query is required for grep mode'));
     }
 
-    let ftsResults: Array<{
-      path: string;
-      docId: string;
-      docType: string;
-      mimeType: string;
-      sizeBytes: number;
-      updatedAt: Date;
-      score: number;
-      snippet: string;
-      chunkId: string;
-      chunkIndex: number;
-      searchBackend: string;
-      spaceId: string | null;
-      userId: string | null;
-      agentId: string | null;
-      sessionId: string | null;
-    }> = [];
-
-    try {
-      ftsResults = await repo.searchFts({ ...queryOptions, query: input.query });
-    } catch {
-      /* FTS not available */
-    }
+    // A failed read propagates: the ILIKE fallback answers "no chunked match",
+    // and answering an unreadable store with it would report no documents.
+    const ftsResults = await repo.searchFts({ ...queryOptions, query: input.query });
 
     if (ftsResults.length > 0) {
       const pagedItems = ftsResults.slice(0, limit).map((r) => ({
@@ -447,13 +447,31 @@ export async function handleQuery(
           if (budgetExceeded !== undefined) {
             lexicalOnly = `The ${budgetExceeded} embedding budget is spent for today.`;
           } else {
-            const embResp = await embedding.client.generateEmbedding({
-              model: embedding.model.id,
-              input: input.query,
-              tenantId: ctx.tenantId,
-              runId: ctx.runId,
-              stepExecutionId: ctx.stepExecutionId,
-            });
+            const space = { tenantId: ctx.tenantId, spaceId };
+            let embResp: Awaited<ReturnType<typeof embedding.client.generateEmbedding>>;
+            try {
+              embResp = await embedding.client.generateEmbedding({
+                model: embedding.model.id,
+                input: input.query,
+                tenantId: ctx.tenantId,
+                runId: ctx.runId,
+                stepExecutionId: ctx.stepExecutionId,
+              });
+            } catch (providerError) {
+              if (!isContentRefusal(providerError)) {
+                await reportEmbeddingOutcome(
+                  ctx,
+                  deps,
+                  space,
+                  embedding.model.id,
+                  'provider_failed',
+                );
+              }
+              throw providerError;
+            }
+            // A query the provider answers is the recovery signal for a space
+            // whose documents failed while it was down and nothing new is written.
+            await reportEmbeddingOutcome(ctx, deps, space, embedding.model.id, 'succeeded');
             const vector = embResp.embeddings[0];
             if (vector) {
               queryEmbedding = {
@@ -474,33 +492,13 @@ export async function handleQuery(
       ctx.log.debug('Memory search is lexical only', { reason: lexicalOnly });
     }
 
-    let hybridResults: Array<{
-      path: string;
-      docId: string;
-      docType: string;
-      mimeType: string;
-      sizeBytes: number;
-      updatedAt: Date;
-      score: number;
-      snippet: string;
-      chunkId: string;
-      chunkIndex: number;
-      searchBackend: string;
-      spaceId: string | null;
-      userId: string | null;
-      agentId: string | null;
-      sessionId: string | null;
-    }> = [];
-
-    try {
-      hybridResults = await repo.searchHybrid({
-        ...queryOptions,
-        query: input.query,
-        ...(queryEmbedding !== undefined ? { queryEmbedding } : {}),
-      });
-    } catch {
-      ctx.log.debug('Hybrid search failed, falling back to ILIKE grep');
-    }
+    // A failed read propagates, as in grep mode: the fallback below covers
+    // documents with no chunks, not a store that did not answer.
+    const hybridResults = await repo.searchHybrid({
+      ...queryOptions,
+      query: input.query,
+      ...(queryEmbedding !== undefined ? { queryEmbedding } : {}),
+    });
 
     if (hybridResults.length > 0) {
       const pagedItems = hybridResults.slice(0, limit).map((r) => ({
@@ -532,8 +530,9 @@ export async function handleQuery(
       );
     }
 
-    // Final fallback: ILIKE grep (no chunks/embeddings available)
-    const results = await repo.grep({ ...queryOptions, query: input.query });
+    // Final fallback: substring match on any of the query's words, for
+    // documents with no chunks to search.
+    const results = await repo.grep({ ...queryOptions, query: input.query, match: 'anyTerm' });
     const pagedItems = results.slice(0, limit).map((r) => ({
       path: r.path,
       id: r.id,

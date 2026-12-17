@@ -8,7 +8,12 @@ import { configureLogging } from '@aflow/observability';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
-import { PLAN_NODE_MERGE_WAIT_LINE, PLAN_STATE_LABELS, planItemSummary } from '@aflow/schemas';
+import {
+  PLAN_NODE_MERGE_WAIT_LINE,
+  PLAN_STATE_LABELS,
+  pendingPlanStepCount,
+  planItemSummary,
+} from '@aflow/schemas';
 import { InMemoryPlanNodeStore } from '../../../../../cybernetic-runtime/src/__tests__/planStoreFake.js';
 
 let store: InMemoryPlanNodeStore;
@@ -101,6 +106,40 @@ it('titles a merge wait Pending review and keeps Close done on its control', asy
   expect(await source().listOpen(scope)).toMatchObject([
     { title: 'Pending review · Merge', uiHints: { approveLabel: 'Close done' } },
   ]);
+});
+
+it('lists a wait whose note opens with its merge, and the bell counts only real waits', async () => {
+  const merged = 'Merged https://github.com/o/r/pull/449 at abc1234';
+  const plan = { ...scope, redis, store };
+  const note = async (title: string, status: 'blocked' | 'active', text: string) => {
+    const created = await createPlanNode(plan, {
+      kind: 'execute',
+      title,
+      goal: 'g',
+      criteria: 'c',
+      ...(status === 'blocked' ? { proposed: 'Worth doing' } : {}),
+    });
+    if (!created.ok) throw new Error(created.message);
+    const written = await updatePlanNode(plan, {
+      nodeId: created.node.nodeId,
+      expectedRevision: created.node.revision,
+      note: text,
+    });
+    expect(written.ok).toBe(true);
+  };
+  await blocked('A real wait');
+  await note('Criteria unmet', 'blocked', `${merged} — criteria unmet, next: fix the rail.`);
+  await note('Judge it', 'active', `${merged}\n${PLAN_NODE_MERGE_WAIT_LINE}`);
+  await note('Moving on', 'active', 'Merged as PR #450 (def5678)');
+
+  const items = await source().listOpen(scope);
+  expect(items.map((item) => item.title).sort()).toEqual([
+    'Pending approval · A real wait',
+    'Pending approval · Criteria unmet',
+    'Pending review · Judge it',
+  ]);
+  const asks = items.filter((item) => item.origin.type === 'plan_ask').length;
+  expect(pendingPlanStepCount({ asks, decisions: 0 }).label).toBe('3');
 });
 
 describe('the item summary', () => {

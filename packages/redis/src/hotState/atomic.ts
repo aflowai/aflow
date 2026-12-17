@@ -13,6 +13,8 @@ import { markProjectionCandidate } from './projectionCandidates.js';
 import { sessionCandidateMember } from './candidateMember.js';
 import { syncQueuedSessionCandidate } from './queuedSessionCandidates.js';
 import {
+  armHalfPausedSessionLook,
+  stepStallCandidateRef,
   syncStepStallCandidateForSession,
   syncStepStallCandidateForStep,
 } from './stepStallCandidates.js';
@@ -53,6 +55,7 @@ function armSessionIndexesInPipeline(
   );
   if (step) syncStepStallCandidateForStep(pipeline, tenantId, runId, step, nowMs);
   syncStepStallCandidateForSession(pipeline, tenantId, runId, runUpdates.status);
+  armHalfPausedSessionLook(pipeline, tenantId, runId, runUpdates.status, step, nowMs);
   syncDelegationSupervisionCandidate(pipeline, tenantId, runId, runUpdates.status, nowMs);
   syncSessionMetadataCandidate(pipeline, tenantId, runId, runUpdates.lastActivityAt, nowMs);
 }
@@ -250,4 +253,115 @@ export async function atomicScheduleStep(
   );
 
   await pipeline.exec();
+}
+
+/**
+ * The commands a pipeline builder issues, recorded instead of sent, so a Lua
+ * script can run them behind its own compare. The index and recovery helpers
+ * stay the one derivation of what a session transition arms.
+ */
+function recordPipelineCommands(build: (pipeline: ChainableCommander) => void): string[][] {
+  const commands: string[][] = [];
+  const recorder: ChainableCommander = new Proxy({} as ChainableCommander, {
+    get(_target, name) {
+      return (...args: unknown[]) => {
+        const argv = args.map((arg) => {
+          if (typeof arg !== 'string' && typeof arg !== 'number') {
+            throw new TypeError(`Cannot record a ${typeof arg} argument to ${String(name)}`);
+          }
+          return String(arg);
+        });
+        commands.push([String(name), ...argv]);
+        return recorder;
+      };
+    },
+  });
+  build(recorder);
+  return commands;
+}
+
+const PAUSE_HALF_PAUSED_SESSION_LUA = `
+if redis.call('HGET', KEYS[1], 'status') ~= 'RUNNING' then return 0 end
+if redis.call('HGET', KEYS[1], 'currentStepExecutionId') ~= ARGV[1] then return 0 end
+if (redis.call('HGET', KEYS[1], 'currentStepId') or '') ~= ARGV[2] then return 0 end
+local pauseType = redis.call('HGET', KEYS[1], 'pauseType')
+if not pauseType or pauseType == '' then return 0 end
+if redis.call('HGET', KEYS[1], 'lastUpdatedAt') ~= ARGV[3] then return 0 end
+if redis.call('HGET', KEYS[2], 'status') ~= 'SUCCEEDED' then return 0 end
+if redis.call('ZSCORE', KEYS[3], ARGV[4]) ~= ARGV[5] then return 0 end
+local setCount = tonumber(ARGV[7])
+redis.call('HSET', KEYS[1], unpack(ARGV, 8, 7 + setCount))
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
+local i = 8 + setCount
+while i <= #ARGV do
+  local argc = tonumber(ARGV[i])
+  redis.call(unpack(ARGV, i + 1, i + argc))
+  i = i + argc + 1
+end
+return 1
+`;
+
+/**
+ * Put a half-paused session back to PAUSED: one left RUNNING, with a pause
+ * type, over a current step that has already SUCCEEDED.
+ *
+ * One script compares the shape and writes everything the repair writes: the
+ * session, the SessionPaused event, the indexes, the recovery events and the
+ * wake. It compares the session's status, pause type, current step and
+ * `lastUpdatedAt`, the step's SUCCEEDED status, and the session's stall
+ * candidate score as the read saw it. A resume rewrites the session, and the
+ * turn it schedules moves the current step and rescores the candidate, so a
+ * resume that lands between the read and the write fails the compare. A failed
+ * compare writes nothing — no event, no candidate removal — and returns false.
+ * The step is never written.
+ */
+export async function pauseHalfPausedSession(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+  expected: {
+    stepExecutionId: string;
+    currentStepId: string | undefined;
+    lastUpdatedAt: number;
+    candidateDueAtMs: number;
+  },
+  runUpdates: Partial<SessionHotState> & { status: 'PAUSED' },
+  event: SessionEvent,
+  recoveryEvents?: RecoveryEventEnvelope[],
+  ttlSeconds: number = HOT_STATE_TTL_SECONDS,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const toSet = Object.entries(serializeForHash({ ...runUpdates, lastUpdatedAt: nowMs })).flat();
+  const eventsKey = StreamKeys.sessionEventsStream(tenantId, sessionId);
+  const commands = recordPipelineCommands((pipeline) => {
+    pipeline.xadd(eventsKey, 'MAXLEN', '~', '1000', '*', ...serializeForStream(event));
+    pipeline.expire(eventsKey, ttlSeconds);
+    armSessionIndexesInPipeline(pipeline, tenantId, sessionId, undefined, runUpdates, nowMs);
+    if (recoveryEvents && recoveryEvents.length > 0) {
+      appendRecoveryEventsToPipeline(pipeline, tenantId, sessionId, recoveryEvents, ttlSeconds);
+    }
+    pipeline.publish(
+      StreamKeys.pubsubChannel(tenantId, sessionId),
+      sessionWakePayload(sessionId, event.eventType),
+    );
+  });
+
+  const candidate = stepStallCandidateRef(tenantId, sessionId);
+  const repaired = await redis.eval(
+    PAUSE_HALF_PAUSED_SESSION_LUA,
+    3,
+    StreamKeys.sessionStateKey(tenantId, sessionId),
+    StreamKeys.stepStateKey(tenantId, expected.stepExecutionId),
+    candidate.key,
+    expected.stepExecutionId,
+    expected.currentStepId ?? '',
+    String(expected.lastUpdatedAt),
+    candidate.member,
+    String(expected.candidateDueAtMs),
+    String(ttlSeconds),
+    String(toSet.length),
+    ...toSet,
+    ...commands.flatMap((command) => [String(command.length), ...command]),
+  );
+  return Number(repaired) === 1;
 }

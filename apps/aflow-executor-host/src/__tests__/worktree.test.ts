@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { HostBindingSchema } from '../bindings.js';
-import { removeOrphanedCheckouts } from '../handlers/harnessHandlers.js';
+import { removeOrphanedCheckouts } from '../handlers/orphanedCheckouts.js';
 import {
   allSessions,
   forgetSession,

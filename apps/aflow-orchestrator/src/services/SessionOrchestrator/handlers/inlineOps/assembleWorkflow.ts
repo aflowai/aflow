@@ -3,6 +3,7 @@ import {
   isUsableJsonSchema,
   isCampaignFieldConsume,
   isRunInputConsume,
+  isLiteralConsume,
   isTaskOutputConsume,
   isCampaignRef,
   type AssembleWorkflowOutput,
@@ -230,7 +231,8 @@ export function deriveInputContract(
       case 'learning_set':
       case 'run_id':
       case 'space_autonomy':
-      case 'clock': {
+      case 'clock':
+      case 'literal': {
         // Resolved at DISPATCH by the platform (active-learning-set selector over
         // the run's skill/campaign; the run's own id; the dispatch time) — like
         // connection_binding, no entry in the flat input contract.
@@ -265,7 +267,7 @@ function deriveTaskName(taskId: string): string {
     .join(' ');
 }
 
-interface LowerOpts {
+export interface LowerOpts {
   /** Set of `<taskId>::<outputKey>` keys produced by the draft. */
   producedKeys: ReadonlySet<string>;
   producerPortIndex: ReadonlyMap<string, WorkflowTaskOutputPort>;
@@ -331,6 +333,10 @@ function lowerInputBindings(
     }
     if (isRunInputConsume(c)) {
       out[c.bindAs] = { kind: 'run_input', path: c.runInput };
+      continue;
+    }
+    if (isLiteralConsume(c)) {
+      out[c.bindAs] = { kind: 'literal', value: c.literal };
       continue;
     }
     const key = `${c.taskId}::${c.outputKey}`;
@@ -425,7 +431,7 @@ function lowerWhen(when: DraftWhen): WorkflowWhen {
   return { allOf: when.allOf, onMissingRef: 'skip' };
 }
 
-function lowerTask(task: TaskGraphDraftTask, opts: LowerOpts): WorkflowTask {
+export function lowerTask(task: TaskGraphDraftTask, opts: LowerOpts): WorkflowTask {
   const name = deriveTaskName(task.taskId);
   const dependsOn = lowerDependsOn(task);
   const outputContract = buildOutputContract(task, opts);

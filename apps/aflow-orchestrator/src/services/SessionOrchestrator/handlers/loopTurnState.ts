@@ -1,6 +1,7 @@
 import type { SessionHotState } from '@aflow/redis';
 import { getVariableVersion, readInlineVar, writeInlineVar } from '../helpers/runtimeState.js';
 import {
+  CATALOG_PROMOTE_OPERATION_ID,
   evaluateLoopTurn,
   loopVarKeys,
   type LoopTurnVerdict,
@@ -22,6 +23,7 @@ export interface LoopTurnStateUpdate {
  * Runs both loop rules over one agent turn's calls and writes what they
  * leave for the next turn. Each rule owns its own warning variable, so a
  * turn that trips one rule leaves the other rule's warning cleared.
+ * `surface` is the turn's tool ids, when the turn stored them.
  */
 export function applyLoopTurn(
   runtimeState: RuntimeState,
@@ -29,6 +31,7 @@ export function applyLoopTurn(
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation,
   meta: { nowMs: number; stepExecutionId: string },
+  surface?: readonly string[],
 ): LoopTurnStateUpdate {
   const keys = loopVarKeys(stepId);
   const verdict = evaluateLoopTurn(
@@ -38,9 +41,13 @@ export function applyLoopTurn(
     },
     calls,
     resolveOperation,
+    surface?.includes(CATALOG_PROMOTE_OPERATION_ID) === true,
+    surface,
   );
   const varMeta = { ...meta, stepId };
   const variables = { ...runtimeState.variables };
+  // The finding a pause or a retry left was read on the turn that made these calls.
+  delete variables[keys.finding];
   writeInlineVar(variables, keys.recentSignatures, verdict.state.recentSignatures, {
     ...varMeta,
     version: verdict.state.recentSignatures.length,
@@ -68,4 +75,33 @@ export function applyLoopTurn(
     warningLogs.push({ label: logLabel, detail: logged.logDetail });
   }
   return { verdict, variables, warningLogs };
+}
+
+/**
+ * The step's variables with both loop windows and warnings cleared, and the
+ * guard's finding written for the next turn when one is given. A pause or a
+ * retry after a loop stop goes through this. Without it the next read counts against the same
+ * window, and the guard stops the agent before the model can act on the
+ * person's message.
+ */
+export function restartLoopWindows(
+  variables: Record<string, unknown>,
+  stepId: string,
+  findingForModel: string | undefined,
+  meta: { nowMs: number; stepExecutionId: string },
+): Record<string, unknown> {
+  const keys = loopVarKeys(stepId);
+  const restarted = { ...variables };
+  delete restarted[keys.recentSignatures];
+  delete restarted[keys.recentReadTargets];
+  delete restarted[keys.identicalCallWarning];
+  delete restarted[keys.sameTargetWarning];
+  delete restarted[keys.finding];
+  if (findingForModel === undefined) return restarted;
+  writeInlineVar(restarted, keys.finding, findingForModel, {
+    ...meta,
+    stepId,
+    version: getVariableVersion(variables[keys.finding]) + 1,
+  });
+  return restarted;
 }

@@ -23,6 +23,10 @@ const dbMock = vi.hoisted(() => ({
 vi.mock('@aflow/database', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@aflow/database')>();
   const tx = {
+    execute: () => Promise.resolve([]),
+    update: () => ({
+      set: () => ({ where: () => ({ returning: () => Promise.resolve([]) }) }),
+    }),
     insert: () => ({
       values: (values: Record<string, unknown>) => {
         dbMock.capturedInserts.push(values);

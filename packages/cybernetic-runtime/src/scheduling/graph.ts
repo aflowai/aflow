@@ -1,5 +1,11 @@
-import { predicateCombinator, predicateExpressions } from '@aflow/schemas';
-import type { WorkflowPollUntil, WorkflowTask, WorkflowWhen } from '@aflow/schemas';
+import { predicateCombinator, predicateExpressions, splitComparison } from '@aflow/schemas';
+import type {
+  ComparisonOp,
+  PredicateLiteral,
+  WorkflowPollUntil,
+  WorkflowTask,
+  WorkflowWhen,
+} from '@aflow/schemas';
 import { parseOutputPath, readOutputPath } from './outputPath.js';
 
 // ============================================================================
@@ -30,14 +36,6 @@ export interface ReadyTasksResult {
 
 // ============================================================================
 
-export type ComparisonOp = '==' | '!=' | '>' | '>=' | '<' | '<=';
-
-export type PredicateLiteral =
-  | { kind: 'string'; value: string }
-  | { kind: 'number'; value: number }
-  | { kind: 'boolean'; value: boolean }
-  | { kind: 'null'; value: null };
-
 export interface ParsedTaskComparison {
   taskId: string;
   subject: { kind: 'status' } | { kind: 'output'; field: string };
@@ -52,42 +50,9 @@ export interface ParsedOutputComparison {
   rhs: PredicateLiteral;
 }
 
-const OPERATOR_PATTERN = /(==|!=|>=|<=|>|<)/;
 const WHEN_STATUS_LHS = /^tasks\.([a-zA-Z0-9_-]+)\.status$/;
 const WHEN_OUTPUT_LHS = /^tasks\.([a-zA-Z0-9_-]+)\.output\.(.+)$/;
 const UNTIL_OUTPUT_LHS = /^output\.(.+)$/;
-const NUMBER_LITERAL = /^-?\d+(\.\d+)?$/;
-
-function parseRhsLiteral(raw: string): PredicateLiteral | null {
-  const s = raw.trim();
-  const singleQuoted = /^'([^']*)'$/.exec(s);
-  if (singleQuoted) return { kind: 'string', value: singleQuoted[1]! };
-  const doubleQuoted = /^"([^"]*)"$/.exec(s);
-  if (doubleQuoted) return { kind: 'string', value: doubleQuoted[1]! };
-  if (s === 'true') return { kind: 'boolean', value: true };
-  if (s === 'false') return { kind: 'boolean', value: false };
-  // `null` — pairs with a projection's `onMissing: 'null'` so a gate can test
-  // "this optional output is absent" (e.g. no PR exists for the branch) with
-  // `== null` / `!= null`. Only equality applies (the op guard below enforces it).
-  if (s === 'null') return { kind: 'null', value: null };
-  if (NUMBER_LITERAL.test(s)) return { kind: 'number', value: parseFloat(s) };
-  return null;
-}
-
-function splitComparison(
-  expression: string,
-): { lhs: string; op: ComparisonOp; rhs: PredicateLiteral } | null {
-  const trimmed = expression.trim();
-  const opMatch = OPERATOR_PATTERN.exec(trimmed);
-  if (!opMatch) return null;
-  const op = opMatch[1] as ComparisonOp;
-  const lhs = trimmed.slice(0, opMatch.index).trim();
-  const rhs = parseRhsLiteral(trimmed.slice(opMatch.index + op.length));
-  if (!rhs) return null;
-  // Ordering operators are numeric-only; equality applies to every literal kind.
-  if (rhs.kind !== 'number' && op !== '==' && op !== '!=') return null;
-  return { lhs, op, rhs };
-}
 
 /**
  * Parse a single `when` comparison. Returns null for anything outside the

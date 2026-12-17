@@ -101,8 +101,10 @@ it('changes the Workbench section', () => {
     audience: 'anyone',
   };
   const state = {
-    lanes: { connections: [], approvals: [item], inputs: [] },
+    lanes: { connections: [], approvals: [item], inputs: [], stale: [] },
     carrierFailures: [],
+    withheld: [],
+    counts: { withheld: 0 },
   } as unknown as UseActionCenterResult;
   const container = document.createElement('div');
   const root = createRoot(container);

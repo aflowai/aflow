@@ -138,6 +138,10 @@ export interface RunErrorDetail {
   stepName?: string;
   errorCode?: string;
   operationId?: string;
+  /** The stored error's own word on whether running the session again may succeed. */
+  retryable?: boolean;
+  /** Facts the failing guard recorded, such as a loop guard's `rule` and `count`. */
+  failureDetails?: Record<string, unknown>;
 }
 
 export interface RunSeparatorItem {

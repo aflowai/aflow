@@ -191,8 +191,8 @@ export const WorkflowRunDetailOutputSchema = z.object({
     pausedReason: z.string().optional(),
     /**
      * Cancellation provenance — present iff `status === 'cancelled'` and the
-     * cancel went through the harness. `'operator'` means a human stopped the
-     * run deliberately: do not re-start it without explicit user instruction.
+     * cancel went through the harness. `'operator'` means a human cancelled
+     * the run. The cancel ends this run only, and the next start runs normally.
      */
     cancelledBy: WorkflowRunCancelActorSchema.optional(),
     /** Optional human-readable cancellation reason. */

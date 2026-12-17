@@ -12,17 +12,23 @@ import {
   StepExecutionIdSchema,
   SessionBlockedOnSchema,
   ClientMessageIdSchema,
+  HostContextSchema,
+  ChatIdSchema,
   SimulationRunInputSchema,
   SessionMetadataSchema,
+  SnapshotStepSchema,
   type StepExecutionId,
   type SessionAgentTarget,
 } from '@aflow/schemas';
 import { buildInlineAgentDefinition, createSessionService } from '../services/sessions.js';
+import { ChatMismatchError } from '../services/chatScope.js';
+import { InlineAgentConfigSchema } from './inlineAgentConfig.js';
 import { buildSessionSnapshot } from '../services/buildSessionSnapshot.js';
 import { buildActorContext } from '../utils/actorContext.js';
 import { isPersonPrincipal, refusedStartMode, StartModeSchema } from '../utils/interactiveUser.js';
 import { classifyRunServiceError } from '../lib/errors.js';
 import { assertSessionSpaceAccess } from '../lib/sessionSpaceAccess.js';
+import { linkContinuedSession, predecessorInSpace } from '../lib/sessionContinuation.js';
 import { registerMcpElicitationRoutes } from './mcp-elicitations.js';
 import { registerSessionRoomMessageRoutes } from './sessionRoomMessages.js';
 import { registerSessionParticipantRoutes } from './sessionParticipants.js';
@@ -34,51 +40,6 @@ import { failedSessionError, StoredStepErrorSchema } from '../lib/storedStepErro
 // ============================================================================
 // Request/Response Schemas
 // ============================================================================
-
-/**
- * Inline agent config: allows running an ad-hoc agent without pre-registering it.
- * The server passes it through the control plane without persisting it.
- */
-const InlineAgentStepSchema = z.object({
-  stepId: z.string().min(1).max(128),
-  type: z.string().min(1).max(64),
-  operation: z.string().min(1).max(128),
-  config: z.record(z.unknown()).optional(),
-  outputMapping: z.record(z.string()).optional(),
-  name: z.string().max(255).optional(),
-  description: z.string().max(2000).optional(),
-  onSuccess: z
-    .object({
-      next: z.array(
-        z.object({
-          stepId: z.string(),
-          priority: z.number().default(1),
-          when: z.string().optional(),
-        }),
-      ),
-    })
-    .optional(),
-  onFailure: z
-    .object({
-      next: z.array(
-        z.object({
-          stepId: z.string(),
-          priority: z.number().default(1),
-          when: z.string().optional(),
-        }),
-      ),
-    })
-    .optional(),
-});
-
-const InlineAgentConfigSchema = z.object({
-  /** Optional name for the inline agent (defaults to "inline-flow") */
-  name: z.string().max(255).optional(),
-  /** Start step ID (defaults to first step) */
-  startStepId: z.string().optional(),
-  /** Steps to execute (at least one required) */
-  steps: z.array(InlineAgentStepSchema).min(1),
-});
 
 const StartSessionRequestSchema = z
   .object({
@@ -130,6 +91,14 @@ const StartSessionRequestSchema = z
      * is choosing the environment it is measured in.
      */
     simulationRunInput: SimulationRunInputSchema.optional(),
+    /** A conversation in this space this one continues. That one then links to this one. */
+    continuesFromSessionId: SessionIdSchema.optional(),
+    /**
+     * The host's chat this session belongs to (Plan 348 slice 3). Every tool
+     * call the session makes carries it, and an MCP server reads it from the
+     * call's `_meta`. It never changes and grants nothing.
+     */
+    chatId: ChatIdSchema.optional(),
   })
 
   .refine((data) => data.target || data.targetRef || data.agentConfig, {
@@ -179,6 +148,17 @@ const ResumeSessionRequestSchema = z.object({
   inputRef: z.string().optional(),
   /** Whether the user is interacting via voice (toggles voice-friendly LLM output) */
   voiceMode: z.boolean().optional(),
+  /**
+   * What the user is looking at as they send this message, from the host app
+   * (Plan 348 §5). It reaches the turns this message starts as untrusted data,
+   * and the engine never branches on it.
+   */
+  hostContext: HostContextSchema.optional(),
+  /**
+   * The chat the host sends for. A session refuses with a 409 `chat_mismatch`
+   * a message for another chat, or one that names none when the session has a chat.
+   */
+  chatId: ChatIdSchema.optional(),
   clientMessageId: ClientMessageIdSchema.optional(),
 });
 
@@ -272,6 +252,7 @@ const ListSessionsResponseSchema = z.object({
 
 const SessionSnapshotResponseSchema = z.object({
   snapshot: z.unknown(),
+  steps: z.array(SnapshotStepSchema),
   tailCursor: z.string().nullable(),
   olderCursor: z.string().nullable(),
   hasOlder: z.boolean(),
@@ -457,6 +438,12 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
           return;
         }
 
+        const from = body.continuesFromSessionId;
+        if (from && !(await predecessorInSpace(app, tenant.tenantId, from, space.spaceId))) {
+          reply.status(404).send({ error: 'NotFound', message: `No conversation ${from}` });
+          return;
+        }
+
         const actorContext = buildActorContext(request, tenant, space);
 
         const result = await sessionService.startSession(
@@ -475,6 +462,7 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
             trigger: mode,
             activatedByPerson: isPersonPrincipal(request.authUser),
             ...(mode === 'voice' ? { voiceMode: true } : {}),
+            ...(body.chatId ? { chatId: body.chatId } : {}),
             ...(actorContext ? { actorContext } : {}),
             ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
             ...(body.simulationRunInput ? { simulationRunInput: body.simulationRunInput } : {}),
@@ -486,6 +474,8 @@ export const runsRoutes: FastifyPluginAsync = async (fastify) => {
           { sessionId: result.sessionId, tenantId: tenant.tenantId },
           'Session started',
         );
+
+        await linkContinuedSession(app, request, tenant.tenantId, from, result.sessionId);
 
         if (actorContext) {
           void recordSpeechJoin(fastify, tenant.tenantId, result.sessionId, actorContext.userId);
@@ -743,6 +733,10 @@ Useful for "what does the engine think right now?" debugging.`,
         description: `Materialized RunViewState for the chat page's initial paint.
 Folds the newest \`limit\` durable events (Redis tail, then Postgres) plus workflow-run catch-up.
 \`hasOlder\` reports whether the conversation started before the page.
+\`steps\` lists every step the page's events name, for an agent session and a flow session alike: status, error and output.
+An output carries its value with sensitive keys redacted. Where it cannot, a stand-in says why: \`omitted\` with its size and type, or \`stored\` with its payload ref.
+The outputs carried together hold at most 32,000 characters of JSON. The newest steps keep theirs, and an older output past that bound is \`omitted\` with reason \`over_budget\`.
+A step whose events all precede the page is not listed, and \`hasOlder\` is then true.
 Reading further back: re-request with a larger \`limit\` — the fold is re-run from one end rather than stitched onto the previous page, so a message whose events straddle a page boundary cannot appear twice.
 Live tail: subscribe to the realtime WebSocket \`session.events\` topic (mint token via \`POST /v1/realtime/token\`) with \`cursor=<tailCursor>\` and \`skipCatchup=true\` when \`catchupFailed\` is false.
 Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
@@ -1033,6 +1027,9 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
           idempotencyKey,
           ...(actorContext ? { actorContext } : {}),
           ...(body.voiceMode !== undefined ? { voiceMode: body.voiceMode } : {}),
+          ...(body.hostContext ? { hostContext: body.hostContext } : {}),
+          // Null, not absent: a host's message that names no chat is refused by a chat's session.
+          chatId: body.chatId ?? null,
           ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
           activatedByPerson: isPersonPrincipal(request.authUser),
         });
@@ -1050,6 +1047,9 @@ Event-level pages: \`GET /sessions/:id/events?limit=<n>&before=<cursor>\`.`,
 
         reply.send({ ...result, next });
       } catch (err) {
+        if (err instanceof ChatMismatchError) {
+          return reply.status(409).send({ error: err.code, message: err.message });
+        }
         request.log.error({ err, sessionId }, 'Failed to resume session');
         throw classifyRunServiceError(err);
       }

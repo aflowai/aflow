@@ -419,6 +419,7 @@ describe('member space listing', () => {
           directives: { version: 1, responsibility: 'secret' },
           computePolicy: { enabled: true },
           writePolicy: { low: 'default' },
+          allowLocalServers: true,
           defaultTargetKind: 'platform-role',
           defaultTargetSystemRole: 'cybernetic-helmsman',
         },
@@ -436,6 +437,7 @@ describe('member space listing', () => {
       'directives',
       'computePolicy',
       'writePolicy',
+      'allowLocalServers',
       'defaultTarget',
       'defaultAgentId',
     ]) {

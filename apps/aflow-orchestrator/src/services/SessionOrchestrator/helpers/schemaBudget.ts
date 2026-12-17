@@ -1,6 +1,7 @@
 import {
   estimateToolSchemaTokens,
   MAX_CAPABILITY_SCHEMA_TOKENS,
+  MAX_CORE_MCP_SCHEMA_TOKENS,
   MAX_PINNED_SCHEMA_TOKENS,
   type AgentToolSpec,
 } from '@aflow/schemas';
@@ -74,6 +75,86 @@ export function fitToolsToSchemaBudget(
     schemaTokens += tokens;
     return true;
   });
+}
+
+/**
+ * The counted pins (Plan 352 §3.1) that fit beside the pinned tier, in the
+ * order given, most-called first. A pin needs a free slot and room under
+ * `MAX_PINNED_SCHEMA_TOKENS`. One that fits neither is left off and logged,
+ * as a promoted tool is. A count is not a setting, so its overflow is no
+ * settings error to throw over.
+ */
+export function fitCountedPins(
+  pinned: readonly AgentToolSpec[],
+  counted: readonly AgentToolSpec[],
+  freeSlots: number,
+): AgentToolSpec[] {
+  let schemaTokens = pinned.reduce((n, tool) => n + estimateToolSchemaTokens(tool), 0);
+  const admitted: AgentToolSpec[] = [];
+  const trimmed: string[] = [];
+  for (const tool of counted) {
+    const tokens = estimateToolSchemaTokens(tool);
+    if (admitted.length >= freeSlots || schemaTokens + tokens > MAX_PINNED_SCHEMA_TOKENS) {
+      trimmed.push(tool.toolId);
+      continue;
+    }
+    schemaTokens += tokens;
+    admitted.push(tool);
+  }
+  if (trimmed.length > 0)
+    getOrchestratorLogger().warn(
+      `Counted pins ${trimmed.join(', ')} left off the pinned tier at ${String(schemaTokens)} of ${String(MAX_PINNED_SCHEMA_TOKENS)} schema tokens and ${String(admitted.length)} of ${String(Math.max(freeSlots, 0))} free slots`,
+    );
+  return admitted;
+}
+
+/** How many of the largest core MCP tools a budget refusal names. */
+export const CORE_MCP_LARGEST_TOOLS_NAMED = 5;
+
+/**
+ * Bound the held core MCP tier of an agent other than the Helmsman. The tier
+ * is not counted against the pinned tool cap, so its schema size is the only
+ * ceiling on what it holds. Tools promoted on demand from the space's other
+ * MCP bindings do not count here (Plan 324 D8). An overflow throws, because
+ * dropping part of a held set would hide a settings error. The error classifier reads the
+ * measured size, the budget, the per-server breakdown and the largest tools
+ * out of the message, so its two bracketed lists stay in step with
+ * `toolBudgetMessage` in errorClassifier.ts. Both lists run largest first.
+ */
+export function assertCoreMcpSchemaBudget(coreMcpToolSpecs: AgentToolSpec[]): void {
+  if (coreMcpToolSpecs.length === 0) return;
+  const byServer = new Map<string, { tools: number; tokens: number }>();
+  const perTool: Array<{ name: string; tokens: number }> = [];
+  let total = 0;
+  for (const spec of coreMcpToolSpecs) {
+    const tokens = estimateToolSchemaTokens(spec);
+    total += tokens;
+    const serverId = spec.mcpMeta?.serverId ?? spec.toolId;
+    const entry = byServer.get(serverId) ?? { tools: 0, tokens: 0 };
+    entry.tools += 1;
+    entry.tokens += tokens;
+    byServer.set(serverId, entry);
+    const name = spec.mcpMeta ? `${spec.mcpMeta.serverId}/${spec.mcpMeta.toolName}` : spec.toolId;
+    perTool.push({ name, tokens });
+  }
+  if (total <= MAX_CORE_MCP_SCHEMA_TOKENS) return;
+  const breakdown = [...byServer]
+    .sort(([, a], [, b]) => b.tokens - a.tokens)
+    .map(([id, e]) => `${id}=${String(e.tools)} tools/${String(e.tokens)} tokens`)
+    .join(', ');
+  const largest = perTool
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, CORE_MCP_LARGEST_TOOLS_NAMED)
+    .map((t) => `${t.name}=${String(t.tokens)} tokens`)
+    .join(', ');
+  const msg =
+    `Core MCP server schemas (${String(total)} tokens) exceed ` +
+    `MAX_CORE_MCP_SCHEMA_TOKENS=${String(MAX_CORE_MCP_SCHEMA_TOKENS)} [${breakdown}] ` +
+    `[largest: ${largest}]. ` +
+    'Hold fewer tools, and leave the rest in other enabled MCP bindings for on-demand promotion. ' +
+    '(core_mcp_schema_budget_exceeded)';
+  getOrchestratorLogger().warn(`[buildAvailableTools] ${msg}`);
+  throw new Error(msg);
 }
 
 /** Measure a surface `buildAvailableTools` returned. A promoted tool carries `discoveredAtTurn`. */

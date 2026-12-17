@@ -191,39 +191,35 @@ async function loadRecentObservations(
   workflowSlug: string,
 ): Promise<CoachObservation[]> {
   const tenantCtx = createTenantContext(tenantId as TenantId);
-  try {
-    const docRepo = createMemoryDocRepository(db, tenantCtx);
-    const observations: CoachObservation[] = [];
-    let cursor: string | undefined = undefined;
-    let scanned = 0;
-    while (scanned < OBSERVATIONS_MAX_SCANNED) {
-      const page: Awaited<ReturnType<typeof docRepo.list>> = await docRepo.list({
-        pathPrefix: '/coach/observations/',
-        scope: { spaceId },
-        limit: OBSERVATIONS_SCAN_PAGE_SIZE,
-        ...(cursor ? { cursor } : {}),
-      });
-      if (page.length === 0) break;
-      scanned += page.length;
-      for (const entry of page) {
-        const doc = await docRepo.getByPath(entry.path, spaceId);
-        if (!doc?.inlineContent) continue;
-        try {
-          const parsed = CoachObservationSchema.parse(JSON.parse(doc.inlineContent));
-          if (parsed.workflowSlug !== workflowSlug) continue;
-          observations.push(parsed);
-        } catch {
-          // skip malformed
-        }
+  const docRepo = createMemoryDocRepository(db, tenantCtx);
+  const observations: CoachObservation[] = [];
+  let cursor: string | undefined = undefined;
+  let scanned = 0;
+  while (scanned < OBSERVATIONS_MAX_SCANNED) {
+    const page: Awaited<ReturnType<typeof docRepo.list>> = await docRepo.list({
+      pathPrefix: '/coach/observations/',
+      scope: { spaceId },
+      limit: OBSERVATIONS_SCAN_PAGE_SIZE,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (page.length === 0) break;
+    scanned += page.length;
+    for (const entry of page) {
+      const doc = await docRepo.getByPath(entry.path, spaceId);
+      if (!doc?.inlineContent) continue;
+      try {
+        const parsed = CoachObservationSchema.parse(JSON.parse(doc.inlineContent));
+        if (parsed.workflowSlug !== workflowSlug) continue;
+        observations.push(parsed);
+      } catch {
+        // skip malformed
       }
-      cursor = page[page.length - 1]?.path;
-      if (page.length < OBSERVATIONS_SCAN_PAGE_SIZE) break;
     }
-    observations.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return observations.slice(0, OBSERVATIONS_RETURN_CAP);
-  } catch {
-    return [];
+    cursor = page[page.length - 1]?.path;
+    if (page.length < OBSERVATIONS_SCAN_PAGE_SIZE) break;
   }
+  observations.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return observations.slice(0, OBSERVATIONS_RETURN_CAP);
 }
 
 interface ProposalEventEntry {

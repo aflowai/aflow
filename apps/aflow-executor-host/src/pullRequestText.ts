@@ -11,12 +11,14 @@
 import {
   type AfterReview,
   type AfterReviewOverrideRecord,
+  type FindingClosure,
   HOST_COMMIT_RANGE_PATTERN,
   type HostCommitDescribeCommit,
   type HostCommitDescribeInput,
   LOCAL_PUBLISH_PULL_REQUEST_MARKER,
-  PULL_REQUEST_BODY_MAX_CHARS,
+  PULL_REQUEST_BODY_CAP_CHARS,
   type PullRequestCheckRun,
+  heldClosedFindings,
   type PullRequestFinding,
   type PullRequestReviewRecord,
   pullRequestReviewRecord,
@@ -97,6 +99,14 @@ export const CHANGES_KEPT_BESIDE_FINDINGS = 8_000;
 const SUMMARY_CUT_NOTE =
   "\n\nThe summary stops here, at the room GitHub's limit leaves it beside the rest of the description.";
 
+/** What closes a section of the record cut to the room the verification leaves it. */
+const RECORD_CUT_NOTE =
+  "\n\nThis section stops here, at the room the body's limit leaves it beside the verification; the publication's run holds the whole of it.";
+
+/** What closes the review's summary cut to the room the decision and the verification leave it. */
+const REVIEW_CUT_NOTE =
+  "\n\nThe review's summary stops here, at the room the body's limit leaves it beside the decision and the verification; the review's run holds the whole of it.";
+
 /** What closes a body cut whole, where even the rest of it is past the limit. */
 const BODY_CUT_NOTE =
   "\n\nThe description stops here, at the length GitHub takes for a pull request's body.";
@@ -109,6 +119,40 @@ function fit(text: string, max: number, note: string): string {
   const room = Math.max(0, max - note.length);
   const lineEnd = text.lastIndexOf('\n', room);
   return `${text.slice(0, lineEnd > 0 ? lineEnd : room)}${note}`;
+}
+
+/**
+ * The fence left open at the end of `text`, or none. A line of three or more
+ * backticks opens a fence, and only a line of as many or more closes it, as
+ * CommonMark reads them.
+ */
+function openFence(text: string): string | undefined {
+  let open: string | undefined;
+  for (const line of text.split('\n')) {
+    if (open === undefined) {
+      open = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1];
+    } else {
+      const close = /^ {0,3}(`{3,}) *$/.exec(line)?.[1];
+      if (close !== undefined && close.length >= open.length) open = undefined;
+    }
+  }
+  return open;
+}
+
+/**
+ * `fit` for text holding fenced output. Where the cut falls inside a fence,
+ * the closing fence goes before the note, so every section after it renders
+ * as Markdown and not as code.
+ */
+function fitFenced(text: string, max: number, note: string): string {
+  const kept = fit(text, max, note);
+  if (kept === text) return kept;
+  const fence = openFence(kept.slice(0, kept.length - note.length));
+  if (fence === undefined) return kept;
+  const shorter = fit(text, max - fence.length - 1, note);
+  const cut = shorter.slice(0, shorter.length - note.length);
+  const open = openFence(cut);
+  return open === undefined ? shorter : `${cut}\n${open}${note}`;
 }
 
 /** A fence no run of backticks inside `text` can close. */
@@ -130,8 +174,15 @@ function changesSection(commits: readonly HostCommitDescribeCommit[]): string {
 function findingLine(finding: PullRequestFinding): string {
   const where =
     finding.line === undefined ? finding.file : `${finding.file}:${String(finding.line)}`;
-  return `- **${finding.severity}** \`${where}\` — ${finding.claim}`;
+  const line = `- **${finding.severity}** \`${where}\` — ${finding.claim}`;
+  if (finding.state === 'open') return line;
+  return `${line} ${CLOSURE_LABELS[finding.closure]}: ${finding.reason}`;
 }
+
+const CLOSURE_LABELS: Record<FindingClosure, string> = {
+  fixed: 'Closed',
+  out_of_scope: 'Ruled out of scope',
+};
 
 const AFTER_REVIEW_LINES: Record<AfterReview, string> = {
   fix_before_merge:
@@ -150,7 +201,28 @@ function overrideLine(override: AfterReviewOverrideRecord): string {
   return `The decision was \`${override.overrode}\`, set aside by ${OVERRIDE_BY[override.by]}: ${override.reason}`;
 }
 
+/**
+ * The caveat a push decided over a review that could not finish carries: no
+ * review cleared the range, so the pull request's CI is the build that does.
+ */
+export const INCOMPLETE_REVIEW_CAVEAT =
+  "No review cleared this range. The merge waits for the pull request's required CI checks to pass, and they are the build of record.";
+
+/**
+ * The publication's own decision where its review could not finish, with the
+ * reason its rule gave. It decided without asking the operator.
+ */
+export function incompleteReviewLines(
+  decided: NonNullable<HostCommitDescribeInput['incompleteReview']>,
+): string[] {
+  const lead = `Decided where the review could not finish: \`${decided.decision}\`, without asking the operator. ${decided.reason}`;
+  return decided.decision === 'push' ? [lead, INCOMPLETE_REVIEW_CAVEAT] : [lead];
+}
+
 const AS_IS_LIST = 'Left open by `publish_as_is`';
+
+/** The heading the operator's out-of-scope rulings are listed under, every round. */
+export const OUT_OF_SCOPE_LIST = 'Ruled out of scope';
 
 /**
  * How a `publish_as_is` cleared its push, as the gate decides it from the
@@ -199,35 +271,54 @@ export function notSeenInBrowserLine(
 }
 
 /**
- * This round's review is told by its summary, which names every finding it
- * read with its severity and `file:line` beside the checks it ran, and then
- * by what the publication recorded of it: the decision, how a `publish_as_is`
- * was pushed, and an override. The findings themselves are listed last, in
- * `findingsSection`, so no length of them can push this record out.
+ * This round's review in three parts. `lead` is the heading and the verdict.
+ * `detail` is the review's summary, which names every finding it read with its
+ * severity and `file:line` beside the checks it ran, and the line saying no
+ * browser saw it. `decision` is what the publication recorded of it: the
+ * decision, how a `publish_as_is` was pushed, and an override. Only `detail`
+ * is ever cut, so no length of the record can push the decision out. The
+ * findings themselves are listed last, in `findingsSection`.
  */
-function reviewSection(input: HostCommitDescribeInput, record: PullRequestReviewRecord): string {
-  const parts = ['## Review'];
+interface ReviewParts {
+  lead: string;
+  detail: string;
+  decision: string;
+}
+
+function reviewParts(input: HostCommitDescribeInput, record: PullRequestReviewRecord): ReviewParts {
   const review = input.review;
+  let verdictLine: string;
+  const detail: string[] = [];
   if (review === undefined) {
-    parts.push('No review of this range finished before it was pushed.');
+    verdictLine = 'No review of this range finished before it was pushed.';
   } else if (review.verdict === null) {
-    parts.push(
-      `The review of this range ended \`${review.outcome}\` without a verdict, so it cleared nothing.`,
-    );
+    verdictLine = `The review of this range ended \`${review.outcome}\` without a verdict, so it cleared nothing.`;
   } else {
-    parts.push(`The review of this range returned \`${review.verdict}\`.`);
-    if (review.reviewSummary) parts.push(review.reviewSummary);
+    verdictLine = `The review of this range returned \`${review.verdict}\`.`;
+    if (review.reviewSummary) detail.push(review.reviewSummary);
   }
   const notSeen = notSeenInBrowserLine(review?.findings ?? []);
-  if (notSeen !== undefined) parts.push(notSeen);
-  if (record.afterReview !== undefined) parts.push(AFTER_REVIEW_LINES[record.afterReview]);
+  if (notSeen !== undefined) detail.push(notSeen);
+  const decision: string[] = [];
+  if (record.afterReview !== undefined) decision.push(AFTER_REVIEW_LINES[record.afterReview]);
   if (record.afterReview === 'publish_as_is') {
-    parts.push(publishedAsIsClearance(record, review?.verdict));
+    decision.push(publishedAsIsClearance(record, review?.verdict));
   }
   if (record.afterReviewOverride !== undefined) {
-    parts.push(overrideLine(record.afterReviewOverride));
+    decision.push(overrideLine(record.afterReviewOverride));
   }
-  return parts.join(SECTION_BREAK);
+  if (input.incompleteReview !== undefined) {
+    decision.push(...incompleteReviewLines(input.incompleteReview));
+  }
+  return {
+    lead: ['## Review', verdictLine].join(SECTION_BREAK),
+    detail: detail.join(SECTION_BREAK),
+    decision: decision.join(SECTION_BREAK),
+  };
+}
+
+function reviewText({ lead, detail, decision }: ReviewParts): string {
+  return [lead, detail, decision].filter((part) => part !== '').join(SECTION_BREAK);
 }
 
 /** What closes a list of findings the body had no room to finish. */
@@ -238,8 +329,11 @@ function moreFindings(count: number): string {
 /**
  * The findings, under the record of what was decided about them: those a
  * `publish_as_is` leaves open first — what the merge lets through — then the
- * earlier rounds', closed and left open, since no text of this round names
- * them. They are listed as far as `room` reaches, a whole line at a time, and
+ * earlier rounds', since no text of this round names them: the rulings that
+ * put a finding out of scope under their own heading, so each round shows
+ * what the review was told to hold, then those fixed and those left open. A
+ * fixed closure this round's review raised again is not listed as fixed: the
+ * review lists the live defect. They are listed as far as `room` reaches, a whole line at a time, and
  * the rest counted, so the list never runs past the limit into what the
  * body must carry. Empty where there is none to list.
  */
@@ -249,6 +343,7 @@ function findingsSection(
   room: number,
 ): string {
   const earlier = input.findings ?? [];
+  const closed = heldClosedFindings(earlier, input.review?.findings);
   const groups: Array<[heading: string, lines: string[]]> = [
     [
       `### ${AS_IS_LIST}`,
@@ -258,7 +353,11 @@ function findingsSection(
           )
         : [],
     ],
-    ['### Closed', earlier.filter((f) => f.state === 'closed').map(findingLine)],
+    [
+      `### ${OUT_OF_SCOPE_LIST}`,
+      closed.filter((f) => f.closure === 'out_of_scope').map(findingLine),
+    ],
+    ['### Closed', closed.filter((f) => f.closure === 'fixed').map(findingLine)],
     ['### Left open', earlier.filter((f) => f.state === 'open').map(findingLine)],
   ];
   const total = groups.reduce((sum, [, lines]) => sum + lines.length, 0);
@@ -330,6 +429,65 @@ function gapsSection(gaps: readonly string[] | undefined): string {
   ].join(SECTION_BREAK);
 }
 
+/** The least a section of the record keeps where it is cut: its heading, and the note saying so. */
+function sectionLeast(section: string): number {
+  return section.indexOf(SECTION_BREAK) + RECORD_CUT_NOTE.length;
+}
+
+/**
+ * The review with its detail cut to `max` characters in all. The lead and the
+ * decision are kept whole, and a cut detail ends with a note saying it stops.
+ */
+function fitReview(parts: ReviewParts, max: number): string {
+  const whole = reviewText(parts);
+  if (whole.length <= max || parts.detail === '') return whole;
+  const fixed = reviewText({ ...parts, detail: '' }).length + SECTION_BREAK.length;
+  const detail = fit(parts.detail, max - fixed, REVIEW_CUT_NOTE).replace(/^\n+/, '');
+  return reviewText({ ...parts, detail });
+}
+
+/** The least the review keeps: its lead and its decision whole, and the note saying its detail stops. */
+function reviewLeast(parts: ReviewParts): number {
+  const fixed = reviewText({ ...parts, detail: '' }).length;
+  return parts.detail === '' ? fixed : fixed + SECTION_BREAK.length + REVIEW_CUT_NOTE.length;
+}
+
+/**
+ * The review, the verification and the gaps, within `room`. The review's
+ * verdict, its decision and any override take their room first and are never
+ * cut. Where the sections pass the room, the gaps give way first and the
+ * review's detail next, each down to a note saying it stops. The verification
+ * record is what a reader acts on, so it is cut last, to the room the rest
+ * leaves it. A cut inside its fenced output closes the fence before the note.
+ */
+function recordSections(
+  input: HostCommitDescribeInput,
+  record: PullRequestReviewRecord,
+  room: number,
+): string {
+  const review = reviewParts(input, record);
+  const verification = verificationSection(input);
+  const gaps = gapsSection(input.gaps);
+  const whole = [reviewText(review), verification, gaps].join(SECTION_BREAK);
+  if (whole.length <= room) return whole;
+  const breaks = 2 * SECTION_BREAK.length;
+  const keptVerification = fitFenced(
+    verification,
+    room - breaks - reviewLeast(review) - sectionLeast(gaps),
+    RECORD_CUT_NOTE,
+  );
+  const keptReview = fitReview(
+    review,
+    room - breaks - keptVerification.length - sectionLeast(gaps),
+  );
+  const keptGaps = fit(
+    gaps,
+    room - breaks - keptVerification.length - keptReview.length,
+    RECORD_CUT_NOTE,
+  );
+  return [keptReview, keptVerification, keptGaps].join(SECTION_BREAK);
+}
+
 /**
  * The pull request for `commits`, the range's every commit oldest first. A
  * title a person gave stands as it is; otherwise the title is the slice's —
@@ -340,9 +498,13 @@ function gapsSection(gaps: readonly string[] | undefined): string {
  * it whatever they wrote. The findings come last and are listed in their
  * order only as far as the room the rest leaves them — the summary and the
  * account of the commits each kept readable beside them — the remainder
- * counted; where the body would still pass GitHub's limit, the account of the
+ * counted; where the body would still pass its cap, the account of the
  * commits gives way first, then the summary: the rest is what a reader acts
- * on, and the commits are on the branch whole.
+ * on, and the commits are on the branch whole. A record too long for the room
+ * the summary and the account keep is cut in `recordSections`, the gaps
+ * before the review's summary and both before the verification. The review's
+ * decision and any override are never cut. The cap is
+ * `PULL_REQUEST_BODY_CAP_CHARS`, below GitHub's own limit.
  */
 export function composePullRequest(
   input: HostCommitDescribeInput,
@@ -350,11 +512,6 @@ export function composePullRequest(
 ): { title: string; body: string } & PullRequestReviewRecord {
   const title = input.title ?? commits[0]?.subject ?? '';
   const record = pullRequestReviewRecord(input);
-  const recorded = [
-    reviewSection(input, record),
-    verificationSection(input),
-    gapsSection(input.gaps),
-  ].join(SECTION_BREAK);
   const account = changesSection(commits);
   // What the findings leave the summary and the account at the least: each
   // whole up to what it keeps beside them, and never less than its cut note.
@@ -368,6 +525,11 @@ export function composePullRequest(
   const changesKept = Math.max(
     Math.min(account.length, CHANGES_KEPT_BESIDE_FINDINGS),
     CHANGES_LEAST.length,
+  );
+  const recorded = recordSections(
+    input,
+    record,
+    BODY_ROOM - 2 * SECTION_BREAK.length - changesKept - summaryKept,
   );
   const findings = findingsSection(
     input,
@@ -387,14 +549,14 @@ export function composePullRequest(
   );
   return {
     title,
-    body: marked(fit(`${head}${changes}${SECTION_BREAK}${rest}`, BODY_ROOM, BODY_CUT_NOTE)),
+    body: marked(fitFenced(`${head}${changes}${SECTION_BREAK}${rest}`, BODY_ROOM, BODY_CUT_NOTE)),
     ...record,
   };
 }
 
 /** What a body may hold beside the marker, which closes every one. */
 const BODY_ROOM =
-  PULL_REQUEST_BODY_MAX_CHARS - SECTION_BREAK.length - LOCAL_PUBLISH_PULL_REQUEST_MARKER.length;
+  PULL_REQUEST_BODY_CAP_CHARS - SECTION_BREAK.length - LOCAL_PUBLISH_PULL_REQUEST_MARKER.length;
 
 /**
  * Every body the loop writes ends with its marker, a person's own summary

@@ -1,20 +1,7 @@
 'use client';
 
-import { useState } from 'react';
 import Link from 'next/link';
-import {
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  Column,
-  Dialog,
-  Field,
-  Heading,
-  Row,
-  Select,
-  Text,
-} from '@aflow/design-system';
+import { Badge, Button, Card, CardBody, Column, Heading, Row, Text } from '@aflow/design-system';
 import type { EmbeddingModelChoice, SpaceMemoryEmbedding } from '@aflow/schemas';
 import { useApiMutation } from '../../hooks/useApiQuery.js';
 import { memoryEmbeddingKey, useSpaceMemoryEmbedding } from '../../hooks/use-memory-embedding.js';
@@ -30,11 +17,6 @@ function modelLabel(choice: EmbeddingModelChoice): string {
   return `${choice.displayName} (${choice.provider})`;
 }
 
-/** Documents a model switch embeds again: every one not excluded from indexing. */
-function reindexCount(docs: SpaceMemoryEmbedding['documents']): number {
-  return (docs.indexed ?? 0) + (docs.pending ?? 0) + (docs.failed ?? 0) + (docs.unconfigured ?? 0);
-}
-
 export function MemorySearchIndexCard({
   spaceId,
   spaceSlug,
@@ -45,17 +27,8 @@ export function MemorySearchIndexCard({
   canEdit: boolean;
 }) {
   const { data, isLoading, error } = useSpaceMemoryEmbedding(spaceId);
-  const [proposed, setProposed] = useState<EmbeddingModelChoice | null>(null);
   const key = memoryEmbeddingKey(spaceId);
 
-  const choose = useApiMutation<{ model: string }, SpaceMemoryEmbedding>({
-    path: `/spaces/${spaceId}/memory/embedding`,
-    method: 'PUT',
-    invalidate: [key],
-    onSuccess: () => {
-      setProposed(null);
-    },
-  });
   const retry = useApiMutation<undefined, SpaceMemoryEmbedding>({
     path: `/spaces/${spaceId}/memory/embedding/retry`,
     invalidate: [key],
@@ -71,6 +44,7 @@ export function MemorySearchIndexCard({
   const unconfigured = docs.unconfigured ?? 0;
   const retryable = failed + unconfigured;
   const credentialsHref = spaceRoute(spaceSlug, '/settings/credentials');
+  const modelsHref = spaceRoute(spaceSlug, '/settings/agent');
 
   return (
     <Card>
@@ -87,7 +61,8 @@ export function MemorySearchIndexCard({
             </Row>
             <Text variant="muted">
               Memory is searched by meaning through an embedding model. Every document in a space is
-              embedded by the same model, so changing it embeds them all again.
+              embedded by the same model, so changing it embeds them all again by itself. Choose the
+              model with the space&rsquo;s other models.
             </Text>
           </Column>
 
@@ -96,9 +71,16 @@ export function MemorySearchIndexCard({
               {modelLabel(data.model)}
               {data.funding === 'space' && ' — billed to this space’s key'}
               {data.funding === 'platform' && ' — provided by the platform'}
-              {!data.pinned && ' — chosen by default, kept once the first document is indexed'}
+              {!data.chosen && ' — the default'}
             </Text>
           )}
+          <Text size="sm" variant="muted">
+            Embedding every document again costs{' '}
+            {formatCost(data.reindexTokens, data.model?.pricePer1M ?? null)}.{' '}
+            <Link href={modelsHref} style={{ color: 'var(--color-content-link)' }}>
+              Choose the embedding model in Models &amp; reasoning →
+            </Link>
+          </Text>
 
           {data.reason && (
             <Column gap="xs">
@@ -130,88 +112,22 @@ export function MemorySearchIndexCard({
             </Text>
           )}
 
-          {canEdit && (
-            <Row gap="sm" align="end" wrap>
-              <Field label="Embedding model" htmlFor="memory-embedding-model">
-                <Select
-                  id="memory-embedding-model"
-                  value={data.model?.id ?? ''}
-                  placeholder="Choose a model"
-                  onChange={(e) => {
-                    const next = data.choices.find((c) => c.id === e.target.value);
-                    if (next && next.id !== data.model?.id) setProposed(next);
-                  }}
-                  disabled={choose.isPending}
-                >
-                  {data.choices.map((c) => (
-                    <option key={c.id} value={c.id} disabled={!c.available}>
-                      {modelLabel(c)}
-                      {c.available ? '' : ` — ${c.unavailableReason ?? 'unavailable'}`}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {retryable > 0 && data.state === 'ready' && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    retry.mutate(undefined);
-                  }}
-                  disabled={retry.isPending}
-                >
-                  Embed {retryable} again
-                </Button>
-              )}
+          {canEdit && retryable > 0 && data.state === 'ready' && (
+            <Row gap="sm" wrap>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  retry.mutate(undefined);
+                }}
+                disabled={retry.isPending}
+              >
+                Embed {retryable} again
+              </Button>
             </Row>
           )}
-          {(choose.error ?? retry.error) && (
-            <Text tone="danger">{(choose.error ?? retry.error)?.message}</Text>
-          )}
+          {retry.error && <Text tone="danger">{retry.error.message}</Text>}
         </Column>
       </CardBody>
-
-      <Dialog
-        open={proposed !== null}
-        onClose={() => {
-          setProposed(null);
-        }}
-        title="Change the embedding model?"
-        width="sm"
-        footer={
-          <Row gap="sm" justify="end">
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setProposed(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                if (proposed) choose.mutate({ model: proposed.id });
-              }}
-              disabled={choose.isPending}
-            >
-              Re-index with {proposed?.displayName}
-            </Button>
-          </Row>
-        }
-      >
-        {proposed && (
-          <Column gap="sm">
-            <Text>
-              {reindexCount(docs)} documents will be embedded again with {modelLabel(proposed)}:
-              about {data.reindexTokens.toLocaleString()} tokens,{' '}
-              {formatCost(data.reindexTokens, proposed.pricePer1M)}.
-            </Text>
-            <Text variant="muted">
-              Search keeps working meanwhile: documents already embedded with the new model are
-              found by meaning, the rest by keyword, until every document is done.
-            </Text>
-          </Column>
-        )}
-      </Dialog>
     </Card>
   );
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
 import {
   analyzeInputTemplate,
   isTemplateBindNode,
@@ -465,6 +466,64 @@ describe('$json', () => {
     expect(readTemplateOperatorNode({ $json: [] })).toMatchObject({
       malformed: expect.stringContaining('exactly one operand'),
     });
+  });
+});
+
+describe('$truncate', () => {
+  const declared = new Set(['name']);
+  const template = { name: { $truncate: [{ $concat: ['run: ', { $bind: 'name' }] }, 10] } };
+
+  it('keeps a string that fits, and cuts a longer one to the limit, ending it in …', () => {
+    expect(substituteTemplateBinds(template, { name: 'abcde' }, declared)).toEqual({
+      name: 'run: abcde',
+    });
+    expect(substituteTemplateBinds(template, { name: 'abcdef' }, declared)).toEqual({
+      name: 'run: abcd…',
+    });
+  });
+
+  it('counts UTF-16 code units as a Zod .max() does, never splitting a character', () => {
+    const cap = z.string().max(10);
+    const cut = (name: string) =>
+      (substituteTemplateBinds(template, { name }, declared) as { name: string }).name;
+
+    // 'run: abc😀' is 10 units and 9 code points: it fits and is kept whole.
+    expect(cut('abc😀')).toBe('run: abc😀');
+    // 'run: abcd😀' is 10 code points but 11 units, so it is cut.
+    expect(cut('abcd😀')).toBe('run: abcd…');
+    // The emoji straddles the cut, so it is dropped whole rather than split.
+    expect(cut('abc😀d')).toBe('run: abc…');
+    expect(cut('😀😀😀😀😀😀')).toBe('run: 😀😀…');
+
+    for (const name of ['abc😀', 'abcd😀', 'abc😀d', '😀😀😀😀😀😀']) {
+      expect(cap.safeParse(cut(name)).success).toBe(true);
+    }
+  });
+
+  it('is absent where the value is absent or null', () => {
+    const bare = { name: { $truncate: [{ $bind: 'name' }, 10] } };
+    expect(substituteTemplateBinds(bare, {}, declared)).toEqual({});
+    expect(substituteTemplateBinds(bare, { name: null }, declared)).toEqual({});
+  });
+
+  it('refuses a value that is not a string, naming the operand', () => {
+    const bare = { name: { $truncate: [{ $bind: 'name' }, 10] } };
+    expect(() => substituteTemplateBinds(bare, { name: 7 }, declared)).toThrow(
+      TemplateSubstitutionError,
+    );
+  });
+
+  it('takes a string and a literal integer limit of at least 1', () => {
+    for (const node of [
+      { $truncate: ['a'] },
+      { $truncate: ['a', 0] },
+      { $truncate: ['a', 1.5] },
+      { $truncate: ['a', { $bind: 'name' }] },
+    ]) {
+      expect(readTemplateOperatorNode(node)).toMatchObject({
+        malformed: expect.stringContaining('literal integer maxLength'),
+      });
+    }
   });
 });
 

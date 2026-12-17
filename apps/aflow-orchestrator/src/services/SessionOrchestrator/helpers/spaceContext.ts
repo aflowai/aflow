@@ -1,5 +1,12 @@
 import { eq, sql, and, isNull, inArray } from 'drizzle-orm';
-import type { TenantId, SpaceContextIndexNote } from '@aflow/schemas';
+import type {
+  AgentId,
+  McpUnreachable,
+  SpaceContextAgentsSection,
+  SpaceContextIndexNote,
+  SystemRole,
+  TenantId,
+} from '@aflow/schemas';
 import {
   SPACE_CONTEXT_LIMITS,
   SpaceContextSchema,
@@ -11,7 +18,12 @@ import {
   resolveSpaceAutonomyPolicy,
   SPACE_AUTONOMY_MEANING,
   SPACE_STORE_UPDATES_MEANING,
+  INTEGRATIONS_CALLABLE_GUIDANCE,
+  HOST_FOLDERS_REACH_GUIDANCE,
+  TRIGGERS_SURFACED_GUIDANCE,
+  COMPUTE_CALLABLE_GUIDANCE,
   type SpaceContext,
+  type TriggerTime,
 } from '@aflow/schemas';
 import {
   type Database,
@@ -24,8 +36,11 @@ import {
   hostBindings,
   agentSchedules,
   webhookEndpoints,
+  listCustomAgentsInSpace,
+  listPlatformRoles,
   type MemoryDerivation,
 } from '@aflow/database';
+import type { PlatformAgentEntry } from '@aflow/platform-artifacts';
 import type { Redis } from 'ioredis';
 import { StreamKeys } from '@aflow/schemas';
 import {
@@ -36,11 +51,13 @@ import {
   type HostInventory,
   type PublishingFolder,
   getRedisConnection,
+  readMcpUnreachable,
 } from '@aflow/redis';
 import { buildInstalledSkillAwareness } from '@aflow/cybernetic-runtime';
 import { buildSpaceContextStoreSection } from './spaceContextStore.js';
+import { spaceContextShape } from './spaceContextShape.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
-import { readIntegrations } from './integrationReader.js';
+import { apiAndMcpDescriptors, readIntegrations } from './integrationReader.js';
 import { buildSpaceContextAppletsSection } from './spaceContextApplets.js';
 import { resolveWebBaseUrlOrNull } from '@aflow/lib';
 import { readPreferredHarness } from '../../hostHarnessPreference.js';
@@ -73,8 +90,7 @@ export const MEMORY_GUIDANCE =
  */
 export const INTEGRATIONS_GUIDANCE =
   'These external services (APIs + MCP servers) are configured in this space. ' +
-  'Only items with status="bound" are callable today — items with status="needs_credentials" ' +
-  'or "disabled" need the operator to enter a credential or turn them on. ' +
+  `${INTEGRATIONS_CALLABLE_GUIDANCE} ` +
   'To inspect or edit an integration ITSELF (its definition, bindings, or webhooks — e.g. ' +
   'api.definition.patch, api.binding.upsert, mcp.server.upsert), promote the api.* / mcp.* ' +
   'management op via catalog.tool.promote if it is not already in your toolbox. ' +
@@ -90,19 +106,102 @@ export const REPOSITORIES_GUIDANCE =
   '(github-default is for api.http.call only).';
 
 export const TRIGGERS_GUIDANCE =
-  'Everything armed to start work in this space without anybody asking — a clock, or an ' +
-  'inbound call somebody else makes. A scheduled run reaches exactly ' +
+  `${TRIGGERS_SURFACED_GUIDANCE} A scheduled run reaches exactly ` +
   'what an interactive one reaches — same folders, same grants, same boundary — so the thing ' +
-  'worth saying is that it exists and when it next fires, not that it is dangerous. Say so ' +
-  'unprompted when the operator asks what happens here, and check this before offering to set ' +
-  'up something that already runs. `agent.schedule.get` reads one in full; ' +
-  '`agent.schedule.delete` stops a scheduled one; `api.webhook.delete` stops an event one.';
+  'worth saying is that it exists and when it next fires, not that it is dangerous.';
+
+export interface TriggerScheduleRow {
+  id: string;
+  name: string;
+  kind: string;
+  cronExpression: string | null;
+  timezone: string;
+  nextFireAt: Date | null;
+  lastFiredAt: Date | null;
+  status: string;
+  targetSystemRole: string | null;
+  targetAgentId: string | null;
+  createdBySessionId: string | null;
+}
+
+export interface TriggerWebhookRow {
+  id: string;
+  name: string;
+  status: string;
+  lastReceivedAt: Date | null;
+  targetSystemRole: string | null;
+  targetAgentId: string | null;
+}
+
+/**
+ * The triggers section and, apart from it, each trigger's times. The section
+ * renders in the stable tier, so it holds nothing a firing moves (Plan 352 §4).
+ */
+export function buildTriggersSection(
+  scheduleRows: readonly TriggerScheduleRow[],
+  hookRows: readonly TriggerWebhookRow[],
+): { triggers?: NonNullable<SpaceContext['triggers']>; triggerTimes?: TriggerTime[] } {
+  const triggerItems = [
+    ...scheduleRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: 'schedule' as const,
+      recurrence:
+        row.kind === 'cron' && row.cronExpression !== null
+          ? `${row.cronExpression} (${row.timezone})`
+          : 'once',
+      target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
+      createdByAgent: row.createdBySessionId !== null,
+      status: row.status,
+    })),
+    ...hookRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: 'webhook' as const,
+      recurrence: 'when called',
+      target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
+      // No session is recorded against an endpoint, so this cannot be
+      // claimed for one — and `false` would assert the operator created it,
+      // which is the same guess in the other direction. Omitted instead, so
+      // a reader sees provenance is unknown rather than being told wrongly.
+      status: row.status,
+    })),
+  ];
+  if (triggerItems.length === 0) return {};
+
+  const limit = SPACE_CONTEXT_LIMITS.repositories;
+  const truncated = triggerItems.length > limit;
+  const listed = new Set(triggerItems.slice(0, limit).map((item) => item.id));
+  const triggerTimes = [
+    ...scheduleRows.map((row): TriggerTime => ({
+      id: row.id,
+      name: row.name,
+      ...(row.nextFireAt ? { nextFireAt: row.nextFireAt.toISOString() } : {}),
+      ...(row.lastFiredAt ? { lastFiredAt: row.lastFiredAt.toISOString() } : {}),
+    })),
+    ...hookRows.map((row): TriggerTime => ({
+      id: row.id,
+      name: row.name,
+      ...(row.lastReceivedAt ? { lastFiredAt: row.lastReceivedAt.toISOString() } : {}),
+    })),
+  ].filter((time) => listed.has(time.id) && (time.nextFireAt ?? time.lastFiredAt) !== undefined);
+
+  return {
+    triggers: {
+      items: triggerItems.slice(0, limit),
+      total: triggerItems.length,
+      ...(truncated ? { truncated: true } : {}),
+      guidance: TRIGGERS_GUIDANCE,
+    },
+    ...(triggerTimes.length > 0 ? { triggerTimes } : {}),
+  };
+}
 
 export const HOST_FOLDERS_GUIDANCE =
   'Folders on the operator machine this space can reach, through the host lane. Read them ' +
   'with host.file.list and host.file.get; write with host.file.put where access is ' +
-  'read_write. These are live files on their computer, not Memory documents. A folder not ' +
-  'listed here is not reachable — asking for one is refused rather than resolved. ' +
+  'read_write. These are live files on their computer, not Memory documents. ' +
+  `${HOST_FOLDERS_REACH_GUIDANCE} ` +
   'Where a folder lists mcpServers, those run on their machine inside that folder: ask one ' +
   'what it offers with host.mcp.list_tools, then call it with host.mcp.call.';
 
@@ -197,9 +296,8 @@ export function mergeHostHarnesses(
 export const SKILLS_GUIDANCE = INSTALLED_SKILLS_GUIDANCE;
 
 export const COMPUTE_GUIDANCE =
-  'To execute code use compute.sandbox.exec (promote it via catalog.tool.promote if it is not ' +
-  'already in your toolbox — a planner usually delegates code work to a Runner skill instead) ' +
-  'with runtime (python3, python3-ml, nodejs, bash, deno) and code string. ' +
+  `${COMPUTE_CALLABLE_GUIDANCE} ` +
+  'Call it with runtime (python3, python3-ml, nodejs, bash, deno) and code string. ' +
   'For file I/O over Memory data, use the workspace field — the canonical model: ' +
   'workspace: {inputs: ["/data/project/"], outputs: ["/data/project/submission.csv"]}. ' +
   'Memory mounts as a real filesystem at /workspace/; read /workspace/<path> and write /workspace/<path>. ' +
@@ -210,9 +308,53 @@ export const COMPUTE_GUIDANCE =
   'No network access — download data via api.http.call first, save to memory, then declare it in workspace.inputs. ' +
   '(Legacy escape hatch, avoid for data work: inputPaths → /tmp/input, /tmp/output → outputFiles.)';
 
+export const AGENTS_GUIDANCE =
+  'Every agent of this space: the platform roles and the agents the operator made. Each ' +
+  'name and description is the agent record. agent.control.delegate takes the `target` ' +
+  'given here, and agent.manage.get reads the definition: its prompt, tools and model.';
+
 // ============================================================================
 // Pure helpers (extracted for unit testing)
 // ============================================================================
+
+/** An agent the operator made, as its `agents` row stores it. */
+export interface CustomAgentRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+}
+
+/**
+ * Every agent of the space, the platform roles first, as the space's agent
+ * list shows them. Each name and description is read from the stored record.
+ */
+export function composeAgentsSection(
+  platformRoles: readonly PlatformAgentEntry[],
+  customRows: readonly CustomAgentRow[],
+): SpaceContextAgentsSection | undefined {
+  const items: SpaceContextAgentsSection['items'] = [
+    ...platformRoles.map((entry) => {
+      const meta = (entry.definition['metadata'] ?? {}) as Record<string, unknown>;
+      const name = typeof meta['name'] === 'string' ? meta['name'] : entry.systemRole;
+      const description = typeof meta['description'] === 'string' ? meta['description'] : undefined;
+      return {
+        name,
+        slug: entry.systemRole,
+        ...(description ? { description } : {}),
+        target: { kind: 'platform-role' as const, systemRole: entry.systemRole as SystemRole },
+      };
+    }),
+    ...customRows.map((row) => ({
+      name: row.name,
+      slug: row.slug,
+      ...(row.description ? { description: row.description } : {}),
+      target: { kind: 'custom-agent' as const, agentId: row.id as AgentId },
+    })),
+  ];
+  if (items.length === 0) return undefined;
+  return { items, total: items.length, guidance: AGENTS_GUIDANCE };
+}
 
 /** The persisted `/index.md` projection: the derivation column + freshness. */
 export interface IndexNoteRow {
@@ -247,6 +389,29 @@ export function buildIndexNoteSection(
     ...(omitted > 0 ? { omittedEntries: omitted } : {}),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/**
+ * The unreachable marks the MCP executor left on the space's bindings. Read
+ * only when a bound MCP server is listed. A failed read lists none.
+ */
+async function readUnreachableMarks(
+  redis: Redis | undefined,
+  tenantId: string,
+  spaceId: string,
+  visible: ReadonlyArray<{ sourceKind: string; status: string }>,
+): Promise<Map<string, McpUnreachable>> {
+  if (!redis || !visible.some((d) => d.sourceKind === 'mcp' && d.status === 'bound')) {
+    return new Map();
+  }
+  try {
+    return await readMcpUnreachable(redis, tenantId, spaceId);
+  } catch (err) {
+    getOrchestratorLogger().warn(
+      `[spaceContext] MCP reachability read failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return new Map();
+  }
 }
 
 // ============================================================================
@@ -437,21 +602,31 @@ export async function buildSpaceContext(
       // operator-suppressed and have no callable tools; the bound/needs_setup
       // signal is what the Helmsman acts on. We still surface them via the
       // operator UI / integration.registry.list when explicitly requested.
-      const visible = descriptors.filter(
+      const visible = apiAndMcpDescriptors(descriptors).filter(
         (d) => d.status === 'bound' || d.status === 'needs_credentials' || d.status === 'disabled',
       );
       if (visible.length > 0 || definitionOnlyCount > 0) {
         const truncated = visible.length > SPACE_CONTEXT_LIMITS.integrations;
-        const items = visible.slice(0, SPACE_CONTEXT_LIMITS.integrations).map((d) => ({
-          sourceKind: d.sourceKind,
-          integrationId: d.integrationId,
-          ...(d.bindingId ? { bindingId: d.bindingId } : {}),
-          name: d.name,
-          ...(d.description ? { description: d.description } : {}),
-          status: d.status as 'bound' | 'needs_credentials' | 'disabled',
-          toolCount: d.toolCount,
-          ...(d.credentialStatus ? { credentialStatus: d.credentialStatus } : {}),
-        }));
+        const unreachable = await readUnreachableMarks(redis, tenantId, spaceId, visible);
+        const items = visible.slice(0, SPACE_CONTEXT_LIMITS.integrations).map((d) => {
+          const mark =
+            d.sourceKind === 'mcp' && d.status === 'bound' && d.bindingId
+              ? unreachable.get(d.bindingId)
+              : undefined;
+          return {
+            sourceKind: d.sourceKind,
+            integrationId: d.integrationId,
+            ...(d.bindingId ? { bindingId: d.bindingId } : {}),
+            name: d.name,
+            ...(d.description ? { description: d.description } : {}),
+            status: mark
+              ? ('unreachable' as const)
+              : (d.status as 'bound' | 'needs_credentials' | 'disabled'),
+            toolCount: d.toolCount,
+            ...(d.credentialStatus ? { credentialStatus: d.credentialStatus } : {}),
+            ...(mark ? { unreachable: mark } : {}),
+          };
+        });
         const total = visible.length;
         const guidance = truncated
           ? `${INTEGRATIONS_GUIDANCE} ${total - SPACE_CONTEXT_LIMITS.integrations} more not shown — promote integration.registry.list to see all.`
@@ -591,46 +766,9 @@ export async function buildSpaceContext(
           .where(and(eq(webhookEndpoints.spaceId, spaceId), eq(webhookEndpoints.status, 'active'))),
       );
 
-      const triggerItems = [
-        ...scheduleRows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          kind: 'schedule' as const,
-          recurrence:
-            row.kind === 'cron' && row.cronExpression !== null
-              ? `${row.cronExpression} (${row.timezone})`
-              : 'once',
-          ...(row.nextFireAt ? { nextFireAt: row.nextFireAt.toISOString() } : {}),
-          ...(row.lastFiredAt ? { lastFiredAt: row.lastFiredAt.toISOString() } : {}),
-          target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
-          createdByAgent: row.createdBySessionId !== null,
-          status: row.status,
-        })),
-        ...hookRows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          kind: 'webhook' as const,
-          recurrence: 'when called',
-          ...(row.lastReceivedAt ? { lastFiredAt: row.lastReceivedAt.toISOString() } : {}),
-          target: row.targetSystemRole ?? row.targetAgentId ?? 'unknown',
-          // No session is recorded against an endpoint, so this cannot be
-          // claimed for one — and `false` would assert the operator created it,
-          // which is the same guess in the other direction. Omitted instead, so
-          // a reader sees provenance is unknown rather than being told wrongly.
-          status: row.status,
-        })),
-      ];
-
-      if (triggerItems.length > 0) {
-        const limit = SPACE_CONTEXT_LIMITS.repositories;
-        const truncated = triggerItems.length > limit;
-        context.triggers = {
-          items: triggerItems.slice(0, limit),
-          total: triggerItems.length,
-          ...(truncated ? { truncated: true } : {}),
-          guidance: TRIGGERS_GUIDANCE,
-        };
-      }
+      const { triggers, triggerTimes } = buildTriggersSection(scheduleRows, hookRows);
+      if (triggers) context.triggers = triggers;
+      if (triggerTimes) context.triggerTimes = triggerTimes;
     } catch (err) {
       getOrchestratorLogger().warn(
         `[spaceContext] triggers section failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -650,6 +788,16 @@ export async function buildSpaceContext(
           guidance: COMPUTE_GUIDANCE,
         };
       }
+    }
+
+    try {
+      const customRows = await listCustomAgentsInSpace(db, tenantId as TenantId, spaceId);
+      const agentsSection = composeAgentsSection(listPlatformRoles(), customRows);
+      if (agentsSection) context.agents = agentsSection;
+    } catch (err) {
+      getOrchestratorLogger().warn(
+        `[spaceContext] agents section failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
 
     const skillPlacements = (
@@ -703,8 +851,9 @@ export { readSpaceContextGen, bumpSpaceContextGen };
 
 /**
  * Read cached SpaceContext from SessionHotState.
- * Returns undefined if not cached, expired (TTL 1 hour), or built at a stale
- * generation (a space-visible mutation bumped the gen since the build).
+ * Returns undefined if not cached, expired (TTL 1 hour), built at a stale
+ * generation (a space-visible mutation bumped the gen since the build), or
+ * built in another shape (a deploy changed the SpaceContext schema).
  */
 export function readCachedSpaceContext(
   runState:
@@ -712,6 +861,7 @@ export function readCachedSpaceContext(
         spaceContextJson?: string | undefined;
         spaceContextBuiltAt?: number | undefined;
         spaceContextGen?: number | undefined;
+        spaceContextShape?: string | undefined;
       }
     | undefined,
   currentGen?: number,
@@ -720,6 +870,10 @@ export function readCachedSpaceContext(
 
   const age = Date.now() - runState.spaceContextBuiltAt;
   if (age > SPACE_CONTEXT_TTL_MS) return undefined;
+
+  // An older shape parses as the current one whenever the sections it lacks
+  // are optional, so the parse below cannot catch it.
+  if (runState.spaceContextShape !== spaceContextShape()) return undefined;
 
   // A mutation since the build bumped the space gen — the cache is stale. A
   // cached context with no recorded gen predates freshness tracking; treat its
@@ -752,6 +906,7 @@ export async function cacheSpaceContext(
     spaceContextJson: JSON.stringify(context),
     spaceContextBuiltAt: String(Date.now()),
     spaceContextGen: String(gen),
+    spaceContextShape: spaceContextShape(),
   });
 }
 
@@ -771,8 +926,26 @@ const SPACE_CONTEXT_INVALIDATING_STEP_TYPES: ReadonlySet<string> = new Set([
   'ui',
 ]);
 
-export function stepTypeInvalidatesSpaceContext(stepType: string): boolean {
-  return SPACE_CONTEXT_INVALIDATING_STEP_TYPES.has(stepType);
+/**
+ * Operations whose step type does not invalidate but whose write changes a
+ * section. An agent create, update or archive changes the agents section,
+ * which says it names every agent of the space, yet `agent` steps also cover
+ * delegation and control, which change nothing the block shows.
+ */
+const SPACE_CONTEXT_INVALIDATING_OPERATIONS: ReadonlySet<string> = new Set([
+  'agent.manage.create',
+  'agent.manage.update',
+  'agent.manage.delete',
+]);
+
+export function stepResultInvalidatesSpaceContext(result: {
+  stepType: string;
+  operationId: string;
+}): boolean {
+  return (
+    SPACE_CONTEXT_INVALIDATING_STEP_TYPES.has(result.stepType) ||
+    SPACE_CONTEXT_INVALIDATING_OPERATIONS.has(result.operationId)
+  );
 }
 
 /**
@@ -785,5 +958,11 @@ export async function clearSpaceContextCache(
   runId: string,
 ): Promise<void> {
   const key = StreamKeys.sessionStateKey(tenantId, runId);
-  await redis.hdel(key, 'spaceContextJson', 'spaceContextBuiltAt', 'spaceContextGen');
+  await redis.hdel(
+    key,
+    'spaceContextJson',
+    'spaceContextBuiltAt',
+    'spaceContextGen',
+    'spaceContextShape',
+  );
 }

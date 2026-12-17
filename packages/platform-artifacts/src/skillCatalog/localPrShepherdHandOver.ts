@@ -1,4 +1,5 @@
 import {
+  SCHEDULE_NAME_MAX_LENGTH,
   SHEPHERD_HAND_OVER_DOCS,
   SHEPHERD_HAND_OVER_TARGET,
   SHEPHERD_HANDOFF_PINS,
@@ -6,6 +7,7 @@ import {
   type WorkflowRunDecideRule,
 } from '@aflow/schemas';
 import { COMMISSION_CHANGE } from './commissionChange.js';
+import { publicationReviewBindings, publicationReviewText } from './localPrShepherdMerge.js';
 import {
   DECIDED_HAND_OVER,
   HAND_OVER_CASE_OTHERWISE,
@@ -202,9 +204,9 @@ const BRIEF = {
     }),
     optionalPart(
       '\nThe Local Code Review of the publication that pushed the head: `',
-      text('verdict'),
+      publicationReviewText('verdict'),
       '`, for `',
-      text('reviewedAt'),
+      publicationReviewText('reviewedAt'),
       '`',
     ),
     optionalPart('\nA person’s review requests changes: ', text('changesRequestedBy')),
@@ -360,6 +362,7 @@ export const HAND_OVER_TASKS = [
       ...REPOSITORY,
       bindingId: runInput('bindingId'),
       runId: { kind: 'run_id' as const },
+      handOverCase: out(NAME_HAND_OVER_CASE_TASK, 'decision'),
       now: { kind: 'clock' as const, format: 'iso' as const },
       decision: out('decide', 'decision'),
       reason: out('decide', 'reason'),
@@ -385,8 +388,8 @@ export const HAND_OVER_TASKS = [
       failingName: out('read-pr-checks', 'data.firstFailing.name'),
       failingId: out('read-pr-checks', 'data.firstFailing.id'),
       requiredUnmet: out('read-pr-checks', 'data.required.summary'),
-      verdict: out('read-publication-review', 'taskOutput.output.verdict'),
-      reviewedAt: out('read-publication-review', 'taskOutput.output.reviewed.at'),
+      ...publicationReviewBindings('verdict', 'verdict'),
+      ...publicationReviewBindings('reviewedAt', 'reviewed.at'),
       changesRequestedBy: out('read-pr-reviews', 'data.changesRequestedBy[0]'),
       ...handoffBindings('attempts', 'data.attemptCount'),
       ...handoffBindings('priorDecision', 'data.decision'),
@@ -396,13 +399,29 @@ export const HAND_OVER_TASKS = [
     },
     context: ctx('agent.schedule.create'),
     inputTemplate: {
+      // A create replaces the pending schedule of its creator, target and
+      // name. The case and the run make each hand-over's name its own, so a
+      // second hand-over never deletes a first that has not fired. The
+      // repository comes last, so where a long owner and repository would
+      // pass the name's cap, the cut takes from them and keeps the case and
+      // the run.
       name: {
-        $concat: [
-          'Local PR Shepherd hands over ',
-          bind('owner'),
-          '/',
-          bind('repo'),
-          optionalPart(' #', text('number')),
+        $truncate: [
+          {
+            $concat: [
+              'Local PR Shepherd hands over',
+              optionalPart(' #', text('number')),
+              ' (',
+              optionalPart(text('handOverCase'), ', '),
+              'run ',
+              bind('runId'),
+              ') in ',
+              bind('owner'),
+              '/',
+              bind('repo'),
+            ],
+          },
+          SCHEDULE_NAME_MAX_LENGTH,
         ],
       },
       description:

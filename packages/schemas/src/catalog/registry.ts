@@ -24,6 +24,7 @@ import { BrowserObservationRegistrations } from '../operations/browserObservatio
 import { BrowserWindowRegistrations } from '../operations/browserWindow.js';
 import { ChannelOperationRegistrations } from '../operations/channel.js';
 import { AgentOperationRegistrations } from '../operations/agentControl.js';
+import { AgentLinkOperationRegistrations } from '../operations/agentLink.js';
 import { PlatformOperationRegistrations } from '../operations/platform.js';
 import { GuardrailOperationRegistrations } from '../operations/guardrailOps.js';
 import { UiOperationRegistrations } from '../operations/ui.js';
@@ -48,6 +49,7 @@ import { EvalOperationRegistrations } from '../operations/evalOps.js';
 import { EvalBatchOperationRegistrations } from '../operations/evalBatchOps.js';
 import { PlanOperationRegistrations } from '../operations/plan/registrations.js';
 import { ModelOperationRegistrations } from '../operations/model/registrations.js';
+import { SessionOperationRegistrations } from '../operations/session.js';
 
 // ============================================================================
 // Aggregate all registrations
@@ -66,6 +68,7 @@ const ALL_REGISTRATIONS: OperationRegistration[] = [
   ...BrowserWindowRegistrations,
   ...ChannelOperationRegistrations,
   ...AgentOperationRegistrations,
+  ...AgentLinkOperationRegistrations,
   ...PlatformOperationRegistrations,
   ...GuardrailOperationRegistrations,
   ...UiOperationRegistrations,
@@ -90,6 +93,7 @@ const ALL_REGISTRATIONS: OperationRegistration[] = [
   ...EvalBatchOperationRegistrations,
   ...PlanOperationRegistrations,
   ...ModelOperationRegistrations,
+  ...SessionOperationRegistrations,
 ];
 
 // ============================================================================
@@ -417,8 +421,17 @@ export function isRunnerExcludedOperation(operationId: string): boolean {
   return (
     isEvalPlaneOperation(operationId) ||
     isPlanOperation(operationId) ||
-    isLocalModelOperation(operationId)
+    isLocalModelOperation(operationId) ||
+    isAgentLinkOperation(operationId)
   );
+}
+
+/**
+ * Plan 351 §4 — a link is a standing approval between two spaces, granted to
+ * their agents in a conversation. A Runner or a workflow task never holds one.
+ */
+export function isAgentLinkOperation(operationId: string): boolean {
+  return operationId === 'agent.link' || operationId.startsWith('agent.link.');
 }
 
 // ============================================================================

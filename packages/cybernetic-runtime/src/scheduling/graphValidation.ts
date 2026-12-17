@@ -19,6 +19,7 @@ import {
   TEMPLATE_JSON_KEY,
   TEMPLATE_LENGTH_KEY,
   TEMPLATE_TEXT_KEY,
+  TEMPLATE_TRUNCATE_KEY,
   templateContainsSubstitution,
   type TemplateOperatorKey,
   toJsonSchemaSync,
@@ -30,7 +31,7 @@ import {
 import { parseOutputComparison, parseTaskComparison } from './graph.js';
 import { parseOutputPath } from './outputPath.js';
 import { resolveSchemaPath } from './outputPathSchema.js';
-import { bindingStaticSchema } from './bindingStaticSchema.js';
+import { bindingStaticSchema, splitLiteralInputs } from './bindingStaticSchema.js';
 import { getResumeAjv } from '../resumeAjv.js';
 import {
   schemaAcceptsNull,
@@ -685,8 +686,7 @@ function validateOpTaskInputContracts(
 
     const required = stringArrayOf(opInput['required']);
     const props = recordOf(opInput['properties']);
-    const literals = task.inputs ?? {};
-    const bindings = task.inputBindings ?? {};
+    const { literals, bindings } = splitLiteralInputs(task);
 
     // (1) PRESENCE — every required op field needs a guaranteed source.
     for (const field of required) {
@@ -1223,11 +1223,13 @@ function validateTemplateOpInput(
       return;
     }
 
-    // `$text` yields a string whatever scalar its operand resolves to, and
-    // `$json` whatever value.
-    if (node.operator === TEMPLATE_TEXT_KEY || node.operator === TEMPLATE_JSON_KEY) {
-      if (node.operator === TEMPLATE_JSON_KEY)
-        checkNode(node.operands[0], {}, `${operandsPath}[0]`);
+    // `$text` yields a string whatever scalar its operand resolves to, `$json`
+    // whatever value, and `$truncate` from a string it cuts.
+    const op = node.operator;
+    if (op === TEMPLATE_TEXT_KEY || op === TEMPLATE_JSON_KEY || op === TEMPLATE_TRUNCATE_KEY) {
+      if (op === TEMPLATE_JSON_KEY) checkNode(node.operands[0], {}, `${operandsPath}[0]`);
+      if (op === TEMPLATE_TRUNCATE_KEY)
+        checkNode(node.operands[0], STRING_SCHEMA, `${operandsPath}[0]`);
       if (schemaAdmitsString(schemaNode)) return;
       const detail = `Operation task "${task.taskId}" inputTemplate position "${path || '(root)'}" holds a "${node.operator}" node, which yields a string, and "${task.operation ?? ''}" takes no string there.`;
       errors.push({ kind: 'op_input_incompatible', taskIds: [task.taskId], field: path, detail });

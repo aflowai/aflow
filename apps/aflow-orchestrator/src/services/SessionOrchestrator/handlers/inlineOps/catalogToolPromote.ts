@@ -3,6 +3,7 @@ import type {
   AgentToolSpec,
   IdempotencyKey,
   IntegrationDescriptor,
+  IntegrationSourceKind,
   RunAccessGrant,
   StepDefinition,
   StepExecutionId,
@@ -12,11 +13,13 @@ import {
   SPACE_POLICY_OPERATION_PREFIXES,
   SPACE_POLICY_RUNS_WHEN_UNSET,
   buildGroupId,
+  buildOperationId,
   grantDecisionForOperation,
   buildCoreToolSpec,
   buildVirtualToolSpec,
   estimateToolSchemaTokens,
   getOperation,
+  isAgentLinkToolId,
   parseIntegrationToolId,
   processEditionDescriptor,
   uncomposedOperationReason,
@@ -59,7 +62,10 @@ import {
   type SpacePolicyState,
 } from '../../helpers/spacePolicyCapabilities.js';
 import { readIntegrations } from '../../helpers/integrationReader.js';
+import { buildAgentLinkToolSpec } from '../../helpers/agentLinkTools.js';
 import { inlineArgsFromPositional, readInlineInput } from './readInlineInput.js';
+
+const CATALOG_PROMOTE_OP = buildOperationId('catalog', 'tool', 'promote');
 
 interface PromoteRejection {
   toolId: string;
@@ -152,7 +158,28 @@ export async function handleCatalogToolPromoteInline(
     const agentToolIds: string[] = [];
     const integrationToolIds: string[] = [];
     const malformed: PromoteRejection[] = [];
+    const outOfReach: PromoteRejection[] = [];
+    const mcpOnly = discoveryScope?.mcpOnlyOperationIds?.includes(CATALOG_PROMOTE_OP) === true;
+    // A linked session holds no links of its own (Plan 351 D9, depth one).
+    const linkedSession = sessionState?.linkCallerJson !== undefined;
     for (const toolId of toolIds) {
+      if (mcpOnly && !toolId.startsWith('mcp:')) {
+        outOfReach.push({ toolId, reason: mcpOnlyPromotionReason(toolId) });
+        continue;
+      }
+      if (isAgentLinkToolId(toolId)) {
+        if (linkedSession) {
+          outOfReach.push({
+            toolId,
+            reason:
+              'link_depth: this session answers a question asked over a link, and a linked ' +
+              'session asks no link of its own. Answer from this space.',
+          });
+          continue;
+        }
+        integrationToolIds.push(toolId);
+        continue;
+      }
       if (toolId.startsWith('agent:')) {
         const agentId = toolId.slice('agent:'.length);
         if (!agentId) {
@@ -183,7 +210,7 @@ export async function handleCatalogToolPromoteInline(
     const runGrant = await getRunAccessGrant(redis, context.tenantId, context.runId);
 
     const promoted: string[] = [];
-    const rejected: PromoteRejection[] = [...malformed];
+    const rejected: PromoteRejection[] = [...malformed, ...outOfReach];
 
     // Agent and integration tools dispatch something other than themselves —
     // `agent.control.delegate`, `api.http.call`, `mcp.tool.call` — and the
@@ -204,6 +231,7 @@ export async function handleCatalogToolPromoteInline(
     }
     const promotedSpecsApi: AgentToolSpec[] = [];
     const promotedSpecsMcp: AgentToolSpec[] = [];
+    const promotedSpecsLinks: AgentToolSpec[] = [];
 
     // ── Platform operations ──
     // Only when the batch holds an operation a space policy can gate. Promoting
@@ -262,9 +290,11 @@ export async function handleCatalogToolPromoteInline(
 
     // ── Integration tools ──
     if (integrationToolIds.length > 0) {
+      const readsLinks = integrationToolIds.some(isAgentLinkToolId);
       const { tools, descriptors, toolDiagnostics } = await readIntegrations(
         context.tenantId,
         spaceId,
+        readsLinks ? { sourceKinds: ['api', 'mcp', 'agent'] } : {},
       );
       const byToolId = new Map(tools.map((t) => [t.toolId, t]));
       const diagByToolId = new Map(toolDiagnostics.map((d) => [d.toolId, d]));
@@ -299,6 +329,12 @@ export async function handleCatalogToolPromoteInline(
         );
         if (scopeReason) {
           rejected.push({ toolId, reason: scopeReason });
+          continue;
+        }
+
+        if (desc.sourceKind === 'agent') {
+          promotedSpecsLinks.push(buildAgentLinkToolSpec(desc));
+          promoted.push(toolId);
           continue;
         }
 
@@ -352,14 +388,19 @@ export async function handleCatalogToolPromoteInline(
     let committedBudget: SchemaBudgetMeasure | undefined;
     if (schemaBudget && promoted.length > 0) {
       const integrationSpecs = new Map(
-        [...promotedSpecsApi, ...promotedSpecsMcp].map((spec) => [spec.toolId, spec]),
+        [...promotedSpecsApi, ...promotedSpecsMcp, ...promotedSpecsLinks].map((spec) => [
+          spec.toolId,
+          spec,
+        ]),
       );
       const fit = fitPromotionsToSchemaBudget(
         schemaBudget,
         promoted.map((toolId) => {
-          const spec = toolId.startsWith('agent:')
-            ? discoveredAgentToolSpec(toolId.slice('agent:'.length))
-            : (integrationSpecs.get(toolId) ?? buildCoreToolSpec(toolId));
+          const spec = isAgentLinkToolId(toolId)
+            ? integrationSpecs.get(toolId)
+            : toolId.startsWith('agent:')
+              ? discoveredAgentToolSpec(toolId.slice('agent:'.length))
+              : (integrationSpecs.get(toolId) ?? buildCoreToolSpec(toolId));
           return {
             toolId,
             surfaceToolId: spec?.toolId ?? toolId,
@@ -371,7 +412,7 @@ export async function handleCatalogToolPromoteInline(
       rejected.push(...fit.refused);
       if (refusedIds.size > 0) {
         promoted.splice(0, promoted.length, ...promoted.filter((id) => !refusedIds.has(id)));
-        for (const list of [promotedSpecsApi, promotedSpecsMcp])
+        for (const list of [promotedSpecsApi, promotedSpecsMcp, promotedSpecsLinks])
           list.splice(0, list.length, ...list.filter((spec) => !refusedIds.has(spec.toolId)));
       }
       committedBudget = fit.budget;
@@ -567,11 +608,20 @@ export function explainUnavailableIntegrationTool(
     return 'malformed: integration toolId must be "api:{bindingId}/{toolName}" or "mcp:{bindingId}/{toolName}"';
   }
   const descriptor = descriptorsByBindingId.get(`${parsed.sourceKind}:${parsed.bindingId}`);
+  if (!descriptor && parsed.sourceKind === 'agent') {
+    return (
+      `no_half: this space holds no link half "${parsed.bindingId}". An admin of this space ` +
+      'binds a half under Integrations before its agents can ask the other space.'
+    );
+  }
   if (!descriptor) {
     return (
       `unknown_binding: no ${parsed.sourceKind} binding "${parsed.bindingId}" exists in this ` +
       'space — list bindings with api.binding.list or integration.registry.list'
     );
+  }
+  if (parsed.sourceKind === 'agent') {
+    return `unknown_tool: a link carries one tool, "ask", not "${parsed.toolName}"`;
   }
   return parsed.sourceKind === 'api'
     ? `unknown_endpoint: definition "${descriptor.integrationId}" has no endpoint ` +
@@ -590,6 +640,23 @@ export function explainUnavailableIntegrationTool(
  *   `listAgentsWithPlatform` returns). Promoting an agent outside this set
  *   would create a phantom toolbox entry — reject as `unknown_agent`.
  */
+/**
+ * The refusal for a non-MCP toolId when this promote tool was added only to
+ * reach the space's other MCP bindings. The agent's author never listed
+ * promote, so it must not delegate or widen its platform surface through it.
+ */
+export function mcpOnlyPromotionReason(toolId: string): string {
+  const kind = toolId.startsWith('agent:')
+    ? 'an agent'
+    : toolId.startsWith('api:')
+      ? 'an API tool'
+      : 'a platform operation';
+  return (
+    `out_of_scope: "${toolId}" is ${kind}. This agent's catalog.tool.promote reaches only ` +
+    `the tools of the space's MCP bindings, as mcp:{bindingId}/{toolName}.`
+  );
+}
+
 export function checkAgentScope(
   agentId: string,
   scope: DiscoveryScope | undefined,
@@ -717,7 +784,7 @@ export function checkPlatformOpScope(
 
 export function checkIntegrationScope(
   scope: DiscoveryScope | undefined,
-  sourceKind: 'api' | 'mcp',
+  sourceKind: IntegrationSourceKind,
   integrationId: string,
   bindingId: string,
   toolName: string,
@@ -738,6 +805,11 @@ export function checkIntegrationScope(
     }
     if (integrations.sourceKinds && !integrations.sourceKinds.includes(sourceKind)) {
       return `out_of_scope: sourceKind "${sourceKind}" not in this agent's integration scope`;
+    }
+    // Links are opt-in: an integration scope that names no source kinds means
+    // API and MCP, as `buildIntegrationScopeFilter` reads it.
+    if (sourceKind === 'agent' && integrations.sourceKinds === undefined) {
+      return 'out_of_scope: sourceKind "agent" not in this agent\'s integration scope';
     }
     if (integrations.mode === 'allowlist') {
       const allowed = integrations.allowed ?? [];
@@ -772,6 +844,10 @@ export function checkIntegrationScope(
     return null;
   }
 
+  // A link is reached only through an integration scope that names `agent`.
+  if (sourceKind === 'agent') {
+    return 'out_of_scope: this agent reaches no agent links. Its integration scope does not name the source kind agent.';
+  }
   if (!scope.allowedStepTypes.includes(sourceKind)) {
     return `out_of_scope: step type "${sourceKind}" not in discovery scope`;
   }

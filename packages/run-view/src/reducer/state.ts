@@ -85,6 +85,11 @@ export interface RunViewState {
    * is fabricated, the whole room is a rehearsal and stays one.
    */
   simulatedBindings: string[];
+  /**
+   * The conversation that continues this one, once an operator has started it
+   * from this one's failure. A failed conversation links to it.
+   */
+  successorSessionId: string | null;
 }
 
 /**
@@ -174,4 +179,5 @@ export const INITIAL_STATE: RunViewState = {
   mcpElicitations: {},
   inlineItems: {},
   simulatedBindings: [],
+  successorSessionId: null,
 };

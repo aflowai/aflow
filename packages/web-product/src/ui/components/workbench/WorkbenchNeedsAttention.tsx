@@ -1,6 +1,7 @@
 'use client';
 
 import { CarrierFailures } from '../actionCenter/CarrierFailures.js';
+import { WithheldItems } from '../actionCenter/WithheldItems.js';
 import { useMemo } from 'react';
 import { Badge, Column, Row, Text } from '@aflow/design-system';
 import { PLAN_STATE_LABELS } from '@aflow/schemas';
@@ -42,8 +43,15 @@ export function WorkbenchNeedsAttention({
     [state.lanes.connections, state.lanes.approvals, state.lanes.inputs],
   );
   const personFor = useSpacePeople(spaceId);
+  const stale = state.lanes.stale;
 
-  if (items.length === 0 && !state.carrierFailures?.length) return null;
+  if (
+    items.length === 0 &&
+    stale.length === 0 &&
+    state.withheld.length === 0 &&
+    !state.carrierFailures?.length
+  )
+    return null;
 
   const mine = items.filter((i) => i.audience !== 'someone_else');
   const theirs = items.filter((i) => i.audience === 'someone_else');
@@ -52,15 +60,19 @@ export function WorkbenchNeedsAttention({
   // the picker, not a resolution form whose controls are all disabled.
   const actionable = mine.filter((i) => canAnswer(i));
   const viewOnly = mine.filter((i) => !canAnswer(i));
+  // A withheld approval or input has no card here, but it may hold a run
+  // paused, so the badge counts it beside the cards.
+  const waiting = mine.length + state.counts.withheld;
 
   return (
     <WorkbenchSection
       title={PLAN_STATE_LABELS.workbenchSection}
       icon="bell"
-      meta={mine.length > 0 ? <Badge variant="warning">{String(mine.length)}</Badge> : null}
+      meta={waiting > 0 ? <Badge variant="warning">{String(waiting)}</Badge> : null}
     >
       <Column gap="sm">
         <CarrierFailures state={state} />
+        <WithheldItems withheld={state.withheld} />
         {actionable.map((item) => (
           <ActionCenterItemCard key={item.id} item={item} state={state} />
         ))}
@@ -76,8 +88,33 @@ export function WorkbenchNeedsAttention({
             waitingOn={waitingOnLabel(item, personFor)}
           />
         ))}
+        {stale.map((item) =>
+          canAnswer(item) ? (
+            <StaleItem key={item.id} item={item} state={state} />
+          ) : (
+            <ViewOnlyNotice key={item.id} item={item} state={state} spaceId={spaceId} />
+          ),
+        )}
       </Column>
     </WorkbenchSection>
+  );
+}
+
+/**
+ * An item whose work has ended without it. It sits below everything that is
+ * waiting on someone, says why it no longer needs anyone, and is not counted.
+ * The card stays whole, so the operator can still dismiss it and end the
+ * paused conversation with a refusal. A reader who cannot answer it gets the
+ * view-only notice instead, as with any other item.
+ */
+function StaleItem({ item, state }: { item: ActionCenterItem; state: UseActionCenterResult }) {
+  return (
+    <Column gap="xs" style={{ opacity: 0.75 }}>
+      <Text size="xs" color="muted">
+        No longer needed: {item.stale?.reason}
+      </Text>
+      <ActionCenterItemCard item={item} state={state} />
+    </Column>
   );
 }
 

@@ -67,7 +67,7 @@ function pr(number: number, over: Record<string, unknown> = {}) {
     updated_at: `2026-10-1${String(number % 10)}T00:00:00Z`,
     comments: 3,
     head: { ref: `aflow/branch-${String(number)}`, sha: 'c'.repeat(40), repo: REPO },
-    base: { ref: 'main', repo: REPO },
+    base: { ref: 'main', sha: 'b'.repeat(40), repo: REPO },
     ...over,
   };
 }
@@ -151,6 +151,12 @@ describe('loop_pull — one pull request', () => {
   it('is never the loop’s from a fork', () => {
     const fromFork = pr(7, { head: { ref: 'aflow/branch-7', sha: 'c'.repeat(40), repo: FORK } });
     expect(loopPullRequest(fromFork, 'aflow/').ours).toBe(false);
+  });
+
+  it('carries the base commit GitHub reports, where a review of the pull request starts', () => {
+    expect(LoopPullRequestSchema.parse(loopPullRequest(pr(7), 'aflow/')).baseSha).toBe(
+      'b'.repeat(40),
+    );
   });
 
   it('carries GitHub’s html_url, the ref a plan node’s pull_request link holds', () => {

@@ -474,6 +474,17 @@ describe('resolveInputBinding', () => {
     expect(result).toEqual({ ok: true, value: 'Task completed successfully' });
   });
 
+  it('resolves literal to its fixed value, null included', () => {
+    expect(resolveInputBinding({ kind: 'literal', value: 'SPY' }, context)).toEqual({
+      ok: true,
+      value: 'SPY',
+    });
+    expect(resolveInputBinding({ kind: 'literal', value: null }, context)).toEqual({
+      ok: true,
+      value: null,
+    });
+  });
+
   it('fails for missing task', () => {
     const result = resolveInputBinding({ kind: 'task_output', taskId: 'ghost' }, context);
     expect(result.ok).toBe(false);

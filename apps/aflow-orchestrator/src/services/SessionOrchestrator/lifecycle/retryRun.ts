@@ -1,4 +1,4 @@
-import { getOperation, type StepId } from '@aflow/schemas';
+import { AgentToolErrorSchema, getOperation, type StepId } from '@aflow/schemas';
 import {
   getSessionStateSafe,
   getStepState,
@@ -18,10 +18,14 @@ import {
 } from '../helpers/runtimeState.js';
 import { agentChatInputVarId, ensureAgentChatInputOverlay } from '../helpers/inputPause.js';
 import { generateEventId } from '../helpers/ids.js';
+import { loopFindingForModel, loopFindingFromDetails } from '../handlers/loopFinding.js';
+import { restartLoopWindows } from '../handlers/loopTurnState.js';
 import { getOrchestratorLogger } from '../../../lib/orchestratorLogger.js';
 import type { SessionOrchestrator, SessionStatus, ToolResultSummary } from '../types.js';
 import type { SessionOrchestratorBindings } from './context.js';
 import { ControlConflictError } from '../../../lib/controlConflict.js';
+
+const AGENT_TOOL_ERROR_MESSAGE_MAX = AgentToolErrorSchema.shape.message.maxLength ?? 1500;
 
 export function createRetryRun(bindings: SessionOrchestratorBindings) {
   const { deps, scheduleStep } = bindings;
@@ -131,6 +135,47 @@ export function createRetryRun(bindings: SessionOrchestratorBindings) {
             `Ensure the ${targetStepDef.stepType} executor is running and try again.`,
         );
       }
+    }
+
+    let failedStepError: { message?: string; code?: string; details?: unknown } | undefined;
+    if (failedStepState?.errorRef) {
+      try {
+        const errorPayload: unknown = await payloadStore.retrieve(failedStepState.errorRef);
+        if (errorPayload && typeof errorPayload === 'object') {
+          failedStepError = errorPayload;
+        }
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // A loop stop restarts the agent's windows on retry. Replaying the same
+    // window counted the same reads again, so the guard stopped the agent on
+    // the first call of the retried turn. The finding reaches the model as the
+    // retry's tool result below.
+    const loopFinding =
+      failedStepError?.code === 'AGENT_LOOP_DETECTED'
+        ? loopFindingFromDetails(failedStepError.details)
+        : undefined;
+    const loopFindingText = loopFinding ? loopFindingForModel(loopFinding, 'retry') : undefined;
+    if (
+      failedStepError?.code === 'AGENT_LOOP_DETECTED' &&
+      targetStepDef?.operation === 'ai.agent.turn' &&
+      runState.runtimeState
+    ) {
+      const restartedState = {
+        ...runState.runtimeState,
+        variables: restartLoopWindows(runState.runtimeState.variables, targetStepId, undefined, {
+          nowMs: now,
+          stepExecutionId: failedStepState?.stepExecutionId ?? params.runId,
+        }),
+        version: runState.runtimeState.version + 1,
+        updatedAtMs: now,
+      };
+      await updateSessionState(redis, params.tenantId, params.runId, {
+        runtimeState: restartedState,
+      });
+      runState.runtimeState = restartedState;
     }
 
     if (params.inputRef && targetStepDef?.operation === 'ai.agent.turn') {
@@ -246,27 +291,28 @@ export function createRetryRun(bindings: SessionOrchestratorBindings) {
 
     let retryToolResults: ToolResultSummary[] | undefined;
     if (targetStepDef?.operation === 'ai.agent.turn' && failedStepState?.errorRef) {
-      let errorSummary = 'Previous attempt failed';
-      try {
-        const errorPayload = await payloadStore.retrieve(failedStepState.errorRef);
-        if (errorPayload && typeof errorPayload === 'object') {
-          const ep = errorPayload as { message?: string; code?: string };
-          errorSummary = ep.message ?? ep.code ?? 'Previous attempt failed';
-        }
-      } catch {
-        /* best-effort */
-      }
+      const errorSummary =
+        failedStepError?.message ?? failedStepError?.code ?? 'Previous attempt failed';
+      // The envelope drops `summary` from a result that carries `error`, so a
+      // loop finding has to travel in the error message the model reads.
       retryToolResults = [
         {
           toolCallId: `retry-error-${failedStepId}`,
           toolId: failedStepId,
           name: failedStepState.operationId,
           status: 'FAILED',
-          summary: `Previous execution failed: ${errorSummary}. This is a retry — try a different approach.`,
+          ...(loopFindingText === undefined
+            ? {
+                summary: `Previous execution failed: ${errorSummary}. This is a retry — try a different approach.`,
+              }
+            : {}),
           operationId: failedStepState.operationId,
           error: {
             error: 'validation',
-            message: errorSummary.slice(0, 150),
+            message:
+              loopFindingText !== undefined
+                ? loopFindingText.slice(0, AGENT_TOOL_ERROR_MESSAGE_MAX)
+                : errorSummary.slice(0, 150),
             retry: false,
           },
         },

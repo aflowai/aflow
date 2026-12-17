@@ -38,38 +38,39 @@ describe('ConversationStateStore.assembleRequest', () => {
     };
   }
 
-  it('counts only the non-volatile tiers it actually emitted', async () => {
+  it('ends a cached tier after the stable context and after the run-stable tier, never on the volatile one', async () => {
     const store = new ConversationStateStore({ ...baseConfig }, makeState());
 
-    // All three tiers: prompt + stable + run_stable = 3 cacheable.
+    // [prompt, stable, run_stable]: the stable prefix ends at 2, the run-stable tier at 3.
     const all = await store.assembleRequest('system text', [
       { key: 'SpaceContext', content: { slug: 'desk' } },
       { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
       { key: 'Attention', content: 'x', cacheHint: 'volatile' },
     ]);
-    expect(all.cacheableSystemBlockCount).toBe(3);
+    expect(all.cacheTierEnds).toEqual([2, 3]);
 
-    // A run with no space context but a loop warning ships
-    // [prompt, run_stable, volatile]. A fixed 3 would mark the volatile tail:
-    // a cache write every turn against a block that never repeats.
+    // A run with no space context ships [prompt, run_stable].
     const noSpace = await store.assembleRequest('system text', [
       { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
       { key: 'LoopWarning', content: 'careful', cacheHint: 'volatile' },
     ]);
-    expect(noSpace.cacheableSystemBlockCount).toBe(2);
+    expect(noSpace.cacheTierEnds).toEqual([1, 2]);
 
-    // Volatile only: nothing but the prompt is worth a breakpoint.
+    const stableOnly = await store.assembleRequest('system text', [
+      { key: 'SpaceContext', content: { slug: 'desk' } },
+    ]);
+    expect(stableOnly.cacheTierEnds).toEqual([2]);
+
     const volatileOnly = await store.assembleRequest('system text', [
       { key: 'Attention', content: 'x', cacheHint: 'volatile' },
     ]);
-    expect(volatileOnly.cacheableSystemBlockCount).toBe(1);
+    expect(volatileOnly.cacheTierEnds).toEqual([1]);
 
-    // No context blocks at all.
     const bare = await store.assembleRequest('system text', []);
-    expect(bare.cacheableSystemBlockCount).toBe(1);
+    expect(bare.cacheTierEnds).toEqual([1]);
   });
 
-  it('ships the three cache tiers as separate system messages, longest-lived first', async () => {
+  it('ships the stable tiers as separate system messages, longest-lived first, and no volatile block before history', async () => {
     const store = new ConversationStateStore({ ...baseConfig }, makeState());
     const { messages } = await store.assembleRequest('system text', [
       { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
@@ -84,12 +85,13 @@ describe('ConversationStateStore.assembleRequest', () => {
         return part?.kind === 'text' ? part.text : '';
       });
 
-    // [0] prompt, [1] space-stable, [2] run-stable, [3] volatile.
-    expect(systemTexts).toHaveLength(4);
+    // [0] prompt, [1] space-stable, [2] run-stable. Plan 352 §5.1: the
+    // volatile tier is appended after history, never sent before it.
+    expect(systemTexts).toHaveLength(3);
     expect(systemTexts[0]).toBe('system text');
     expect(systemTexts[1]).toContain('### SpaceContext');
     expect(systemTexts[2]).toContain('### FlowRunContext');
-    expect(systemTexts[3]).toContain('### HelmsmanAttention');
+    expect(systemTexts.join('\n')).not.toContain('HelmsmanAttention');
 
     // `runId` must not share a block with SpaceContext: Anthropic marks
     // cache_control per system block, so co-locating them would invalidate the
@@ -100,6 +102,7 @@ describe('ConversationStateStore.assembleRequest', () => {
   it('emits only the tiers that have blocks, and heads the first one', async () => {
     const store = new ConversationStateStore({ ...baseConfig }, makeState());
     const { messages } = await store.assembleRequest('system text', [
+      { key: 'FlowRunContext', content: { runId: 'r1' }, cacheHint: 'run_stable' },
       { key: 'HelmsmanAttention', content: 'Nothing pending.', cacheHint: 'volatile' },
     ]);
     const systemTexts = messages
@@ -132,9 +135,15 @@ describe('ConversationStateStore.assembleRequest', () => {
 
   it('leaves string context blocks untouched', async () => {
     const store = new ConversationStateStore({ ...baseConfig }, makeState());
-    const { messages } = await store.assembleRequest('system text', [
-      { key: 'HelmsmanAttention', content: 'No active workflow runs.', cacheHint: 'volatile' },
-    ]);
+    const blocks = [
+      {
+        key: 'HelmsmanAttention',
+        content: 'No active workflow runs.',
+        cacheHint: 'volatile' as const,
+      },
+    ];
+    store.appendAttentionUpdate(blocks);
+    const { messages } = await store.assembleRequest('system text', blocks);
     const rendered = messages
       .flatMap((m) => m.parts ?? [])
       .filter((p) => p.kind === 'text')

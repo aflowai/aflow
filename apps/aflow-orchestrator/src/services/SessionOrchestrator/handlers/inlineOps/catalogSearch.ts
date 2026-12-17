@@ -5,6 +5,7 @@ import type {
   StepDefinition,
   IdempotencyKey,
   ApiEndpoint,
+  IntegrationSourceKind,
   IntegrationToolDescriptor,
   PersistentAgentTarget,
   SystemRole,
@@ -15,6 +16,7 @@ import {
   getAvailableGroups,
   getOperation,
   buildGroupId,
+  buildOperationId,
   computeSegmentCoverage,
   isOperationComposed,
   isStepTypeComposed,
@@ -72,8 +74,8 @@ const INTEGRATION_FIELD_WEIGHTS: Record<string, number> = {
 };
 
 export interface IntegrationToolSearchResult {
-  type: 'api' | 'mcp';
-  sourceKind: 'api' | 'mcp';
+  type: IntegrationSourceKind;
+  sourceKind: IntegrationSourceKind;
   integrationId: string;
   integrationName: string;
   bindingId: string;
@@ -138,7 +140,11 @@ export function scoreIntegrationTools(
     const matchParts: string[] = [];
     if (matchedFields.has('integrationName')) {
       matchParts.push(
-        t.sourceKind === 'mcp' ? `server "${integrationName}"` : `API "${integrationName}"`,
+        t.sourceKind === 'mcp'
+          ? `server "${integrationName}"`
+          : t.sourceKind === 'agent'
+            ? `linked space "${integrationName}"`
+            : `API "${integrationName}"`,
       );
     }
     if (matchedFields.has('toolName')) matchParts.push('matches tool name');
@@ -161,10 +167,10 @@ export function scoreIntegrationTools(
     });
   }
 
-  // Per-source-kind quota: top N for each of `api` and `mcp`.
+  // Per-source-kind quota: top N for each of `api`, `mcp` and `agent`.
   scored.sort((a, b) => b.score - a.score);
   const out: IntegrationToolSearchResult[] = [];
-  const perKindCount = { api: 0, mcp: 0 } as Record<'api' | 'mcp', number>;
+  const perKindCount: Record<IntegrationSourceKind, number> = { api: 0, mcp: 0, agent: 0 };
   for (const r of scored) {
     if (perKindCount[r.sourceKind] >= maxResultsPerSource) continue;
     perKindCount[r.sourceKind]++;
@@ -195,6 +201,7 @@ export function agentDiscoveredItem(a: AgentSearchResult): Record<string, unknow
   return {
     target: a.target,
     type: 'agent' as const,
+    kind: 'delegate' as const,
     ...(a.slug ? { slug: a.slug } : {}),
     name: a.name,
     description: a.description,
@@ -271,6 +278,8 @@ export function matchAgentCandidates(
  */
 export const AGENT_REFERENCE_GUIDANCE =
   "Agents found here are the space's own, listed for their id: schedule one with agent.schedule.create, target { kind: 'custom-agent', agentId } as given, and read its definition with agent.manage.get { agentId }. They are not promotable tools for this agent.";
+
+const CATALOG_SEARCH_OP = buildOperationId('catalog', 'tool', 'search');
 
 export async function handleCatalogSearchInline(
   redis: Redis,
@@ -378,9 +387,12 @@ export async function handleCatalogSearchInline(
         : [];
 
       let discoveryScope: DiscoveryScope | undefined;
+      // A linked session holds no links of its own (Plan 351 D9, depth one).
+      let linkedSession = false;
       {
         const { getSessionState: getSessionStateForScope } = await import('@aflow/redis');
         const scopeSession = await getSessionStateForScope(redis, context.tenantId, context.runId);
+        linkedSession = scopeSession?.linkCallerJson !== undefined;
         const scopeState = scopeSession?.runtimeState;
         if (scopeState) {
           const scopeEntry = scopeState.variables[DISCOVERY_SCOPE_VAR] as
@@ -399,10 +411,15 @@ export async function handleCatalogSearchInline(
         }
       }
 
+      // A search tool the turn added only to reach on-demand MCP bindings finds
+      // MCP tools alone. The authored scope belongs to a search tool the
+      // author listed.
+      const mcpOnly = discoveryScope?.mcpOnlyOperationIds?.includes(CATALOG_SEARCH_OP) === true;
+
       // Clamp operation results against the agent's discovery scope. Absent
       // scope fails closed (mirrors checkPlatformOpScope): search must never
       // surface what promotion would reject.
-      let results = rawResults;
+      let results = mcpOnly ? [] : rawResults;
       if (discoveryScope) {
         // Present (even empty) op-level list = sole authority: `[]` (discovery
         // off) surfaces nothing, matching the promote gate; it must not fall
@@ -456,7 +473,7 @@ export async function handleCatalogSearchInline(
       // agent that may not delegate (allowedAgents=false) still finds the
       // space's own agents, for their id: scheduling or reading one is not
       // delegating to it, and without the id it cannot be scheduled at all.
-      const agentSearchAllowed = includeAgents && discoveryScope !== undefined;
+      const agentSearchAllowed = includeAgents && !mcpOnly && discoveryScope !== undefined;
       const mayDelegate = discoveryScope?.allowedAgents !== false;
       if (queryStr && agentSearchAllowed) {
         try {
@@ -498,18 +515,23 @@ export async function handleCatalogSearchInline(
       }
 
       let integrationResults: IntegrationToolSearchResult[] = [];
-      if (queryStr && (includeApis || includeMcp)) {
+      const searchApis = includeApis && !mcpOnly;
+      const searchLinks = includeAgents && !mcpOnly && !linkedSession;
+      if (queryStr && (searchApis || includeMcp || searchLinks)) {
         try {
           const spaceId = requireSpaceId(context);
           const integrationScopeFilter = buildIntegrationScopeFilter(
             discoveryScope,
-            includeApis,
+            searchApis,
             includeMcp,
+            searchLinks,
           );
-          const { tools, descriptors } = await readIntegrations(
-            context.tenantId,
-            spaceId,
-            integrationScopeFilter,
+          const read = await readIntegrations(context.tenantId, spaceId, integrationScopeFilter);
+          const { descriptors } = read;
+          // A held core MCP server's tools are on the surface already.
+          const held = new Set(discoveryScope?.heldMcpServerIds ?? []);
+          const tools = read.tools.filter(
+            (t) => !(t.sourceKind === 'mcp' && held.has(t.integrationId)),
           );
           const integrationNameByKey = new Map(
             descriptors.map((d) => [`${d.sourceKind}:${d.integrationId}`, d.name]),
@@ -665,6 +687,23 @@ export async function handleCatalogSearchInline(
         });
       }
 
+      for (const lr of integrationResults.filter((r) => r.sourceKind === 'agent')) {
+        allDiscovered.push({
+          item: {
+            operationId: lr.callName,
+            toolId: lr.toolId,
+            callName: lr.callName,
+            type: 'agent' as const,
+            kind: 'link' as const,
+            spaceId: lr.integrationId,
+            name: lr.integrationName,
+            description: lr.description,
+            matchReason: lr.matchReason,
+          },
+          score: lr.score,
+        });
+      }
+
       // Agent results have no BM25 score. One the query names by its handle or
       // name ranks first — it is what was asked for, and the tail pruning below
       // must not drop it under a strong operation match; the rest take a
@@ -698,6 +737,8 @@ export async function handleCatalogSearchInline(
           continue;
         } else if (t === 'platform' && typeof item['operationId'] === 'string') {
           promotionToolIds.push(item['operationId']);
+        } else if (t === 'agent' && item['kind'] === 'link' && typeof item['toolId'] === 'string') {
+          promotionToolIds.push(item['toolId']);
         } else if (t === 'agent') {
           // Promotion takes an agent by its handle; an agent that may not
           // delegate is shown the space's agents for their id alone.
@@ -722,7 +763,10 @@ export async function handleCatalogSearchInline(
             'Results marked opTaskOnly run only as operation tasks in a workflow: author them there. They are not in suggestedPromoteCall and cannot be called as tools.',
           );
         }
-        if (!mayDelegate && pruned.some((d) => d.item['type'] === 'agent')) {
+        if (
+          !mayDelegate &&
+          pruned.some((d) => d.item['type'] === 'agent' && d.item['kind'] !== 'link')
+        ) {
           parts.push(AGENT_REFERENCE_GUIDANCE);
         }
         if (apiTools.length > 0) {

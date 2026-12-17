@@ -110,6 +110,10 @@ export function bindingStaticSchema(
       return { schema: {}, status: 'runtime_untyped' };
     case 'campaign_input':
       return { schema: {}, status: 'runtime_untyped' };
+    case 'literal':
+      // Graph validation checks the value itself against the op field through
+      // `splitLiteralInputs`, so no schema stands in for it here.
+      return { schema: {}, status: 'runtime_untyped' };
     case 'task_summary':
     case 'task_failure':
       return { schema: { type: 'string' }, status: 'known' };
@@ -151,6 +155,24 @@ export function bindingStaticSchema(
     case 'task_output':
       return resolveTaskOutputSchema(binding, producer);
   }
+}
+
+/**
+ * A task's literal inputs and its other bindings. A `literal` binding joins
+ * `inputs`, so its value is checked against the op field as an `inputs`
+ * value is, by the same rule.
+ */
+export function splitLiteralInputs(task: WorkflowTask): {
+  literals: Record<string, unknown>;
+  bindings: Record<string, WorkflowTaskInputBinding>;
+} {
+  const literals: Record<string, unknown> = { ...(task.inputs ?? {}) };
+  const bindings: Record<string, WorkflowTaskInputBinding> = {};
+  for (const [field, binding] of Object.entries(task.inputBindings ?? {})) {
+    if (binding.kind === 'literal') literals[field] = binding.value;
+    else bindings[field] = binding;
+  }
+  return { literals, bindings };
 }
 
 function resolveTaskOutputSchema(

@@ -55,7 +55,10 @@ export const ProposalListInputSchema = z.object({
 export type ProposalListInput = z.infer<typeof ProposalListInputSchema>;
 
 export const ProposalListOutputSchema = z.object({
+  /** Most recent first, at most `limit` of them. */
   proposals: z.array(ProposalSummarySchema),
+  /** How many proposals match the filters. Above the length of `proposals` when `limit` cut the list. */
+  total: z.number().int().nonnegative(),
 });
 export type ProposalListOutput = z.infer<typeof ProposalListOutputSchema>;
 

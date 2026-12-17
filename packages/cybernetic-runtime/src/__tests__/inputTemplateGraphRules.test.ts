@@ -390,6 +390,37 @@ describe('inputTemplate — operator nodes', () => {
     ]);
   });
 
+  describe('a `$truncate` node cuts a string', () => {
+    const producer = agent('prep', {
+      outputContract: {
+        schema: {
+          type: 'object',
+          required: ['count', 'label'],
+          properties: { count: { type: 'number' }, label: { type: 'string' } },
+        },
+      },
+    });
+    const cut = (path: string) =>
+      validateWorkflowGraph([
+        producer,
+        opTask('record', 'workflow.learn', {
+          dependsOn: ['prep'],
+          inputBindings: { part: { kind: 'task_output', taskId: 'prep', path } },
+          inputTemplate: { slug: { $truncate: [{ $bind: 'part' }, 40] }, learnings: [] },
+        }),
+      ]);
+
+    it('accepts a string operand where the input takes a string', () => {
+      expect(cut('label')).toEqual([]);
+    });
+
+    it('refuses an operand that is not a string', () => {
+      expect(cut('count').map((e) => [e.kind, e.field, e.taskIds])).toEqual([
+        ['op_input_incompatible', 'slug.$truncate[0]', ['record', 'prep']],
+      ]);
+    });
+  });
+
   it('leaves a malformed operator node to the structural rule', () => {
     const t = opTask('record', 'workflow.learn', {
       inputTemplate: { slug: { $concat: ['only'] }, learnings: [] },

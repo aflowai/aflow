@@ -2,7 +2,9 @@ import { z } from 'zod';
 import {
   IconRefSchema,
   McpPrivateNetworkAcknowledgmentSchema,
+  McpUnreachableSchema,
   parseMcpPrivateNetworkAcknowledgment,
+  type McpUnreachable,
 } from '@aflow/schemas';
 import { resolveIntegrationIcon } from './shared.js';
 
@@ -52,6 +54,8 @@ export const McpServerBindingResponseSchema = z.object({
   cachedToolNames: z.array(z.string()).nullable(),
   sessionMetadata: z.record(z.unknown()).nullable(),
   enabled: z.boolean(),
+  /** The last call could not reach the server, and none has succeeded since. Null when reached. */
+  unreachable: McpUnreachableSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -170,6 +174,7 @@ export function mapMcpDefinitionRow(row: McpServerDefinitionRowLike): McpServerD
 export function mapMcpBindingRow(
   row: McpServerBindingRowLike,
   credentialKeys: string[],
+  unreachable: McpUnreachable | null = null,
 ): McpServerBindingResponse {
   const authJson = row.authJson ?? row.auth_json ?? {};
   const cachedTools = row.cachedTools ?? row.cached_tools ?? null;
@@ -204,6 +209,7 @@ export function mapMcpBindingRow(
       : null,
     sessionMetadata: row.sessionMetadataJson ?? row.session_metadata_json ?? null,
     enabled: (row.enabled ?? 1) === 1,
+    unreachable,
     createdAt: new Date(row.createdAt ?? row.created_at ?? 0).toISOString(),
     updatedAt: new Date(row.updatedAt ?? row.updated_at ?? 0).toISOString(),
   };

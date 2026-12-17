@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { Button, Icon, Input, Text } from '@aflow/design-system';
 import {
   isCampaignRef,
@@ -13,6 +14,10 @@ import {
   bindingForKind,
   deriveTaskOutputs,
   isProducerBindingKind,
+  literalValueFromText,
+  literalValueText,
+  literalTextIsStable,
+  literalTextShowsValue,
   type EditableBinding,
 } from './skill-graph.js';
 import type { SkillDraftActions } from './useSkillDraft.js';
@@ -302,12 +307,77 @@ export function ConsumesEditor({
               }}
             />
           )}
+          {b.kind === 'literal' && (
+            <LiteralValueField
+              value={b.value}
+              onCommit={(value) => {
+                setBinding(key, { kind: 'literal', value });
+              }}
+            />
+          )}
         </div>
       ))}
       <Button variant="secondary" size="sm" onClick={addBinding}>
         <Icon name="plus" size="xs" /> Add input
       </Button>
     </div>
+  );
+}
+
+/**
+ * The Fixed value field. The text the operator types is the field's source of
+ * truth: it saves to the binding while the text is a stable value, and on blur
+ * otherwise, so `0.5` or `3 apples` never collapse under the cursor. A warning
+ * shows whenever the saved value reads back as other text than the field holds.
+ */
+function LiteralValueField({
+  value,
+  onCommit,
+}: {
+  value: unknown;
+  onCommit: (value: unknown) => void;
+}) {
+  const shown = literalValueText(value);
+  const [text, setText] = useState(shown);
+  // The saved text the field last knew of. A change from outside (undo, a kind
+  // switch) moves `shown` away from it and resets the field to the new value.
+  const [known, setKnown] = useState(shown);
+  if (shown !== known) {
+    setKnown(shown);
+    setText(shown);
+  }
+  const commit = (next: string) => {
+    const parsed = literalValueFromText(next);
+    setKnown(literalValueText(parsed));
+    onCommit(parsed);
+  };
+  const disagrees = !literalTextShowsValue(text, value);
+  return (
+    <>
+      <Input
+        value={text}
+        placeholder="value (text or JSON)"
+        onChange={(e) => {
+          setText(e.target.value);
+          if (literalTextIsStable(e.target.value)) commit(e.target.value);
+        }}
+        onBlur={() => {
+          if (disagrees) commit(text);
+        }}
+      />
+      {disagrees && (
+        <Text
+          size="xs"
+          role="status"
+          style={{ display: 'block', color: 'var(--color-warning-default)' }}
+        >
+          Saved as {shown === '' ? '(empty text)' : shown}
+          {literalTextShowsValue(shown, literalValueFromText(text))
+            ? ', which is how this text reads'
+            : ' — leave the field to save this text'}
+        </Text>
+      )}
+    </>
   );
 }
 

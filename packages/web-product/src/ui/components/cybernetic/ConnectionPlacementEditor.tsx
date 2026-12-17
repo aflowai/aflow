@@ -17,6 +17,9 @@ const CONNECTION_PLACEMENTS: ReadonlyArray<{ value: ConnectionPlacement; label: 
   { value: 'on_demand', label: 'On demand' },
 ];
 
+const LINK_HINT =
+  'A link to the agent of this space. Its cost is the space’s card, read from its description.';
+
 /**
  * The connection rows of the capability panel.
  *
@@ -124,7 +127,11 @@ function ConnectionRow({
   // explains why a control is missing, which the operator needs unprompted.
   // Only the descriptive hint is opt-in.
   const reasonProps =
-    reason !== undefined ? { sublabel: reason, showHint: true } : { showHint: showHints };
+    reason !== undefined
+      ? { sublabel: reason, showHint: true }
+      : connection.sourceKind === 'agent'
+        ? { sublabel: LINK_HINT, showHint: showHints }
+        : { showHint: showHints };
 
   return (
     <SurfaceRow

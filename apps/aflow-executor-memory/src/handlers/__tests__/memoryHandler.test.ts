@@ -8,6 +8,8 @@ import type { AIClient } from '@aflow/ai-client';
 import type { MemoryEmbeddingResolver, SpaceEmbedding } from '@aflow/credential-resolver';
 import {
   toAgentToolError,
+  MemoryGetInputSchema,
+  MEMORY_STAT_ONLY_NOTE,
   type PayloadRef,
   type TenantId,
   type SessionId,
@@ -660,6 +662,51 @@ describe('MemoryHandler', () => {
       // The raw output body must NOT be returned for a links view.
       expect(output['data']).toBeUndefined();
     });
+
+    it('memory.store.get with view nested in target reads content, and a stat read says none was read', async () => {
+      const stateKey = `aflow:session:${TENANT_ID}:${RUN_ID}:state`;
+      const runtimeState = JSON.stringify({
+        variables: {
+          _tool_outputs: { ref: { kind: 'inline', value: { abc_0: { ref: 'payload:out' } } } },
+        },
+      });
+      const redis = {
+        hget: vi.fn(async (key: string, field: string) =>
+          key === stateKey && field === 'runtimeState' ? runtimeState : null,
+        ),
+      } as unknown as Redis;
+      const payloadStore = {
+        store: vi.fn(async () => 'payload:written' as PayloadRef),
+        retrieve: vi.fn(async (ref: string) =>
+          ref === 'payload:out' ? { data: '{"title":"Quarterly"}' } : {},
+        ),
+        exists: vi.fn(async () => false),
+        buildRef: vi.fn(() => 'payload:ref' as PayloadRef),
+      } as unknown as PayloadStore;
+      const virtualHandler = new MemoryHandler({} as never, redis, payloadStore);
+
+      const nested = createMockContext(
+        'memory.store.get',
+        MemoryGetInputSchema.parse({
+          target: { path: '/run/outputs/abc_0/data', view: 'content' },
+        }),
+        { spaceId: undefined },
+      );
+      expect((await virtualHandler.execute(nested)).status).toBe('SUCCEEDED');
+      const content = writtenOutput(nested);
+      expect(content['data']).toBeDefined();
+      expect(content['contentNotRead']).toBeUndefined();
+
+      const statOnly = createMockContext(
+        'memory.store.get',
+        MemoryGetInputSchema.parse({ target: { path: '/run/outputs/abc_0/data' } }),
+        { spaceId: undefined },
+      );
+      expect((await virtualHandler.execute(statOnly)).status).toBe('SUCCEEDED');
+      const stat = writtenOutput(statOnly);
+      expect(stat['data']).toBeUndefined();
+      expect(stat['contentNotRead']).toBe(MEMORY_STAT_ONLY_NOTE);
+    });
   });
 
   describe('validate', () => {
@@ -786,7 +833,7 @@ describe('memory search by meaning', () => {
     return {
       resolve: vi.fn().mockResolvedValue(resolved),
       choices: vi.fn(),
-      pin: vi.fn(),
+      reportOutcome: vi.fn().mockResolvedValue(undefined),
       embeddingModel: vi.fn(),
     };
   }
@@ -811,7 +858,7 @@ describe('memory search by meaning', () => {
 
   it('says why when the space has no embedding provider', async () => {
     const output = await search(
-      resolverFor({ state: 'unconfigured', model: null, pinned: false, reason: 'no key here' }),
+      resolverFor({ state: 'unconfigured', model: null, chosen: false, reason: 'no key here' }),
     );
     expect(output['lexicalOnly']).toBe('no key here');
     expect(mockRepo.searchHybrid).toHaveBeenCalledWith(
@@ -826,7 +873,7 @@ describe('memory search by meaning', () => {
     const output = await search(
       resolverFor({
         state: 'ready',
-        pinned: true,
+        chosen: true,
         funding: 'space',
         client,
         model: {
@@ -855,7 +902,7 @@ describe('memory search by meaning', () => {
     const output = await search(
       resolverFor({
         state: 'ready',
-        pinned: true,
+        chosen: true,
         funding: 'space',
         client,
         model: { id: 'x', dimensions: 1536, column: 'embedding_1536' } as Extract<
@@ -865,5 +912,253 @@ describe('memory search by meaning', () => {
       }),
     );
     expect(output['lexicalOnly']).toMatch(/401 from provider/);
+  });
+
+  it('reports whether the provider answered the query, so a recovery retries failed documents', async () => {
+    const model = { id: 'x', dimensions: 1536, column: 'embedding_1536' } as Extract<
+      SpaceEmbedding,
+      { state: 'ready' }
+    >['model'];
+    const answering = resolverFor({
+      state: 'ready',
+      chosen: false,
+      funding: 'space',
+      client: {
+        generateEmbedding: vi.fn().mockResolvedValue({ embeddings: [[0.1]], dimensions: 1 }),
+      } as unknown as AIClient,
+      model,
+    });
+    await search(answering);
+    expect(answering.reportOutcome).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, spaceId: SPACE_ID },
+      'x',
+      'succeeded',
+    );
+
+    const refusing = resolverFor({
+      state: 'ready',
+      chosen: false,
+      funding: 'space',
+      client: {
+        generateEmbedding: vi.fn().mockRejectedValue(new Error('insufficient_quota')),
+      } as unknown as AIClient,
+      model,
+    });
+    await search(refusing);
+    expect(refusing.reportOutcome).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, spaceId: SPACE_ID },
+      'x',
+      'provider_failed',
+    );
+  });
+
+  it("falls back to any of the query's words when nothing chunked matches", async () => {
+    mockRepo = createMockRepo({
+      searchHybrid: vi.fn().mockResolvedValue([]),
+      grep: vi.fn().mockResolvedValue([
+        {
+          id: 'doc-2',
+          path: '/notes/budget.md',
+          docType: 'markdown',
+          mimeType: 'text/markdown',
+          sizeBytes: 40,
+          updatedAt: new Date('2025-01-01'),
+          tags: [],
+          snippet: 'quarterly budget',
+          score: 0.5,
+          spaceId: SPACE_ID,
+          userId: null,
+          agentId: null,
+          sessionId: null,
+        },
+      ]),
+    });
+    const output = await search(
+      resolverFor({ state: 'unconfigured', model: null, chosen: false, reason: 'no key here' }),
+    );
+    expect(mockRepo.grep).toHaveBeenCalledWith(expect.objectContaining({ match: 'anyTerm' }));
+    expect(output['items']).toEqual([expect.objectContaining({ path: '/notes/budget.md' })]);
+    expect(output['lexicalOnly']).toBe('no key here');
+  });
+});
+
+describe('memory.store.query on an unreadable store', () => {
+  const unreachable = () => new Error('connect ECONNREFUSED 127.0.0.1:5433');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRepo = createMockRepo();
+    mockDirRepo.listDir.mockResolvedValue([]);
+  });
+
+  async function query(input: Record<string, unknown>) {
+    const handler = new MemoryHandler({} as never, createMockRedis(), createMockPayloadStore());
+    const ctx = createMockContext('memory.store.query', input);
+    const result = await handler.execute(ctx);
+    return { result, output: writtenOutput(ctx) };
+  }
+
+  it('fails a directory listing whose read errors', async () => {
+    mockDirRepo.listDir.mockRejectedValueOnce(unreachable());
+    const { result } = await query({ mode: 'list', pathPrefix: '/notes/' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a recursive listing whose read errors', async () => {
+    mockRepo = createMockRepo({ list: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'list', pathPrefix: '/notes/', recursive: true });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a grep whose full-text read errors, rather than answering from the fallback', async () => {
+    mockRepo = createMockRepo({ searchFts: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'grep', query: 'budget' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a search whose read errors, rather than answering from the fallback', async () => {
+    mockRepo = createMockRepo({ searchHybrid: vi.fn().mockRejectedValue(unreachable()) });
+    const { result } = await query({ mode: 'search', query: 'budget' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('answers an empty list for a directory that holds nothing', async () => {
+    const { result, output } = await query({ mode: 'list', pathPrefix: '/empty/' });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('answers an empty list for a recursive listing that finds nothing', async () => {
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/empty/',
+      recursive: true,
+    });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('answers an empty list for a grep and a search that match nothing', async () => {
+    mockRepo = createMockRepo({ searchHybrid: vi.fn().mockResolvedValue([]) });
+    const grep = await query({ mode: 'grep', query: 'absent' });
+    expect(grep.result.status).toBe('SUCCEEDED');
+    expect(grep.output['items']).toEqual([]);
+    const search = await query({ mode: 'search', query: 'absent' });
+    expect(search.result.status).toBe('SUCCEEDED');
+    expect(search.output['items']).toEqual([]);
+  });
+});
+
+describe('memory.store.query list modes on a failing store', () => {
+  const unreachable = () => new Error('connect ECONNREFUSED 127.0.0.1:5433');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRepo = createMockRepo();
+    mockDirRepo.listDir.mockResolvedValue([]);
+  });
+
+  async function query(input: Record<string, unknown>, redis: Redis = createMockRedis()) {
+    const handler = new MemoryHandler({} as never, redis, createMockPayloadStore());
+    const ctx = createMockContext('memory.store.query', input);
+    const result = await handler.execute(ctx);
+    return { result, output: writtenOutput(ctx) };
+  }
+
+  function redisAnswering(hget: () => Promise<string | null>): Redis {
+    return { hget: vi.fn(hget) } as unknown as Redis;
+  }
+
+  it('fails a recursive prefix listing whose store read errors, never answering []', async () => {
+    mockRepo = createMockRepo({ list: vi.fn().mockRejectedValue(unreachable()) });
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/portfolio/theses/cycles/2026-12',
+      recursive: true,
+    });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+    expect(output['items']).toBeUndefined();
+  });
+
+  it('fails a directory listing whose store read errors, never answering []', async () => {
+    mockDirRepo.listDir.mockRejectedValueOnce(unreachable());
+    const { result, output } = await query({ mode: 'list', pathPrefix: '/portfolio/theses/' });
+    expect(result.status).toBe('FAILED');
+    expect(output['items']).toBeUndefined();
+  });
+
+  it('fails a links listing whose store read errors', async () => {
+    mockLinkRepo.getLinkTargets.mockRejectedValueOnce(unreachable());
+    const { result } = await query({ mode: 'links', pathPrefix: '/portfolio/' });
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a /run/outputs listing whose run state cannot be read', async () => {
+    const { result } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.reject(unreachable())),
+    );
+    expect(result.status).toBe('FAILED');
+    expect(result.error.message).toMatch(/ECONNREFUSED/);
+  });
+
+  it('fails a /run/outputs listing whose run state does not parse', async () => {
+    const { result } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.resolve('{"variables":')),
+    );
+    expect(result.status).toBe('FAILED');
+  });
+
+  it('answers an empty /run/outputs listing for a run with no tool outputs yet', async () => {
+    const { result, output } = await query(
+      { mode: 'list', pathPrefix: '/run/outputs/' },
+      redisAnswering(() => Promise.resolve(null)),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    expect(output['items']).toEqual([]);
+  });
+
+  it('pages a healthy recursive listing as before', async () => {
+    const rows = ['a', 'b', 'c'].map((name) => ({
+      id: `doc-${name}`,
+      path: `/portfolio/theses/cycles/2026-12-08/${name}.json`,
+      docType: 'json',
+      mimeType: 'application/json',
+      sizeBytes: 10,
+      updatedAt: new Date('2026-12-08T19:00:00Z'),
+      preview: null,
+      tags: [],
+      semanticType: null,
+      spaceId: SPACE_ID,
+      userId: null,
+      agentId: null,
+      sessionId: null,
+      deletedAt: null,
+    }));
+    mockRepo = createMockRepo({ list: vi.fn().mockResolvedValue(rows) });
+    const { result, output } = await query({
+      mode: 'list',
+      pathPrefix: '/portfolio/theses/cycles/2026-12',
+      recursive: true,
+      budget: { limit: 2 },
+    });
+    expect(result.status).toBe('SUCCEEDED');
+    const items = output['items'] as Array<{ path: string }>;
+    expect(items.map((i) => i.path)).toEqual([rows[0]!.path, rows[1]!.path]);
+    expect(output['nextCursor']).toBe(rows[1]!.path);
+    expect(mockRepo.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pathPrefix: '/portfolio/theses/cycles/2026-12',
+        limit: 3,
+        scope: { spaceId: SPACE_ID },
+      }),
+    );
   });
 });

@@ -116,3 +116,28 @@ describe('applyLoopTurn writes each rule its own warning variable', () => {
     expect(identical.at(-1)?.failed).toBe(true);
   });
 });
+
+describe('applyLoopTurn reads the surface the turn stored', () => {
+  it('stores the recent tools off the surface with the first identical-call warning', () => {
+    let state: RuntimeState = { schemaVersion: 1, variables: {}, version: 0, updatedAtMs: 0 };
+    const start: SignatureCall[] = [{ toolId: 'workflow.run.start', args: { slug: 's' } }];
+    const turns = [
+      start,
+      ...Array<SignatureCall[]>(SOFT_WARNING_IDENTICAL_CONSECUTIVE).fill(unrelated),
+    ];
+    turns.forEach((calls, i) => {
+      const update = applyLoopTurn(
+        state,
+        STEP_ID,
+        calls,
+        (id) => id,
+        { nowMs: i, stepExecutionId: `sex-${String(i)}` },
+        ['catalog.tool.promote', 'memory.store.query'],
+      );
+      state = { ...state, variables: update.variables };
+    });
+    const warning = readInlineVar(state, KEYS.identicalCallWarning, null as LoopWarning | null);
+    expect(warning?.message).toContain('catalog.tool.promote');
+    expect(warning?.recentToolsOffSurface?.toolIds).toEqual(['workflow.run.start']);
+  });
+});

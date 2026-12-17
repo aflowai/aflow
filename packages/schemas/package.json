@@ -24,6 +24,12 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
+    "./agent-client": {
+      "ts-source": "./src/agentClient/index.ts",
+      "types": "./dist/agentClient/index.d.ts",
+      "import": "./dist/agentClient/index.js",
+      "require": "./dist/agentClient/index.cjs"
+    },
     "./artifact": {
       "ts-source": "./src/artifact/index.ts",
       "types": "./dist/artifact/index.d.ts",

@@ -13,6 +13,10 @@ import {
 } from '../runtime/ids.js';
 import { StepDefinitionSchema, type StepDefinition } from './stepDefinition.js';
 import { StateVariableSchema, validateStateVariables } from './stateVariable.js';
+import {
+  evaluateTransitionCondition,
+  type TransitionConditionContext,
+} from './transitionCondition.js';
 
 // ============================================================================
 // Agent Metadata
@@ -116,6 +120,26 @@ export const SessionModeSchema = z.enum([
 export type SessionMode = z.infer<typeof SessionModeSchema>;
 
 // ============================================================================
+// Harness integration declaration
+// ============================================================================
+
+/**
+ * One API whose bound endpoints a `host.harness.run` step of this agent's own
+ * flow may grant through its `capabilities.integrations`. The bridge gate reads
+ * it for a run that no agent turn called, where no discovery scope exists.
+ */
+export const HarnessIntegrationDeclarationSchema = z.object({
+  /** The API's id, as a grant's `integrationId` names it. */
+  integrationId: z.string().min(1).max(256),
+  /** The one binding a grant may name. Absent admits any binding of the API. */
+  bindingId: z.string().min(1).max(256).optional(),
+  /** The endpoints a grant may name. Absent admits every endpoint of the API. */
+  toolNames: z.array(z.string().min(1).max(256)).min(1).optional(),
+});
+
+export type HarnessIntegrationDeclaration = z.infer<typeof HarnessIntegrationDeclarationSchema>;
+
+// ============================================================================
 // Agent Definition
 // ============================================================================
 
@@ -174,6 +198,23 @@ export const AgentDefinitionSchema = z.object({
 
   /** Operations allowed in this agent (for governance) */
   allowedOperations: z.array(OperationIdSchema).default([]),
+
+  /**
+   * The integrations a `host.harness.run` step of this flow may grant. A step
+   * no agent turn called — a step the flow runs itself, as a schedule starts
+   * it, or the one operation a run_step of the flow runs — grants only what
+   * this list names, and nothing when it is absent. A
+   * harness run an agent called, a graph step it calls as a tool included,
+   * stays bound by that agent's discovery scope. This list narrows such a run
+   * when present and never widens it.
+   */
+  harnessIntegrations: z
+    .array(HarnessIntegrationDeclarationSchema)
+    .optional()
+    .describe(
+      'Integrations a host.harness.run step of this flow may grant. It bounds a run with no ' +
+        "agent caller. It narrows a run an agent called and never widens that agent's scope",
+    ),
 
   /** Supported session modes */
   supportedModes: z
@@ -397,37 +438,25 @@ export function getUnreachableSteps(flow: AgentDefinition): StepId[] {
 
 /**
  * Resolve the next step ID based on step result and conditions.
- * Returns null if no matching transition (terminal) or on error.
+ * Edges are tried by priority (higher first, declaration order on a tie). An
+ * edge without `when` is taken, and an edge with `when` is taken only where
+ * its condition holds against `context`. Returns null when no edge matches.
  *
  * @param step - The step definition
  * @param result - "success" or "failure"
- * @param context - Context object for condition evaluation (optional)
+ * @param context - Roots a `when` path reads (`output`, `state`)
  */
 export function resolveNextStep(
   step: StepDefinition,
   result: 'success' | 'failure',
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Reserved for future condition evaluation
-  context?: Record<string, unknown>,
+  context: TransitionConditionContext = {},
 ): StepId | null {
   const edges = result === 'success' ? step.onSuccess.next : step.onFailure.next;
-
-  // Sort by priority (higher first)
   const sortedEdges = [...edges].sort((a, b) => b.priority - a.priority);
-
-  for (const edge of sortedEdges) {
-    // If no condition, this is the default
-    if (!edge.when) {
-      return edge.stepId;
-    }
-
-    // TODO: Implement condition evaluation
-    // For now, skip conditional edges without a proper evaluator
-    // In production, you'd evaluate edge.when against context
-  }
-
-  // No matching edge found - check for default (no condition)
-  const defaultEdge = sortedEdges.find((e) => !e.when);
-  return defaultEdge?.stepId ?? null;
+  const match = sortedEdges.find(
+    (edge) => !edge.when || evaluateTransitionCondition(edge.when, context),
+  );
+  return match?.stepId ?? null;
 }
 
 // ============================================================================

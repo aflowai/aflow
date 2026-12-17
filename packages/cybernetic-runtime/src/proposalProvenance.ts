@@ -117,6 +117,7 @@ export function provenanceOf(
     authorId: proposalAuthorIds(sc)[0] ?? null,
     target: sc.targetWorkflowSlug ? { slug: sc.targetWorkflowSlug, name: targetName } : null,
     withdrawnBy: proposalWithdrawnBy(sc),
+    supersedes: sc.supersedes ?? null,
   };
 }
 

@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import Redis from 'ioredis-mock';
 import type { Redis as RedisType } from 'ioredis';
 import {
+  isWaitingPlanNode,
   OPEN_PLAN_NODE_STATUSES,
   PLAN_NODE_MERGE_WAIT_LINE,
   PLAN_OPEN_ASKS_LIMIT,
@@ -15,14 +16,7 @@ import {
   type PlanNodeCreateInput,
 } from '@aflow/schemas';
 import { createPlanNode, updatePlanNode, type PlanWriteContext } from '../plan/operations.js';
-import {
-  askedKey,
-  claimAsk,
-  findWaitingNode,
-  isAsked,
-  isWaitingPlanNode,
-  listWaitingNodes,
-} from '../plan/asks.js';
+import { askedKey, claimAsk, findWaitingNode, isAsked, listWaitingNodes } from '../plan/asks.js';
 import { InMemoryPlanNodeStore } from './planStoreFake.js';
 
 const TENANT = 'a0000000-0000-4000-8000-000000000338';
@@ -142,6 +136,24 @@ describe('listWaitingNodes', () => {
       merge.nodeId,
     ]);
     expect(ids(await listWaitingNodes(ctx()))).toEqual([merge.nodeId]);
+  });
+
+  it('keeps a blocked node and a merge wait whose note opens with the merge, and lists no merged step that waits on no one', async () => {
+    const unmet = await blocked('Criteria unmet after the merge');
+    await write(unmet, {
+      note: 'Merged https://github.com/o/r/pull/451 at abc1234 — criteria unmet, next: fix the rail.',
+    });
+    const judged = await node('Merge to judge');
+    await write(judged, {
+      note: `Merged https://github.com/o/r/pull/449 at abc1234\n${PLAN_NODE_MERGE_WAIT_LINE}`,
+    });
+    const moving = await node('Merged and moving on');
+    await write(moving, { note: 'Merged as PR #450 (def5678)' });
+
+    expect(ids(await listWaitingNodes(ctx())).sort()).toEqual([unmet.nodeId, judged.nodeId].sort());
+    expect((await findWaitingNode(ctx(), unmet.nodeId))?.nodeId).toBe(unmet.nodeId);
+    expect((await findWaitingNode(ctx(), judged.nodeId))?.nodeId).toBe(judged.nodeId);
+    expect(await findWaitingNode(ctx(), moving.nodeId)).toBeNull();
   });
 });
 

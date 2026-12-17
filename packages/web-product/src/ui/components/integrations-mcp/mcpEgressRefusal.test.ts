@@ -83,6 +83,26 @@ describe('the other remedies', () => {
     expect(view?.action).toBeNull();
   });
 
+  it('names the environment list for a loopback URL a local install does not list', () => {
+    const view = describeMcpRefusal(
+      failed({
+        kind: 'private-ip',
+        target: '127.0.0.1',
+        rangeLabel: 'loopback',
+        range: 'loopback address (127.0.0.0/8)',
+        remedy: 'list_loopback_server_url',
+      }).refusal!,
+      CORP,
+    );
+    expect(view).toEqual({
+      text:
+        '127.0.0.1 is on a loopback address (127.0.0.0/8). On a local install, the operator can' +
+        " add this exact server URL to MCP_LOOPBACK_SERVER_URLS in the install's environment and" +
+        ' restart it. An agent cannot set it.',
+      action: null,
+    });
+  });
+
   it('says no setting reaches a range the acknowledgment never lifts', () => {
     const view = describeMcpRefusal(
       failed({

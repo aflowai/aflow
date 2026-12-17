@@ -161,6 +161,12 @@ const HOST_KEY_PATTERNS = [
   // grant the operator's approval minted at the authenticated boundary, and a
   // credential that could write one could approve its own push.
   '%R~aflow:write-approval:*',
+  // Read, never written: the answer to a call a harness made through its
+  // bridge. The orchestrator is the only writer, so a credential that could
+  // write here could forge an answer for a harness. The step token's hash and
+  // the run's surface sit under `aflow:harness-bridge-binding:`, which this
+  // grant does not reach at all.
+  '%R~aflow:harness-bridge:*',
   // Beside a browser action's approval: which request a call was parked on,
   // and that an approval has been spent. Neither can approve anything — the
   // grant stays read-only above — so writing one can only make the executor

@@ -75,3 +75,12 @@ export async function retrievePayloadForTenant(args: {
   assertPayloadRefTenant(args.ref, args.tenantId);
   return await args.payloadStore.retrieve(args.ref);
 }
+
+export async function payloadExistsForTenant(args: {
+  payloadStore: PayloadStore;
+  ref: PayloadRef;
+  tenantId: TenantId;
+}): Promise<boolean> {
+  assertPayloadRefTenant(args.ref, args.tenantId);
+  return await args.payloadStore.exists(args.ref);
+}

@@ -1,8 +1,10 @@
 import { z } from 'zod';
-import { SkillAwarenessEntrySchema } from '../cybernetic/skillDiscovery.js';
+import { SkillAwarenessEntrySchema, SkillListEntrySchema } from '../cybernetic/skillDiscovery.js';
 import { InstalledAppletSummarySchema } from '../applet/installed.js';
 import { SpaceAutonomySchema, SpaceStoreUpdatesSchema } from '../models/spaceAutonomy.js';
 import { StoreFollowedUpdateSchema } from '../store/updateContracts.js';
+import { PersistentAgentTargetSchema } from './agentTarget.js';
+import { McpUnreachableSchema } from '../integrations/mcpReachability.js';
 import {
   HostMergePostureSchema,
   HostPublishedChecksSchema,
@@ -235,9 +237,15 @@ export const SpaceContextIntegrationsSectionSchema = z.object({
       bindingId: z.string().optional(),
       name: z.string(),
       description: z.string().optional(),
-      status: z.enum(['bound', 'needs_credentials', 'disabled']),
+      /**
+       * `unreachable` is a bound MCP server whose last call could not reach it
+       * (`McpUnreachableSchema`). Its tools stay listed and callable, and the
+       * next call that succeeds reads it as `bound` again.
+       */
+      status: z.enum(['bound', 'unreachable', 'needs_credentials', 'disabled']),
       toolCount: z.number().int().min(0),
       credentialStatus: z.enum(['ready', 'missing', 'unpinned', 'expired']).optional(),
+      unreachable: McpUnreachableSchema.optional(),
     }),
   ),
   total: z.number().int().nonnegative(),
@@ -287,8 +295,6 @@ export const SpaceContextTriggersSectionSchema = z.object({
       kind: z.enum(['schedule', 'webhook']),
       /** Human-readable recurrence, not a cron string nobody reads aloud. */
       recurrence: z.string(),
-      nextFireAt: z.string().optional(),
-      lastFiredAt: z.string().optional(),
       /** What it starts, so the operator can tell a report from a repo job. */
       target: z.string(),
       /**
@@ -306,6 +312,22 @@ export const SpaceContextTriggersSectionSchema = z.object({
   truncated: z.boolean().optional(),
   guidance: z.string(),
 });
+
+/**
+ * When one trigger next fires and last fired, in ISO UTC.
+ *
+ * Kept out of the triggers section on purpose: the section renders in the
+ * stable tier, and these times move on every firing, so carrying them there
+ * breaks the provider's cached prefix (Plan 352 §4). The turn's current-time
+ * note at the tail carries them instead.
+ */
+export const TriggerTimeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  nextFireAt: z.string().optional(),
+  lastFiredAt: z.string().optional(),
+});
+export type TriggerTime = z.infer<typeof TriggerTimeSchema>;
 
 export const SpaceContextHostFoldersSectionSchema = z.object({
   items: z.array(
@@ -395,7 +417,34 @@ export const SpaceContextComputeSectionSchema = z.object({
   guidance: z.string(),
 });
 
+/**
+ * Every agent of the space, as its stored record has it: the platform roles
+ * the registry holds and the agents the operator made (archived ones left
+ * out). Name and description are the record's own, never a model's words,
+ * so the block's purpose line is derived from them and nothing else.
+ */
+export const SpaceContextAgentsSectionSchema = z.object({
+  items: z.array(
+    z.object({
+      name: z.string(),
+      slug: z.string(),
+      description: z.string().optional(),
+      /** The `target` agent.control.delegate takes. */
+      target: PersistentAgentTargetSchema,
+    }),
+  ),
+  total: z.number().int().nonnegative(),
+  guidance: z.string(),
+});
+export type SpaceContextAgentsSection = z.infer<typeof SpaceContextAgentsSectionSchema>;
+
 export const SpaceContextSkillsSectionSchema = z.object({
+  /**
+   * Every skill counted in `total`, as its stored discovery record has it.
+   * Rendered for the Helmsman only (Plan 352 S5). Every other role's block
+   * leaves it out.
+   */
+  items: z.array(SkillListEntrySchema).optional(),
   pinned: z.array(SkillAwarenessEntrySchema),
   total: z.number().int().nonnegative(),
   onDemandCount: z.number().int().nonnegative(),
@@ -543,7 +592,11 @@ export const SpaceContextSchema = z.object({
   repositories: SpaceContextRepositoriesSectionSchema.optional(),
   hostFolders: SpaceContextHostFoldersSectionSchema.optional(),
   triggers: SpaceContextTriggersSectionSchema.optional(),
+  /** Never handed to the model in this block — see `TriggerTimeSchema`. */
+  triggerTimes: z.array(TriggerTimeSchema).optional(),
   compute: SpaceContextComputeSectionSchema.optional(),
+  /** Rendered for the Helmsman only (Plan 352 S5). Every other role's block leaves it out. */
+  agents: SpaceContextAgentsSectionSchema.optional(),
   skills: SpaceContextSkillsSectionSchema.optional(),
   applets: SpaceContextAppletsSectionSchema.optional(),
   autonomy: SpaceContextAutonomySectionSchema.optional(),
@@ -590,6 +643,9 @@ const MODEL_FACING_DIRECTIVE_FIELDS = ['responsibility', 'priorities', 'style'] 
  * Transport is not injection: the cached object keeps every field, and this
  * projection runs at the point the block is handed to the model.
  *
+ * `triggerTimes` never survives it, for any role: the block sits in the stable
+ * tier and those times move on every firing (see `TriggerTimeSchema`).
+ *
  * The governance triple is role-dependent. `buildGovernanceSection` renders
  * `responsibility` / `priorities` / `style` into the Helmsman prompt, so for
  * that role the copy here is a duplicate. No other role's prompt carries it,
@@ -600,10 +656,11 @@ export function projectSpaceContextForModel(
   context: SpaceContext,
   role: SpaceContextConsumerRole,
 ): SpaceContext {
+  const { triggerTimes: _triggerTimes, ...stable } = context;
   const { directives, ...space } = context.space;
 
   if (role === 'helmsman' || directives == null || typeof directives !== 'object') {
-    return { ...context, space };
+    return { ...stable, space };
   }
 
   const source = directives as Record<string, unknown>;
@@ -612,6 +669,6 @@ export function projectSpaceContextForModel(
     if (source[field] !== undefined) governance[field] = source[field];
   }
 
-  if (Object.keys(governance).length === 0) return { ...context, space };
-  return { ...context, space: { ...space, directives: governance } };
+  if (Object.keys(governance).length === 0) return { ...stable, space };
+  return { ...stable, space: { ...space, directives: governance } };
 }

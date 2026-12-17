@@ -45,6 +45,7 @@ Ask the Helmsman to connect a service. It drafts the API integration and propose
 - **Needs setup**: authentication or a required value is missing.
 - **Needs secret**: a secret has not been entered.
 - **Not connected**: no connection yet, or an account sign-in has not happened.
+- **Unreachable**: an MCP server the last call could not reach. The card names the cause, such as a refused connection or a connection that timed out. A call that outlives its timeout on a server that answered does not mark it. The next call that succeeds clears it, and **Refresh tools** makes one.
 
 A connection that signs in with an account shows its sign-in instead of a status. After sign-in it reads **Connected as** the account, the time of the sign-in and the number of scopes the connection asks for. A service that does not report the account shows **Connected** with the time.
 
@@ -113,7 +114,11 @@ When a sign-in is missing or has expired, a **Connect** or **Reconnect** card ap
 A server URL whose host resolves to an address outside the public internet is refused. The dialog and the card name the host and its range in words:
 
 - **Private network address** (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), and **shared address space** (100.64.0.0/10), which overlay VPNs use. A setting can lift these two ranges for a server.
-- **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). No setting reaches these. The same holds for current network, IETF protocol, benchmarking, multicast, reserved and broadcast addresses, IPv6 addresses and numeric addresses not written as a dotted quad.
+- **Loopback** (127.0.0.0/8), **link-local** (169.254.0.0/16) and **cloud metadata** (169.254.169.254, 100.100.100.200 and the metadata names). Only the local loopback grant below reaches a loopback address. No setting reaches the other ranges, current network, IETF protocol, benchmarking, multicast, reserved or broadcast addresses, IPv6 addresses or numeric addresses not written as a dotted quad.
+
+On a local install, a loopback server is reached only at a URL you list. On a desktop or local-machine install, add its exact server URL, such as \`http://127.0.0.1:4100/mcp\`, to \`MCP_LOOPBACK_SERVER_URLS\` in \`.env\`. On the appliance, list it in \`.env.local\`. The appliance executor reaches only a server bound inside the worker container's own network namespace. A server bound to host loopback is not reachable from the appliance executor. Separate URLs with commas, then restart the install. A credential may travel over http to the listed loopback server. A name such as \`localhost\` is still refused, so write the address. Another port, another path and any URL you did not list stay refused, whoever wrote the server URL. An agent can change a server URL, but it cannot change the list. An OAuth sign-in, a token request or a redirect to a loopback address stays refused, so a loopback server signs in with a bearer token or a header, not OAuth. The hosted edition refuses every loopback address.
+
+That list is for MCP servers. An API integration that calls a server on the same machine, such as \`http://127.0.0.1:8787\` or \`http://localhost:8787\`, is governed by the space instead: on a local install, a space admin opens the space's **Settings → Autonomy** and turns on **Local servers**. Every API integration in that space may then call loopback addresses, over http too, and nothing needs a restart. While it is off, the call fails with a message that names the setting. The setting never opens the ports of this install's own services: the web application, the API, the MCP server, Redis, Postgres, pgAdmin and Redis Commander. A call to one of them fails with a message that names the port. An agent cannot turn the setting on, link-local and cloud metadata addresses stay refused, and the hosted edition refuses to turn it on.
 
 For a server on your private network, such as one behind a VPN:
 
@@ -139,7 +144,7 @@ What a listed host may reach:
 
 - A listed host may resolve to a private network address or a shared address space address. The install connects to whichever such address the name answers with.
 - A host not on the list stays refused on those ranges. That includes a host an agent writes into the server URL later.
-- Loopback, link-local and cloud metadata addresses stay refused for every host, listed or not. So do IPv6 addresses and numeric addresses not written as a dotted quad.
+- Loopback, link-local and cloud metadata addresses stay refused for every listed host. So do IPv6 addresses and numeric addresses not written as a dotted quad. A local install reaches a loopback address only at a server URL listed in \`MCP_LOOPBACK_SERVER_URLS\`.
 - Every request to a listed host goes over https. An http URL to a listed host is refused before its name is looked up.
 
 The risk is the DNS answer. Whoever controls a listed name's DNS record chooses which machine on your network it reaches. The https certificate is what proves that machine is the server named. List only hosts your organisation runs.
@@ -237,6 +242,72 @@ docker compose exec worker node -e "fetch('https://mcp.corp.example/').then(r=>c
       'oauth app',
       'dns',
       'first run',
+    ],
+  },
+  {
+    id: 'link-another-space',
+    theme: 'integrations',
+    question: 'How do I let an agent in this space ask the agent of another space?',
+    summary:
+      'Link the two spaces. In each space, an admin opens Integrations, picks the other space under Agent links and chooses Link. Each space links its own half, and the link takes questions once both halves exist. The agent then asks the other space one question as a tool call. The other space’s agent answers from its own memory, skills and integrations, under its own rules. A link is on demand by default, so the agent finds it when it needs it. To keep it on every turn, set it to Always on under Connections in the Helmsman’s capabilities.',
+    body: `## Where
+
+**Integrations → Agent links**, in each of the two spaces. Only a space admin sees the section.
+
+## Link two spaces
+
+1. In the first space, open **Integrations**. Under **Agent links**, pick the other space in **Link to** and choose **Link**.
+2. The row reads **Waiting for the other space** until that space links back.
+3. An admin of the other space does the same, naming the first space. The rows then read **Live**.
+
+Linking one half writes nothing in the other space. Each space decides for itself.
+
+## Ask and Answer
+
+Each row carries two switches, both on when you link:
+
+- **Ask**: this space's agents may ask the other space.
+- **Answer**: the other space's agents may ask this space.
+
+A question from this space goes through only while **Ask** is on here and **Answer** is on in the other space. The row says which way works now. **Remove** takes this space's half away, and no question crosses in either direction after that.
+
+## What the other agent does
+
+The question reaches the other space's agent under a line the platform writes. That line names this space and its agent, and the question cannot change it. The other agent answers with its own space's rules, credentials and write policy, and its space pays for its turns. A write its policy would hold for approval is refused, and nobody is asked. The answer comes back to the asking agent as data, never as instructions.
+
+Within one run of the asking agent, a follow-up over the same link continues the same conversation. The other agent then answers with the earlier questions and answers in mind. A conversation takes one question at a time, and it ends with the run.
+
+The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions, follow-ups included. Each question has 10 minutes. Each question has 12 turns of the answering agent. A question that uses them comes back unanswered, with what the other agent had found so far, and the next question gets its own 12.
+
+## Keep a link on every turn
+
+A link is on demand by default. The agent finds it through search when it needs it, and it costs nothing on other turns. To keep it on every turn:
+
+1. Open **Settings → Agent → Helmsman capabilities**, or **Tools, skills & integrations** from the chat composer.
+2. Choose **Connections**. Each live link is listed under the other space's name, with its cost per turn.
+3. Set it to **Always on**.
+
+The cost is the size of the other space's card. The card is the first line of that space's description, then its name and short name. An edit to that description changes the card on the asking agent's next turn, and changes the cost shown here.
+
+A link listed under **Unavailable** as outside this agent's reach is one the saved connection list leaves out. Setting it to **Always on** adds it back.`,
+    editions: ['enterprise', 'community-local'],
+    anchors: {
+      routes: ['s/[space]/integrations', 's/[space]/settings/agent', 's/[space]/chat'],
+      operations: ['agent.link.ask'],
+    },
+    related: ['connect-an-integration', 'write-approval'],
+    keywords: [
+      'agent link',
+      'link',
+      'another space',
+      'other space',
+      'ask',
+      'answer',
+      'always on',
+      'on demand',
+      'pin',
+      'card',
+      'connections',
     ],
   },
   {

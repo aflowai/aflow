@@ -1,8 +1,6 @@
 import {
-  type StepDefinition,
   type AflowError,
   calculateRetryDelay,
-  resolveNextStep,
   toFailedRunDisplay,
   toFailedRunDisplayFromUnknown,
   toAgentToolError,
@@ -11,7 +9,6 @@ import {
   extractMcpCredentialBlock,
   type McpCredentialBlock,
 } from '@aflow/schemas';
-import { isDraftRepair } from '@aflow/schemas';
 import { consumeAttentionReadByTurn } from '@aflow/cybernetic-runtime';
 import {
   scheduleShardTimer,
@@ -31,10 +28,18 @@ import { removeBarrierWatchdogOnClear } from './barrierWatchdogCleanup.js';
 import {
   clearSpaceContextCache,
   bumpSpaceContextGen,
-  stepTypeInvalidatesSpaceContext,
+  stepResultInvalidatesSpaceContext,
 } from '../helpers/spaceContext.js';
-import { getVariableVersion, readInlineVar, writeInlineVar } from '../helpers/runtimeState.js';
+import {
+  RefStateRoutingError,
+  UnreadOutputRoutingError,
+  getVariableVersion,
+} from '../helpers/runtimeState.js';
+import { recordToolFailure } from '../handlers/toolFailureAccounting.js';
 import { failureIsAgentFacing } from './agentFacingFailure.js';
+import { resolveFailureNextStep } from './failureRoute.js';
+import { type FlowAuthorError, isFlowAuthorError, logFlowAuthorError } from './flowAuthorError.js';
+import { mergeDynamicSteps } from './mergeDynamicSteps.js';
 import { applyHistoryUpdate } from '../handlers/applyHistoryUpdate.js';
 import { applyAgentDecision } from '../handlers/applyAgentDecision.js';
 import {
@@ -61,6 +66,14 @@ import { resolveMatchedToolCallIdForToolFailure } from '../helpers/resolveToolCa
 import { simulatedFulfillmentEventMeta } from '../../simulatedStepMarking.js';
 import { resolveOAuthConsentBlockedOn } from './oauthConsentPause.js';
 import { resolveWriteApprovalBlockedOn } from './writeApprovalPause.js';
+import { refuseLinkedSessionPause } from './linkedSessionPause.js';
+import {
+  applyBridgeCallFailed,
+  applyBridgeCallPaused,
+  bridgeChildOf,
+  endHarnessStepBridge,
+} from '../../harnessBridge/calls.js';
+import { HOST_HARNESS_RUN_OPERATION_ID } from '../../gates/harnessBridgeGating.js';
 
 export function createApplyResult(bindings: SessionOrchestratorBindings) {
   const { deps, harnessDeps, failRunWithCleanup } = bindings;
@@ -80,6 +93,39 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
     }
     // From here on, sessionId is guaranteed present.
     const sessionId = result.sessionId;
+
+    const resultCtx = {
+      tenantId: result.tenantId,
+      sessionId,
+      stepExecutionId: result.stepExecutionId,
+    };
+    const failRunOnFlowAuthorError = async (err: FlowAuthorError): Promise<void> => {
+      logFlowAuthorError(err, resultCtx);
+      await failRunWithCleanup(result.tenantId, sessionId, err.code, err.message, undefined, {
+        alreadyLogged: true,
+      });
+    };
+
+    // A harness step's terminal transition ends its bridge (Plan 328 D2): the
+    // token is revoked with its binding. Ahead of every early exit below, so a
+    // late result on a cancelled or corrupt run still ends it.
+    if (
+      result.operationId === HOST_HARNESS_RUN_OPERATION_ID &&
+      (result.status === 'SUCCEEDED' || result.status === 'FAILED')
+    ) {
+      try {
+        await endHarnessStepBridge(redis, {
+          tenantId: result.tenantId,
+          harnessStepExecutionId: result.stepExecutionId,
+        });
+      } catch (endErr) {
+        logOrchestratorError("[applyResult] Could not end a harness step's bridge", endErr, {
+          tenantId: result.tenantId,
+          sessionId,
+          stepExecutionId: result.stepExecutionId,
+        });
+      }
+    }
 
     if (await isSessionCorrupt(redis, result.tenantId, result.sessionId)) {
       console.warn(
@@ -205,7 +251,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
       errorRef: result.errorRef ?? undefined,
     };
 
-    if (stepTypeInvalidatesSpaceContext(result.stepType)) {
+    if (stepResultInvalidatesSpaceContext(result)) {
       await clearSpaceContextCache(redis, result.tenantId, result.sessionId).catch(() => {});
       // Bump the per-space generation so OTHER live runs rebuild their cached
       // context on the next turn (this run already cleared its own above).
@@ -228,28 +274,8 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           runState.agentVersion,
         );
 
-        // Merge dynamic steps for PAUSED path (agent-invoked steps may not be in flow def)
-        if (runState.dynamicSteps) {
-          try {
-            const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-            for (const ds of dynamicSteps) {
-              const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-              if (existingIdx >= 0) {
-                agentDef.steps[existingIdx] = ds;
-              } else {
-                agentDef.steps.push(ds);
-              }
-            }
-          } catch {
-            getOrchestratorLogger().debug(
-              '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
-              {
-                tenantId: result.tenantId,
-                sessionId: result.sessionId,
-              },
-            );
-          }
-        }
+        // Agent-invoked steps may not be in the flow definition.
+        mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
 
         const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId) ?? {
           stepId: result.stepId,
@@ -262,6 +288,38 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           onSuccess: { next: [] },
           onFailure: { next: [] },
         };
+        // A harness's bridged call pauses neither itself nor its session: the
+        // session's running step is the harness. It answers its harness, with
+        // the write gate's reason when the gate held a write.
+        const pausedBridge = bridgeChildOf(stepDef);
+        if (pausedBridge !== null) {
+          await applyBridgeCallPaused(
+            { redis, payloadStore },
+            { ...result, sessionId },
+            pausedBridge,
+            stepDef.name ?? stepDef.stepId,
+          );
+          return;
+        }
+
+        // A linked session never waits on a person (Plan 351 D5): a gated write
+        // or a question to someone fails its step here, before a pause, a card
+        // or an Action Center item exists. A delegation's own wait is no pause
+        // on a person, so a session waiting on its child passes.
+        if (runState.linkCallerJson !== undefined && runState.status !== 'WAITING_ON_CHILD') {
+          const refusal = await refuseLinkedSessionPause(
+            { redis, payloadStore },
+            { ...result, sessionId },
+          );
+          getOrchestratorLogger().info('[applyResult] Refused a pause in a linked session', {
+            tenantId: result.tenantId,
+            sessionId,
+            stepExecutionId: result.stepExecutionId,
+            code: refusal.code,
+          });
+          return;
+        }
+
         // For PAUSED results, prefer deriving required variables from the step definition
         // (especially for user.interaction.ask) so the UI can resume by variableId.
         const pauseRequiredVars: Array<{
@@ -428,28 +486,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           runState.agentVersion,
         );
 
-        // Merge dynamic steps from Redis (same as SUCCEEDED path)
-        if (runState.dynamicSteps) {
-          try {
-            const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-            for (const ds of dynamicSteps) {
-              const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-              if (existingIdx >= 0) {
-                agentDef.steps[existingIdx] = ds;
-              } else {
-                agentDef.steps.push(ds);
-              }
-            }
-          } catch {
-            getOrchestratorLogger().debug(
-              '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
-              {
-                tenantId: result.tenantId,
-                sessionId: result.sessionId,
-              },
-            );
-          }
-        }
+        mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
 
         // Use find (not getStepDefinition which throws) — agent-invoked dynamic
         // steps may not be in dynamicSteps or the flow definition (e.g., subflow
@@ -552,7 +589,23 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
             inputRef: stepState.inputRef,
             traceId: result.traceId,
             dueAtMs: now + calculateRetryDelay(retryPolicy, result.attempt),
+            ...(result.operationId === HOST_HARNESS_RUN_OPERATION_ID
+              ? { harnessStepTags: [...stepDef.tags] }
+              : {}),
           });
+          return;
+        }
+
+        // A harness's bridged call answers its harness, never an agent turn,
+        // and its failure never fails the run (Plan 328 D3).
+        const failedBridge = bridgeChildOf(stepDef);
+        if (failedBridge !== null) {
+          await applyBridgeCallFailed(
+            { redis },
+            { ...result, sessionId },
+            failedBridge,
+            stepDef.name ?? stepDef.stepId,
+          );
           return;
         }
 
@@ -584,15 +637,12 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
         // Check if this step has an onFailure route — if so, continue to the next
         // step instead of failing the entire run.
-        let failureNextStepId = resolveNextStep(stepDef, 'failure');
-        // Guard against accidental self-loops (e.g. ai-1 -> ai-1) which can cause
-        // infinite rescheduling on persistent failures.
-        if (failureNextStepId === result.stepId) {
-          getOrchestratorLogger().warn(
-            `Step ${result.stepId} onFailure resolved to itself; treating as terminal failure`,
-          );
-          failureNextStepId = null;
-        }
+        const failureRoute = resolveFailureNextStep(result, stepDef, runState.runtimeState);
+        // An unroutable onFailure `when` takes the terminal path below, so the
+        // step's failure is recorded and the run reaches its harness or parent.
+        const routingError = failureRoute instanceof RefStateRoutingError ? failureRoute : null;
+        const failureNextStepId =
+          failureRoute instanceof RefStateRoutingError ? null : failureRoute;
 
         if (failureNextStepId) {
           getOrchestratorLogger().debug(
@@ -683,61 +733,17 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
 
             const runtimeState = runState.runtimeState;
             if (runtimeState) {
-              const failuresVarKey = `ai.agent.toolFailures.${failureNextStepId}`;
-              const failureMsgsVarKey = `ai.agent.toolFailureMessages.${failureNextStepId}`;
-              const totalFailuresVarKey = `ai.agent.toolTotalFailures.${failureNextStepId}`;
-              const toolFailures = readInlineVar<Record<string, number>>(
+              const newVars = recordToolFailure(
                 runtimeState,
-                failuresVarKey,
-                {},
+                failureNextStepId,
+                attributionStepId,
+                agentError.message,
+                {
+                  nowMs: now,
+                  stepExecutionId: result.stepExecutionId,
+                  stepId: result.stepId,
+                },
               );
-              const toolFailureMessages = readInlineVar<Record<string, string>>(
-                runtimeState,
-                failureMsgsVarKey,
-                {},
-              );
-              const toolTotalFailures = readInlineVar<Record<string, number>>(
-                runtimeState,
-                totalFailuresVarKey,
-                {},
-              );
-              const prevCount = toolFailures[attributionStepId] ?? 0;
-              const prevMessage = toolFailureMessages[attributionStepId];
-              // Consecutive counter: resets when the error message changes so a
-              // sequence of distinct validation errors (agent making progress) does
-              // not trigger the identical-failure hard pause.
-              const currentMessage =
-                typeof agentError?.message === 'string' ? agentError.message.slice(0, 500) : '';
-              const isNewError = prevMessage !== undefined && prevMessage !== currentMessage;
-              toolFailures[attributionStepId] = isNewError ? 1 : prevCount + 1;
-              toolFailureMessages[attributionStepId] = currentMessage;
-              // Total counter: never resets — guards against cycling between a set
-              // of errors (A→B→A→B…) which would otherwise bypass the consecutive check.
-              // A submission built on a later draft that fails on strictly fewer
-              // counts is not cycling, it is converging, and charging it here
-              // ends a run that is getting closer with every turn. Repetition
-              // still pays: same revision, or no fewer problems, is not repair.
-              const repairing = isDraftRepair(prevMessage, currentMessage);
-              if (!repairing) {
-                toolTotalFailures[attributionStepId] =
-                  (toolTotalFailures[attributionStepId] ?? 0) + 1;
-              }
-              const newVars = { ...runtimeState.variables };
-              writeInlineVar(newVars, failuresVarKey, toolFailures, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
-              writeInlineVar(newVars, failureMsgsVarKey, toolFailureMessages, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
-              writeInlineVar(newVars, totalFailuresVarKey, toolTotalFailures, {
-                nowMs: now,
-                stepExecutionId: result.stepExecutionId,
-                stepId: result.stepId,
-              });
               const updatedRuntimeState = {
                 ...runtimeState,
                 variables: newVars,
@@ -869,47 +875,58 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           return;
         }
 
-        // No onFailure route — fail the entire run
+        // No onFailure route — fail the entire run. An unroutable onFailure
+        // `when` fails it under the routing error's code, not the step's.
         const classification = errorObj?.classification as AflowError['classification'] | undefined;
-        const runFailure = classification
+        const runError: {
+          code: string;
+          message: string;
+          classification?: AflowError['classification'];
+          retryable?: boolean;
+        } = routingError
+          ? { code: routingError.code, message: routingError.message }
+          : {
+              code: errorObj?.code ?? 'STEP_FAILED',
+              message: errorObj?.message ?? 'Step failed',
+              ...(classification ? { classification } : {}),
+              ...(errorObj?.retryable !== undefined ? { retryable: errorObj.retryable } : {}),
+            };
+        const displayContext = {
+          runId: result.sessionId,
+          traceId: result.traceId,
+          stepId: result.stepId,
+          attempt: result.attempt,
+          includeDebug: true,
+        };
+        const runFailure = runError.classification
           ? toFailedRunDisplay(
               {
-                code: errorObj?.code ?? 'STEP_FAILED',
-                message: errorObj?.message ?? 'Step failed',
-                classification,
+                code: runError.code,
+                message: runError.message,
+                classification: runError.classification,
                 retryable: false,
                 timestamp: new Date().toISOString(),
               },
-              {
-                runId: result.sessionId,
-                traceId: result.traceId,
-                stepId: result.stepId,
-                attempt: result.attempt,
-                includeDebug: true,
-              },
+              displayContext,
             )
-          : toFailedRunDisplayFromUnknown(new Error(errorObj?.message ?? 'Step failed'), {
-              runId: result.sessionId,
-              traceId: result.traceId,
+          : toFailedRunDisplayFromUnknown(new Error(runError.message), displayContext);
+
+        if (routingError) {
+          logFlowAuthorError(routingError, resultCtx);
+        } else {
+          logOrchestratorError(
+            `[SessionOrchestrator] Run ${result.sessionId} failed at step ${result.stepId} (${result.operationId})`,
+            errorObj ?? new Error(failError.message),
+            {
+              tenantId: result.tenantId,
+              sessionId: result.sessionId,
+              stepExecutionId: result.stepExecutionId,
               stepId: result.stepId,
-              attempt: result.attempt,
-              includeDebug: true,
-            });
-
-        const failureLogError = errorObj ?? new Error(failError.message);
-
-        logOrchestratorError(
-          `[SessionOrchestrator] Run ${result.sessionId} failed at step ${result.stepId} (${result.operationId})`,
-          failureLogError,
-          {
-            tenantId: result.tenantId,
-            sessionId: result.sessionId,
-            stepExecutionId: result.stepExecutionId,
-            stepId: result.stepId,
-            operationId: result.operationId,
-            ...(classification ? { errorClassification: classification } : {}),
-          },
-        );
+              operationId: result.operationId,
+              ...(classification ? { errorClassification: classification } : {}),
+            },
+          );
+        }
 
         const flowRunFailedEvent: SessionEvent = {
           eventId: generateEventId(),
@@ -924,9 +941,9 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           metadata: {
             stepName: stepDef.name ?? result.stepId,
             operationId: result.operationId,
-            errorCode: errorObj?.code,
+            errorCode: runError.code,
             errorMessage: runFailure.errorMessage,
-            errorClassification: errorObj?.classification,
+            errorClassification: runError.classification,
             ...(runFailure.userError ? { userError: runFailure.userError } : {}),
           },
         };
@@ -962,7 +979,7 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
               'FAILED',
               {
                 errorRef: result.errorRef ?? null,
-                ...(errorObj?.message ? { failureReason: errorObj.message } : {}),
+                ...(routingError || errorObj?.message ? { failureReason: runError.message } : {}),
               },
             );
           } catch (harnessErr) {
@@ -993,10 +1010,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
                   }
                 : {}),
               childError: {
-                code: errorObj?.code ?? 'STEP_FAILED',
-                message: errorObj?.message ?? 'Step failed',
-                classification: errorObj?.classification ?? 'internal',
-                ...(errorObj?.retryable !== undefined ? { retryable: errorObj.retryable } : {}),
+                code: runError.code,
+                message: runError.message,
+                classification: runError.classification ?? 'internal',
+                ...(runError.retryable !== undefined ? { retryable: runError.retryable } : {}),
               },
             });
           } catch (resumeErr) {
@@ -1021,33 +1038,41 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         runState.agentVersion,
       );
 
-      // Merge dynamic steps (from agent.control.run_step) stored in Redis hot state.
-      // These are not persisted to Postgres, so they must be re-injected on every
-      // result consumer iteration. Dynamic entries may override static steps
-      // (e.g., run_step's patched onSuccess routing to a dynamic step).
-      if (runState.dynamicSteps) {
+      mergeDynamicSteps(agentDef, runState.dynamicSteps, resultCtx);
+
+      const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
+
+      // applyStepSucceeded records the step success before it throws a
+      // routing error, so the run fails here and a workflow-runner run then
+      // reaches its harness as FAILED with the routing error as the reason.
+      const failRunOnSuccessPathError = async (err: FlowAuthorError): Promise<void> => {
+        await failRunOnFlowAuthorError(err);
+        const routingFailed =
+          err instanceof RefStateRoutingError || err instanceof UnreadOutputRoutingError;
+        if (!routingFailed || runState.workflowExecution === undefined) return;
         try {
-          const dynamicSteps = JSON.parse(runState.dynamicSteps) as StepDefinition[];
-          for (const ds of dynamicSteps) {
-            const existingIdx = agentDef.steps.findIndex((s) => s.stepId === ds.stepId);
-            if (existingIdx >= 0) {
-              agentDef.steps[existingIdx] = ds; // Override static def
-            } else {
-              agentDef.steps.push(ds); // New dynamic step
-            }
-          }
-        } catch {
-          getOrchestratorLogger().debug(
-            '[SessionOrchestrator] Failed to parse dynamicSteps from Redis',
+          await routeRunnerTerminalToHarness(
+            harnessDeps,
+            {
+              tenantId: result.tenantId,
+              traceId: result.traceId,
+              workflowExecution: runState.workflowExecution,
+            },
+            'FAILED',
+            { errorRef: null, failureReason: err.message },
+          );
+        } catch (harnessErr) {
+          logOrchestratorError(
+            `[applyResult] Runner-terminal FAILED harness route failed for ${result.sessionId}:`,
+            harnessErr,
             {
               tenantId: result.tenantId,
               sessionId: result.sessionId,
+              workflowExecution: runState.workflowExecution,
             },
           );
         }
-      }
-
-      const stepDef = agentDef.steps.find((s) => s.stepId === result.stepId);
+      };
 
       let currentRuntimeState = runState.runtimeState ?? {
         schemaVersion: 1 as const,
@@ -1110,6 +1135,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
           // un-acked so redelivery retries it — failing the run here would
           // destroy a pause that replay can still deliver.
           if (isDelegationUpsertFailure(err)) throw err;
+          if (isFlowAuthorError(err)) {
+            await failRunOnSuccessPathError(err);
+            return;
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           logOrchestratorError(
             `[SessionOrchestrator] Agent decision failed for run ${result.sessionId}: ${errMsg}`,
@@ -1232,6 +1261,10 @@ export function createApplyResult(bindings: SessionOrchestratorBindings) {
         });
       } catch (err) {
         if (isDelegationUpsertFailure(err)) throw err;
+        if (isFlowAuthorError(err)) {
+          await failRunOnSuccessPathError(err);
+          return;
+        }
         const errMsg = err instanceof Error ? err.message : String(err);
         logOrchestratorError(
           `[SessionOrchestrator] Step succeeded but next-step scheduling failed ` +

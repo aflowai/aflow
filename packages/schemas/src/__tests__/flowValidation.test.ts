@@ -150,6 +150,51 @@ describe('Consistency validation', () => {
     expect(targets.length).toBe(2);
   });
 
+  it('reports a when outside the transition condition grammar or its roots', () => {
+    const flow = minimalFlow({
+      steps: [
+        {
+          stepId: 'start',
+          stepType: 'ai',
+          operation: 'ai.text.generate',
+          onSuccess: {
+            next: [
+              { stepId: null, when: 'output.ok && state.ready' },
+              { stepId: null, when: '!context.approved' },
+              { stepId: null, when: "output.status == 'done'" },
+            ],
+          },
+          onFailure: { next: [{ stepId: null, when: 'state.attempts > three' }] },
+        },
+      ],
+    });
+    const result = validateAgentDefinition(flow);
+    const conditions = result.issues.filter((i) => i.code === 'INVALID_TRANSITION_CONDITION');
+    expect(conditions.map((i) => i.path)).toEqual([
+      'steps[0].onSuccess',
+      'steps[0].onSuccess',
+      'steps[0].onFailure',
+    ]);
+  });
+
+  it('reports an onFailure when that reads output, and accepts one on a success edge', () => {
+    const flow = minimalFlow({
+      steps: [
+        {
+          stepId: 'start',
+          stepType: 'ai',
+          operation: 'ai.text.generate',
+          onSuccess: { next: [{ stepId: null, when: '!output.ok' }] },
+          onFailure: { next: [{ stepId: null, when: '!output.ok' }] },
+        },
+      ],
+    });
+    const result = validateAgentDefinition(flow);
+    const conditions = result.issues.filter((i) => i.code === 'INVALID_TRANSITION_CONDITION');
+    expect(conditions.map((i) => i.path)).toEqual(['steps[0].onFailure']);
+    expect(conditions[0]?.message).toContain('a failed step has no output');
+  });
+
   it('reports invalid resume target', () => {
     const flow = minimalFlow({
       steps: [
@@ -684,6 +729,22 @@ describe('DefinitionSchemaBundle validation rule drift guard', () => {
       }),
       emittedCodes,
     ); // INVALID_TRANSITION_TARGET
+    collect(
+      validateAgentDefinition({
+        flowId: 'ok',
+        metadata: { name: 'OK' },
+        startStepId: 'a',
+        steps: [
+          {
+            stepId: 'a',
+            stepType: 'ai',
+            operation: 'ai.text.generate',
+            onSuccess: { next: [{ stepId: null, when: 'output.ok and state.ready' }] },
+          },
+        ],
+      }),
+      emittedCodes,
+    ); // INVALID_TRANSITION_CONDITION
     collect(
       validateAgentDefinition({
         flowId: 'ok',

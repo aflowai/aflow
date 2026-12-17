@@ -29,5 +29,9 @@
   },
   "include": ["**/*.ts", "**/*.tsx"],
   "exclude": ["**/*.test.ts", "**/*.test.tsx"],
-  "references": [{ "path": "../../../design-system" }, { "path": "../.." }]
+  "references": [
+    { "path": "../../../design-system" },
+    { "path": "../../../agent-client" },
+    { "path": "../.." }
+  ]
 }

@@ -1,20 +1,31 @@
-import { NEEDS_SETUP_FINDING_KIND, type SkillCatalogEntry } from '@aflow/schemas';
+import {
+  NEEDS_SETUP_FINDING_KIND,
+  PullRequestFindingsSchema,
+  type SkillCatalogEntry,
+  toJsonSchemaSync,
+} from '@aflow/schemas';
 import {
   DECIDE_BROWSER_TASK_ID,
   decideBrowserTask,
   entryContract,
   readUiTask,
   needsSetupFinding,
+  READ_UI_TASK_ID,
   reportSetupTask,
   RULE_BINDINGS,
   RULE_INPUTS,
   ruleBrief,
 } from './localBrowserRule.js';
-import { bind, runInput } from './localPrShepherdWiring.js';
+import { bind, ctx, out, runInput } from './localPrShepherdWiring.js';
 
-const REVIEW_TASK = `Review the changes in a revision range of this repository and report what is wrong with them. This checkout is an isolated copy of the connected folder detached at the commit the range ends at — the commit this review judges — so every file on disk is that file as the range leaves it, and a check run here runs on the change. The range's base names only where the diff starts; it is never what is checked out. Only committed work is visible here.
+const REVIEW_TASK_OPENING = `Review the changes in a revision range of this repository and report what is wrong with them. This checkout is an isolated copy of the connected folder detached at the commit the range ends at — the commit this review judges — so every file on disk is that file as the range leaves it, and a check run here runs on the change. The range's base names only where the diff starts; it is never what is checked out. Only committed work is visible here.
 
-The review request arrives as the inputs of this task: \`range\` is the revision range to review, \`focus\` is the lens to weight when it is present, and \`depth\` is \`brief\`, \`standard\` or \`deep\` — absent means \`standard\`. Apply the forms in \`criteria\` to each changed file under \`docs/plans/\`, and grade each unmet form point at its \`severityWhenUnmet\`.
+The review request arrives as the inputs of this task: \`range\` is the revision range to review, \`focus\` is the lens to weight when it is present, and \`depth\` is \`brief\`, \`standard\` or \`deep\` — absent means \`standard\`. Apply each form in \`criteria\` only to the changed files whose path, relative to the repository root, its \`pathPattern\` regular expression matches in full, and grade each unmet form point at its \`severityWhenUnmet\`.
+
+\`priorFindings\`, where present, holds the findings of the review rounds before this one on this branch, each with its file, line, claim and state. An \`open\` one may be raised again where the range still leaves it. One marked \`closed\` carries a \`closure\` and a \`reason\`, and the two closures are read differently.
+
+- A \`fixed\` closure says a commit fixed the defect. Its reason records that round's judgment, and it never outweighs the code in front of you. Re-check the finding against the range, wherever its line now falls. Where its defect is gone, do not raise it again. Where the range still holds its defect, raise it again at its original severity, whatever its reason says. Copy the closed finding's \`file\` and \`claim\` into the new finding's \`reraises\`.
+- An \`out_of_scope\` closure records a ruling that the defect lies outside this branch: the operator's word, or a round's recorded decision. The ruling holds across rounds. Do not raise its defect again, even where the range still holds it. The pull request lists every such ruling under its own heading each round, so the ruling stays in view.
 
 How to review:
 
@@ -23,14 +34,96 @@ How to review:
 - Look for correctness errors, regressions in behaviour the range did not set out to change, security and data-exposure problems, missing or misleading tests, and drift between a contract and its implementation — a schema, an interface, a documented promise.
 - Weight the lens in \`focus\` when one is given, and never let it narrow the search for blockers outside it.
 - At \`brief\`, read a handful of things — the log, the diff, the one or two files a finding would rest on — and answer from what they show: one paragraph of summary, the verdict \`comment\` unless something is plainly a blocker, and only findings the reading already grounds. The run is budgeted in turns, so answer with what you have rather than opening a read you cannot finish.
-- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip.
+`;
+
+/**
+ * The brief bullet that runs the project's checks at `deep`: the review's own
+ * suite, run wherever no publication handed it a check of the same commit.
+ */
+export const REVIEW_SUITE_CHECKS = `- At \`deep\`, also run the checks this project defines over the touched files — its test command for the touched tests, its type check, its linter — and record each one as run, with its outcome and the reason for any skip. This checkout starts with no build output. A type check or a type-aware lint that resolves the project's own packages through that output then fails on files the range never touched, and its outcome says nothing about the range. So run the project's build once, before the first of those checks, and record it as the first check run. Where the project defines a command that builds chosen workspaces, build each workspace the range touches and every workspace it depends on, directly or transitively. A touched workspace's type check reads the build output of its dependencies, so an untouched dependency is built too. Where the range touches a file outside every workspace, or touches no workspace at all, build the whole project instead. A scoped build of no workspace builds nothing, and the root type check still reads the missing output. Build the whole project otherwise. Write build output only to the locations the project's own build configuration names, such as its \`dist\` directories. After each build, run \`git status --porcelain\`. A build that modifies or deletes a tracked file has failed, except a generated file the build itself refreshes, which it reports as modified. A file is generated where a codegen config the project declares names it as an output, or where a generate step the build runs writes it. Find that step in the build script and each script it runs, down to the line that writes the path. A refreshed generated file holds the build's content, even where the range also edits it, and the checks run on that content. Read the range's own change to it from the commit with \`git show <sha>:<path>\`, and compare the two with \`git show <sha>:<path> | cmp - <path>\`. Where they differ, record as failed, even where it passed, each check that reads a differing file, directly or through an import, or reads any build output. A check reads build output where it resolves a declaration file, a bundle or any other artifact under a build output location such as \`dist\`. A type check and a type-aware lint always read it. List each differing path in that check's \`differsFromCommit\`. Every other check keeps its own outcome. The summary names each generated file the build refreshed, and each one whose content differs from the commit's. A build that failed by this rule wrote over the source this review reads. Run no check on it, and read each changed file from the commit with \`git show <sha>:<path>\` from then on. Where the build fails, record each check that depends on it as skipped, with the build's error as the reason. For a build that wrote over the source, the reason names each tracked file it wrote. Where a scoped build passes but a check then fails on a missing build artifact, such as a module, a declaration file or a generated file, find where the missing artifact resolves before acting on it. It is an unbuilt dependency only where it belongs to a workspace this project contains — its package name is that workspace's, or its path resolves inside that workspace — and that workspace's build output is absent. A path import into another workspace's build output, or a generated file, is a dependency no workspace declaration names. For an unbuilt dependency, run the whole-project build once, record it as its own check run, and run the check again on that build. Record the check as failed only where it fails again. A missing artifact that resolves to no workspace and no path in this project is the range's own error, such as an import of a module that does not exist. Record that check as failed, with no retry build.`;
+
+const REVIEW_TASK_CLOSING = `
 - Ground every finding: name the file and the line, give the evidence that shows it, and keep what the code does separate from what it should do. A finding with no evidence in this checkout does not belong in the result.
 - Prefer few sharp findings to many weak ones. A blocker is a defect that must not ship; a nit is a preference.
 - A finding is a defect of the change. That a UI change went unseen in a browser is not one: where this run has no browser, the review itself adds a finding of its own kind, \`needs_setup\`, saying why and what would give it one. Write no finding about a missing browser or preview, and judge the UI from the code.
 
 Write the summary as the deliverable: it names every finding inline — severity, \`file:line\`, one sentence of what is wrong — blockers first, and every check you ran with its outcome. Someone reading only the summary can act on it. The evidence behind each finding, and the fix it suggests, stay in \`findings\`.
 
-Edit no file, stage nothing and commit nothing. The result is the whole deliverable.`;
+Edit no file, stage nothing and commit nothing. The build at \`deep\` writes build output only, and that is not an edit. A generated file the build refreshes is build output. A build that modifies or deletes any other tracked file fails rather than proceeding. The result is the whole deliverable.`;
+
+/** The tag a `checksRun` entry carries where it reports the publication's check rather than one the review ran. */
+export const REUSED_FROM_PUBLICATION_CHECK = 'publication_check';
+
+/** What either reuse bullet ends with: the review's own judgement of a narrower check stands. */
+const NARROWER_CHECK = `Your own judgement of what to run still stands. Where a finding needs a narrower check, such as one test file the finding touches, run it and record it in \`checksRun\` as run, without \`reused\`. Where that check reads build output, build only the workspaces it reads first, and record that build as a check run too.`;
+
+/**
+ * The brief bullet in place of `REVIEW_SUITE_CHECKS` where the publication
+ * that started the review handed it a passing check of this very commit: the
+ * suite is not run twice on one tree.
+ */
+export const REVIEW_CHECKS_REUSED = `- The publication that started this review has run this folder's checks on the commit this checkout stands on, and they passed. Their result is \`publicationCheck\` in this task's inputs: the command in \`checks\`, \`passed\`, and the \`summary\` and \`tail\` it printed, whose step lines name each step that ran and its counts. Do not run the project's checks over the touched files again, at any depth. Report that result as the checks account instead: one entry in \`checksRun\` whose \`command\` is the words of \`checks\` joined by spaces, \`outcome\` \`passed\`, \`reused\` \`${REUSED_FROM_PUBLICATION_CHECK}\`, and \`detail\` the step lines of \`tail\`. The summary names those checks as reused from the publication's check and says what they ran. ${NARROWER_CHECK}`;
+
+/**
+ * The same bullet where the check the publication handed over failed: it is
+ * reported as failed, never as a pass, and weighed as one.
+ */
+export const REVIEW_CHECKS_REUSED_FAILED = `- The publication that started this review has run this folder's checks on the commit this checkout stands on, and they failed. Their result is \`publicationCheck\` in this task's inputs: the command in \`checks\`, \`passed\` false, \`failingGuard\` naming the step that failed where the checks named one, and the \`summary\` and \`tail\` it printed. Do not run the project's checks over the touched files again, at any depth. Report that result as the checks account instead: one entry in \`checksRun\` whose \`command\` is the words of \`checks\` joined by spaces, \`outcome\` \`failed\`, \`reused\` \`${REUSED_FROM_PUBLICATION_CHECK}\`, and \`detail\` what failed. Never record it as passed. Weigh it as you weigh a check you ran that failed. The summary names those checks as reused from the publication's check and says what failed. ${NARROWER_CHECK}`;
+
+export const DECIDE_CHECKS_TASK_ID = 'decide-checks';
+/** The review runs its own checks, as it does without a publication's. */
+export const CHECKS_RUN = 'run';
+/** The review reports the publication's passing check of this commit and runs no suite. */
+export const CHECKS_REUSED = 'reuse';
+/** The review reports the publication's failed check of this commit as failed and runs no suite. */
+export const CHECKS_REUSED_FAILED = 'reuse_failed';
+
+export const NO_CHECK_HANDED_REASON =
+  "No publication handed this review a check, so the review runs the project's checks itself where its depth asks.";
+export const NO_CHECKS_DECLARED_REASON =
+  "The publication's folder declares no checks, so none ran, and the review runs the project's checks itself where its depth asks.";
+export const OTHER_COMMIT_REASON =
+  "The publication's check ran on another commit than the one this review stands on, so the review runs the project's checks itself where its depth asks.";
+export const CHECK_REUSED_FAILED_REASON =
+  "The publication's check ran on the commit this review stands on and failed: the review reports it as failed and runs no suite again.";
+export const CHECK_REUSED_REASON =
+  "The publication's check ran on the commit this review stands on and passed: the review reports it as reused and runs no suite again.";
+
+/**
+ * Reuse holds only for a check that ran on the very commit the review stands
+ * on, compared as written: a publication passes both as the full sha it
+ * committed, and a commit fixes its tree. A check that did not say it passed
+ * is handed over as failed.
+ */
+export const CHECK_REUSE_RULES = [
+  {
+    when: { expression: 'state.check == null' },
+    decision: CHECKS_RUN,
+    reason: NO_CHECK_HANDED_REASON,
+  },
+  {
+    when: { expression: 'state.check.skipped == true' },
+    decision: CHECKS_RUN,
+    reason: NO_CHECKS_DECLARED_REASON,
+  },
+  {
+    when: { expression: 'state.check.sha != state.at' },
+    decision: CHECKS_RUN,
+    reason: OTHER_COMMIT_REASON,
+  },
+  {
+    when: { expression: 'state.check.passed != true' },
+    decision: CHECKS_REUSED_FAILED,
+    reason: CHECK_REUSED_FAILED_REASON,
+    value: { paragraph: REVIEW_CHECKS_REUSED_FAILED, check: bind('check') },
+  },
+];
+
+export const CHECK_REUSE_OTHERWISE = {
+  decision: CHECKS_REUSED,
+  reason: CHECK_REUSED_REASON,
+  value: { paragraph: REVIEW_CHECKS_REUSED, check: bind('check') },
+};
 
 /**
  * What the review's brief adds when the range touches the folder's `uiPaths`
@@ -95,12 +188,44 @@ export const PLAN_DOCUMENT_FORM = {
 };
 
 /**
- * The criteria the review reads beside its range, each scoped to the changed
- * files it judges. A plan document is chosen by its path alone, never by
- * what its text says.
+ * What an index, a README or the guide of the plans holds. Each one lists or
+ * explains plans and is none itself, so it is held to the truth of what it
+ * says and never to the plan form.
+ */
+export const PLAN_INDEX_FORM = {
+  form: 'An index, a README or the guide of the plans',
+  requires: [
+    {
+      requires: 'Each link resolves to a file or heading that exists.',
+      severityWhenUnmet: 'minor',
+    },
+    { requires: 'Each status it states is true of what it names.', severityWhenUnmet: 'major' },
+    { requires: 'It holds no log output.', severityWhenUnmet: 'minor' },
+    { requires: 'It holds no secret.', severityWhenUnmet: 'blocker' },
+  ] satisfies ReviewCriterion[],
+};
+
+/**
+ * The criteria the review reads beside its range, each scoped by
+ * `pathPattern` to the changed files it judges. A file is chosen by its path
+ * alone, never by what its text says. A plan document is a numbered Markdown
+ * file under docs/plans/. An index is numbered 00, and a README, the guide
+ * docs/plans/README.md among them, is named for itself. Neither of those is a
+ * plan document, so the plan form never grades them.
  */
 export const REVIEW_CRITERIA = [
-  { appliesTo: 'Each changed file under docs/plans/, by its path alone.', ...PLAN_DOCUMENT_FORM },
+  {
+    appliesTo:
+      'Each changed plan document: a Markdown file under docs/plans/ whose name starts with its plan number, by its path alone. An index numbered 00 is not one.',
+    pathPattern: String.raw`^docs/plans/(?:[^/]+/)*(?!00-)\d+-[^/]*\.md$`,
+    ...PLAN_DOCUMENT_FORM,
+  },
+  {
+    appliesTo:
+      'Each changed index, README or guide under docs/plans/: a README.md, or a Markdown file numbered 00, by its path alone. The plan document form does not apply to it.',
+    pathPattern: String.raw`^docs/plans/(?:[^/]+/)*(?:README|00-[^/]*)\.md$`,
+    ...PLAN_INDEX_FORM,
+  },
 ];
 
 /** The most findings one review returns. */
@@ -147,6 +272,17 @@ const REVIEWER_FINDING_SCHEMA = {
       maxLength: 8000,
       description: 'What would settle it, where the review can say.',
     },
+    reraises: {
+      type: 'object',
+      required: ['file', 'claim'],
+      additionalProperties: false,
+      properties: {
+        file: { type: 'string', minLength: 1, maxLength: 1000 },
+        claim: { type: 'string', minLength: 1, maxLength: 4000 },
+      },
+      description:
+        'Present only where this finding raises again a `fixed` closure from `priorFindings`: that closure’s `file` and `claim`, copied as they were given. The publication then hands this finding on in place of the closure, so the live defect is never listed as fixed. Never an `out_of_scope` closure: a ruling is not raised again.',
+    },
   },
 };
 
@@ -181,7 +317,7 @@ const RESULT_SCHEMA = {
       type: 'string',
       enum: ['approve', 'request_changes', 'comment'],
       description:
-        'The call on the range as it stands. `request_changes` when a blocker or a major finding is present. `approve` when nothing of that weight is — a range with only minors and nits is approved, each of them listed in `findings`. `comment` only when the review could not judge the range from what it could read — a check the verdict turns on that it could not run, a file it could not read — and never as a way to attach remarks to a range that is otherwise clean: those are findings under `approve`. A publication waiting on this review pushes without asking on `approve` alone; `comment` makes it ask the operator, as `request_changes` does.',
+        'The call on the range as it stands. `request_changes` when a blocker or a major finding is present. `approve` when nothing of that weight is — a range with only minors and nits is approved, each of them listed in `findings`. `comment` only when the review could not judge the range from what it could read — a check the verdict turns on that it could not run, a file it could not read, a check failed with `differsFromCommit` — and never as a way to attach remarks to a range that is otherwise clean: those are findings under `approve`. A check failed with `differsFromCommit` never allows `approve`. A publication waiting on this review pushes without asking on `approve` alone; `comment` makes it ask the operator, as `request_changes` does.',
     },
     summary: {
       type: 'string',
@@ -200,7 +336,7 @@ const RESULT_SCHEMA = {
       type: 'array',
       maxItems: 20,
       description:
-        "The project's own checks run over the touched files. Expected at `deep`; absent at `brief` and `standard`.",
+        "The project's own checks over the touched files. Expected at `deep`, where the review runs them, and absent at `brief` and `standard`. Where a publication handed the review its check of this commit, one entry reports that check, marked `reused`, at any depth, beside any narrower check the review ran itself.",
       items: {
         type: 'object',
         required: ['command', 'outcome'],
@@ -217,9 +353,27 @@ const RESULT_SCHEMA = {
             type: 'string',
             minLength: 1,
             maxLength: 8000,
-            description: 'What failed, or why it was skipped.',
+            description:
+              "What failed, or why it was skipped. On the publication's check, reported as `reused`, the step lines it printed.",
+          },
+          reused: {
+            type: 'string',
+            enum: [REUSED_FROM_PUBLICATION_CHECK],
+            description:
+              "Present only on the entry that reports the publication's check this review was handed as `publicationCheck`: it ran on this commit before the review, and the review did not run it again. Its `outcome` is the one the publication's check had.",
+          },
+          differsFromCommit: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 50,
+            items: { type: 'string', minLength: 1, maxLength: 1000 },
+            description:
+              "Each generated file whose build content differs from the commit's, where this check read that file or any build output. Present only on a check recorded failed for that reason.",
           },
         },
+        // A check that read regenerated content judged other bytes than the commit's.
+        if: { required: ['differsFromCommit'] },
+        then: { properties: { outcome: { const: 'failed' } } },
       },
     },
   },
@@ -241,6 +395,17 @@ const RESULT_SCHEMA = {
       },
       then: { properties: { verdict: { const: 'request_changes' } } },
     },
+    {
+      if: {
+        required: ['checksRun'],
+        properties: {
+          checksRun: {
+            contains: { type: 'object', required: ['differsFromCommit'] },
+          },
+        },
+      },
+      then: { properties: { verdict: { enum: ['comment', 'request_changes'] } } },
+    },
   ],
 };
 
@@ -258,8 +423,54 @@ const REVIEW_PITFALLS: string[] = [
   `Depth is a first-class choice, not something to ask the coding agent for in \`focus\`. \`brief\` is the smoke test — a first look, a check that the mechanics work: a handful of tool calls, one paragraph, and a verdict of \`comment\` unless something is plainly a blocker. An operator asking for something quick, a glance or a sanity check means \`brief\`, and it is budgeted in coding-agent turns (\`maxTurns\`: ${String(BRIEF_MAX_TURNS)}) so that it stays brief. \`standard\` reads the range with the repository around it. \`deep\` also runs the project's own checks over the touched files, and costs the most.`,
   `The browser is never asked for, in \`focus\` or anywhere else. Where the range touches the folder's \`uiPaths\` and the folder declares a preview, the review runs with a browser and that preview by rule, opens the pages the range changes, exercises what changed and reports what it saw as part of its verdict. Where the folder declares no preview, or the browser or its preview cannot be had, it reviews the range as a diff and \`uiNotSeen\` says why, with the command that settles it; its \`findings\` end with the same as a finding of kind \`needs_setup\`, minor, which asks for no fix and blocks no push.`,
   `The review stands on the commit it judges. It runs over an isolated copy of the repository detached at \`at\`, so the files it reads whole and the checks it runs at \`deep\` are the change's own; the range's base names only where the diff starts. Only committed work is reviewed: anything still uncommitted in the working tree is invisible to it. When the request is about work in progress, say so and ask for it to be committed first — a branch is fine — then review the range those commits make.`,
-  `With the result: report the verdict and the summary. The summary is the review — it names every finding with its severity and its file and line, blockers first, and the checks that ran — so it needs nothing added to it. The evidence behind each finding and the fix it suggests stay on the run, to be opened when someone wants them. Nothing was changed, so a finding is a proposal until someone acts on it: offer to commission the fix as its own piece of work, and never edit the files while reporting. Run the review again once a fix lands as a new commit, over the range that includes it — a verdict covers the commits it read and nothing later.`,
+  `With the result: report the verdict and the summary. The summary is the review — it names every finding with its severity and its file and line, blockers first, and the checks that ran — so it needs nothing added to it. The evidence behind each finding and the fix it suggests stay on the run, to be opened when someone wants them. Nothing was changed, so a finding is a proposal until someone acts on it: offer to commission the fix as its own piece of work, and never edit the files while reporting. Run the review again once a fix lands as a new commit, over the range that includes it — a verdict covers the commits it read and nothing later. Pass the earlier rounds' findings as \`priorFindings\`, each marked \`open\` or \`closed\`, and each closed one with its \`closure\` and \`reason\`. A \`fixed\` closure is a claim about the code: the review re-checks it and raises it again, at its original severity, where the range still holds its defect. An \`out_of_scope\` closure is a ruling, the operator's word or a round's recorded decision. It holds, and the review does not raise it again. Mark a finding \`out_of_scope\` only on such a ruling, never to quiet a finding that was not fixed.`,
 ];
+
+/** The earlier rounds' findings, in the form a publication of the branch takes and hands on. */
+const PRIOR_FINDINGS_SCHEMA = { ...toJsonSchemaSync(PullRequestFindingsSchema) };
+
+/**
+ * The folder's checks as a publication ran them before it started this
+ * review: what `host.commit.check` answered, and the commit it ran on. The
+ * counts travel in the step lines of `tail`, as the checks printed them.
+ */
+export const PUBLICATION_CHECK_SCHEMA = {
+  type: 'object',
+  required: ['sha', 'passed', 'summary'],
+  additionalProperties: false,
+  properties: {
+    sha: {
+      type: 'string',
+      pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$',
+      description:
+        'The commit the checks ran on, as a full sha. The commit fixes the tree they tested.',
+    },
+    passed: { type: 'boolean', description: 'Whether the checks passed on that commit.' },
+    skipped: {
+      type: ['boolean', 'null'],
+      description: 'True where the folder declares no checks, so none ran.',
+    },
+    checks: {
+      type: ['array', 'null'],
+      maxItems: 100,
+      items: { type: 'string', maxLength: 1000 },
+      description: 'The command that ran, as the folder declares it.',
+    },
+    summary: { type: 'string', minLength: 1, maxLength: 16000 },
+    tail: {
+      type: ['string', 'null'],
+      maxLength: 16000,
+      description: 'The end of what the checks printed: one line per step, with its counts.',
+    },
+    durationMs: { type: ['integer', 'null'], minimum: 0 },
+    skippedListenerTests: { type: ['integer', 'null'], minimum: 0 },
+    failingGuard: {
+      type: ['string', 'null'],
+      maxLength: 1000,
+      description: 'The step the checks named as the one that failed.',
+    },
+  },
+};
 
 const REVIEW_RUN_INPUTS = [
   {
@@ -313,7 +524,57 @@ const REVIEW_RUN_INPUTS = [
       "Which coding agent reviews, by the id the operator configured on the machine. Absent, the space's preferred coding agent, else the machine's default, each where installed; name one only to have a different agent review, such as a second opinion from another.",
     schema: { type: 'string', minLength: 1 },
   },
+  {
+    id: 'priorFindings',
+    required: false,
+    description:
+      'The findings of the review rounds before this one on the branch, each marked `open` or `closed`, and each closed one with its `closure` and `reason`. The review re-checks each `fixed` closure against the range and raises it again, at its original severity, where the range still holds its defect. An `out_of_scope` closure is a ruling, and the review does not raise it again. Omit it where no review ran before.',
+    schema: PRIOR_FINDINGS_SCHEMA,
+  },
+  {
+    id: 'publicationCheck',
+    required: false,
+    description:
+      "The folder's checks as a publication ran them before it started this review, with `sha` the commit they ran on. Only a publication passes it. Where `sha` is `at` as written, the review runs no suite of its own. It reports this result as its checks account, marked as reused, and a failed result stays failed. Where `sha` names another commit, or no checks ran, the review runs the project's checks as it would without it.",
+    schema: PUBLICATION_CHECK_SCHEMA,
+  },
 ];
+
+/**
+ * The brief: the review's own suite at `deep`, or in its place the
+ * publication's check of this commit, handed over as data.
+ */
+const REVIEW_BRIEF = {
+  $concat: [
+    REVIEW_TASK_OPENING,
+    { $firstOf: [bind('checksParagraph'), REVIEW_SUITE_CHECKS] },
+    REVIEW_TASK_CLOSING,
+  ],
+};
+
+/**
+ * The decision before the review: whether the publication that started it
+ * already ran the folder's checks on this commit. Optional: a decision that
+ * could not be made leaves the review running its own suite.
+ */
+const DECIDE_CHECKS_TASK = {
+  taskId: DECIDE_CHECKS_TASK_ID,
+  name: "Decide whether the review reuses the publication's check",
+  goal: "Decide, by rule over `publicationCheck` and `at`, whether the review reports the publication's check of this commit instead of running the project's checks again: only where the check ran on the commit `at` names and the folder declares checks. A check that did not pass is handed over as failed. Without a check, or for another commit, the review runs its own checks as before. No model is asked.",
+  type: 'operation' as const,
+  operation: 'workflow.run.decide',
+  dependsOn: [READ_UI_TASK_ID],
+  optional: true,
+  retryability: 'safe' as const,
+  maxAttempts: 1,
+  inputBindings: { check: runInput('publicationCheck'), at: runInput('at') },
+  context: ctx('workflow.run.decide'),
+  inputTemplate: {
+    state: { check: bind('check'), at: bind('at') },
+    rules: CHECK_REUSE_RULES,
+    otherwise: CHECK_REUSE_OTHERWISE,
+  },
+};
 
 const REVIEW_TASKS = [
   readUiTask({
@@ -335,13 +596,14 @@ const REVIEW_TASKS = [
     // needed none. Its finding is promoted after the review, by `report-setup`.
     promoteOutputs: [{ kind: 'output_path' as const, path: 'value.line', toState: 'uiNotSeen' }],
   },
+  DECIDE_CHECKS_TASK,
   {
     taskId: 'review',
     name: 'Review the range',
     goal: 'Run the harness installed on the operator’s machine over an isolated checkout of the connected repository detached at the range’s tip, read the requested range with the whole repository around it, and return a verdict with grounded findings — where the range touches the folder’s UI and the rule gives the run the preview, after opening the pages it changes there and exercising what changed. Read-only: nothing is edited, staged or committed.',
     type: 'operation' as const,
     operation: 'host.harness.run',
-    dependsOn: [DECIDE_BROWSER_TASK_ID],
+    dependsOn: [DECIDE_BROWSER_TASK_ID, DECIDE_CHECKS_TASK_ID],
     retryability: 'safe' as const,
     inputBindings: {
       bindingId: runInput('bindingId'),
@@ -351,6 +613,9 @@ const REVIEW_TASKS = [
       depth: runInput('depth'),
       maxTurns: runInput('maxTurns'),
       harness: runInput('harness'),
+      priorFindings: runInput('priorFindings'),
+      checksParagraph: out(DECIDE_CHECKS_TASK_ID, 'value.paragraph'),
+      reusedCheck: out(DECIDE_CHECKS_TASK_ID, 'value.check'),
       ...RULE_BINDINGS,
     },
     context: {
@@ -368,7 +633,7 @@ const REVIEW_TASKS = [
       base: bind('at'),
       // The rule adds the browser, the preview and the paragraph, and nothing
       // else: the depth, the focus and the budget are the caller's either way.
-      task: ruleBrief(REVIEW_TASK),
+      task: ruleBrief(REVIEW_BRIEF),
       inputs: {
         // Built from `at`, so the range the review reads ends at the
         // commit its checkout stands on, whatever the caller passed.
@@ -378,6 +643,9 @@ const REVIEW_TASKS = [
         focus: bind('focus'),
         depth: bind('depth'),
         criteria: REVIEW_CRITERIA,
+        priorFindings: bind('priorFindings'),
+        // Present only where the review reuses the publication's check of this commit.
+        publicationCheck: bind('reusedCheck'),
       },
       ...RULE_INPUTS,
       outputSchema: RESULT_SCHEMA,
@@ -398,7 +666,7 @@ const REVIEW_TASKS = [
 
 const REVIEW_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'review-local-changes',
-  version: 14,
+  version: 18,
   name: 'Review Local Changes',
   tagline:
     "Review committed changes in a connected repository with the machine's own coding agent.",

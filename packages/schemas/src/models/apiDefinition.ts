@@ -689,7 +689,8 @@ export const EgressPolicySchema = z.object({
     .min(1)
     .describe(
       'Hosts the API is allowed to call. Required. Example: ["api.example.com", "*.example.com"]. ' +
-        'Localhost and private IPs (127.x, 10.x, 172.16-31.x, 192.168.x) are always blocked. ' +
+        'Private IPs (10.x, 172.16-31.x, 192.168.x) are always blocked. Localhost (127.x) is blocked ' +
+        'unless an operator turned on Local servers in the space settings of a local install. ' +
         'If omitted during binding creation, auto-derived from the API definition baseUrl.',
     ),
   allowedMethods: z

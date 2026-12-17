@@ -27,7 +27,7 @@ The **contract membrane**: a structured skill earns its complexity over an open-
 ## Adding a new validation dimension
 
 1. Emit a `SkillDiagnostic` with the right `dimension` + `severity` — **structured**, never a `[kind] detail` string. Promote fields the checker already knows (`taskId`, `field`, `producerTaskId`, `operationId`) out of `detail`.
-2. Put it **inside** the right home: a graph/op-input check goes in `graphValidation.ts` (always-on); a bundle check goes in `appendBundleDiagnostics` here (author-time). Never add a second checker or a parallel verdict.
+2. Put it **inside** the right home: a graph/op-input check goes in `graphValidation.ts` (always-on); a bundle check goes in `appendBundleDiagnostics` here (author-time). A `$campaign` ref or campaign-goal check goes in `campaignRefValidity.ts`. Never add a second checker or a parallel verdict.
 3. **Contract validity is space-independent** (`f(skill, rules)` only). "Is this binding present _in this space_?" is the **readiness** axis (`activationStatus`), not contract validity. Keep the line: a malformed/dangling ref _inside_ the skill is a contract error; a missing binding _in this space_ is readiness.
 4. **Derive-don't-mirror** any shared knowledge. E.g. the eval reserved-field set is exported from the runtime grader (`CONTAINS_RESERVED_FIELDS` in `evalRunnerCriterion.ts`) and imported here, so the static check and runtime resolution can't drift.
 5. Be **sound for rejection** — only flag when you can prove a defect. A false positive (flagging a valid skill) erodes the whole membrane; prefer skipping the ambiguous case (e.g. open/undeclared producer shapes are not flagged).

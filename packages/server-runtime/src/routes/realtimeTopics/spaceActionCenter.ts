@@ -8,7 +8,7 @@ import {
   createSubscriberConnection,
   getRedisConfig,
 } from '@aflow/redis';
-import type { ActionCenterItem, TenantId } from '@aflow/schemas';
+import type { ActionCenterItem, TenantId, WithheldActionCenterItem } from '@aflow/schemas';
 import { StreamKeys } from '@aflow/schemas';
 import type { TopicHandler, TopicSubscribeContext, TopicSubscribeResult } from '../realtime.js';
 import type { ActionCenterAggregator } from '../../services/actionCenter/aggregator.js';
@@ -18,6 +18,7 @@ import {
 } from '../../services/actionCenter/authz.js';
 import { actionCenterItemMarker } from '../../services/actionCenter/itemMarker.js';
 import { resolveActionCenterActorContext } from '../../services/actionCenter/resolveActorContext.js';
+import { fitActionCenterItems } from '../../services/actionCenter/responseGuard.js';
 import type {
   ActionCenterContext,
   ActionCenterPooledItem,
@@ -297,7 +298,7 @@ export function createSpaceActionCenterTopicHandler(
           subscriptionId: ctx.subscriptionId,
           topicKey: ctx.topicKey,
           cursor: String(subscriber.nextCursor),
-          data: { items: visibleItems(activeEntry, subscriber) },
+          data: visibleItems(activeEntry, subscriber),
         });
         if (joinedWarmEntry) activeEntry.requestRebuild('subscriber_joined');
       };
@@ -319,10 +320,31 @@ function markerMap(items: ActionCenterPooledItem[]): Map<string, string> {
 }
 
 /** Everything this reader can see, projected for them, newest first. */
-function visibleItems(entry: PoolEntry, sub: Subscriber): ActionCenterItem[] {
+function visibleItems(entry: PoolEntry, sub: Subscriber): FittedItems {
   const merged = [...entry.items, ...sub.personalItems];
   merged.sort((a, b) => (a.requestedAt < b.requestedAt ? 1 : -1));
-  return merged.map((item) => projectActionCenterItem(sub.ctx, item));
+  return project(sub, merged);
+}
+
+interface FittedItems {
+  items: ActionCenterItem[];
+  withheld?: WithheldActionCenterItem[];
+}
+
+/**
+ * Projected for the reader and fitted to the item schema by the guard the REST
+ * routes run, so the stream and a REST read carry the same card for an item.
+ */
+function project(sub: Subscriber, items: ActionCenterPooledItem[]): FittedItems {
+  const fitted = fitActionCenterItems(items.map((item) => projectActionCenterItem(sub.ctx, item)));
+  if (fitted.withheld.length > 0) {
+    console.warn(`[space.action_center] items withheld from the stream topic=${sub.topicKey}`, {
+      withheld: fitted.withheld,
+    });
+  }
+  return fitted.withheld.length > 0
+    ? { items: fitted.items, withheld: fitted.withheld }
+    : { items: fitted.items };
 }
 
 function bootstrapPoolEntry(args: {
@@ -437,10 +459,10 @@ function bootstrapPoolEntry(args: {
           const updates = [...changed.updates, ...(mine?.updates ?? [])];
           const resolved = [...changed.resolved, ...(mine?.resolved ?? [])];
           if (inserts.length) {
-            emitDelta(sub, { kind: 'insert', items: project(sub, inserts) });
+            emitDelta(sub, { kind: 'insert', ...project(sub, inserts) });
           }
           if (updates.length) {
-            emitDelta(sub, { kind: 'update', items: project(sub, updates) });
+            emitDelta(sub, { kind: 'update', ...project(sub, updates) });
           }
           if (resolved.length) emitDelta(sub, { kind: 'resolve', itemIds: resolved });
         }
@@ -653,13 +675,9 @@ function diff(
   return { inserts, updates, resolved };
 }
 
-function project(sub: Subscriber, items: ActionCenterPooledItem[]): ActionCenterItem[] {
-  return items.map((item) => projectActionCenterItem(sub.ctx, item));
-}
-
 type Delta =
-  | { kind: 'insert'; items: ActionCenterItem[] }
-  | { kind: 'update'; items: ActionCenterItem[] }
+  | ({ kind: 'insert' } & FittedItems)
+  | ({ kind: 'update' } & FittedItems)
   | { kind: 'resolve'; itemIds: string[] }
   | { kind: 'focus'; message: ActionCenterFocusMessage };
 

@@ -429,7 +429,23 @@ describe('Socket Mode envelopes for cards', () => {
       channel: 'D-1',
       messageTs: '1700000000.001',
       actionId: 'approve',
+      value: 'approve',
     });
+  });
+
+  it('reads the option a select chose as the tap’s value', () => {
+    expect(
+      cardTapOf({
+        type: 'interactive',
+        payload: {
+          type: 'block_actions',
+          user: { id: OPERATOR },
+          channel: { id: 'D-1' },
+          container: { type: 'message', message_ts: '1700000000.001' },
+          actions: [{ action_id: 'place:select', selected_option: { value: 'space-2' } }],
+        },
+      }),
+    ).toMatchObject({ actionId: 'place:select', value: 'space-2' });
   });
 
   it('reads the thread a direct message replies under, and not a message that starts one', () => {

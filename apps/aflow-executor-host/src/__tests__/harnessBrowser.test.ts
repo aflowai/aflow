@@ -185,7 +185,7 @@ describe('the relay', () => {
       executor.close();
       return Promise.resolve();
     });
-    const relay = startRelay([RELAY_SCRIPT, tools, request, response]);
+    const relay = startRelay([RELAY_SCRIPT, tools, request, response, 'aflow-browser', 'ended']);
     cleanup.push(async () => {
       await relay.stop();
     });
@@ -253,7 +253,7 @@ describe('the relay', () => {
     const h = world();
     const { browser, scratch } = await openBrowser(h, 'default');
     const turn = await browser.openTurn();
-    expect(turn.mcpConfigPath).toBe(join(scratch, HARNESS_BROWSER_DIR, 'turn-1', 'mcp.json'));
+    expect(turn.turnDir).toBe(join(scratch, HARNESS_BROWSER_DIR, 'turn-1'));
 
     const relay = startRelay(turn.relayArgs);
     cleanup.push(async () => {
@@ -299,7 +299,7 @@ describe('the relay', () => {
     writeSync(half, '{"id":2,"tool":"li');
     closeSync(half);
     await first.close();
-    await expect(access(join(first.mcpConfigPath, '..'))).rejects.toThrow();
+    await expect(access(first.turnDir)).rejects.toThrow();
 
     const second = await browser.openTurn();
     expect(second.relayArgs).not.toEqual(first.relayArgs);
@@ -416,7 +416,7 @@ describe('what one turn may ask of the executor', () => {
     flood.write(Buffer.alloc(MAX_REQUEST_LINE_BYTES + 1, 'a'));
 
     await vi.waitFor(async () => {
-      await expect(access(join(flooded.mcpConfigPath, '..'))).rejects.toThrow();
+      await expect(access(flooded.turnDir)).rejects.toThrow();
     });
     expect(activity).toContainEqual({
       kind: 'status',

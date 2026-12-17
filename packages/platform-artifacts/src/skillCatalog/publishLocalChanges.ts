@@ -15,8 +15,14 @@ import {
   SETTLE_AFTER_REVIEW_TASK,
 } from './publishLocalChangesAfterReview.js';
 import { FIX_ROUND_TASKS, READ_REVIEW_TASK } from './publishLocalChangesFixRound.js';
-import { COMMIT_STOP_TASKS } from './publishLocalChangesCommitStops.js';
+import { COMMIT_DROPPED_TASK_ID, COMMIT_STOP_TASKS } from './publishLocalChangesCommitStops.js';
 import { decidePushTask } from './publishLocalChangesGate.js';
+import {
+  DECIDE_INCOMPLETE_REVIEW_TASK_ID,
+  INCOMPLETE_REVIEW_BINDINGS,
+  INCOMPLETE_REVIEW_TASKS,
+  INCOMPLETE_REVIEW_VALUE,
+} from './publishLocalChangesIncompleteReview.js';
 import {
   COMMISSION_RUN_ID_SCHEMA,
   COMMIT_MESSAGE_BINDINGS,
@@ -42,9 +48,11 @@ import {
 } from './publishLocalChangesProse.js';
 import {
   DECIDE_REVIEW_DEPTH_TASK,
-  RETRY_REVIEW_TASK_ID,
+  PUSH_BINDING_STATE,
+  RANGE_REVIEW_DEPTH_BUDGETS_STATE,
   REVIEW_DEPTH_AREAS,
-  REVIEW_TASK_ID,
+  REVIEW_REUSE_TASKS,
+  REVIEW_TASK_IDS,
   REVIEW_TASKS,
   reviewBindings,
   reviewValue,
@@ -177,6 +185,18 @@ const CHECK_CONTEXT = {
     operations: ['host.commit.check'],
     integrations: [],
   },
+};
+
+/**
+ * What the review is handed of a check, beyond what the run reads itself:
+ * the command, how long it ran and what it counted. Null where the check said
+ * nothing of it.
+ */
+const HANDED_CHECK_PROJECTION = {
+  checks: { path: 'checks', onMissing: 'null' as const },
+  durationMs: { path: 'durationMs', onMissing: 'null' as const },
+  skippedListenerTests: { path: 'skippedListenerTests', onMissing: 'null' as const },
+  failingGuard: { path: 'failingGuard', onMissing: 'null' as const },
 };
 
 /** Equal to Local Code Review's `harness` schema (a test pins it), so a value this run accepts the review accepts too. */
@@ -317,7 +337,7 @@ const ENTRY_INPUT_CONTRACT = {
 
 const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
   catalogId: 'publish-local-changes',
-  version: 57,
+  version: 68,
   name: 'Publish Local Changes',
   tagline:
     'Commit a patch onto a branch of a connected repository, then push it and open the pull request — asking the operator first unless the folder says otherwise.',
@@ -427,14 +447,14 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           id: 'findings',
           required: false,
           description:
-            "The findings of the review rounds before this publication — each Local Code Review whose findings a commission on this branch was briefed to fix — as the review named them, each marked `closed` where a commit fixed it or `open` where it was left: what this run's pull request records of the rounds before it. Where this run's own review finishes, its findings replace these in what the run hands on. Omit it where no review ran before.",
+            "The findings of the review rounds before this publication, as each review named them: `open` where it was left, or `closed` with a `closure` and a `reason`. This run's review raises a `fixed` closure again where the range still holds its defect. An `out_of_scope` closure is a ruling that holds, and the pull request lists it under its own heading. Omit it where no review ran before.",
           schema: FINDINGS_SCHEMA,
         },
         {
           id: 'round',
           required: false,
           description:
-            "Which publication of this slice this is: 1, the default, for its first; one more than the publication before it for each publication of a fix round on the same branch. The rounds rule decides the review's findings on it. On the first, a minor takes a fix round (`fix_before_merge`). After that round, minors and nits publish as is, carried open. A major takes a fix round at any round. Count it from the publications of this branch that ran; never guess it.",
+            "Which publication of this slice this is: 1, the default, for its first; one more than the publication before it for each publication of a fix round on the same branch. The rounds rule reads it beside the review's findings. A blocker or a major takes a fix round (`fix_before_merge`) at any round. Minors and nits publish as is at any round, the first included, carried open. Count it from the publications of this branch that ran; never guess it.",
           schema: ROUND_SCHEMA,
         },
         {
@@ -529,6 +549,10 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
               pushAreas: REVIEW_DEPTH_AREAS,
             },
           },
+          // The Local PR Shepherd finds a review on record for the pushed range by its base.
+          promoteOutputs: [
+            { kind: 'output_path' as const, path: 'commit.pushBaseSha', toState: 'pushBaseSha' },
+          ],
         },
 
         ...COMMIT_STOP_TASKS,
@@ -540,7 +564,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           failureInstruction: CHECKS_COULD_NOT_RUN,
           type: 'operation' as const,
           operation: 'host.commit.check',
-          dependsOn: ['commit'],
+          dependsOn: ['commit', COMMIT_DROPPED_TASK_ID],
           when: {
             expression: "tasks.commit.output.state == 'applied'",
             onMissingRef: 'skip' as const,
@@ -562,6 +586,8 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             tail: { path: 'tail', onMissing: 'null' as const },
             // Null where the folder declares no checks: the push needs none then.
             receipt: { path: 'receipt', onMissing: 'null' as const },
+            ...HANDED_CHECK_PROJECTION,
+            clearedSha: { path: 'clearedSha', onMissing: 'null' as const },
           },
         },
 
@@ -628,6 +654,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             summary: { path: 'summary', onMissing: 'error' as const },
             tail: { path: 'tail', onMissing: 'null' as const },
             receipt: { path: 'receipt', onMissing: 'error' as const },
+            ...HANDED_CHECK_PROJECTION,
           },
         },
 
@@ -753,19 +780,25 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           inputTemplate: {
             bindingId: { $bind: 'bindingId' },
           },
+          // The Local PR Shepherd finds a review on record for the pushed range on this folder only.
+          promoteOutputs: [
+            { kind: 'output_path' as const, path: 'id', toState: PUSH_BINDING_STATE },
+          ],
         },
 
+        ...REVIEW_REUSE_TASKS,
         DECIDE_REVIEW_DEPTH_TASK,
         ...REVIEW_TASKS,
 
         ...AFTER_REVIEW_TASKS,
+        ...INCOMPLETE_REVIEW_TASKS,
 
         ...overrideTasks(CHECKS_CLEARED),
 
         {
           taskId: 'describe-pr',
           name: 'Compose the pull request from the branch',
-          goal: "Compose the pull request's title and body from everything the push sends — the subject of the branch's first commit as the title, and as the body every commit's message oldest first, the review findings closed and left open, the folder's checks as verification, and the gaps the commissions recorded — and read that text for secrets, before anything is pushed. A title a person passed stands as it is; a summary heads the body, never replaces it. Not composed where an override was refused.",
+          goal: "Compose the pull request's title and body from everything the push sends — the subject of the branch's first commit as the title, and as the body every commit's message oldest first, the review findings ruled out of scope, closed and left open, the publication's decision and its reason where the review could not finish, the folder's checks as verification, and the gaps the commissions recorded — and read that text for secrets, before anything is pushed. A title a person passed stands as it is; a summary heads the body, never replaces it. Not composed where an override was refused.",
           failureInstruction:
             "The pull request composed from the branch holds what looks like a secret, named above by where it is in the title or the body, line and rule — never by its value — and nothing was pushed: the commit is still on its branch in the folder. Where the line came from `findings` or `gaps`, or from a title or summary passed in, publish this branch as it stands without it. Where it came from the review's summary or the end of what the checks printed, that text is the review's or the checks' own: take the secret out of the code or the environment they read, rotate it if it was real, and publish again. Where it came from a commit's message — a line marked allowed, which the scan let the operator read — that commit has to be rewritten before the branch is published.",
           type: 'operation' as const,
@@ -775,9 +808,9 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             'check-commit',
             'recheck-commit',
             'scan-commit',
-            REVIEW_TASK_ID,
-            RETRY_REVIEW_TASK_ID,
+            ...REVIEW_TASK_IDS,
             SETTLE_AFTER_REVIEW_TASK.taskId,
+            DECIDE_INCOMPLETE_REVIEW_TASK_ID,
             'verify-override',
           ],
           // Skipped as well where the checks did not clear, since the check
@@ -792,9 +825,11 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           // Whole outputs, each absent where its task did not run: a review
           // that failed or was never started is reported as none finishing,
           // and its findings, and the decision on them, are what the pull
-          // request records of it.
+          // request records of it. Where it could not finish, the
+          // publication's own decision on it is recorded instead.
           inputBindings: {
             ...AFTER_REVIEW_BINDINGS,
+            ...INCOMPLETE_REVIEW_BINDINGS,
             bindingId: { kind: 'run_input' as const, path: 'bindingId' },
             range: { kind: 'task_output' as const, taskId: 'commit', path: 'commit.pushRange' },
             title: { kind: 'run_input' as const, path: 'title' },
@@ -827,6 +862,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
             gaps: { $bind: 'gaps' },
             afterReview: AFTER_REVIEW_VALUE,
             override: { $bind: 'override' },
+            incompleteReview: INCOMPLETE_REVIEW_VALUE,
           },
           outputProjection: {
             title: { path: 'title', onMissing: 'error' as const },
@@ -860,7 +896,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
         {
           taskId: 'approve-push',
           name: 'Approve the push',
-          goal: "Operator approval before anything leaves the machine, asked exactly where the gate decided to ask: the folder asks before every push; the scan marked a line allowed or could not read a file, whatever the posture; or, unless reviewed, a blocker or a major is among this run's review findings, the operator's word set the decision aside, the review found nothing and did not approve, or it ended without a result and so did its one retry. Approving pushes the commit to its branch on origin and opens the pull request; declining leaves the branch on the machine, whatever the posture.",
+          goal: "Operator approval before anything leaves the machine, asked exactly where the gate decided to ask: the folder asks before every push; the scan marked a line allowed or could not read a file, whatever the posture; or, unless reviewed, a blocker or a major is among this run's review findings, the operator's word set the decision aside, the platform refused the review, or a person cancelled it. A review that could not finish for any other reason never asks: the publication decides it. Approving pushes the commit to its branch on origin and opens the pull request; declining leaves the branch on the machine, whatever the posture.",
           type: 'human' as const,
           intent: 'approve' as const,
           failureMode: 'isolate' as const,
@@ -874,7 +910,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           // carry, so each case is one line and the verdict and the decision
           // are named where the run shows them; the gate's reason is on its task.
           pauseInstruction:
-            'The change is committed on its branch in the connected folder, and nothing has left the machine. The push would add every commit of `pushRange` — this commit, and any of the folder\'s own under it that `origin` does not have yet. The scan read them for secrets and found none outside the lines and files listed below, where there are any. Asked for one of these, shown with the commit:\n- `always`: the folder\'s push approval asks before every push, and no review ran.\n- `unless-unreviewed`, a blocker or a major among the findings: a decision stands in for an approving verdict only over minor findings and nits, so whatever was decided — by the rounds rule on the "Decide by the rounds rule whether the findings are fixed before merging" task, or by an override — the operator decides whether the push goes; the findings are on the "Review the commit" task.\n- `unless-unreviewed`, the decision set aside on the operator\'s word: the override and its reason are on the run as `afterReviewOverride`. Approving is that word on record; declining pushes nothing and the decision stands.\n- `unless-unreviewed`, no findings: this run\'s Local Code Review of `pushRange` did not return `approve` — its verdict is on the "Review the commit" task, or on the "Review the commit again, once" task where the review was retried, and that task failed where the review could not start.\n- `unless-unreviewed`, no result twice: the review ended without a result — its run failed, or its harness exited without writing one — so it was retried once in place, as the "Review the commit again, once" task, and the retry ended without a result as well. Nothing was decided on findings, so nothing stands in for the operator; each review\'s run says how it ended.\n- Lines marked allowed, whatever the posture: `allowed` names each by file, line and rule — a line that looks like a secret and ends in an `aflow-scan: allow` comment, which whoever wrote the change could have written as easily as the line — and no review ran. Read each of those lines before approving: approving pushes them.\n- Files, messages or texts the scan could not read whole, whatever the posture: `unscanned` names each and why — binary, a NUL byte in a line it adds, more than the scan reads of one file in one commit, a line too long to read, or a Git LFS pointer, whose content the push uploads without the scan having read it — and no review ran. Nothing unread there was checked for secrets; read it before approving.\nApproving pushes that commit to its branch on `origin`, with every commit of `pushRange` under it, and then opens a pull request against the base branch. Declining leaves the branch local whatever the folder\'s push approval says: nothing is pushed and no pull request is opened.',
+            "The change is committed on its branch in the connected folder, and nothing has left the machine. The push would add every commit of `pushRange` — this commit, and any of the folder's own under it that `origin` does not have yet. The scan read them for secrets and found none outside the lines and files listed below, where there are any. Asked for one of these, shown with the commit:\n- `always`: the folder's push approval asks before every push, and no review ran.\n- `unless-unreviewed`, a blocker or a major among the findings: a decision stands in for an approving verdict only over minor findings and nits, so whatever was decided — by the rounds rule on the \"Decide by the rounds rule whether the findings are fixed before merging\" task, or by an override — the operator decides whether the push goes; the findings are on the \"Review the commit\" task.\n- `unless-unreviewed`, the decision set aside on the operator's word: the override and its reason are on the run as `afterReviewOverride`. Approving is that word on record; declining pushes nothing and the decision stands.\n- `unless-unreviewed`, the review cancelled: a person cancelled this run's Local Code Review of `pushRange`, which is their answer and no result, so nothing was decided on its findings.\n- `unless-unreviewed`, the review refused: the platform refused to start this run's Local Code Review of `pushRange` — an edited copy of it, or a capability the run lacks, among the reasons the review task names — or the review stopped for what only an operator can supply. A refusal is no environmental failure, so the publication did not decide past it.\n- Lines marked allowed, whatever the posture: `allowed` names each by file, line and rule — a line that looks like a secret and ends in an `aflow-scan: allow` comment, which whoever wrote the change could have written as easily as the line — and no review ran. Read each of those lines before approving: approving pushes them.\n- Files, messages or texts the scan could not read whole, whatever the posture: `unscanned` names each and why — binary, a NUL byte in a line it adds, more than the scan reads of one file in one commit, a line too long to read, or a Git LFS pointer, whose content the push uploads without the scan having read it — and no review ran. Nothing unread there was checked for secrets; read it before approving.\nApproving pushes that commit to its branch on `origin`, with every commit of `pushRange` under it, and then opens a pull request against the base branch. Declining leaves the branch local whatever the folder's push approval says: nothing is pushed and no pull request is opened.",
           // Every binding reads a task that succeeded whenever this asks: an
           // unresolved one refuses the approval itself, so nothing binds the
           // posture, which is not read over a range the scan did not clear.
@@ -1173,7 +1209,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'afterReview',
           name: 'After the review',
           description:
-            "What the rounds rule decided about the review's findings, as the pull request records it, and what the push gate followed. fix_before_merge, nothing pushed: a major at any round, or a minor in round 1. publish_as_is, pushed: minors and nits after round 1, or an approving review of nits or nothing. A case no row covers is the decision model's. Null where the review did not finish. On fix_before_merge the fix round takes `fixRound`.",
+            "What the rounds rule decided about the review's findings, as the pull request records it, and what the push gate followed. fix_before_merge, nothing pushed: a blocker or a major at any round. publish_as_is, pushed: minors and nits at any round, round 1 included, or an approving review of nothing. The pull request lists the findings left open. A case no row covers is the decision model's. Null where the review did not finish. On fix_before_merge the fix round takes `fixRound`.",
           required: false,
           sensitive: false,
           immutable: false,
@@ -1208,7 +1244,25 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'pushDecision',
           name: 'Push gate',
           description:
-            "What the push gate decided: push, without asking; ask, the operator; or keep_local, nothing pushed. keep_local follows fix_before_merge, a refused or unverified override, or a folder that allows no push. Under the autonomy full it also replaces each ask but the scan's, an `always` folder's and the operator's word: a blocker or a major, a review that found nothing and did not approve, or a review with no result. `fixRound` is present where the branch waits on a fix round.",
+            'What the push gate decided: push, without asking; ask, the operator; or keep_local, nothing pushed. keep_local follows fix_before_merge, a refused or unverified override, or a folder that allows no push. A review that could not finish follows `incompleteReview` and never asks. A review the platform refused asks. Under the autonomy full keep_local also replaces the ask over a blocker, a major, a refused review or a cancelled one. `fixRound` is present where the branch waits on a fix round.',
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: 'incompleteReview',
+          name: 'Decision on a review that could not finish',
+          description:
+            "What the publication decided where its review could not finish, asking no operator. push: what stopped it lies outside the change and the folder's checks passed, so the branch is pushed and the merge waits for CI. fix: it lies in the change, so the branch stays local for a fix round. hold: the evidence does not decide, so nothing is pushed. Null where the review finished or none ran.",
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: 'incompleteReviewReason',
+          name: 'Why the publication decided so',
+          description:
+            'The reason of the rule that decided `incompleteReview`, naming the evidence it read. The pull request records it beside the decision.',
           required: false,
           sensitive: false,
           immutable: false,
@@ -1222,10 +1276,37 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           immutable: false,
         },
         {
+          variableId: 'pushBaseSha',
+          name: 'Push range base',
+          description:
+            "Where the range this run checked, scanned and pushed starts: `origin`'s base branch as the commit task measured it. A Local Code Review run started from this sha that approved the head stands for that range, whoever started it. Null where no commit was reported.",
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: PUSH_BINDING_STATE,
+          name: 'Push folder',
+          description:
+            'The connected folder this run read its push approval from. A Local Code Review run of the pushed range stands for it only where that run was started on this folder. Null where the push approval was not read.',
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
+          variableId: RANGE_REVIEW_DEPTH_BUDGETS_STATE,
+          name: 'Review depths and turn budgets that satisfy the push',
+          description:
+            "The depth and turn budget pairs a Local Code Review run of the pushed range must have been started with to stand for it: the depth this run's own review would read at, and every deeper one, each with no turn budget, and `brief` also with its own brief budget. A null depth stands for a run started without one, which reads at standard. A null budget stands for a run started without a turn cap. Null where the branch was not published as it stands under a posture that reviews.",
+          required: false,
+          sensitive: false,
+          immutable: false,
+        },
+        {
           variableId: 'findings',
           name: 'Findings',
           description:
-            "The open findings of the latest review — this run's own review's where it finished, replacing the earlier rounds'; otherwise the open ones it was given — bounded to fit a later publication's inputs. That publication takes them as its `findings`, with each its fix closed marked closed, for its pull request to record. A fix round is briefed from the review run's own findings, never from these.",
+            "The latest review's open findings, then the earlier rounds' closed ones with their closures and reasons, less each `fixed` closure the review raised again, bounded to fit a later publication's inputs. That publication takes them as its `findings`, each one its fix closed marked closed and `fixed` with a reason, for its pull request to record and its review to read. A fix round is briefed from the review run's own findings, never from these.",
           required: false,
           sensitive: false,
           immutable: false,
@@ -1234,7 +1315,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'findingsLeftOut',
           name: 'Findings left out',
           description:
-            'How many open findings `findings` left out to stay within its bound, the least severe of them; null where it left none out. The review run keeps every one.',
+            'How many findings `findings` left out to stay within its bound, open or closed: `fixed` closures first, then `out_of_scope` rulings, then open ones, the least severe of each first. Null where it left none out. The review run and the pull request keep every one.',
           required: false,
           sensitive: false,
           immutable: false,
@@ -1243,11 +1324,20 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'reviewRunId',
           name: 'Review run',
           description:
-            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
+            "The run of this publication's own review, where one started — its retry's, where the first ended without a result and it was run once more — or, for a branch published as it stands, the review run whose approval of that exact head, over the same range, it reused, whoever started that run: its output holds every finding whole, with its evidence and suggestion — what a fix round is briefed from, less any finding of kind `needs_setup`, which is setup on the machine and no defect a fix settles.",
           required: false,
           sensitive: false,
           immutable: false,
           writers: 'alternatives' as const,
+        },
+        {
+          variableId: 'reviewReusedFrom',
+          name: 'Review reused from',
+          description:
+            'The earlier publication of this branch whose approving review of this exact head, over the same range, this run reused, publishing the branch as it stands; `reviewRunId` names that review run. Null where this run ran its own review or none, and where the review it reused was a Local Code Review run no publication recorded.',
+          required: false,
+          sensitive: false,
+          immutable: false,
         },
         {
           variableId: 'verdict',
@@ -1262,7 +1352,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
           variableId: 'fixRound',
           name: 'Fix round',
           description:
-            "On fix_before_merge, or a blocker or major under the autonomy full, what the fix round takes: `branch`, kept local; `headSha`, its head; `baseMovedSince`, whether `origin`'s base moved; `reviewRunId`, the run the round is briefed from, less its `needs_setup` finding, which is setup; `findings`, the open ones; and `commissionInputs`, the Commission Change inputs — `base` the branch, with `mergeFrom: origin/<base>` where the base moved. Never base it on `origin/main`: the branch is not there.",
+            "On fix_before_merge, or a blocker or major under the autonomy full, what the fix round takes: `branch`, kept local; `headSha`, its head; `baseMovedSince`, whether `origin`'s base moved; `reviewRunId`, the run the round is briefed from, less its `needs_setup` finding; `findings`, open ones first, then closed ones; and `commissionInputs`, Commission Change's inputs — `base` the branch, with `mergeFrom: origin/<base>` where the base moved. Never base it on `origin/main`: the branch is not there.",
           required: false,
           sensitive: false,
           immutable: false,
@@ -1312,7 +1402,7 @@ const PUBLISH_LOCAL_CHANGES: SkillCatalogEntry = {
       priority: 50,
     },
     rationale:
-      "The approval between local and published. Repo and base default to the folder's. The message is the caller's, or the commission's summary read from its run. The commit lands in a detached worktree; checks run, test timeouts alone rerun; the scan reads all a push adds, a finding fails the run. Under unless-unreviewed a Local Code Review runs; the rounds rule decides: not approve is fix_before_merge; approve is publish_as_is over nits or past round 1, else fix_before_merge. An override is verified on GitHub or at the approval, or fails the run. decide-push gates the push by rules: uncleared scan or always asks, never pushes; fix_before_merge keeps the branch local and hands fixRound its commission inputs; publish_as_is pushes, asking over a blocker, major or the operator's word. The verdict is reread from the review run. No task starts a publication. Push argv pinned bar the refspec; the executor re-measures origin/<base> and needs the check receipt; an open PR is PATCHed.",
+      "The approval between local and published. Repo and base default to the folder's. The message is the caller's, or the commission's summary. The commit lands in a detached worktree. Checks run, and test timeouts alone rerun. The scan reads all a push adds, and a finding fails the run. Under unless-unreviewed a Local Code Review runs, and the rounds rule decides on a finished one. An override is verified on GitHub or at the approval, or fails the run. decide-push gates the push by rules: an uncleared scan or always asks, and never pushes. fix_before_merge keeps the branch local and hands fixRound its inputs. publish_as_is pushes, asking over a blocker, a major or the operator's word. A review that could not finish asks no one: rules over the checks and where it failed decide push, fix or hold, on the PR and run. No task starts a publication. Push argv is pinned bar the refspec. The executor re-measures origin/<base> and needs the check receipt. An open PR is PATCHed.",
   },
 };
 

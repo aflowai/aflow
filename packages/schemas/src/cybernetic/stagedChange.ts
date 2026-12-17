@@ -7,12 +7,14 @@ import {
   CatalogIdSchema,
   ListingRequirementsSchema,
 } from '../store/listingCore.js';
-import { TaskContextSpecSchema } from './context.js';
+import { ProcedureActivationSchema, TaskContextSpecSchema } from './context.js';
 import {
   WorkflowOutputDeclarationSchema,
+  WorkflowRunInputSchema,
   WorkflowStateVariableSchema,
   WorkflowTaskSchema,
   WorkflowTaskRouteSchema,
+  TASK_GOAL_MAX_CHARS,
   assertAuthoredTask,
   type AuthoredTaskLike,
 } from '../operations/workflow.js';
@@ -21,6 +23,11 @@ import { StagedChangeKindSchema, type StagedChangeKind } from './directives.js';
 import { SkillGoalSchema, CampaignContractFieldSchema } from './skill.js';
 import { SkillDiagnosticSchema, SkillValiditySchema } from './skillValidity.js';
 import { ReflectionFieldSchema } from './runnerReflection.js';
+import {
+  kindIsWorkflowChange,
+  kindRequiresApplyPreview,
+  kindRequiresWarrant,
+} from './stagedChangeKinds.js';
 
 export {
   ComposedManifestSchema,
@@ -111,6 +118,13 @@ export const RatificationApplyReasonSchema = z.enum([
   'unknown',
 ]);
 
+/**
+ * Storage ceiling for a stored ratification error's detail. It holds the
+ * operator-facing refusal, which names the offending artifact and its remedy,
+ * so it is sized for a paragraph rather than a code.
+ */
+export const RATIFICATION_ERROR_DETAIL_MAX = 2000;
+
 export type RatificationApplyReason = z.infer<typeof RatificationApplyReasonSchema>;
 
 // ============================================================================
@@ -179,7 +193,7 @@ const UpdateTaskGoalOpSchema = z
   .object({
     op: z.literal('update_task_goal'),
     taskId: z.string(),
-    newGoal: z.string().max(4000),
+    newGoal: z.string().min(1).max(TASK_GOAL_MAX_CHARS),
   })
   .strict();
 
@@ -243,7 +257,7 @@ const UpdateTaskDependenciesOpSchema = z
      * SET, not a merge. An empty array detaches the task from upstreams,
      * which requires `source: true` to acknowledge that semantics.
      */
-    dependsOn: z.array(z.string()).max(20),
+    dependsOn: z.array(z.string().max(64)),
     /**
      * Required when `dependsOn` is empty. Acknowledges the task is being
      * promoted to a workflow source task.
@@ -278,7 +292,7 @@ const UpdateOutcomeThresholdOpSchema = z
 const UpdateActivationHintOpSchema = z
   .object({
     op: z.literal('update_activation_hint'),
-    newHint: z.string().max(500),
+    newHint: ProcedureActivationSchema.shape.activationHint,
   })
   .strict();
 
@@ -286,7 +300,7 @@ const UpdateActivationHintOpSchema = z
 const AddTriggerPatternOpSchema = z
   .object({
     op: z.literal('add_trigger_pattern'),
-    pattern: z.string().max(200),
+    pattern: ProcedureActivationSchema.shape.triggerPatterns.element,
   })
   .strict();
 
@@ -305,6 +319,8 @@ const UpdateWorkflowContractOpSchema = z
     op: z.literal('update_workflow_contract'),
     stateVariables: z.array(WorkflowStateVariableSchema).max(20).optional(),
     output: WorkflowOutputDeclarationSchema.nullable().optional(),
+    /** The whole declared run-input list, replacing the stored one. */
+    runInputs: z.array(WorkflowRunInputSchema).max(20).optional(),
   })
   .strict();
 
@@ -346,7 +362,7 @@ const UnblockWorkflowOpSchema = z
 // -- Eval criterion ops (104e §4.7) --
 
 /** Propose adding a new eval criterion to a skill's eval suite. */
-const EvalCriterionAddOpSchema = z
+export const EvalCriterionAddOpSchema = z
   .object({
     op: z.literal('eval.criterion.add'),
     skillSlug: z.string().max(128),
@@ -363,7 +379,7 @@ const EvalCriterionAddOpSchema = z
   .strict();
 
 /** Propose removing an eval criterion from a skill's eval suite. */
-const EvalCriterionRemoveOpSchema = z
+export const EvalCriterionRemoveOpSchema = z
   .object({
     op: z.literal('eval.criterion.remove'),
     skillSlug: z.string().max(128),
@@ -373,7 +389,7 @@ const EvalCriterionRemoveOpSchema = z
   .strict();
 
 /** Propose updating an eval criterion (rubric refinement, weight, threshold). */
-const EvalCriterionUpdateOpSchema = z
+export const EvalCriterionUpdateOpSchema = z
   .object({
     op: z.literal('eval.criterion.update'),
     skillSlug: z.string().max(128),
@@ -1375,6 +1391,9 @@ export const StagedChangeSchema = z.object({
   /** The role name of the agent that withdrew it (`agentRoleName`). The Coach may withdraw a proposal it did not write. */
   withdrawnBy: z.string().min(1).max(120).optional(),
 
+  /** The proposal this one replaces. An agent names it when it withdraws that one (`supersededBy`). */
+  supersedes: z.string().uuid().optional(),
+
   /** When this proposal expires if unresolved (ISO 8601). */
   expiresAt: z.string().datetime(),
 
@@ -1385,7 +1404,7 @@ export const StagedChangeSchema = z.object({
     .object({
       reason: RatificationApplyReasonSchema,
       op: z.string().max(120),
-      detail: z.string().max(500),
+      detail: z.string().max(RATIFICATION_ERROR_DETAIL_MAX),
       at: z.string().datetime(),
     })
     .optional(),
@@ -1522,15 +1541,6 @@ export function validateCoachAuthoredProposal(sc: StagedChange): CoachProposalVa
 // ============================================================================
 
 /**
- * A graph/goal/task edit to the skill itself — the kinds where an unconfirmed
- * causal guess would durably mutate the workflow. Eval-suite, block, and
- * informational kinds are out of scope: they don't rewrite the procedure.
- */
-export function kindIsWorkflowChange(kind: StagedChange['kind']): boolean {
-  return kind === 'workflow_refinement' || kind === 'context_strategy';
-}
-
-/**
  * Detects the cause-status downgrade condition: a graph/goal/task edit whose
  * warrant asserts an `inferred` cause with no `confirmation` step. Such a
  * proposal must be recorded as an observation, not created as a change — an
@@ -1551,37 +1561,4 @@ export function detectInferredCauseDowngrade(sc: StagedChange): { message: strin
       'An unconfirmed causal guess must not become a change proposal. ' +
       'Confirm the cause cheaply (a test, a try-and-revert step), add it as warrant.confirmation, then propose the change.',
   };
-}
-
-export function kindRequiresWarrant(kind: StagedChange['kind']): boolean {
-  switch (kind) {
-    case 'workflow_refinement':
-    case 'eval_criterion_change':
-    case 'context_strategy':
-    case 'learning_merge':
-      return true;
-    case 'pattern_flag':
-    case 'platform_issue':
-    case 'workflow_block':
-    case 'directive_amendment':
-    case 'skill_compose':
-    case 'capability_binding':
-    case 'store_install':
-    case 'artifact_update':
-    case 'eval_case_draft':
-      // A drafted case states what it requires and carries checks that must
-      // survive the authoring gate. That IS its evidence; a causal warrant is
-      // what a Coach-inferred change to a running skill needs, and this is not
-      // one.
-      return false;
-    default: {
-      const exhaustive: never = kind;
-      void exhaustive;
-      return false;
-    }
-  }
-}
-
-export function kindRequiresApplyPreview(kind: StagedChange['kind']): boolean {
-  return kind === 'workflow_refinement' || kind === 'eval_criterion_change';
 }

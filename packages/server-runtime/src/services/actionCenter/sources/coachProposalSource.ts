@@ -1,9 +1,8 @@
-import { createMemoryDocRepository, createTenantContext } from '@aflow/database';
 import {
-  PROPOSAL_DIRS,
+  createStagedChangeDocLister,
+  listStagedChanges,
   provenanceOf,
   resolveProposalProvenance,
-  tryParseStagedChangeDoc,
 } from '@aflow/cybernetic-runtime';
 import {
   type ActionCenterItemOrigin,
@@ -251,44 +250,23 @@ function proposalUnreadableError(
 }
 
 // ============================================================================
-// Doc helpers — mirror the readProposal / persistProposal pair in
-// packages/server-runtime/src/routes/cybernetic/proposals.ts. Local copies keep the
-// adapter standalone; a future refactor can extract the shared helper.
+// Doc helpers
 // ============================================================================
 
 async function listPendingProposalDocs(
   deps: ActionCenterSourceDeps,
   scope: ActionCenterScope,
 ): Promise<StagedChange[]> {
-  const tenantCtx = createTenantContext(scope.tenantId);
-  const docRepo = createMemoryDocRepository(deps.db, tenantCtx);
-  const arrays = await Promise.all(
-    PROPOSAL_DIRS.map((dir) =>
-      docRepo.list({
-        pathPrefix: dir,
-        scope: { spaceId: scope.spaceId },
-        filters: { docType: ['json'] },
-        limit: 200,
-      }),
-    ),
-  );
-  const docs = arrays.flat();
-  const out: StagedChange[] = [];
-  for (const d of docs) {
-    if (!d.path.endsWith('.json')) continue;
-    const full = await docRepo.getById(d.id, scope.spaceId);
-    if (!full?.inlineContent) continue;
-    const parsed = tryParseStagedChangeDoc(full.inlineContent, {
+  const listed = await listStagedChanges(
+    createStagedChangeDocLister(deps.db, scope.tenantId),
+    {
       tenantId: scope.tenantId,
       spaceId: scope.spaceId,
-      docId: d.id,
-      docPath: d.path,
       reader: 'coachProposalSource.listPendingProposalDocs',
-    });
-    if (!parsed.ok) continue;
-    if (parsed.staged.status === 'proposed') out.push(parsed.staged);
-  }
-  return out;
+    },
+    { statuses: ['proposed'] },
+  );
+  return listed.map(({ staged }) => staged);
 }
 
 // ============================================================================

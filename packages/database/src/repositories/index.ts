@@ -37,3 +37,4 @@ export * from './simulationBaseline.js';
 export * from './simulationJournal.js';
 export * from './simulationRunContext.js';
 export * from './dryRunHold.js';
+export * from './agentLinks.js';

@@ -142,7 +142,7 @@ describe('planDecisionSource — the item', () => {
     expect(items).toHaveLength(1);
     expect(ActionCenterItemSchema.safeParse(items[0]).success).toBe(true);
     expect(items[0]?.priority).toBe('high');
-    expect(items[0]?.allowedActions).toEqual(['submit', 'reassign']);
+    expect(items[0]?.allowedActions).toEqual(['submit', 'dismiss', 'reassign']);
   });
 
   it('cuts a long title before an open code span and closes a fence the summary cut leaves open', async () => {
@@ -241,6 +241,25 @@ describe('planDecisionSource — the answer', () => {
         resolutionKind: 'submit',
       }),
     ]);
+  });
+
+  it('drops a dismissed decision, with an outcome that says no choice was made', async () => {
+    mockUpdatePlanNode.mockResolvedValue({
+      ok: true,
+      node: decision({ status: 'dropped', revision: 4 }),
+    });
+
+    await aggregator().resolve(
+      ctx(),
+      ITEM_ID,
+      { kind: 'dismiss', reason: 'Not deciding this.' },
+      SHOWN,
+    );
+
+    const write = mockUpdatePlanNode.mock.calls[0]?.[1] as { status: string; outcome: string };
+    expect(write).toMatchObject({ nodeId: NODE_ID, expectedRevision: 3, status: 'dropped' });
+    expect(write.outcome).toContain('dismissed this decision without deciding it');
+    expect(write.outcome).toContain('Not deciding this.');
   });
 
   it('refuses an answer that is not words, before writing anything', async () => {

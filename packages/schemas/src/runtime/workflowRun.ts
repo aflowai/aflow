@@ -61,14 +61,14 @@ export type WorkflowRunCancellationInput = z.input<typeof WorkflowRunCancellatio
  * synthetic tool result the parked Helmsman reads on its next turn). The
  * rule rides the envelope value itself, not prompt prose:
  *
- * - `do_not_restart_without_explicit_user_instruction` — an operator
- *   stopped this run deliberately. The agent must not start or resume
- *   this workflow again unless the user explicitly asks.
- * - `may_restart` — agent/system cancellation; restarting is a normal
+ * - `cancel_ends_this_run_only` — an operator cancelled this run, and the
+ *   cancel ends this run only. The workflow's next start, scheduled or by
+ *   hand, runs normally with no acknowledgement and no question.
+ * - `may_restart` — agent/system cancellation. Restarting is a normal
  *   agent decision.
  */
 export const WorkflowRunCancelRetryPolicySchema = z.enum([
-  'do_not_restart_without_explicit_user_instruction',
+  'cancel_ends_this_run_only',
   'may_restart',
 ]);
 export type WorkflowRunCancelRetryPolicy = z.infer<typeof WorkflowRunCancelRetryPolicySchema>;
@@ -81,7 +81,7 @@ export type WorkflowRunWakeupCancellation = z.infer<typeof WorkflowRunWakeupCanc
 
 /**
  * Derive the wake-up envelope's cancellation block. Single source of the
- * actor → retry-policy rule: operator cancels are deliberate stops.
+ * actor → retry-policy rule: an operator cancel ends its own run only.
  */
 export function buildWakeupCancellation(
   cancellation: WorkflowRunCancellation,
@@ -89,9 +89,7 @@ export function buildWakeupCancellation(
   return {
     ...cancellation,
     retryPolicy:
-      cancellation.cancelledBy === 'operator'
-        ? 'do_not_restart_without_explicit_user_instruction'
-        : 'may_restart',
+      cancellation.cancelledBy === 'operator' ? 'cancel_ends_this_run_only' : 'may_restart',
   };
 }
 

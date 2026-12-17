@@ -12,10 +12,12 @@ import {
   AgentIdSchema,
   AgentSystemRoleSchema,
   deriveFlowInputContract,
+  HarnessIntegrationDeclarationSchema,
   type AgentDefinition,
   type AgentSlug,
 } from '@aflow/schemas';
 import { isPlatformAgentId } from '@aflow/platform-artifacts';
+import { bumpSpaceContextGen } from '@aflow/redis';
 
 // ============================================================================
 // Schemas
@@ -107,6 +109,8 @@ const PublishAgentRequestSchema = z.object({
   inputSchema: z.record(z.unknown()).optional(),
   outputSchema: z.record(z.unknown()).optional(),
   metadata: z.record(z.unknown()).optional(),
+  /** The integrations a host.harness.run step of this agent may grant (`AgentDefinitionSchema.harnessIntegrations`) */
+  harnessIntegrations: z.array(HarnessIntegrationDeclarationSchema).optional(),
 });
 
 const PublishAgentResponseSchema = z.object({
@@ -124,6 +128,19 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
 
   app.addHook('preHandler', app.authenticate);
+
+  // The Helmsman's SpaceContext names every agent of the space, so an agent
+  // write moves the per-space generation and each live run rebuilds next turn.
+  const invalidateSpaceContext = async (tenantId: string, spaceId: string): Promise<void> => {
+    const redis = fastify.appContext.redis;
+    if (!redis) return;
+    if (!(await bumpSpaceContextGen(redis, tenantId, spaceId))) {
+      fastify.log.warn(
+        { spaceId },
+        'Failed to invalidate cached SpaceContext; sessions will pick up the agent change after the 1h TTL',
+      );
+    }
+  };
 
   // -------------------------------------------------------------------------
   // GET /v1/agents - List agents in the current space
@@ -580,6 +597,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
           startStepId: simpleBody.startStepId ?? simpleBody.steps[0]!.stepId,
           inputSchema: simpleBody.inputSchema,
           outputSchema: simpleBody.outputSchema,
+          harnessIntegrations: simpleBody.harnessIntegrations,
         };
 
         const steps = definitionInput['steps'] as Array<{
@@ -646,6 +664,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
             ...(request.authUser?.userId ? { createdBy: request.authUser.userId } : {}),
           });
           request.log.info({ agentId: existingId, slug, version }, 'Agent version published');
+          await invalidateSpaceContext(tenant.tenantId, space.spaceId);
           reply.status(201).send({
             agentId: existingId,
             slug,
@@ -666,6 +685,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
             },
           });
           request.log.info({ agentId: created.agent.id, slug }, 'Agent created');
+          await invalidateSpaceContext(tenant.tenantId, space.spaceId);
           reply.status(201).send({
             agentId: created.agent.id,
             slug,
@@ -772,6 +792,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
           reply.status(404).send({ error: 'NotFound', message: 'Agent not found' });
           return;
         }
+        await invalidateSpaceContext(tenant.tenantId, space.spaceId);
         reply.send({
           agentId: updated.id,
           slug: updated.slug,
@@ -855,6 +876,7 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
         // Archive rather than drop: sessions reference the agent that ran them,
         // and a transcript whose agent no longer exists cannot be read back.
         await repo.archive(resolved.target.agentId);
+        await invalidateSpaceContext(tenant.tenantId, space.spaceId);
         reply.send({ agentId: resolved.target.agentId, archived: true as const });
         return;
       } catch (err) {

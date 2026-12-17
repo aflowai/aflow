@@ -73,6 +73,7 @@ const delegation = {
   wait: false,
   activatedByPerson: true,
   trigger: 'chat',
+  chatId: 'chat-b',
 };
 
 async function delegate(parent: Partial<SessionHotState> | null): Promise<void> {
@@ -155,6 +156,18 @@ describe('a delegated session’s activatedByPerson', () => {
     const { queued, started } = await delegateFrom({ trigger: 'chat' });
     expect(queued.activatedByPerson).toBe(false);
     expect(started['activatedByPerson']).toBe(false);
+  });
+});
+
+describe('a delegated session’s chatId (Plan 348 slice 3)', () => {
+  it('is the parent’s, whatever the delegation’s input names', async () => {
+    const { queued } = await delegateFrom({ trigger: 'chat', chatId: 'chat-a' });
+    expect(queued.chatId).toBe('chat-a');
+  });
+
+  it('is absent when the parent names no chat', async () => {
+    const { queued } = await delegateFrom({ trigger: 'chat' });
+    expect(queued).not.toHaveProperty('chatId');
   });
 });
 

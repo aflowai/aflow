@@ -1,5 +1,15 @@
 import { MEMORY_READ_BUDGET_CHARS } from '@aflow/memory-paths';
-import { getOperation } from '@aflow/schemas';
+import { buildOperationId, getOperation } from '@aflow/schemas';
+
+export const CATALOG_PROMOTE_OPERATION_ID = buildOperationId('catalog', 'tool', 'promote');
+
+/**
+ * A model whose intended tool is not loaded calls the nearest loaded one
+ * instead, and repeats it, rather than promoting the one it needs. The
+ * identical-call warning names promotion for that case.
+ */
+export const PROMOTE_INSTEAD_OF_REPEAT_LINE =
+  'If the tool you intend is not on your list, promote it with catalog.tool.promote.';
 
 /**
  * Arguments a tool requires to DIFFER on every call, so that a replay can be
@@ -25,8 +35,8 @@ export const SIGNATURE_WINDOW = 8;
  * paging one section after another is still section-by-section reading.
  *
  * Mapping one document takes a model about 8 sections, so the rule warns
- * there. At 12 the reads have outrun any plausible map, and the rule fails
- * the run. The window of 16 turns spans the reads an agent clears from
+ * there. At 12 the reads have outrun any plausible map, and the rule stops
+ * the agent. The window of 16 turns spans the reads an agent clears from
  * context and then repeats.
  */
 export const SOFT_WARNING_SAME_TARGET_READS = 8;
@@ -137,6 +147,67 @@ export function buildCallSignature(calls: readonly SignatureCall[]): string {
     .map((c) => `${c.toolId}:${JSON.stringify(signatureArgs(c.args))}`)
     .sort()
     .join('|');
+}
+
+/** The index just past the JSON object that opens at `start`, or -1. */
+function endOfJsonObject(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * The tool ids one call signature names. A tool id holds no `{`, and every
+ * part's arguments are one JSON object, so a `|` inside an argument is never
+ * read as a separator.
+ */
+export function callSignatureToolIds(callSignature: string): string[] {
+  const toolIds: string[] = [];
+  let at = 0;
+  while (at < callSignature.length) {
+    const argsAt = callSignature.indexOf(':{', at);
+    if (argsAt === -1) break;
+    toolIds.push(callSignature.slice(at, argsAt));
+    const end = endOfJsonObject(callSignature, argsAt + 1);
+    if (end === -1) break;
+    at = end + 1;
+  }
+  return toolIds;
+}
+
+/** How many times the agent called each tool in the signature window. */
+export function toolCallCounts(recentSignatures: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const signature of recentSignatures)
+    for (const toolId of callSignatureToolIds(signature))
+      counts.set(toolId, (counts.get(toolId) ?? 0) + 1);
+  return counts;
+}
+
+/**
+ * The tools the agent called in the signature window that the turn's surface
+ * no longer carries, first-called first. A model whose tool has left the
+ * surface calls the nearest loaded one in its place.
+ */
+export function recentToolsOffSurface(
+  recentSignatures: readonly string[],
+  surface: readonly string[],
+): string[] {
+  const loaded = new Set(surface);
+  const offSurface = new Set<string>();
+  for (const signature of recentSignatures)
+    for (const toolId of callSignatureToolIds(signature))
+      if (!loaded.has(toolId)) offSurface.add(toolId);
+  return [...offSurface];
 }
 
 /**
@@ -347,17 +418,27 @@ export interface LoopWarning {
   severity: 'warning' | 'final_warning';
   message: string;
   instruction: string;
+  /**
+   * The identical-call rule's first warning only: the tools called in the
+   * last `withinTurns` turns that the turn's surface no longer carries.
+   */
+  recentToolsOffSurface?: { withinTurns: number; toolIds: string[] };
 }
 
 function warningSeverity(verdict: RepeatVerdict): LoopWarning['severity'] | undefined {
   return verdict === 'warning' || verdict === 'final_warning' ? verdict : undefined;
 }
 
-/** The identical-call warning for this count, or undefined when the rule does not warn. */
+/**
+ * The identical-call warning for this count, or undefined when the rule does
+ * not warn. `suggestPromotion` adds the promotion line. A repeated read of a
+ * stored target never gets it: that model is reading what it intends.
+ */
 export function identicalCallLoopWarning(
   count: RepeatCount,
   callSignature: string,
   readsTarget: boolean,
+  suggestPromotion = false,
 ): LoopWarning | undefined {
   const severity = warningSeverity(count.verdict);
   if (severity === undefined) return undefined;
@@ -370,12 +451,33 @@ export function identicalCallLoopWarning(
     message: readsTarget
       ? repeatedReadWarning(count.consecutiveCount)
       : `You have invoked the exact same tool call ${String(count.consecutiveCount)} times in a row. ` +
-        'Do not repeat it again unless the input has materially changed.',
+        'Do not repeat it again unless the input has materially changed.' +
+        (suggestPromotion ? ` ${PROMOTE_INSTEAD_OF_REPEAT_LINE}` : ''),
     instruction:
       remainingBeforePause > 1
         ? `Choose a meaningfully different next action. ${String(remainingBeforePause)} more identical repeats will pause the run for user input.`
         : 'Choose a meaningfully different next action now. The next identical repeat will pause the run for user input.',
   };
+}
+
+/**
+ * The identical-call warning with the window's off-surface tools added, on
+ * the rule's first warning only and only when there are any.
+ */
+function withRecentToolsOffSurface(
+  warning: LoopWarning | undefined,
+  count: RepeatCount,
+  surface: readonly string[] | undefined,
+): LoopWarning | undefined {
+  if (
+    warning === undefined ||
+    surface === undefined ||
+    count.consecutiveCount !== SOFT_WARNING_IDENTICAL_CONSECUTIVE
+  )
+    return warning;
+  const toolIds = recentToolsOffSurface(count.recentSignatures, surface);
+  if (toolIds.length === 0) return warning;
+  return { ...warning, recentToolsOffSurface: { withinTurns: SIGNATURE_WINDOW, toolIds } };
 }
 
 /** The same-target warning for this count, or undefined when the rule does not warn. */
@@ -399,8 +501,8 @@ export function sameTargetLoopWarning(count: SameTargetCount): LoopWarning | und
 function identicalCallLogDetail(count: RepeatCount, callSignature: string): string {
   const repeats = `agent invoked "${callSignature}" ${String(count.consecutiveCount)} times consecutively. `;
   return count.verdict === 'pause'
-    ? `${repeats}Failing run — harness blocked the agent.`
-    : `${repeats}Giving model a chance to recover before pause at ${String(HARD_PAUSE_IDENTICAL_CONSECUTIVE)} repeats.`;
+    ? `${repeats}The guard stops the agent.`
+    : `${repeats}Giving model a chance to recover before the guard stops it at ${String(HARD_PAUSE_IDENTICAL_CONSECUTIVE)} repeats.`;
 }
 
 /** The log line for a same-target warning or pause, after the run id. */
@@ -409,8 +511,8 @@ export function sameTargetLogDetail(count: SameTargetCount): string {
     `agent read "${count.target ?? ''}" ${String(count.readCount)} times in ` +
     `${String(SAME_TARGET_WINDOW)} turns. `;
   return count.verdict === 'pause'
-    ? `${reads}Failing run — harness blocked the agent.`
-    : `${reads}Giving model a chance to recover before pause at ${String(HARD_PAUSE_SAME_TARGET_READS)} reads.`;
+    ? `${reads}The guard stops the agent.`
+    : `${reads}Giving model a chance to recover before the guard stops it at ${String(HARD_PAUSE_SAME_TARGET_READS)} reads.`;
 }
 
 /** The run failure message when the same-target rule pauses. */
@@ -428,12 +530,14 @@ export function loopVarKeys(stepId: string): {
   recentReadTargets: string;
   identicalCallWarning: string;
   sameTargetWarning: string;
+  finding: string;
 } {
   return {
     recentSignatures: `ai.agent.recentCallSignatures.${stepId}`,
     recentReadTargets: `ai.agent.recentReadTargets.${stepId}`,
     identicalCallWarning: `ai.agent.loopWarning.${stepId}`,
     sameTargetWarning: `ai.agent.sameTargetWarning.${stepId}`,
+    finding: `ai.agent.loopFinding.${stepId}`,
   };
 }
 
@@ -455,19 +559,30 @@ export interface LoopTurnVerdict {
   state: LoopTurnState;
   identicalCall?: LoggedLoopWarning;
   sameTarget?: LoggedLoopWarning;
-  /** Set when a rule pauses. The run fails and no warning is surfaced. */
-  failure?: { rule: LoopRule; message: string; logDetail: string };
+  /**
+   * Set when a rule stops the agent. No warning is surfaced. `call` is the
+   * read target or the call signature the rule counted, and `message` is
+   * the failure an unattended run ends with.
+   */
+  failure?: { rule: LoopRule; count: number; call: string; message: string; logDetail: string };
 }
 
 /**
  * Runs both loop rules over one turn's tool calls. Each rule writes its own
- * warning, so a turn that trips both carries two. A pause from either rule
- * fails the run.
+ * warning, so a turn that trips both carries two. A stop from either rule
+ * pauses a conversation with a person and fails an unattended run.
+ *
+ * `canPromote` says the turn's surface carries catalog.tool.promote. Only
+ * then does the identical-call warning name it, and never for a repeated
+ * promotion. `surface` is the turn's tool ids. The first identical-call
+ * warning lists the window's tools missing from it.
  */
 export function evaluateLoopTurn(
   previous: LoopTurnState,
   calls: readonly SignatureCall[],
   resolveOperation: ResolveCallOperation = toolIdIsOperation,
+  canPromote = false,
+  surface?: readonly string[],
 ): LoopTurnVerdict {
   const callSignature = buildCallSignature(calls);
   const identical = countRepeatedCall(previous.recentSignatures, callSignature);
@@ -485,6 +600,8 @@ export function evaluateLoopTurn(
       state,
       failure: {
         rule: 'identical_call',
+        count: identical.consecutiveCount,
+        call: callSignature,
         message:
           `The assistant attempted the same action ${String(identical.consecutiveCount)} times in a row without progress. ` +
           'The run has been failed — start a new run with different instructions or fix the underlying issue.',
@@ -497,16 +614,23 @@ export function evaluateLoopTurn(
       state,
       failure: {
         rule: 'same_target',
+        count: sameTarget.readCount,
+        call: sameTarget.target ?? '',
         message: sameTargetPauseMessage(sameTarget.readCount),
         logDetail: sameTargetLogDetail(sameTarget),
       },
     };
   }
 
-  const identicalWarning = identicalCallLoopWarning(
+  const identicalWarning = withRecentToolsOffSurface(
+    identicalCallLoopWarning(
+      identical,
+      callSignature,
+      readsStoredTarget(calls, resolveOperation),
+      canPromote && !calls.some((c) => resolveOperation(c.toolId) === CATALOG_PROMOTE_OPERATION_ID),
+    ),
     identical,
-    callSignature,
-    readsStoredTarget(calls, resolveOperation),
+    surface,
   );
   const sameTargetWarning = sameTargetLoopWarning(sameTarget);
   return {

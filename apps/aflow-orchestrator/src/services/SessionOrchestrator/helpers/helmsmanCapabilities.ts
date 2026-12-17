@@ -23,8 +23,11 @@ export function resolveHelmsmanCapabilities(
     // `total` counts `needs_credentials` and `disabled` alongside `bound`, so a
     // space whose only integrations are unusable would still be taught how to
     // call them. Only a bound one makes the doctrine actionable. Presence, not
-    // count — one callable service is enough to need the flow.
-    hasIntegrations: (spaceContext?.integrations?.items ?? []).some((i) => i.status === 'bound'),
+    // count — one callable service is enough to need the flow. An unreachable
+    // server keeps its tools, so it counts as bound here.
+    hasIntegrations: (spaceContext?.integrations?.items ?? []).some(
+      (i) => i.status === 'bound' || i.status === 'unreachable',
+    ),
     canLinkToRoutes: spaceContext?.navigation !== undefined,
     // The edition, not the space: a harness is commissionable where the local
     // edition composes a host lane, whatever a given space has bound.

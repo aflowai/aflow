@@ -158,6 +158,8 @@ async function resolveVirtualPath(
       sizeBytes: Buffer.byteLength(str, 'utf-8'),
       ...(dataMimeType !== undefined ? { mimeType: dataMimeType } : {}),
       sourceType: 'runOutput',
+      sourceOperation: entry.operation,
+      sourceToolCallId: parsed.toolCallId,
     };
   }
 
@@ -167,6 +169,8 @@ async function resolveVirtualPath(
     content: str,
     sizeBytes: Buffer.byteLength(str, 'utf-8'),
     sourceType: 'runOutput',
+    sourceOperation: entry.operation,
+    sourceToolCallId: parsed.toolCallId,
   };
 }
 

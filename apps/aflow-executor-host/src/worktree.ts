@@ -21,7 +21,7 @@
  * (`branchCommit.ts`).
  *
  * It carries only what the repository tracks, so the operator's installed
- * dependencies are linked into it: without them a harness asked to run the
+ * dependencies are copied into it: without them a harness asked to run the
  * tests reaches for a package registry the boundary denies
  * (`checkoutDependencies.ts`).
  */
@@ -39,13 +39,11 @@ import {
 } from 'node:path';
 import { promisify } from 'node:util';
 
-import {
-  dependencyDirs,
-  isRealDirectory,
-  linkDependencies,
-  repositoryInstallations,
-  unlinkDependencies,
-} from './checkoutDependencies.js';
+import { HOST_DIFF_CEILING_BYTES } from '@aflow/schemas';
+
+import { dependencyDirs, isRealDirectory, copyDependencies } from './checkoutDependencies.js';
+import { discardTree } from './fileTrees.js';
+import { LineCutter } from './lineCutter.js';
 import { appendAlternateStores } from './objectAlternates.js';
 
 const run = promisify(execFile);
@@ -54,9 +52,11 @@ const GIT_TIMEOUT_MS = 30_000;
 /**
  * The largest diff a run keeps and a patch applies. Past it the diff is a build
  * directory, which is a mistake rather than a change set. It stays well under
- * `APPLY_OUTPUT_CAP_BYTES`, which is sized against it.
+ * `APPLY_OUTPUT_CAP_BYTES`, which is sized against it. The schema owns the
+ * number, so the `patch` text a schema admits and the stored diff a `patchRef`
+ * names meet one ceiling.
  */
-export const DIFF_CEILING_BYTES = 8 * 1024 * 1024;
+export const DIFF_CEILING_BYTES = HOST_DIFF_CEILING_BYTES;
 /** How much of a diff a run's result carries inline, for reading. */
 export const INLINE_DIFF_CAP_BYTES = 2 * 1024 * 1024;
 
@@ -100,7 +100,8 @@ export class WorktreeError extends Error {
       | 'unresolved_conflict'
       | 'binary_conflict'
       | 'checkout_replaced'
-      | 'alternates_too_deep',
+      | 'alternates_too_deep'
+      | 'dependencies_incomplete',
   ) {
     super(message);
     this.name = 'WorktreeError';
@@ -290,69 +291,6 @@ export async function git(
 }
 
 /**
- * Bytes cut into lines, each held to at most `maxLineBytes` while it is read:
- * the rest of a longer line is counted and dropped, never buffered. Each line
- * is handed over with its whole length in bytes, so a line longer than what
- * was handed over says so.
- */
-export class LineCutter {
-  private parts: Buffer[] = [];
-  private held = 0;
-  private bytes = 0;
-  private pending = false;
-
-  constructor(
-    private readonly maxLineBytes: number,
-    private readonly onLine: (line: string, bytes: number) => void,
-  ) {}
-
-  push(chunk: Buffer): void {
-    let start = 0;
-    while (start <= chunk.length) {
-      const newline = chunk.indexOf(0x0a, start);
-      const end = newline === -1 ? chunk.length : newline;
-      this.hold(chunk.subarray(start, end));
-      if (newline === -1) return;
-      this.emit();
-      start = newline + 1;
-    }
-  }
-
-  /** Hand over a last line that no newline ended. */
-  end(): void {
-    if (this.pending) this.emit();
-  }
-
-  private hold(segment: Buffer): void {
-    if (segment.length === 0) return;
-    this.pending = true;
-    this.bytes += segment.length;
-    const room = this.maxLineBytes - this.held;
-    if (segment.length > room) {
-      if (room > 0) this.parts.push(segment.subarray(0, room));
-      this.held = this.maxLineBytes;
-      return;
-    }
-    this.parts.push(segment);
-    this.held += segment.length;
-  }
-
-  private emit(): void {
-    let line = Buffer.concat(this.parts).toString('utf8');
-    let bytes = this.bytes;
-    if (bytes <= this.maxLineBytes && line.endsWith('\r')) {
-      line = line.slice(0, -1);
-      bytes -= 1;
-    }
-    this.parts = [];
-    this.held = 0;
-    this.bytes = 0;
-    this.pending = false;
-    this.onLine(line, bytes);
-  }
-}
-
-/**
  * What git prints for `args`, handed over a line at a time and never held
  * whole: for output whose size belongs to the repository rather than to this
  * lane, such as every commit of a range. A line past `maxLineBytes` is handed
@@ -479,17 +417,15 @@ const FOLDER_ALTERNATES_LEVELS = 5;
  * (`appendAlternateStores`), resolved, whenever it lies outside the folder: for
  * a folder inside a repository, and for a top level whose store is elsewhere
  * too — a linked worktree, a submodule, a separate git directory, a clone made
- * with `--shared` or `--reference`. And each installation outside the folder
- * of the same set the clone's mirrored links lead into
- * (`repositoryInstallations`, `linkDependencies`), so those on the folder's way
- * up are readable however deep the folder lies. Read from the folder, never
- * from the checkout, which the run writes.
+ * with `--shared` or `--reference`. Read from the folder, never from the
+ * checkout, which the run writes. No installation is among them: the checkout
+ * holds its own copy of each (`copyDependencies`), and no link in a copy leads
+ * back into the folder's repository.
  */
 export async function borrowedReads(root: string): Promise<string[]> {
   const rootReal = await realpath(root).catch(() => root);
   const outsideRoot = (path: string): boolean =>
     path !== rootReal && !path.startsWith(rootReal + sep);
-  const reads: string[] = [];
   const objects = await gitPath(root, 'objects');
   const objectsReal = await realpath(objects).catch(() => objects);
   const stores = [objectsReal];
@@ -504,23 +440,17 @@ export async function borrowedReads(root: string): Promise<string[]> {
       'alternates_too_deep',
     );
   }
-  reads.push(...stores.filter(outsideRoot));
-  const top = (await git(root, ['rev-parse', '--show-toplevel'])).trim();
-  for (const relative of await repositoryInstallations(top, await folderPrefix(root))) {
-    const installation = join(top, relative);
-    if (outsideRoot(installation)) reads.push(installation);
-  }
-  return reads;
+  return stores.filter(outsideRoot);
 }
 
 export interface PrepareWorktreeOptions {
   /**
    * Whether the checkout carries the folder's installed dependencies. A harness
    * needs them to run anything; a checkout that exists only to hold a commit
-   * needs none, and linking a workspace's installation costs more than the
+   * needs none, and copying a workspace's installation costs more than the
    * commit does.
    */
-  readonly dependencies?: 'linked' | 'none';
+  readonly dependencies?: 'copied' | 'none';
   /** The commit to detach at, already resolved. Absent means the folder's HEAD. */
   readonly at?: string;
 }
@@ -636,9 +566,11 @@ export async function fetchFromRemote(
   remote: string,
   ref: string,
   otherwise = 'name a local branch, tag or commit',
+  refspec = ref,
+  options: readonly string[] = [],
 ): Promise<void> {
   const base = `${remote}/${ref}`;
-  const reason = await fetchRef(root, remote, ref);
+  const reason = await fetchRef(root, remote, refspec, options);
   if (reason !== undefined) {
     throw new WorktreeError(
       `\`${base}\` names the remote \`${remote}\`, and \`${ref}\` could not be fetched from it: ` +
@@ -649,20 +581,148 @@ export async function fetchFromRemote(
   }
 }
 
+/** Where a fetch read by one call alone is stored, under a name no other call uses. */
+export const FETCH_SCRATCH_PREFIX = 'refs/aflow/tmp/';
+
+/** How long a scratch ref may stand before a later fetch deletes it as left behind. */
+export const FETCH_SCRATCH_STALE_MS = 24 * 60 * 60 * 1000;
+
+/** The most scratch refs one fetch deletes, so a folder with many leftovers slows no fetch much. */
+export const FETCH_SCRATCH_SWEEP_LIMIT = 64;
+
 /**
- * `git fetch <remote> <ref>` with the operator's transport: nothing when it
+ * Write nothing but the call's own ref. Without `--refmap=` the fetch also moves
+ * `refs/remotes/<remote>/<branch>` wherever the remote's refspec maps the branch,
+ * and two fetches of one branch then race on that ref's lock. Tags, FETCH_HEAD
+ * and pruning would each write a shared ref or file too.
+ */
+const SCRATCH_FETCH_OPTIONS = [
+  '--refmap=',
+  '--no-tags',
+  '--no-prune',
+  '--no-write-fetch-head',
+  '--no-recurse-submodules',
+] as const;
+
+/**
+ * A scratch ref's name carries the time it was made, zero-padded so that refs
+ * sort oldest first. Git records no age for a ref that keeps no reflog.
+ */
+export function fetchScratchRef(now = Date.now()): string {
+  return `${FETCH_SCRATCH_PREFIX}${String(now).padStart(15, '0')}-${randomUUID()}`;
+}
+
+/**
+ * Delete scratch refs made before `now - FETCH_SCRATCH_STALE_MS`, oldest first
+ * and at most `FETCH_SCRATCH_SWEEP_LIMIT` of them, best effort. A name without a
+ * time was made by no current call, so it is deleted too. A day is far longer
+ * than any fetch still reading its ref.
+ */
+export async function sweepFetchScratchRefs(root: string, now = Date.now()): Promise<void> {
+  let names: string[];
+  try {
+    names = (
+      await git(root, [
+        'for-each-ref',
+        '--sort=refname',
+        `--count=${String(FETCH_SCRATCH_SWEEP_LIMIT)}`,
+        '--format=%(refname)',
+        FETCH_SCRATCH_PREFIX,
+      ])
+    )
+      .split('\n')
+      .filter((name) => name !== '');
+  } catch {
+    return;
+  }
+  const stale = names.filter((name) => {
+    const made = /^(\d+)-/.exec(name.slice(FETCH_SCRATCH_PREFIX.length));
+    return made === null || Number(made[1]) < now - FETCH_SCRATCH_STALE_MS;
+  });
+  // One ref at a time: a batch fails whole where a concurrent sweep has
+  // already deleted one of its refs.
+  for (const name of stale) {
+    await git(root, ['update-ref', '-d', name]).catch(() => undefined);
+  }
+}
+
+/**
+ * The commit `branch` names on `remote` now, fetched into a ref of this call's
+ * own and read from it. The fetch writes no ref and no file another fetch in
+ * the folder writes, so concurrent calls do not race, even for one branch. The
+ * ref is deleted once read, best effort, and a later call sweeps a leftover.
+ */
+export async function fetchBranchCommit(
+  root: string,
+  remote: string,
+  branch: string,
+  otherwise?: string,
+): Promise<string> {
+  await sweepFetchScratchRefs(root);
+  const scratch = fetchScratchRef();
+  const source = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
+  try {
+    await fetchFromRemote(
+      root,
+      remote,
+      branch,
+      otherwise,
+      `${source}:${scratch}`,
+      SCRATCH_FETCH_OPTIONS,
+    );
+    return await resolveCommit(root, scratch);
+  } finally {
+    await git(root, ['update-ref', '-d', scratch]).catch(() => undefined);
+  }
+}
+
+/**
+ * `git fetch <remote> <refspec>` with the operator's transport: nothing when it
  * fetched, git's first line of complaint when it did not.
  */
-async function fetchRef(root: string, remote: string, ref: string): Promise<string | undefined> {
+async function fetchRef(
+  root: string,
+  remote: string,
+  refspec: string,
+  options: readonly string[] = [],
+): Promise<string | undefined> {
   try {
-    await run('git', ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', '--end-of-options', remote, ref], {
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 1024 * 1024,
-      env: transportEnv(),
-    });
+    await run(
+      'git',
+      ['-C', root, ...GIT_SAFETY_ARGS, 'fetch', ...options, '--end-of-options', remote, refspec],
+      {
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        env: transportEnv(),
+      },
+    );
     return undefined;
   } catch (error) {
     return remoteFailure(error, 'git fetch failed');
+  }
+}
+
+/**
+ * Whether `remote` answered and has no branch `branch`. Asked with
+ * `git ls-remote --exit-code`, whose exit status 2 means "no matching ref"
+ * whatever language git speaks. An unreachable remote answers false, so a
+ * failed fetch is never taken for a missing branch.
+ */
+export async function remoteLacksBranch(
+  root: string,
+  remote: string,
+  branch: string,
+): Promise<boolean> {
+  const ref = branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
+  try {
+    await run(
+      'git',
+      ['-C', root, ...GIT_SAFETY_ARGS, 'ls-remote', '--exit-code', '--end-of-options', remote, ref],
+      { timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024, env: transportEnv() },
+    );
+    return false;
+  } catch (error) {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 2;
   }
 }
 
@@ -906,10 +966,28 @@ export async function prepareWorktree(
       'git_failed',
     );
   }
-  if ((options.dependencies ?? 'linked') === 'linked') {
-    await linkDependencies(top, checkout);
+  if ((options.dependencies ?? 'copied') === 'copied') {
+    await copyDependenciesOrRemove(top, checkout);
   }
   return { ...checkout, baseSha };
+}
+
+/**
+ * `copyDependencies`, with the clone removed when the copy fails: a partial
+ * installation is no checkout to run in, and nothing else holds its path to
+ * remove it. The failure is the checkout's, so it is a `WorktreeError`, its
+ * message led by `lead` where one is given.
+ */
+async function copyDependenciesOrRemove(top: string, checkout: Checkout, lead = ''): Promise<void> {
+  try {
+    await copyDependencies(top, checkout);
+  } catch (error) {
+    await removeWorktree(checkout.path);
+    throw new WorktreeError(
+      `${lead}${error instanceof Error ? error.message : String(error)}`,
+      'dependencies_incomplete',
+    );
+  }
 }
 
 /**
@@ -955,7 +1033,7 @@ async function clonePrivately(top: string, checkout: Checkout, baseSha: string):
  * at the commit that directory's HEAD names — so it holds what the executor
  * checked out and merged, and nothing the working tree holds uncommitted:
  * nothing the agent writes in the checkout, before the copy or after it,
- * reaches it. The folder's installations (`root`'s) are linked in as a run's
+ * reaches it. The folder's installations (`root`'s) are copied in as a run's
  * are. It borrows the checkout's objects, so it is removed before the checkout.
  */
 export async function snapshotCheckout(
@@ -981,7 +1059,7 @@ export async function snapshotCheckout(
       'git_failed',
     );
   }
-  await linkDependencies(top, snapshot);
+  await copyDependenciesOrRemove(top, snapshot, "For the preview's copy of the run's checkout: ");
   return { ...snapshot, baseSha: sha };
 }
 
@@ -1014,19 +1092,19 @@ export async function collectChanges(checkout: Checkout): Promise<WorktreeChange
   const within = relativePath(checkout.path, checkout.workDir).split(sep).join('/');
   const anchor = within === '' ? '' : `${within}/`;
   const scope = within === '' ? '.' : `:(top,literal)${within}`;
-  // The mirrored installations are this lane's own doing, not the harness's
-  // work, and git sees a directory of untracked symlinks that `add -A` would
-  // stage. They cannot be removed instead: a session keeps its checkout across
+  // The copied installations are this lane's own doing, not the harness's
+  // work, and git sees an untracked directory that `add -A` would stage. They
+  // cannot be removed instead: a session keeps its checkout across
   // turns, and the next turn would find nothing installed. They are handed to
   // git as an ignore list for this one command rather than as exclude
   // pathspecs: a repository that already ignores `node_modules` makes a
   // pathspec naming it an error, while an ignore rule for an ignored path is
   // simply redundant.
-  const mirrors = await dependencyDirs(checkout.workDir);
+  const installations = await dependencyDirs(checkout.workDir);
   const excludes = join(tmpdir(), `aflow-collect-${String(process.pid)}-${randomUUID()}`);
   await writeFile(
     excludes,
-    [...mirrors, `${RUN_SCRATCH_DIR}/`].map((relative) => `/${anchor}${relative}\n`).join(''),
+    [...installations, `${RUN_SCRATCH_DIR}/`].map((relative) => `/${anchor}${relative}\n`).join(''),
     'utf8',
   );
   try {
@@ -1082,15 +1160,17 @@ export async function collectChanges(checkout: Checkout): Promise<WorktreeChange
  * Each of the two is removed only as a real directory: a link standing in
  * either place is not this lane's checkout, and is left for whoever discards
  * the scratch around it, which takes the link and nothing it leads to.
+ *
+ * Each is renamed away and deleted in the background (`discardTree`), so the
+ * path is free on return while the installation's files are still going.
  */
 export async function removeWorktree(worktreePath: string): Promise<void> {
   if (await isRealDirectory(worktreePath)) {
-    await unlinkDependencies(worktreePath);
-    await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+    await discardTree(worktreePath);
   }
   const gitDir = checkoutGitDir(worktreePath);
   if (await isRealDirectory(gitDir)) {
-    await rm(gitDir, { recursive: true, force: true }).catch(() => {});
+    await discardTree(gitDir);
   }
 }
 

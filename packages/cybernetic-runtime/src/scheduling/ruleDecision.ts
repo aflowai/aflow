@@ -5,13 +5,13 @@
  * another value of the state — a check run against the one a handoff recorded.
  */
 import {
+  type ComparisonOp,
   predicateCombinator,
   predicateExpressions,
   type WorkflowRunDecideInput,
   type WorkflowRunDecideOutput,
   type WorkflowRunDecideRuleWhen,
 } from '@aflow/schemas';
-import type { ComparisonOp } from './graph.js';
 import { parseOutputPath, readParsedOutputPath, type OutputPathSegment } from './outputPath.js';
 
 export class RuleDecisionError extends Error {

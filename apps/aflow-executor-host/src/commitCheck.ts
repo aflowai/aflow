@@ -2,7 +2,7 @@
  * Running a connected folder's declared checks on one commit.
  *
  * The checkout is prepared as a commission's is — detached at the commit, the
- * folder's installed dependencies linked so nothing is installed — and the
+ * folder's installed dependencies copied so nothing is installed — and the
  * command runs there as a coding agent does, under the sandbox and the folder's
  * posture: the checkout writable and the folder itself not, and the network
  * the posture opens — every host but this machine under `open`, none under

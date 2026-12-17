@@ -8,7 +8,7 @@
  * and the remedy, never the range label, so whether an address is reachable
  * stays `@aflow/network-safety`'s decision.
  */
-import type { McpEgressRefusalDetails } from './mcpPrivateNetwork.js';
+import { MCP_LOOPBACK_SERVER_URLS_ENV, type McpEgressRefusalDetails } from './mcpPrivateNetwork.js';
 
 /** The card and form action that answers `acknowledge_private_network`. */
 export const MCP_SET_PRIVATE_NETWORK_LABEL = 'Set as private network';
@@ -60,6 +60,13 @@ export function describeMcpEgressRefusal(
           `${onRange} It is set as a private network host, but this deployment does not list it.` +
           ` Whoever runs this deployment adds ${host} to MCP_PRIVATE_NETWORK_HOSTS.` +
           ` The operator's setting is under ${section}.`
+        );
+      }
+      if (refusal.remedy === 'list_loopback_server_url') {
+        return (
+          `${onRange} On a local install, the operator can add this exact server URL to` +
+          ` ${MCP_LOOPBACK_SERVER_URLS_ENV} in the install's environment and restart it.` +
+          ' An agent cannot set it.'
         );
       }
       return `${onRange} No setting reaches it.`;

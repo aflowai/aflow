@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MemoryPutInputSchema, MemoryPutOutputSchema, MemoryPatchOutputSchema } from '../memory.js';
+import { getOperation, toJsonSchemaSync } from '../../index.js';
 
 describe('memory write surface schemas (Plan 249 P2)', () => {
   it('drops a caller-supplied provenance — provenance is server-derived', () => {
@@ -32,6 +33,49 @@ describe('memory write surface schemas (Plan 249 P2)', () => {
     expect(out.links?.ghostCount).toBe(2);
     expect(out.properties?.derived).toEqual({ status: 'active' });
     expect(out.incomingLinkCount).toBe(3);
+  });
+
+  it('put input keeps inline content inline — no coercion produces a fromPath', () => {
+    for (const content of ['a note', { inlineText: 'a note' }, { note: 'a note' }]) {
+      const parsed = MemoryPutInputSchema.parse({ path: '/notes/x.md', content });
+      expect(parsed.content.fromPath).toBeUndefined();
+    }
+  });
+
+  it('put contract names both fromPath refusals and does not promise every upsert writes', () => {
+    const op = getOperation('memory.store.put');
+    const pitfalls = op?.usage?.pitfalls?.join('\n') ?? '';
+    expect(pitfalls).toMatch(/fromPath that resolves to empty content fails the write/);
+    expect(pitfalls).toMatch(/fails as MEMORY_UNCHANGED, naming the source/);
+    expect(pitfalls).toMatch(
+      /Changing tags, summary, semanticType, mimeType, docType or indexing still writes/,
+    );
+
+    const schema = toJsonSchemaSync(op!.inputZod) as {
+      properties: { writeMode: { description: string } };
+    };
+    expect(schema.properties.writeMode.description).toMatch(
+      /fromPath write that would change nothing fails in every mode/,
+    );
+  });
+
+  it('put output carries what content.fromPath resolved to', () => {
+    const out = MemoryPutOutputSchema.parse({
+      id: '00000000-0000-0000-0000-0000000000aa',
+      path: '/notes/x.md',
+      version: 1,
+      contentHash: 'h',
+      sizeBytes: 5,
+      embeddingStatus: 'pending',
+      copiedFrom: {
+        fromPath: '/run/outputs/call_1',
+        sourceKind: 'run_output',
+        sourceOperation: 'catalog.tool.search',
+        sourceToolCallId: 'call_1',
+        firstLine: '{"results":[]}',
+      },
+    });
+    expect(out.copiedFrom?.sourceOperation).toBe('catalog.tool.search');
   });
 
   it('put output stays valid without the new blocks (structural/json writes)', () => {

@@ -38,7 +38,6 @@
         "operationId": "${input.operationId}",
         "inputs": "${input.inputs}"
       },
-      "outputMapping": { "result": "state.result" },
       "onSuccess": { "next": [] },
       "onFailure": { "next": [] }
     }

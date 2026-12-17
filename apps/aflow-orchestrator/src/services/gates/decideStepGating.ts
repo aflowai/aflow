@@ -85,6 +85,32 @@ export function decideStepGating(args: DecideStepGatingArgs): GrantEnforcementRe
   );
 }
 
+/**
+ * The run's grant judged against one step, from its operation's registry
+ * entry, as `scheduleStep` judges every step it schedules. An agent's tool
+ * call and a harness's bridged call meet this one judgement.
+ */
+export function decideStepGrant(
+  stepDef: StepDefinition,
+  grant: RunAccessGrant | null,
+  allSteps?: readonly StepDefinition[],
+): GrantEnforcementResult {
+  const opDesc = getOperation(stepDef.operation);
+  const opMutates = opDesc?.mutates ?? false;
+  return decideStepGating({
+    stepDef,
+    opDesc,
+    grant,
+    opMutates,
+    opPrivileged: opDesc?.privileged ?? false,
+    opCapabilityGroupId:
+      opDesc?.capabilityGroupId ?? stepDef.operation.split('.').slice(0, -1).join('.'),
+    opAccessMode: opDesc?.accessMode ?? (opMutates ? 'write' : 'read'),
+    opRiskModifiers: opDesc?.riskModifiers ?? [],
+    ...(allSteps !== undefined ? { allSteps } : {}),
+  });
+}
+
 const HOST_HARNESS_RUN_OPERATION_ID = buildOperationId('host', 'harness', 'run');
 
 /**

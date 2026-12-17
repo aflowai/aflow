@@ -11,6 +11,10 @@ export interface PathResolveResult {
   mimeType?: string;
   /** Where the content was resolved from */
   sourceType: 'memoryDoc' | 'runOutput';
+  /** For a run output: the operation whose call produced it ('unknown' for a legacy index entry). */
+  sourceOperation?: string;
+  /** For a run output: the tool call that produced it. */
+  sourceToolCallId?: string;
 }
 
 export interface PathListEntry {

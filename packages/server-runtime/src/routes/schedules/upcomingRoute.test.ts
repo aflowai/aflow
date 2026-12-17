@@ -147,6 +147,7 @@ function schedule(id: string, overrides: Partial<AgentScheduleRow>): AgentSchedu
     nextFireAt: new Date(Date.now() + 4 * MINUTE),
     expiresAt: null,
     lastError: null,
+    endNoticeKey: null,
     createdBy: null,
     createdBySessionId: ARMING_SESSION,
     metadata: {},

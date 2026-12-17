@@ -102,6 +102,7 @@ __metadata:
   resolution: "@aflow/aflow-executor-host@workspace:apps/aflow-executor-host"
   dependencies:
     "@aflow/executor-runtime": "workspace:*"
+    "@aflow/input-resolution": "workspace:*"
     "@aflow/lib": "workspace:*"
     "@aflow/observability": "workspace:*"
     "@aflow/payload-store": "workspace:*"
@@ -272,6 +273,18 @@ __metadata:
     "@aflow/redis": "workspace:*"
     "@aflow/schemas": "workspace:*"
     ajv: "npm:^8.20.0"
+    vitest: "npm:^4.1.12"
+  languageName: unknown
+  linkType: soft
+
+"@aflow/agent-client@workspace:*, @aflow/agent-client@workspace:packages/agent-client":
+  version: 0.0.0-use.local
+  resolution: "@aflow/agent-client@workspace:packages/agent-client"
+  dependencies:
+    "@aflow/run-view": "workspace:*"
+    "@aflow/schemas": "workspace:*"
+    typescript: "npm:^5.9.3"
+    vite: "npm:7.3.8"
     vitest: "npm:^4.1.12"
   languageName: unknown
   linkType: soft
@@ -552,6 +565,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aflow/platform-artifacts@workspace:packages/platform-artifacts"
   dependencies:
+    "@aflow/ai-client": "workspace:*"
     "@aflow/applet-runtime": "workspace:*"
     "@aflow/schemas": "workspace:*"
     vitest: "npm:^4.1.12"
@@ -703,6 +717,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aflow/web-product@workspace:packages/web-product"
   dependencies:
+    "@aflow/agent-client": "workspace:*"
     "@aflow/applet-runtime": "workspace:*"
     "@aflow/design-system": "workspace:*"
     "@aflow/platform-artifacts": "workspace:*"
@@ -714,7 +729,7 @@ __metadata:
     "@types/react": "npm:^19.3.0"
     "@types/react-dom": "npm:^19.3.0"
     "@xyflow/react": "npm:^12.12.1"
-    dompurify: "npm:^3.4.18"
+    dompurify: "npm:^3.5.0"
     elkjs: "npm:^0.12.1"
     esbuild: "npm:^0.28.2"
     jsdom: "npm:^30.1.3"
@@ -4599,14 +4614,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cross-spawn@npm:7.1.0":
-  version: 7.1.0
-  resolution: "cross-spawn@npm:7.1.0"
+"cross-spawn@npm:7.1.1":
+  version: 7.1.1
+  resolution: "cross-spawn@npm:7.1.1"
   dependencies:
     path-key: "npm:^3.1.0"
     shebang-command: "npm:^2.0.0"
     which: "npm:^2.0.1"
-  checksum: 10c0/7da3139f52a5f4dd6855a671c36534d2a46c2a4924a26ec058b57c0a0b444090fe0b7dd03617d50bd866bce65404878d40860b7f6d97d0d3e6d8ffc6e0c7d11f
+  checksum: 10c0/00f2f11c442b7e921e84f1a0948c93fd5fab5d6d4578bf380fa42241c7e9d4fd4ed94596ef2e4dd9175478acff6ea3d5a2689d2a1ce763637b931952da934ad7
   languageName: node
   linkType: hard
 
@@ -4880,15 +4895,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dompurify@npm:^3.4.18":
-  version: 3.4.18
-  resolution: "dompurify@npm:3.4.18"
+"dompurify@npm:^3.5.0":
+  version: 3.5.1
+  resolution: "dompurify@npm:3.5.1"
   dependencies:
     "@types/trusted-types": "npm:^2.0.7"
   dependenciesMeta:
     "@types/trusted-types":
       optional: true
-  checksum: 10c0/03c96d4e04ce6588014d008c09bb80e97dc1f905acc28d0be0cf14ea6974f788f5706cac409a5b7b7a73831dbce15ac7ca68c6fe08b2e1522254f06ce6647e87
+  checksum: 10c0/5c61504ed2f7ecb45b5f095926dcc0df1fd1115874269707b7c1adf72a12d30a94b6a8a3d5696822b7e0aa8e85e1da1322b0d86d1f7f7050ad486403cd5a1d81
   languageName: node
   linkType: hard
 
@@ -10696,9 +10711,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"vite@npm:7.3.7":
-  version: 7.3.7
-  resolution: "vite@npm:7.3.7"
+"vite@npm:7.3.8":
+  version: 7.3.8
+  resolution: "vite@npm:7.3.8"
   dependencies:
     esbuild: "npm:^0.27.0 || ^0.28.0"
     fdir: "npm:^6.5.0"
@@ -10747,7 +10762,7 @@ __metadata:
       optional: true
   bin:
     vite: bin/vite.js
-  checksum: 10c0/6a3f868a33b849383e29c4e39550155563cf0522b5b6504ab60ff5e44dd07ad472ff87a4d5d2c08f1f70cc6602357f95c38d27371b7612d84801cb790f325a7e
+  checksum: 10c0/e08583f065ca3bfd5620120d04829dcc1dd11af0807ddce64fa3fb3fec553179bed95903c64895d164537f97ca91604eecb287221ff5aeaf26438f807880e7a8
   languageName: node
   linkType: hard
 

@@ -1,6 +1,7 @@
 /**
- * A coding harness's browser tools, as a stdio MCP server with no browser of
- * its own (Plan 320 D11).
+ * A coding harness's MCP server as a relay with nothing behind it of its own:
+ * the browser's tools (Plan 320 D11), and the `aflow` bridge's (Plan 328 D1).
+ * One file serves both; the executor names the server and its ended text.
  *
  * The executor copies this file into the run's scratch directory and names it
  * in the MCP configuration the harness is started with, so it runs inside the
@@ -17,15 +18,23 @@
  * Node's standard library only: it runs from a directory where nothing else
  * of this repository can be resolved.
  *
- * argv: <tools.json> <request pipe> <response pipe>
+ * argv: <tools.json> <request pipe> <response pipe> <server name> <ended text>
  */
 import { constants, openSync, readFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 
-const [toolsPath, requestPath, responsePath] = process.argv.slice(2);
-if (toolsPath === undefined || requestPath === undefined || responsePath === undefined) {
-  process.stderr.write('usage: harnessRelay.mjs <tools.json> <request pipe> <response pipe>\n');
+const [toolsPath, requestPath, responsePath, serverName, ENDED] = process.argv.slice(2);
+if (
+  toolsPath === undefined ||
+  requestPath === undefined ||
+  responsePath === undefined ||
+  serverName === undefined ||
+  ENDED === undefined
+) {
+  process.stderr.write(
+    'usage: harnessRelay.mjs <tools.json> <request pipe> <response pipe> <server name> <ended text>\n',
+  );
   process.exit(2);
 }
 
@@ -34,9 +43,6 @@ const tools = JSON.parse(readFileSync(toolsPath, 'utf8'));
 const toolNames = new Set(tools.map((tool) => tool.name));
 
 const FALLBACK_PROTOCOL_VERSION = '2025-06-18';
-const ENDED =
-  'The browser is no longer available: the harness run it belonged to has ended, or its ' +
-  'executor stopped.';
 
 let toExecutor;
 let fromExecutor;
@@ -54,7 +60,7 @@ try {
     writable: false,
   });
 } catch (error) {
-  process.stderr.write(`The browser relay could not reach the executor: ${String(error)}\n`);
+  process.stderr.write(`The ${serverName} relay could not reach the executor: ${String(error)}\n`);
   process.exit(1);
 }
 
@@ -88,7 +94,7 @@ function handle(message) {
             ? params.protocolVersion
             : FALLBACK_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'aflow-browser', version: '1.0.0' },
+        serverInfo: { name: serverName, version: '1.0.0' },
       },
     });
     return;

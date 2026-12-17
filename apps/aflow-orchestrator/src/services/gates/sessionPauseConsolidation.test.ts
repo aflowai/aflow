@@ -55,11 +55,17 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/applyStepSucceeded.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/agentDecisionRecovery.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/forceCompleteInFlightStep.ts',
+  // The watchdog's repair of a half-paused session routes once it commits.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
   // Agent-decision pauses (budget, guardrail, pause_for_input, decision-side
   // interrupt) return handled=true; applyResult's post-`handled` sweep routes
   // whatever state they left PAUSED.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/applyAgentDecision.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/guardrailEscalationPause.ts',
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/loopGuardPause.ts',
+  // A linked session resting between questions (Plan 351 P5). applyAgentDecision
+  // returns handled=true, and the sweep's reconcile reads the rest as an answer.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/linkedConversation.ts',
   // Pauses at session creation; startRun routes right after it returns.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/helpers/inputPause.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/startRun.ts',
@@ -69,6 +75,8 @@ const ALLOWED_PAUSE_WRITERS = new Set([
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/bubbleChildPause.ts',
   // Step-level PAUSED results consumed by applyResult's routing branch.
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/delegate.ts',
+  // agent.link.ask waits on its linked session as delegate.ts waits on a child.
+  'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/agentLinkAsk.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/helpers.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/resume.ts',
   'apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/runnerOutput.ts',
@@ -139,6 +147,8 @@ describe('session pause consolidation', () => {
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/scheduleStep.ts',
       // Watchdog / orphan-recovery / interrupt force-pause — no sweep.
       'apps/aflow-orchestrator/src/services/SessionOrchestrator/lifecycle/forceCompleteInFlightStep.ts',
+      // Watchdog / orphan-recovery repair of a half-paused session — no sweep.
+      'apps/aflow-orchestrator/src/services/SessionOrchestrator/scheduling/halfPausedSession.ts',
     ];
     const missing: string[] = [];
     for (const rel of mustRoute) {

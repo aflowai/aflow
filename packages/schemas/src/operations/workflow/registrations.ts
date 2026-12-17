@@ -1,4 +1,6 @@
+import type { z } from 'zod';
 import type { OperationRegistration } from '../../catalog/operationCatalog.js';
+import { emittedObjectFieldBounds } from './emittedFieldBounds.js';
 import type {
   WorkflowPutInputSchema as WorkflowPutInputSchemaT,
   WorkflowPutOutputSchema as WorkflowPutOutputSchemaT,
@@ -271,6 +273,7 @@ export function createWorkflowOperationRegistrations(
         '`/goal` and `/campaign/fields/{key}` paths. Definition-touching patches (tasks, ' +
         'outcomes, goal, campaign) are staged as a workflow_refinement proposal for operator ' +
         'review; metadata patches (budget, name, a status other than approved) apply directly. ' +
+        'The ops apply together to a copy, and the result is validated as a whole. ' +
         'Approving a skill is the operator\u2019s, never a patch.',
       tags: ['workflow', 'manage', 'patch'],
       idempotency: 'non_idempotent',
@@ -282,6 +285,7 @@ export function createWorkflowOperationRegistrations(
           'Renaming or retuning a single task without touching the rest',
           'Changing the skill goal (replace /goal) or a campaign field (/campaign/fields/{key})',
           'Adding a branch to a fork: add the task, then add /tasks/{source}/routes/- with { when: "output.<path> == <literal>", enable: [<new task>] }',
+          'Redesigning one task of a composed skill: pass recompose.task, a compose-skill draft task with that taskId, alone or with operations',
           'Making a skill call an API directly: add an operation task { type: "operation", operation: "api.http.call", inputBindings: { a: { kind: "run_input", path: "a" }, …six run inputs }, inputTemplate: { apiId, bindingId, url, method: "POST", body: { a: { "$bind": "a" }, … } } }',
         ],
         whenNotToUse: [
@@ -292,11 +296,12 @@ export function createWorkflowOperationRegistrations(
           'why is required on every patch. Say what you saw and what the change fixes. A definition patch shows it to the operator as the proposal\u2019s Reason. A metadata patch applies at once, stages no proposal, and returns it in the result',
           'Patch paths must start with "/" (e.g., "/budget/maxRuns"); a task may be addressed as /tasks/{taskId} or /tasks/{index} — a segment of digits is always an index',
           'Use expectedRevision to guard against concurrent writers',
+          'A refused definition patch names the task and the port or field it lacks. Add it in the same patch and send the whole patch again',
           'A definition patch this conversation staged can be withdrawn with learner.propose.withdraw while it is still proposed. A proposal another conversation staged is refused',
           'A single patch may not mix metadata (budget/status) with definition (tasks/goal/campaign)',
           'Identity campaign fields are immutable — their schema cannot be reshaped, only relabeled',
           'A task a route enables gets its guard and its dependency on the source from that route; give it no when of its own, and remove its route before removing it',
-          'Several inputs feeding one request body go through inputTemplate, not inputs: each input is an inputBindings entry and the template places it with { "$bind": "<key>" } (also $concat, $firstOf, $text, $length, $jsonBytes, $join, $json); the substituted template is exactly the op input, and a $bind naming neither an inputBindings entry nor an inputs key is refused',
+          'Several inputs feeding one request body go through inputTemplate, not inputs: each input is an inputBindings entry and the template places it with { "$bind": "<key>" } (also $concat, $firstOf, $text, $length, $jsonBytes, $join, $json, $truncate); the substituted template is exactly the op input, and a $bind naming neither an inputBindings entry nor an inputs key is refused',
           'Operations that run only as workflow steps, such as ai.decision.decide, are found with catalog.tool.search workflowSteps: true; a when that reads tasks.<id>.output.<path> is refused when the producer does not emit that path',
         ],
         minimalExampleInput: {
@@ -453,11 +458,16 @@ export function createWorkflowOperationRegistrations(
       // The seven-branch union was 1,578 chars of the emitted schema and carried
       // no descriptions — every branch repeated the same discriminator wrapper.
       // `mode` stays a real enum, because that is the part that constrains
-      // generation; the per-mode payload moves into prose. The authoritative
-      // shape for a given pause is `pause.pausedTaskInputContract`, delivered
-      // with the envelope at the point of use, and the description above already
-      // tells the agent to start from `suggestedResumeCall` rather than compose
-      // this by hand.
+      // generation; the rest of the per-mode payload moves into prose. The
+      // retry_failed_task CAS fields (`taskId`, `failedAt`, `attempt`) stay
+      // typed too, with bounds read from `inputZod` itself, so the tool gate
+      // refuses every value dispatch would refuse. Typing does not make them
+      // present: they stay optional here because only that mode needs them,
+      // and `inputZod` refuses a retry_failed_task call that omits one. The
+      // authoritative shape for a given
+      // pause is `pause.pausedTaskInputContract`, delivered with the envelope
+      // at the point of use, and the description above already tells the agent
+      // to start from `suggestedResumeCall` rather than compose this by hand.
       agentCollapsedFields: {
         resolution: {
           type: 'object',
@@ -474,6 +484,7 @@ export function createWorkflowOperationRegistrations(
                 'retry_failed_task',
               ],
             },
+            ...retryFailedTaskCasFields(WorkflowRunResumeInputSchema),
           },
           required: ['mode'],
           description:
@@ -693,12 +704,13 @@ export function createWorkflowOperationRegistrations(
       mutates: false,
       opTaskOnly: true,
       usage: {
-        oneLine: 'List the runs of a workflow started with one input equal to a value.',
+        oneLine: 'List the runs of a workflow started with the input values a query names.',
         whenToUse: [
           'Asking whether work on a branch is in flight before starting more on it — a publication whose `branch` is the branch, a commission whose `base` is',
           'Finding runs another conversation started on the same thing, whoever started them',
           'Asking whether a pull request’s plan node has work in flight — `servingNodeOfPullRequest`, read through the run ledger, since a skill never reads the plan through plan.*',
           'Finding the run that did one thing — the publication that pushed a commit: `succeeded` names the task that pushed and the task whose output names the commit',
+          'Finding a run started with several inputs at once — a review of one folder from one base: `input` as a list, every condition of which must hold',
         ],
         whenNotToUse: [
           'Reading what one run did — workflow.run.detail',
@@ -707,9 +719,12 @@ export function createWorkflowOperationRegistrations(
         ],
         pitfalls: [
           'The value is compared as the run was started with it: a branch given as `refs/heads/x` is not `x`.',
+          'A run input started absent holds no value, even where the workflow declares a default: name `null` in `oneOf` to list such a run as well.',
           "A run marked `own: false` is another conversation's. It is in flight all the same; leave it to that conversation.",
           'One page at most: `hasMore` says more match, and there is no cursor — narrow the status instead.',
           'An output named in `succeeded` is compared as it was recorded, with no conversion: a number is not its text.',
+          'An output may name `oneOf` in place of `equals`. A `null` among its values lists a run whose output holds nothing at that path as well.',
+          'Where what one input may hold depends on another, compare them together: `fields` (or `paths` for an output) with `oneOf` listing one value per field in each combination. Two separate conditions accept every pairing of their values.',
         ],
         minimalExampleInput: {
           slug: 'publish-local-changes',
@@ -1196,4 +1211,29 @@ export function createWorkflowOperationRegistrations(
       outputZod: WorkflowWaitOutputSchema,
     },
   ];
+}
+
+/** The retry_failed_task branch of the resume input's resolution union. */
+export function retryFailedTaskResolutionBranch(
+  resumeInput: typeof WorkflowRunResumeInputSchemaT,
+): z.AnyZodObject {
+  const branch = resumeInput
+    .innerType()
+    .shape.resolution.innerType()
+    .optionsMap.get('retry_failed_task');
+  if (branch === undefined) {
+    throw new Error('workflow.run.resume: the resolution union has no retry_failed_task branch');
+  }
+  return branch;
+}
+
+/** The CAS fields' emitted JSON Schema, read from the bounds `inputZod` sets on them. */
+function retryFailedTaskCasFields(
+  resumeInput: typeof WorkflowRunResumeInputSchemaT,
+): Record<string, Record<string, unknown>> {
+  return emittedObjectFieldBounds(retryFailedTaskResolutionBranch(resumeInput), [
+    'taskId',
+    'failedAt',
+    'attempt',
+  ]);
 }

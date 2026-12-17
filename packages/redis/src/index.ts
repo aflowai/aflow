@@ -94,6 +94,7 @@ export {
   releaseControlDispatchIdempotency,
   type StartRunIdempotencyClaim,
   addStepResult,
+  addHarnessBridgeCall,
   armRetentionCandidate,
   claimRetentionCandidates,
   computeAckedFrontier,
@@ -108,6 +109,7 @@ export {
   ackShardControlMessage,
   readShardStepResults,
   readShardPendingStepResults,
+  type ShardResultEntry,
   ackShardStepResult,
   batchAckShardStepResults,
   buildResultStreamSet,
@@ -178,6 +180,7 @@ export {
   setSessionStateIfAbsent,
   getSessionState,
   getSessionWorkflowExecution,
+  getSessionSpaceId,
   updateSessionState,
   casUpdateSessionRuntimeState,
   readSpaceContextGen,
@@ -213,6 +216,7 @@ export {
   atomicCreateSession,
   atomicCompleteStep,
   atomicScheduleStep,
+  pauseHalfPausedSession,
   addWaitingChild,
   removeWaitingChild,
   claimProjectionCandidates,
@@ -243,6 +247,8 @@ export {
   type SettleSessionMetadataResult,
   peekDueStepStallCandidates,
   refreshStepStallCandidate,
+  refreshHalfPausedSessionLook,
+  armStrandedHalfPausedSessionLook,
   dropStepStallCandidate,
   stepStallEarliestReapAtMs,
   stepStallNextCheckAtMs,
@@ -251,6 +257,7 @@ export {
   STEP_STARTED_DEAD_EXECUTOR_GRACE_MS,
   STEP_SCHEDULED_DEAD_EXECUTOR_GRACE_MS,
   STEP_DEADLINE_BACKSTOP_MS,
+  HALF_PAUSED_SESSION_GRACE_MS,
   type StepStallCandidate,
   peekDueDelegationSupervisionCandidates,
   refreshDelegationSupervisionCandidate,
@@ -345,6 +352,13 @@ export {
   publishMcpCatalogInvalidation,
   subscribeMcpCatalogInvalidation,
 } from './mcpCatalogCache.js';
+
+export {
+  markMcpBindingUnreachable,
+  clearMcpBindingUnreachable,
+  forgetMcpBindingsUnreachable,
+  readMcpUnreachable,
+} from './mcpReachability.js';
 
 export {
   type ProviderCredentialInvalidation,
@@ -455,6 +469,7 @@ export {
   markRunInactive,
   getActiveShardIds,
   reconcileActiveRuns,
+  readActiveRuns,
   getShardActiveRuns,
   getSystemLoad,
   type SystemLoad,
@@ -574,7 +589,9 @@ export {
 export * from './hostInventory.js';
 export * from './hostRequests.js';
 export * from './browserHandoff.js';
+export * from './harnessBridge.js';
 export * from './sessionResidue.js';
+export * from './agentLinkCalls.js';
 export {
   acquireRuntimeLease,
   countRuntimeRequests,

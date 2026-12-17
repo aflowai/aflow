@@ -111,6 +111,7 @@ export function recordingSlack(): RecordingSlack {
         ? Promise.resolve()
         : Promise.reject(slack.failReactions);
     },
+    parentOf: () => Promise.resolve(undefined),
     openSocketModeUrl: () => Promise.resolve('wss://example.invalid'),
   };
   return slack;
@@ -207,6 +208,9 @@ export function fakeApi(...items: ActionCenterItem[]): FakeApi {
     startConversation: () => Promise.reject(new Error('no conversation in a card test')),
     resumeConversation: () => Promise.reject(new Error('no conversation in a card test')),
     latestEvents: () => Promise.reject(new Error('no conversation in a card test')),
+    defaultSpaceId: () => Promise.reject(new Error('no conversation in a card test')),
+    runOperation: () => Promise.reject(new Error('no conversation in a card test')),
+    cancelSession: () => Promise.reject(new Error('no conversation in a card test')),
   };
   return api;
 }

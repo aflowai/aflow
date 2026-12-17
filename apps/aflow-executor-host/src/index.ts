@@ -51,7 +51,12 @@ import {
   readHostBrowserRequest,
   readHostFolderRequest,
 } from '@aflow/redis';
-import { HOST_HARNESS_CONCURRENCY_DEFAULT, HOST_KEEP_AWAKE_DEFAULT } from '@aflow/schemas';
+import {
+  BRIDGE_CALL_HOLD_ENV,
+  HOST_HARNESS_CONCURRENCY_DEFAULT,
+  HOST_KEEP_AWAKE_DEFAULT,
+  resolveBridgeCallHoldMs,
+} from '@aflow/schemas';
 
 import { executableResolves } from './probeEnv.js';
 import { executionPermitted, HOST_CHECK_CONCURRENCY_DEFAULT, loadHostPolicy } from './bindings.js';
@@ -67,9 +72,10 @@ import { executorStackPorts } from './browser/localPorts.js';
 import { browserSettingsInTurn } from './browser/workspaceSettings.js';
 import { createBrowserHandler } from './handlers/browserHandler.js';
 import { redisApprovalStore } from './browser/approvalStore.js';
+import { redisHarnessBridgeService } from './bridge/bridgeService.js';
 import { removeWorktree } from './worktree.js';
 import { createKeepAwake, describeKeepAwake } from './keepAwake.js';
-import { removeOrphanedCheckouts } from './handlers/harnessHandlers.js';
+import { removeOrphanedCheckouts } from './handlers/orphanedCheckouts.js';
 import { limitHostLanes } from './laneLimits.js';
 import {
   BROWSER_STEP_TYPE,
@@ -284,6 +290,12 @@ async function main(): Promise<void> {
             data: image,
           }),
       },
+      redisHarnessBridgeService({
+        redis,
+        subscriber: hostChannels,
+        payloadStore: resolved.store,
+        holdMs: resolveBridgeCallHoldMs(process.env[BRIDGE_CALL_HOLD_ENV]),
+      }),
     ),
   );
 

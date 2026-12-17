@@ -445,26 +445,34 @@ export const LearnerLearningRecordOutputSchema = z.object({
 export type LearnerLearningRecordOutput = z.infer<typeof LearnerLearningRecordOutputSchema>;
 
 // ============================================================================
-// learner.propose.withdraw — Coach retracts its own still-proposed change
+// learner.propose.withdraw — an agent retracts a still-proposed change
 // ============================================================================
 
 /**
- * When the Coach proposes an approximation (because the schema cannot
- * express its real fix), then correctly escalates to a platform_issue,
- * the stale approximation would stay open and confuse the operator. This op
- * lets the Coach retract its OWN still-`proposed` StagedChange; the finalize
- * coherence check teaches when to use it.
+ * An agent retracts a still-`proposed` StagedChange from its own side. The
+ * Coach may retract any agent's proposal. Any other agent retracts only those
+ * its own conversation proposed. The finalize coherence check teaches the
+ * Coach when to use it.
  */
 export const LearnerProposeWithdrawInputSchema = z.object({
   stagedChangeId: z.string().uuid(),
   /** Why the proposal is being retracted (e.g. superseded by a platform_issue). */
   reason: z.string().min(1).max(2000),
+  /**
+   * The still-proposed proposal that replaces this one, when one does. You
+   * must be able to withdraw that one too. Its card then links to this one.
+   * A proposal supersedes one earlier proposal only, so a replacement that
+   * already supersedes another is refused.
+   */
+  supersededBy: z.string().uuid().optional(),
 });
 export type LearnerProposeWithdrawInput = z.infer<typeof LearnerProposeWithdrawInputSchema>;
 
 export const LearnerProposeWithdrawOutputSchema = z.object({
   stagedChangeId: z.string().uuid(),
   status: z.literal('withdrawn'),
+  /** The proposal now recorded as replacing this one, when the call named one. */
+  supersededBy: z.string().uuid().optional(),
 });
 export type LearnerProposeWithdrawOutput = z.infer<typeof LearnerProposeWithdrawOutputSchema>;
 
@@ -549,6 +557,7 @@ export const LearnerOperationRegistrations: OperationRegistration[] = [
         'You filed a platform_issue for the same failure a pending refinement tried to approximate',
         'New evidence invalidated a proposal this conversation staged. The Coach may also withdraw one a prior conversation or another agent staged',
         'The operator asks you to take back a change you proposed with workflow.manage.patch in this conversation',
+        'You staged a corrected proposal. Withdraw the earlier one with supersededBy naming the new id, so its card links back',
       ],
       whenNotToUse: [
         'Reversing an operator decision — ratified/rejected/dismissed proposals are immutable',
@@ -556,6 +565,7 @@ export const LearnerOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         'Withdrawal is neutral — it does NOT teach via fingerprint suppression; re-propose properly when you know the right fix',
+        'A proposal supersedes one earlier proposal only. A supersededBy naming a proposal that already supersedes another is refused, so withdraw the second earlier one without supersededBy',
       ],
       minimalExampleInput: {
         stagedChangeId: '00000000-0000-0000-0000-000000000000',

@@ -70,18 +70,18 @@ type StagedChange = {
 
 ### StagedChange kinds (high-level)
 
-| Kind                    | Typical author    | What it does                                                                          |
-| ----------------------- | ----------------- | ------------------------------------------------------------------------------------- |
-| `skill_compose`         | `compose-skill`   | Lands a brand-new skill bundle (workflow + manifest + evals + activation) atomically. |
-| `capability_binding`    | `bind-capability` | Binds (or removes) an external API / MCP capability.                                  |
-| `directive_amendment`   | Coach / operator  | Amends governance directives (constitutional rules).                                  |
-| `workflow_refinement`   | Coach             | Targeted patches to an existing skill's workflow (replace task, raise budget, etc.).  |
-| `workflow_block`        | Coach / operator  | Quarantines a misbehaving skill from activation.                                      |
-| `context_strategy`      | Coach             | Promotes a curated context bundle for a task.                                         |
-| `learning_merge`        | Coach             | Merges a new lesson into a task's learnings slot.                                     |
-| `pattern_flag`          | Coach             | Flags a recurring failure pattern for operator attention.                             |
-| `eval_criterion_change` | Coach / operator  | Adds, removes, or updates an eval criterion.                                          |
-| `platform_issue`        | Coach             | Read-only diagnostic targeting a platform-owned skill (e.g., `compose-skill` itself). |
+| Kind                    | Typical author              | What it does                                                                                                                                                                                         |
+| ----------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill_compose`         | `compose-skill`             | Lands a brand-new skill bundle (workflow + manifest + evals + activation) atomically.                                                                                                                |
+| `capability_binding`    | `bind-capability`           | Binds (or removes) an external API / MCP capability.                                                                                                                                                 |
+| `directive_amendment`   | Coach / operator            | Amends governance directives (constitutional rules).                                                                                                                                                 |
+| `workflow_refinement`   | Coach                       | Targeted patches to an existing skill's workflow (replace task, raise budget, etc.).                                                                                                                 |
+| `workflow_block`        | Coach / operator            | Quarantines a misbehaving skill from activation.                                                                                                                                                     |
+| `context_strategy`      | Coach                       | Promotes a curated context bundle for a task.                                                                                                                                                        |
+| `learning_merge`        | Coach                       | Merges a new lesson into a task's learnings slot.                                                                                                                                                    |
+| `pattern_flag`          | Coach                       | Flags a recurring failure pattern for operator attention.                                                                                                                                            |
+| `eval_criterion_change` | Coach / Helmsman / operator | Adds, removes, or updates an eval criterion. The Helmsman stages one with `eval.criterion.propose`. No proposal changes an operator-authored criterion. The operator edits it in the Skill Designer. |
+| `platform_issue`        | Coach                       | Read-only diagnostic targeting a platform-owned skill (e.g., `compose-skill` itself).                                                                                                                |
 
 ### StagedChange ops (concrete change set)
 
@@ -89,7 +89,7 @@ A single `StagedChange` carries one or more typed `ops`. Examples (discriminated
 
 - Task graph: `update_task_goal`, `add_task`, `remove_task`, `reorder_tasks`, `update_task_dependencies`, `update_task_context_spec`.
 - Workflow-level: `update_outcome_threshold`, `update_activation_hint`, `add_trigger_pattern`, `update_iteration_policy`, `promote_context_strategy`, `block_workflow`, `unblock_workflow`, `flag_pattern`.
-- Eval: `eval.criterion.add`, `eval.criterion.remove`, `eval.criterion.update`.
+- Eval: `eval.criterion.add`, `eval.criterion.remove`, `eval.criterion.update`. A `workflow.manage.patch` that drops a campaign field carries an `eval.criterion.remove` for every criterion reading it.
 - Skill: `skill_compose` (new bundle).
 - Capability: `capability.definition.upsert`, `capability.binding.remove`.
 - Directives: `amend_directives`.
@@ -122,7 +122,7 @@ A single `StagedChange` carries one or more typed `ops`. Examples (discriminated
 | `workflow.manage.get`    | Fetch a skill's workflow + ledger summary (recent runs, best score, learnings, budget).                  |
 | `workflow.manage.patch`  | RFC 6902 patch on workflow-level metadata (raise `budget.maxRuns`, mark abandoned, etc.).                |
 
-`workflow.manage.put` only creates a workflow, as a draft; it never replaces one, and no agent operation approves one. Refinements go through `workflow.manage.patch` → StagedChanges so the rationale and the operator's approval are recorded. Every patch carries a required `why`. A definition patch stores it as the proposal's Reason, which the operator reads on the card. A metadata patch applies at once and returns it in the result. The conversation that staged a proposal can take it back with `learner.propose.withdraw`.
+`workflow.manage.put` only creates a workflow, as a draft; it never replaces one, and no agent operation approves one. Refinements go through `workflow.manage.patch` → StagedChanges so the rationale and the operator's approval are recorded. Every patch carries a required `why`. A definition patch stores it as the proposal's Reason, which the operator reads on the card. A metadata patch applies at once and returns it in the result. The conversation that staged a proposal can take it back with `learner.propose.withdraw`, with a reason, while it is still `proposed`. The withdrawal rule lives in one place, `handleWithdrawProposal` in `apps/aflow-orchestrator/src/services/SessionOrchestrator/handlers/inlineOps/coachWithdrawProposal.ts`. The Coach may withdraw any agent's proposal. Any other agent withdraws only what its own conversation proposed. No agent withdraws an operator-authored proposal, and ratified and rejected decisions stay immutable. The operator's REST routes ratify, reject and dismiss, and none of them withdraws.
 
 ## Common patterns
 

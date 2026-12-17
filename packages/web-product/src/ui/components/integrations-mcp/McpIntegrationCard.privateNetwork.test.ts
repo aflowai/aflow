@@ -76,6 +76,7 @@ const BINDING: McpServerBindingSummary = {
   cachedToolNames: null,
   sessionMetadata: null,
   enabled: true,
+  unreachable: null,
   createdAt: '2026-10-30T12:00:00.000Z',
   updatedAt: '2026-10-30T12:00:00.000Z',
 };

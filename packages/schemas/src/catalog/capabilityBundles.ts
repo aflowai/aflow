@@ -248,6 +248,13 @@ export const CAPABILITY_BUNDLES: readonly CapabilityBundle[] = [
     capabilityGroupIds: ['model.runtime'],
   },
   {
+    id: 'session_turns',
+    label: 'Session turns',
+    hint: 'Read the turns a session of this space recorded, with their token counts, costs and tool names. Never what a turn said.',
+    tier: 'on_demand',
+    capabilityGroupIds: ['session.turns'],
+  },
+  {
     id: 'model_measurement',
     label: 'Model measurement',
     hint: 'Measure which reasoning efforts a catalog model accepts, against its provider with the key this space stores. Spends tokens on every call.',
@@ -281,10 +288,11 @@ export const CAPABILITY_BUNDLES: readonly CapabilityBundle[] = [
     hint: 'Read a skill’s golden dataset and run measurement batches over it.',
     tier: 'on_demand',
     // The agent-permitted slice only (Plan 269 D7): dataset reads, draft
-    // promotion, batch launch and comparison. Every dataset or label WRITE is
+    // promotion, staging criterion changes for ratification, batch launch and
+    // comparison. Every dataset or label WRITE is
     // an operator-only server route with no operation behind it, so there is
     // nothing here for a bundle to offer.
-    capabilityGroupIds: ['eval.dataset', 'eval.case', 'eval.batch'],
+    capabilityGroupIds: ['eval.dataset', 'eval.case', 'eval.criterion', 'eval.batch'],
   },
   {
     id: 'guardrails',
@@ -671,6 +679,12 @@ export function withGuaranteedReadOps<T extends ShedableCatalogConfig>(
  * placement made the cap something an operator can ask to exceed: the settings
  * panel quotes it, the write guard refuses against it, and the assembler throws
  * past it. A second copy would let those three disagree.
+ *
+ * No provider limit or measurement backs the number, so it bounds only what a
+ * settings panel or platform config pins. A core MCP server's tools do not
+ * count against it: a host app's full ops surface reaches its agent, bounded
+ * by schema size (`MAX_CORE_MCP_SCHEMA_TOKENS`, or the Helmsman's pinned
+ * budget) rather than by count.
  */
 export const MAX_PINNED_TOOLS = 50;
 

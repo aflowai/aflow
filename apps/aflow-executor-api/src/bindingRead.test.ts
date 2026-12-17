@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { PayloadStore } from '@aflow/payload-store';
-import { successWithData } from '@aflow/executor-runtime';
+import { successWithData, type ExecutorContext } from '@aflow/executor-runtime';
+import type { PayloadRef } from '@aflow/schemas';
 import type { Redis } from '@aflow/redis';
 import type { Database } from '@aflow/database';
 const { resolve, simulate, live } = vi.hoisted(() => ({
@@ -122,4 +123,18 @@ it('throws on GitHub 5xx so a later wake can retry', async () => {
     }),
   );
   await expect(readBindingEndpoint(deps, 'github', 'getPullRequest', {})).rejects.toThrow();
+});
+
+it('answers payload reads and existence for its own input alone', async () => {
+  resolve.mockRejectedValue(new Error('stop after the context is built'));
+  await expect(readBindingEndpoint(deps, 'github', 'getPullRequest', {})).rejects.toThrow();
+  const ctx = resolve.mock.calls[0]?.[2] as ExecutorContext;
+  const other = 'gs://payload-bucket/other.json' as PayloadRef;
+  await expect(ctx.readPayload(ctx.job.inputRef)).resolves.toMatchObject({
+    apiId: 'github',
+    endpointId: 'getPullRequest',
+  });
+  await expect(ctx.payloadExists(ctx.job.inputRef)).resolves.toBe(true);
+  await expect(ctx.readPayload(other)).rejects.toThrow('No payload');
+  await expect(ctx.payloadExists(other)).resolves.toBe(false);
 });

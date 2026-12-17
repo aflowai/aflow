@@ -12,6 +12,7 @@ import {
   deriveResolverPolicy,
   isResolverAllowed,
   AgentDefinitionSchema,
+  type HarnessIntegrationDeclaration,
   MAX_INLINE_DEFINITION_BYTES,
   projectTargetColumns,
   SessionStatusSchema,
@@ -33,6 +34,7 @@ import type {
   SimulationRunInput,
   SessionMetadata,
   RunTrigger,
+  HostContext,
 } from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 import {
@@ -48,6 +50,8 @@ export {
   type PostRoomMessageResponse,
 } from './sessionRoomPost.js';
 import type { AppContext } from './context.js';
+import { hostContextDispatchFields } from './hostContext.js';
+import { refuseChatMismatch } from './chatScope.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
@@ -77,6 +81,7 @@ import {
 import { recordAdmissionReject } from '@aflow/observability';
 import { dispatchResume, loadParkedStepWaitersForSession } from '@aflow/cybernetic-runtime';
 import { createSessionTailService } from './sessionTail.js';
+import { timelineReadsFor, type SessionTimelineReads } from './sessionTimeline.js';
 import { scanStepStatuses, STEP_STATUS_PAGE_SIZE } from './sessionDebugSteps.js';
 
 // ============================================================================
@@ -124,6 +129,7 @@ export interface StartSessionRequest {
   activatedByPerson: boolean;
   /** Whether the user is interacting via voice (set when mode='voice') */
   voiceMode?: boolean | undefined;
+  chatId?: string | undefined;
   actorContext?: ActorContext | undefined;
   clientMessageId?: string | undefined;
   /**
@@ -175,6 +181,9 @@ export interface ResumeSessionRequest {
   actorContext?: ActorContext | undefined;
   /** Whether the user is interacting via voice (mutable per-turn) */
   voiceMode?: boolean | undefined;
+  /** What the user is looking at as they send this message (Plan 348 §5). */
+  hostContext?: HostContext | undefined;
+  chatId?: string | null | undefined;
   clientMessageId?: string | undefined;
   /**
    * Whether a person sets the run going with this request: true only for a
@@ -362,6 +371,7 @@ export interface InlineAgentConfig {
     onSuccess?: { next: Array<{ stepId: string; priority: number }> } | undefined;
     onFailure?: { next: Array<{ stepId: string; priority: number }> } | undefined;
   }>;
+  harnessIntegrations?: HarnessIntegrationDeclaration[] | undefined;
 }
 
 export function buildInlineAgentDefinition(config: InlineAgentConfig): AgentDefinition {
@@ -393,6 +403,9 @@ export function buildInlineAgentDefinition(config: InlineAgentConfig): AgentDefi
       if (!first) throw new Error('Flow config must have at least one step');
       return config.startStepId ?? first.stepId;
     })(),
+    ...(config.harnessIntegrations !== undefined
+      ? { harnessIntegrations: config.harnessIntegrations }
+      : {}),
   };
 
   for (let i = 0; i < flowDefinition.steps.length - 1; i++) {
@@ -1030,6 +1043,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           traceId,
           idempotencyKey,
           ...(request.spaceId ? { spaceId: request.spaceId } : {}),
+          ...(request.chatId ? { chatId: request.chatId } : {}),
           lastUpdatedAt: now,
         };
         await setSessionState(redis, queuedState);
@@ -1070,6 +1084,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           ...(request.trigger ? { trigger: request.trigger } : {}),
           activatedByPerson: request.activatedByPerson,
           ...(request.voiceMode ? { voiceMode: true } : {}),
+          ...(request.chatId ? { chatId: request.chatId } : {}),
           ...(request.actorContext ? { actorContext: request.actorContext } : {}),
           ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
           ...(request.simulationRunInput ? { simulationRunInput: request.simulationRunInput } : {}),
@@ -1129,6 +1144,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
       }
 
       const state = stateResult.state;
+      refuseChatMismatch(request.sessionId, state.chatId, request.chatId);
       if (state.status !== 'PAUSED') {
         throw new Error(`Run ${request.sessionId} is not paused`);
       }
@@ -1185,6 +1201,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
         traceId: traceId as TraceId,
         ...(request.actorContext ? { actorContext: request.actorContext } : {}),
         ...(request.voiceMode !== undefined ? { voiceMode: request.voiceMode } : {}),
+        ...(await hostContextDispatchFields(payloadStore, request)),
         ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
         ...(request.activatedByPerson !== undefined
           ? { activatedByPerson: request.activatedByPerson }
@@ -1286,17 +1303,23 @@ function createRealSessionService(ctx: AppContext): SessionService {
         throw new Error('Redis required for run execution. Set REDIS_URL.');
       }
 
-      // Guard: only cancel RUNNING or QUEUED runs (not PAUSED/WAITING_ON_CHILD/FAILED/terminal)
-      const stateResult = await getSessionStateSafe(redis, request.tenantId, request.sessionId);
+      // A PAUSED run is cancellable: a question nobody will answer must not
+      // hold its conversation open. Its hot state may have aged out of Redis
+      // while it waited, so it is restored first, as a resume restores it,
+      // or the orchestrator would refuse the cancel as a run it cannot find.
+      let stateResult = await getSessionStateSafe(redis, request.tenantId, request.sessionId);
+      if (!stateResult.ok) {
+        const rehydrated = await rehydratePausedRun(
+          redis,
+          dbTyped,
+          request.tenantId,
+          request.sessionId,
+        );
+        if (rehydrated) stateResult = { ok: true, state: rehydrated };
+      }
       if (stateResult.ok) {
         const s = stateResult.state.status;
-        if (
-          s === 'CANCELLED' ||
-          s === 'SUCCEEDED' ||
-          s === 'FAILED' ||
-          s === 'PAUSED' ||
-          s === 'WAITING_ON_CHILD'
-        ) {
+        if (s === 'CANCELLED' || s === 'SUCCEEDED' || s === 'FAILED' || s === 'WAITING_ON_CHILD') {
           const err = new Error(`Run ${request.sessionId} cannot be cancelled: status is ${s}`);
           Object.assign(err, { statusCode: 409, currentStatus: s });
           throw err;
@@ -2032,9 +2055,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
  * Create a session service based on the application context.
  * Uses mock service when no database is available.
  */
-export function createSessionService(ctx: AppContext): SessionService {
-  if (ctx.isMock || !ctx.db) {
-    return createMockSessionService();
-  }
-  return createRealSessionService(ctx);
+export function createSessionService(ctx: AppContext): SessionService & SessionTimelineReads {
+  const base = ctx.isMock || !ctx.db ? createMockSessionService() : createRealSessionService(ctx);
+  return { ...base, ...timelineReadsFor(ctx) };
 }

@@ -8,12 +8,15 @@ import {
   HarnessProfileSchema,
   requireProfile,
   type HarnessProfile,
-  type HarnessMcpServer,
+  type HarnessMcpConfig,
 } from '../harnessProfiles.js';
 
 /** A server as a browser turn hands it over, at a configuration path. */
-function mcpAt(configPath: string): HarnessMcpServer {
-  return { name: 'browser', command: '/usr/bin/node', args: ['relay.mjs'], configPath };
+function mcpAt(configPath: string): HarnessMcpConfig {
+  return {
+    servers: [{ name: 'browser', command: '/usr/bin/node', args: ['relay.mjs'] }],
+    configPath,
+  };
 }
 
 function profile(overrides: Partial<HarnessProfile> = {}): HarnessProfile {

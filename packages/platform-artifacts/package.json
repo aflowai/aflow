@@ -26,6 +26,7 @@
     "@aflow/schemas": "workspace:*"
   },
   "devDependencies": {
+    "@aflow/ai-client": "workspace:*",
     "@aflow/applet-runtime": "workspace:*",
     "vitest": "^4.1.12"
   }

@@ -28,6 +28,7 @@ import { createWorkflowHumanTaskSource } from '../sources/workflowHumanTaskSourc
 import { withTenantSchema, resolveWorkflowForRunRevision } from '@aflow/database';
 import { ActionCenterResolveError, type ActionCenterContext } from '../types.js';
 import { projectActionCenterItem } from '../authz.js';
+import { ActionCenterItemSchema, PAUSE_INSTRUCTION_MAX_CHARS } from '@aflow/schemas';
 
 const TENANT_ID = '00000000-0000-0000-0000-000000000001';
 const SPACE_ID = '00000000-0000-0000-0000-000000000002';
@@ -139,6 +140,20 @@ describe('workflowHumanTaskSource — listOpen', () => {
 
     const items = await makeSource().listOpen(ctx());
     expect(items).toHaveLength(0);
+  });
+
+  it('builds an item the response schema carries at the longest pauseInstruction a task holds', async () => {
+    const pauseInstruction = 'x'.repeat(PAUSE_INSTRUCTION_MAX_CHARS);
+    vi.mocked(withTenantSchema).mockResolvedValueOnce([joinedRow()]);
+    vi.mocked(resolveWorkflowForRunRevision).mockResolvedValueOnce({
+      workflow: { tasks: [{ ...humanApproveTaskDef(), pauseInstruction }] },
+    } as never);
+
+    const items = await makeSource().listOpen(ctx());
+    const item = projectActionCenterItem(ctx(), items[0]!);
+    expect(item.summary.length).toBeGreaterThan(2_000);
+    expect(item.summary.startsWith(pauseInstruction)).toBe(true);
+    expect(ActionCenterItemSchema.safeParse(item).success).toBe(true);
   });
 
   it('maps collect intent to human_input kind', async () => {

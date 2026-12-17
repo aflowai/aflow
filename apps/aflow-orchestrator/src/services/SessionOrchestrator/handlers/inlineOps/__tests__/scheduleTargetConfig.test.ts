@@ -45,6 +45,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('@aflow/database', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@aflow/database')>();
   const tx = {
+    execute: () => Promise.resolve([]),
     select: () => ({
       from: () => ({
         where: () => ({

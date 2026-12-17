@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { type ComposedLanes, MAX_PINNED_TOOLS, getOperation } from '@aflow/schemas';
-import { HELMSMAN_DISCOVERY_PRESET } from './cyberneticAgents.js';
-import { resolveHelmsmanCapabilities, estimateOperationTokens } from './helmsmanCapabilities.js';
+import { HELMSMAN_PINNED_FLOOR, HELMSMAN_DISCOVERY_PRESET } from './cyberneticAgents.js';
+import {
+  HELMSMAN_COUNTED_PIN_MIN_CALLS,
+  resolveHelmsmanCapabilities,
+  estimateOperationTokens,
+  withCountedPins,
+} from './helmsmanCapabilities.js';
 const local: ComposedLanes = {
   edition: 'community-local',
   hostLane: 'present',
@@ -10,12 +15,14 @@ const local: ComposedLanes = {
 };
 
 describe('Helmsman capability resolution', () => {
-  it('prices the actual local defaults and keeps only the steering memory and skill reads pinned', () => {
+  it('prices the actual local defaults and pins only the basics', () => {
     const result = resolveHelmsmanCapabilities(local);
-    expect(result.coreOperations).toContain('host.harness.run');
-    expect(result.coreOperations).toContain('workflow.manage.get');
-    expect(result.coreOperations).toContain('catalog.skill.search');
+    expect([...result.coreOperations].sort()).toEqual([...HELMSMAN_PINNED_FLOOR].sort());
     for (const id of [
+      'host.harness.run',
+      'workflow.manage.get',
+      'workflow.run.resume',
+      'memory.store.query',
       'memory.store.put',
       'memory.context.remember',
       'ui.artifact.render',
@@ -94,6 +101,14 @@ describe('Helmsman capability resolution', () => {
     expect(result.coreOperations).not.toContain('memory.store.get');
     expect(result.coreOperations.some((id) => id.startsWith('memory.run_output.'))).toBe(true);
   });
+  it('keeps an operation the operator pins on the surface, outside the basics rule', () => {
+    const pinned = resolveHelmsmanCapabilities(local, {
+      operationPlacements: { 'host.harness.run': 'always_on', 'workflow.manage.get': 'always_on' },
+    });
+    expect(pinned.coreOperations).toContain('host.harness.run');
+    expect(pinned.coreOperations).toContain('workflow.manage.get');
+    for (const id of HELMSMAN_PINNED_FLOOR) expect(pinned.coreOperations).toContain(id);
+  });
   it('allows smaller operation choices while off at group level revokes every member', () => {
     const selected = resolveHelmsmanCapabilities(local, {
       operationPlacements: { 'memory.store.put': 'always_on' },
@@ -107,5 +122,61 @@ describe('Helmsman capability resolution', () => {
     expect(off.coreOperations).not.toContain('memory.store.put');
     expect(off.offOperationIds.has('memory.store.put')).toBe(true);
     expect(off.discoverableOperationIds).not.toContain('memory.store.put');
+  });
+});
+
+describe('withCountedPins', () => {
+  const surface = {
+    coreOperations: [...HELMSMAN_PINNED_FLOOR],
+    promotableOperations: ['workflow.wait', 'workflow.run.detail', 'plan.node.update'],
+  };
+
+  it('pins promotable tools called at least the minimum, most-called first, after the floor', () => {
+    const pinned = withCountedPins(
+      surface,
+      new Map([
+        ['workflow.run.detail', HELMSMAN_COUNTED_PIN_MIN_CALLS],
+        ['workflow.wait', HELMSMAN_COUNTED_PIN_MIN_CALLS + 3],
+        ['plan.node.update', HELMSMAN_COUNTED_PIN_MIN_CALLS - 1],
+        ['agent.control.delegate', 9],
+      ]),
+    );
+    expect(pinned.coreOperations).toEqual([
+      ...HELMSMAN_PINNED_FLOOR,
+      'workflow.wait',
+      'workflow.run.detail',
+    ]);
+    expect(pinned.promotableOperations).toEqual(surface.promotableOperations);
+    expect(pinned.countedOperations).toEqual(['workflow.wait', 'workflow.run.detail']);
+  });
+
+  it('names no counted pin for an operation the floor already pins', () => {
+    const pinned = withCountedPins(
+      { ...surface, promotableOperations: [...surface.promotableOperations, 'memory.store.get'] },
+      new Map([['memory.store.get', HELMSMAN_COUNTED_PIN_MIN_CALLS + 1]]),
+    );
+    expect(pinned.coreOperations).toEqual([...HELMSMAN_PINNED_FLOOR]);
+    expect(pinned.countedOperations).toEqual([]);
+  });
+
+  it('treats a tool the operator pinned as already pinned, ahead of counted pins', () => {
+    const pinned = withCountedPins(
+      surface,
+      new Map([
+        ['workflow.wait', HELMSMAN_COUNTED_PIN_MIN_CALLS],
+        ['workflow.run.detail', HELMSMAN_COUNTED_PIN_MIN_CALLS + 3],
+      ]),
+      { operationPlacements: { 'workflow.wait': 'always_on' } },
+    );
+    expect(pinned.coreOperations).toEqual([
+      ...HELMSMAN_PINNED_FLOOR,
+      'workflow.wait',
+      'workflow.run.detail',
+    ]);
+    expect(pinned.countedOperations).toEqual(['workflow.run.detail']);
+  });
+
+  it('keeps the floor alone with no call history', () => {
+    expect(withCountedPins(surface, new Map()).coreOperations).toEqual([...HELMSMAN_PINNED_FLOOR]);
   });
 });

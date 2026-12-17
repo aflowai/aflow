@@ -14,6 +14,8 @@ import { useState } from 'react';
 import { Button, Column, Row, Text, Textarea } from '@aflow/design-system';
 import type { PlanNode, PlanNodeStatus, PlanTreeNode } from '@aflow/schemas';
 import { planCardDecidePrefill } from '../../lib/plan-card.js';
+import type { PlanNodeAction } from '../../lib/plan-node-guide.js';
+import { WithConsequence } from './PlanNodeGuide.js';
 
 /** What the operator asks of one node: close it, against the revision they read. */
 export interface PlanNodeCloseRequest {
@@ -135,28 +137,40 @@ export function PlanNodeCloseControl({
 
   const copyFor = (status: 'done' | 'dropped') =>
     CLOSING_COPY[status === 'done' && node.kind === 'decide' ? 'decide' : status];
+  const actionFor = (status: 'done' | 'dropped'): PlanNodeAction =>
+    status === 'dropped'
+      ? openUnder
+        ? 'drop_branch'
+        : 'drop'
+      : node.kind === 'decide'
+        ? 'decide'
+        : 'mark_done';
 
   if (choosing === null) {
     return (
-      <Row gap="xs" align="center">
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            onChoose('done');
-          }}
-        >
-          {copyFor('done').open}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            onChoose('dropped');
-          }}
-        >
-          {openUnder ? 'Drop branch' : copyFor('dropped').open}
-        </Button>
+      <Row gap="sm" align="start" wrap>
+        <WithConsequence action={actionFor('done')}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              onChoose('done');
+            }}
+          >
+            {copyFor('done').open}
+          </Button>
+        </WithConsequence>
+        <WithConsequence action={actionFor('dropped')}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              onChoose('dropped');
+            }}
+          >
+            {openUnder ? 'Drop branch' : copyFor('dropped').open}
+          </Button>
+        </WithConsequence>
       </Row>
     );
   }
@@ -245,26 +259,30 @@ export function PlanNodeCloseControl({
           {error}
         </Text>
       )}
-      <Row gap="xs" align="center">
-        <Button
-          size="sm"
-          variant={choosing === 'dropped' ? 'danger' : 'primary'}
-          loading={pending}
-          disabled={
-            pending ||
-            shown === undefined ||
-            closedNow !== undefined ||
-            (choosing === 'done' && outcome.length === 0)
-          }
-          onClick={() => {
-            void submit();
-          }}
-        >
-          {choosing === 'dropped' && openUnder ? 'Drop branch' : copy.confirm}
-        </Button>
-        <Button size="sm" variant="ghost" disabled={pending} onClick={reset}>
-          Cancel
-        </Button>
+      <Row gap="sm" align="start" wrap>
+        <WithConsequence action={actionFor(choosing)}>
+          <Button
+            size="sm"
+            variant={choosing === 'dropped' ? 'danger' : 'primary'}
+            loading={pending}
+            disabled={
+              pending ||
+              shown === undefined ||
+              closedNow !== undefined ||
+              (choosing === 'done' && outcome.length === 0)
+            }
+            onClick={() => {
+              void submit();
+            }}
+          >
+            {choosing === 'dropped' && openUnder ? 'Drop branch' : copy.confirm}
+          </Button>
+        </WithConsequence>
+        <WithConsequence action="cancel">
+          <Button size="sm" variant="ghost" disabled={pending} onClick={reset}>
+            Cancel
+          </Button>
+        </WithConsequence>
       </Row>
     </Column>
   );

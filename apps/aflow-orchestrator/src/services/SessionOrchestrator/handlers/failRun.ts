@@ -24,6 +24,11 @@ import {
   isDelegationUpsertFailure,
 } from './enqueueDelegationCompletion.js';
 
+/** `alreadyLogged`: the caller has written the error line for this failure. */
+export interface FailRunOptions {
+  alreadyLogged?: boolean;
+}
+
 export async function failRun(
   redis: Redis,
   tenantId: string,
@@ -31,6 +36,7 @@ export async function failRun(
   errorCode: string,
   errorMessage: string,
   classification?: AflowError['classification'],
+  options: FailRunOptions = {},
 ): Promise<void> {
   const { updateSessionState, appendSessionEvent, markSessionDirty, markRunInactive } =
     await import('@aflow/redis');
@@ -75,11 +81,17 @@ export async function failRun(
     ? toFailedRunDisplay(aflowError, { runId, includeDebug: true })
     : toFailedRunDisplayFromUnknown(new Error(errorMessage), { runId, includeDebug: true });
 
-  logOrchestratorError(`[failRun] Run ${runId} failed [${errorCode}]`, aflowError ?? errorMessage, {
-    tenantId,
-    runId,
-    ...(classification ? { errorClassification: classification } : {}),
-  });
+  if (options.alreadyLogged !== true) {
+    logOrchestratorError(
+      `[failRun] Run ${runId} failed [${errorCode}]`,
+      aflowError ?? errorMessage,
+      {
+        tenantId,
+        runId,
+        ...(classification ? { errorClassification: classification } : {}),
+      },
+    );
+  }
 
   const failEvent: SessionEvent = {
     eventId: crypto.randomUUID(),

@@ -12,7 +12,7 @@ import type { AflowError } from '@aflow/schemas';
 import { markRunInactive } from '@aflow/redis';
 import type { PayloadStore } from '@aflow/payload-store';
 import type { HarnessDeps } from '../cybernetic/WorkflowRunHarness.js';
-import { failRun } from './handlers/failRun.js';
+import { failRun, type FailRunOptions } from './handlers/failRun.js';
 import { createForceCompleteInFlightStep } from './lifecycle/forceCompleteInFlightStep.js';
 import { createInterruptRun } from './lifecycle/interruptRun.js';
 import { createCancelRun } from './lifecycle/cancelRun.js';
@@ -23,6 +23,7 @@ import type { SessionOrchestratorBindings } from './lifecycle/context.js';
 import { createRecoverOrphanedSessions } from './scheduling/recovery.js';
 import { createScheduleStep } from './scheduling/scheduleStep.js';
 import { createApplyResult } from './scheduling/applyResult.js';
+import { createHandleHarnessBridgeCall } from '../harnessBridge/calls.js';
 import { createProcessDueTimers } from './scheduling/timers.js';
 import type { GuardrailGate } from '../GuardrailGate/index.js';
 import type { ManifestService } from '../ManifestService.js';
@@ -81,9 +82,10 @@ export function createSessionOrchestrator(deps: {
     errorCode: string,
     errorMessage: string,
     classification?: AflowError['classification'],
+    options?: FailRunOptions,
   ): Promise<void> {
     guardrailGate?.cleanupRun(tenantId, runId);
-    await failRun(redis, tenantId, runId, errorCode, errorMessage, classification);
+    await failRun(redis, tenantId, runId, errorCode, errorMessage, classification, options);
     await markRunInactive(redis, tenantId, runId).catch(() => {});
     manifestService?.updateStatus(runId, tenantId, 'FAILED');
   }
@@ -132,5 +134,6 @@ export function createSessionOrchestrator(deps: {
     retryRun,
     processDueTimers,
     recoverOrphanedSessions,
+    handleHarnessBridgeCall: createHandleHarnessBridgeCall(orchestratorBindings),
   };
 }

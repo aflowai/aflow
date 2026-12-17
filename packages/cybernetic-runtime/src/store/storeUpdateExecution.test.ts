@@ -310,11 +310,15 @@ const updateSkillCatalogEntry = vi.hoisted(() =>
     activationStatus: 'active',
     missingCapabilities: [] as string[],
     droppedFieldAdvisories: [],
+    removedEvalCriteria: [],
   })),
+);
+const previewSkillCatalogEvalRemovals = vi.hoisted(() =>
+  vi.fn(async (): Promise<Array<Record<string, unknown>>> => []),
 );
 vi.mock('../stagedChange/skillCatalogUpdate.js', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, updateSkillCatalogEntry };
+  return { ...orig, updateSkillCatalogEntry, previewSkillCatalogEvalRemovals };
 });
 
 const installSkillCatalogEntry = vi.hoisted(() =>
@@ -339,9 +343,27 @@ vi.mock('./connectorUpdate.js', async (importOriginal) => {
 
 const publishApiCatalogInvalidation = vi.hoisted(() => vi.fn());
 const publishMcpCatalogInvalidation = vi.hoisted(() => vi.fn());
+const bumpSpaceContextGen = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@aflow/redis', async (importOriginal) => {
   const orig = (await importOriginal()) as Record<string, unknown>;
-  return { ...orig, publishApiCatalogInvalidation, publishMcpCatalogInvalidation };
+  return {
+    ...orig,
+    publishApiCatalogInvalidation,
+    publishMcpCatalogInvalidation,
+    bumpSpaceContextGen,
+  };
+});
+
+const applyBundledAgents = vi.hoisted(() =>
+  vi.fn(async () => ({
+    installedAgentSlugs: [] as string[],
+    skippedAgentSlugs: [] as string[],
+    warnings: [] as string[],
+  })),
+);
+vi.mock('../stagedChange/applyBundledAgents.js', async (importOriginal) => {
+  const orig = (await importOriginal()) as Record<string, unknown>;
+  return { ...orig, applyBundledAgents };
 });
 
 const githubAnswers = vi.hoisted(() => new Map([['fingerprint', { state: 'ok' }]]));
@@ -811,6 +833,7 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
       activationStatus: 'active',
       missingCapabilities: [],
       droppedFieldAdvisories: [advisory],
+      removedEvalCriteria: [],
     });
 
     const result = await update({
@@ -844,6 +867,162 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
     expect(bundleRow?.installed_version).toBe(2);
   });
 
+  it('an agent the update writes moves the space context generation after commit', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+    applyBundledAgents.mockResolvedValueOnce({
+      installedAgentSlugs: ['test-skill-a'],
+      skippedAgentSlugs: [],
+      warnings: [],
+    });
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.updatedArtifacts).toContainEqual({
+      artifactType: 'agent',
+      artifactKey: 'test-skill-a',
+      action: 'installed',
+    });
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('a skill the update writes moves the space context generation after commit', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(
+      result.response.updatedArtifacts.filter((artifact) => artifact.artifactType === 'agent'),
+    ).toEqual([]);
+    expect(
+      result.response.updatedArtifacts.some((artifact) => artifact.artifactType === 'skill'),
+    ).toBe(true);
+    expect(bumpSpaceContextGen).toHaveBeenCalledOnce();
+    expect(bumpSpaceContextGen).toHaveBeenCalledWith(expect.anything(), TENANT_ID, SPACE_ID);
+  });
+
+  it('an update that writes no skill and no agent leaves the space context generation alone', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      mode: 'keep',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.updatedArtifacts).toEqual([]);
+    expect(bumpSpaceContextGen).not.toHaveBeenCalled();
+  });
+
+  it('tells the operator of each eval criterion the update removed with its campaign field', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    store.installs.push(installedRow('_test-skill-a', 1));
+    updateSkillCatalogEntry.mockResolvedValueOnce({
+      outcome: 'updated',
+      skillId: 'test-skill-a',
+      revision: 2,
+      activationStatus: 'active',
+      missingCapabilities: [],
+      droppedFieldAdvisories: [],
+      removedEvalCriteria: [
+        {
+          name: 'gross-exposure-within-cap',
+          scope: 'task',
+          taskId: 'record',
+          fields: ['maxGrossExposurePct'],
+          operatorOwned: false,
+        },
+      ],
+    });
+
+    const result = await update({
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) =>
+        catalogId === 'test-two-skill-bundle'
+          ? entryAtVersion(catalogId, 2)
+          : getCatalogEntry(catalogId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected success');
+    expect(result.response.advisories).toEqual([
+      {
+        code: 'eval_criterion_removed_with_field',
+        dimension: 'eval_linkage',
+        severity: 'advisory',
+        criterionName: 'gross-exposure-within-cap',
+        taskId: 'record',
+        field: 'maxGrossExposurePct',
+        detail:
+          "The update removed eval criterion 'gross-exposure-within-cap' from /evals/test-skill-a/suite.json. " +
+          'It read campaign field "maxGrossExposurePct", which this version no longer declares.',
+        fixHint:
+          'Add a criterion that reads a declared field where the check still matters, through eval.criterion.propose.',
+      },
+    ]);
+  });
+
+  it('announces each eval criterion the update would delete before it writes', async () => {
+    store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
+    previewSkillCatalogEvalRemovals.mockImplementation(async (_ctx: unknown, bundle: unknown) =>
+      (bundle as { workflow: { slug: string } }).workflow.slug === 'test-skill-a'
+        ? [
+            {
+              name: 'gross-exposure-within-cap',
+              scope: 'task',
+              taskId: 'record',
+              fields: ['maxGrossExposurePct'],
+              operatorOwned: false,
+            },
+          ]
+        : [],
+    );
+    const before = structuredClone(store.installs);
+
+    const result = await executeStoreUpdatePreview({
+      db: fakeTx as never,
+      tenantId: TENANT_ID,
+      spaceId: SPACE_ID,
+      catalogId: 'test-two-skill-bundle',
+      entryResolver: (catalogId) => entryAtVersion(catalogId, 2),
+    });
+    previewSkillCatalogEvalRemovals.mockImplementation(async () => []);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('preview failed');
+    expect(result.response.evalCriterionRemovals).toEqual([
+      {
+        skillSlug: 'test-skill-a',
+        criterionName: 'gross-exposure-within-cap',
+        taskId: 'record',
+        fields: ['maxGrossExposurePct'],
+        operatorOwned: false,
+      },
+    ]);
+    expect(updateSkillCatalogEntry).not.toHaveBeenCalled();
+    expect(store.installs).toEqual(before);
+  });
+
   it('refuses to overwrite a user-authored same-slug skill the store never installed', async () => {
     store.installs.push(installedRow('test-two-skill-bundle', 1, 'bundle'));
     store.installs.push(installedRow('_test-skill-a', 1));
@@ -854,6 +1033,7 @@ describe('executeStoreUpdate — bundle member-wise dispatch', () => {
       activationStatus: 'active',
       missingCapabilities: [],
       droppedFieldAdvisories: [],
+      removedEvalCriteria: [],
     });
     installSkillCatalogEntry.mockResolvedValueOnce({
       outcome: 'slug_conflict',

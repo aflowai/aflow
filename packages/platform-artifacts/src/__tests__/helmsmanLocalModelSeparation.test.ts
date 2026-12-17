@@ -60,14 +60,15 @@ describe('the model runtime is Helmsman’s, never a Runner’s (Plan 323 D10)',
     }
   });
 
-  it('pins the status read on the local edition, and composes neither in the hosted one', () => {
+  it('offers both on demand on the local edition, and composes neither in the hosted one', () => {
     const helmsman = catalogOf('cybernetic-helmsman');
     const authored = {
       coreOperations: helmsman.coreOperations,
       promotableOperations: helmsman.allowedOperationIds,
     };
     const local = composeHelmsmanSurface(authored, LOCAL);
-    expect(local.coreOperations).toContain(MODEL_RUNTIME_STATUS_OPERATION_ID);
+    expect(local.coreOperations.filter(isLocalModelOperation)).toEqual([]);
+    expect(local.promotableOperations).toContain(MODEL_RUNTIME_STATUS_OPERATION_ID);
     expect(local.promotableOperations).toContain(MODEL_RUNTIME_CHANGE_OPERATION_ID);
     const hosted = composeHelmsmanSurface(authored, HOSTED);
     expect(

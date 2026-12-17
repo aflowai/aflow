@@ -194,12 +194,13 @@ export const HostOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         "The review is the caller's, and the diff is applied whole or not at all — there is no keeping only the part that was read.",
-        "A commission's change goes in as its `patchRef`, never as its `patch` text: that copy is for reading and is cut short on a large diff. `patch` is for a diff the operator hands over.",
+        "A commission's change goes in as its `patchRef`, never as its `patch` text: that copy is for reading and is cut short on a large diff. In a flow, a `$ref` resolves to the diff text, so give `patch` a `$ref` to the result's `patchRef`.",
         'Without `commit` the patch changes the working tree in place, where the operator is a second writer.',
         'A diff whose base has moved fails in `clean` mode rather than applying approximately. That is the point.',
         '`merge` can leave conflict markers in the working tree. The files carrying them come back in `conflicts`.',
         'Paths inside a repository `.git` are refused, whatever the diff says.',
         'An existing branch is appended to only when `commit.baseSha` is its head. A branch that moved since the commission started refuses the append rather than merging it — commission the fix again from the branch.',
+        'A branch that has moved on from `baseSha` to a head whose files already hold the change refuses the append, whichever commit put the change there, because the change would land twice. Publish that branch as it stands, with no `patchRef` or `patch`.',
       ],
     },
   },
@@ -311,6 +312,8 @@ export const HostOperationRegistrations: OperationRegistration[] = [
     agentCollapsedFields: {
       browser:
         'Optional browser setup. Read catalog.tool.list for host.harness.run before supplying this object.',
+      capabilities:
+        'Optional integration grants for the harness. Read catalog.tool.list for host.harness.run before supplying this object.',
     },
     semanticDescription:
       'Delegate a whole task over the files in a connected folder to a harness installed on ' +
@@ -342,6 +345,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
         'A fix to a branch its base has moved past is commissioned with `mergeFrom: origin/<base>` and published with the sha the commission reported in `merge.from` as `commit.mergeFrom`; the branch then carries one merge commit holding the fix',
         'A smoke test or a brief look, with `maxTurns` naming how many turns brief means',
         "Pinning the model for a run that has a reason to — a comparison, a cost ceiling, a capability the default lacks; otherwise leave it out, and the run gets the model the operator configured for that harness on the machine, or the harness's own default when none is",
+        'A harness that must call a bound API, such as reading an account or placing a paper order: name the binding and its endpoint ids in `capabilities.integrations`. The harness calls them as tools of its `aflow` server, and each call is a step under this one',
         "A UI that should be looked at in a browser: `browser: { profile: 'ephemeral' }`, the default choice, which holds no sign-ins and reaches the harness's allowed domains plus, with `preview: true`, the folder's preview at `previewUrl` — the commit the run started from, never the run's own edits, so a change is seen working in its review's preview — or else the dev-server ports the operator declared for that harness on this machine",
       ],
       whenNotToUse: [
@@ -358,6 +362,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
         "A patch made from a `base` is relative to that base, not the folder's HEAD: publish it with the run's `baseSha`, onto the branch it started from or onto a new branch, which is created at that base.",
         'A harness only runs if the operator configured it on that machine; the id here cannot introduce one. Omitted, it resolves to the one offered machine-side — the space context lists them.',
         "The run takes the folder's `sandbox` posture, which `host.binding.inspect` shows. Under both the harness runs in the machine's sandbox and writes only its checkout, never the folder or its `.git`. `open` reaches every host but this machine; `confined` reaches only the hosts its profile allows. Under neither does it reach a server on the machine's loopback, and on macOS it cannot listen on loopback either. `blockedDomains` names every host it could not reach, and `boundaryNote` says whether that stopped the run or only narrowed it.",
+        "A write through `capabilities` passes the space's write gate as an agent's write does. A write the gate holds for an operator's approval is refused with `BRIDGE_WRITE_NEEDS_APPROVAL` and does not run, because a harness cannot wait for the approval yet. Grant only the endpoints the task needs, because the harness may call each one it is given.",
         'The folder must be a git repository with at least one commit — the run needs a base to diff against.',
         `A machine runs only so many coding agents at once — the number its operator set, ${String(HOST_HARNESS_CONCURRENCY_DEFAULT)} unless they chose another. A run past it waits for one to end rather than being refused; it is scheduled, not started, while it waits, and its \`timeoutMs\` and its duration count from when it starts.`,
         'A `maxTurns` budget the task cannot meet ends the run with whatever the harness had reached, and that result is still validated against `outputSchema` — a budget too small for the task fails the step rather than returning a partial answer.',
@@ -561,7 +566,7 @@ export const HostOperationRegistrations: OperationRegistration[] = [
     semanticDescription:
       'Run the checks the operator declared for a connected repository — one command, set on ' +
       'their machine — in a detached checkout of one commit, with the folder’s installed ' +
-      "dependencies linked so nothing is installed, under the folder's sandbox posture, " +
+      "dependencies copied in so nothing is installed, under the folder's sandbox posture, " +
       'and report whether they passed, with the end of what they printed. The commit and the ' +
       'base it is measured against reach the command as `AFLOW_CHECK_SHA` and ' +
       '`AFLOW_CHECK_BASE`. The checkout is removed afterwards; the folder, its working tree ' +

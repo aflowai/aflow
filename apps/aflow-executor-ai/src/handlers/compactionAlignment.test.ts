@@ -198,7 +198,7 @@ describe('extractNoteReadPointers — round-trip with the note builder', () => {
     });
 
     expect(extractNoteReadPointers(note)).toEqual([
-      { path: '/run/outputs/cxA_0/data', toolName: 'memory.store.query' },
+      { path: '/run/outputs/cxA_0', view: 'outline', toolName: 'memory.store.query' },
     ]);
   });
 
@@ -327,16 +327,12 @@ describe('triggerCompaction — §4.8 alignment across a double compaction', () 
     )) as CompactionArtifact;
     const refs1 = (artifact1.pinnedState.activeRefs ?? []).map((r) => r.ref);
     expect(refs1).toEqual(
-      expect.arrayContaining([
-        '/run/outputs/cx2_0/data',
-        '/run/outputs/cx3_0/data',
-        '/run/outputs/cx4_0/data',
-      ]),
+      expect.arrayContaining(['/run/outputs/cx2_0', '/run/outputs/cx3_0', '/run/outputs/cx4_0']),
     );
     // ...and the restore note renders them as read pointers, not bare $refs.
     const restoreText1 = await textOfAtomRef(mem, restores1[0]!);
     expect(restoreText1).toContain(
-      "memory.store.get { path: '/run/outputs/cx2_0/data', view: 'outline' }",
+      "memory.store.get { path: '/run/outputs/cx2_0', view: 'content' }",
     );
     expect(restoreText1).not.toContain('"$ref": "/run/outputs/');
 
@@ -396,15 +392,11 @@ describe('triggerCompaction — §4.8 alignment across a double compaction', () 
     expect(artifact2.parentArtifactRef).toBeDefined();
     const refs2 = (artifact2.pinnedState.activeRefs ?? []).map((r) => r.ref);
     expect(refs2).toEqual(
-      expect.arrayContaining([
-        '/run/outputs/cx2_0/data',
-        '/run/outputs/cx3_0/data',
-        '/run/outputs/cx4_0/data',
-      ]),
+      expect.arrayContaining(['/run/outputs/cx2_0', '/run/outputs/cx3_0', '/run/outputs/cx4_0']),
     );
     const restoreText2 = await textOfAtomRef(mem, restores2[0]!);
     expect(restoreText2).toContain(
-      "memory.store.get { path: '/run/outputs/cx3_0/data', view: 'outline' }",
+      "memory.store.get { path: '/run/outputs/cx3_0', view: 'content' }",
     );
 
     // The opening instruction is pinned through both compactions.

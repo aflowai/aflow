@@ -10,6 +10,7 @@ import { z } from 'zod';
  * - step: authored graph step, routed via normal onSuccess edges
  * - run_step: virtual tool, synthesized as dynamic step via handleRunStepInline
  * - delegate: sub-agent delegation via agent.control.delegate
+ * - agent_link: a question to another space's agent via agent.link.ask (Plan 351)
  */
 export const AgentToolLoweringSchema = z.enum([
   'step',
@@ -17,13 +18,22 @@ export const AgentToolLoweringSchema = z.enum([
   'delegate',
   'api_call',
   'mcp_call',
+  'agent_link',
 ]);
 export type AgentToolLowering = z.infer<typeof AgentToolLoweringSchema>;
 
-/** Pinned/virtual cap pressure (pinned = MAX_TOTAL_TOOLS, virtual = MAX_VIRTUAL_TOOLS). */
+/**
+ * Pinned/virtual cap pressure (pinned = MAX_TOTAL_TOOLS, virtual = MAX_VIRTUAL_TOOLS).
+ * A core MCP server's tools are outside the pinned cap, so `pinnedUsed`
+ * leaves them out and `coreMcpUsed` counts them. The search and promote tools
+ * a turn adds only to reach the space's other MCP bindings count there too.
+ * A Runner grant's MCP tools and
+ * a connected machine's local MCP tools stay in `pinnedUsed`.
+ */
 export const ToolSurfaceScopeSchema = z.object({
   pinnedUsed: z.number().int().nonnegative(),
   pinnedMax: z.number().int().nonnegative(),
+  coreMcpUsed: z.number().int().nonnegative().optional(),
   virtualUsed: z.number().int().nonnegative(),
   virtualMax: z.number().int().nonnegative(),
   schemaTokensUsed: z.number().int().nonnegative().optional(),

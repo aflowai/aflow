@@ -133,6 +133,7 @@ export const GITHUB_FORGE_FIELD_NAMES: readonly string[] = [
   'per_page',
   'pull_number',
   'required_status_checks',
+  'run_attempt',
   'startup_failure',
   'timed_out',
   'total_count',

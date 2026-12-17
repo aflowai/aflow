@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: [
     'src/index.ts',
+    'src/agentClient/index.ts',
     'src/artifact/index.ts',
     'src/runtime/index.ts',
     'src/utils/index.ts',

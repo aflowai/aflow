@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
-import type { PostInstallTask } from '@aflow/schemas';
+import type { PostInstallTask, WithheldActionCenterItem } from '@aflow/schemas';
 
 import { useApi } from '../components/providers.js';
 import { useApiQuery } from './useApiQuery.js';
@@ -12,12 +12,14 @@ import { readProposalReadFailure } from '../lib/proposal-read-failure.js';
 import {
   attentionCount,
   partitionLanes,
+  withheldAttentionCount,
   type ActionCenterLanes,
 } from './use-action-center-lanes.js';
 import type { ActionCenterItem, CoachProposalExtension } from './use-action-center-types.js';
 import {
   isWhole,
   itemsStructuralSharing,
+  mergeWithheld,
   snapshotPayload,
   withItems,
   type ItemsPayload,
@@ -64,12 +66,20 @@ export interface ActionCenterCounts {
   highPriority: number;
   /**
    * Items a human can act on right now (approvals + inputs + connections +
-   * proposals from any source but the Coach), from `attentionCount`.
+   * proposals from any source but the Coach), from `attentionCount`, plus
+   * the withheld entries `withheld` counts.
    * Attention badges use this, never `total` — informational
    * kinds (coach_activity, trigger_armed, platform_issue) would show counts with
    * nothing to do.
    */
   actionable: number;
+  /**
+   * Withheld approvals, inputs and connections that wait on this reader and
+   * whose work has not ended, from `withheldAttentionCount`. No card shows
+   * them, but each may hold a run paused, so `actionable` and the Pending
+   * badge count them.
+   */
+  withheld: number;
 }
 
 export interface ActionCenterResolveResult {
@@ -99,6 +109,12 @@ export interface UseActionCenterResult {
    */
   listIsWhole: boolean;
 
+  /**
+   * Items the server could not send as cards, each with its id, kind and
+   * reason. The Action Center names them so a missing card is visible.
+   */
+  withheld: WithheldActionCenterItem[];
+
   /** Convenience lanes — derived from `items`. */
   lanes: {
     /** `human_approval` items (paused-step gates, compute egress, etc.). */
@@ -109,6 +125,8 @@ export interface UseActionCenterResult {
     notices: ActionCenterItem[];
     /** `needs_oauth_consent` items (Plan 185 §9.3 — "Connect {provider}"). */
     connections: ActionCenterItem[];
+    /** Open items whose work has ended without them. Not counted. */
+    stale: ActionCenterItem[];
   };
 
   /** Counts mirror of `lanes.length` plus high-priority subset. */
@@ -307,7 +325,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
     // before we write. Fire-and-forget left a narrow window where a
     // late-resolving fetch could still slip through; the IIFE shape
     // closes it without blocking the broker event loop.
-    const unsubSnapshot = broker.subscribeSnapshot(spaceId, (items) => {
+    const unsubSnapshot = broker.subscribeSnapshot(spaceId, (items, withheld) => {
       // Read before the await: the list rests on the stream that sent it.
       const stream = broker.currentStream(spaceId);
       void (async () => {
@@ -317,7 +335,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
         });
         queryClientRef.current.setQueryData<ItemsPayload>(
           itemsQueryKey(spaceId),
-          snapshotPayload(items, stream),
+          snapshotPayload(items, stream, withheld),
         );
         lastReconcileAtRef.current = Date.now();
       })();
@@ -325,10 +343,16 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
 
     // Insert / update: merge by id into the cached list. Authoritative
     // payload (the event ships full items), so no follow-up refetch.
-    const unsubUpdate = broker.subscribeItemsUpdate(spaceId, (updates) => {
+    // An item the delta withholds leaves the cards and joins the withheld list.
+    const unsubUpdate = broker.subscribeItemsUpdate(spaceId, (updates, withheld) => {
       queryClientRef.current.setQueryData<ItemsPayload>(itemsQueryKey(spaceId), (prev) => {
         const prevItems = prev?.items ?? [];
-        return withItems(prev, mergeItems(prevItems, updates));
+        const withheldIds = new Set(withheld.map((w) => w.id));
+        return withItems(
+          prev,
+          mergeItems(prevItems, updates).filter((it) => !withheldIds.has(it.id)),
+          mergeWithheld(prev?.withheld, { served: updates, withheld }),
+        );
       });
     });
 
@@ -340,6 +364,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
         return withItems(
           prev,
           prevItems.filter((it) => !idSet.has(it.id)),
+          mergeWithheld(prev?.withheld, { closedIds: ids }),
         );
       });
     });
@@ -404,6 +429,10 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
 
   const items = useMemo<ActionCenterItem[]>(() => itemsQuery.data?.items ?? [], [itemsQuery.data]);
   const listIsWhole = isWhole(itemsQuery.data);
+  const withheld = useMemo<WithheldActionCenterItem[]>(
+    () => itemsQuery.data?.withheld ?? [],
+    [itemsQuery.data],
+  );
 
   const lanes = useMemo<ActionCenterLanes>(() => partitionLanes(items), [items]);
 
@@ -415,9 +444,11 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
   const mineLanes = useMemo<ActionCenterLanes>(() => partitionLanes(mine), [mine]);
 
   const counts = useMemo<ActionCenterCounts>(() => {
+    const withheldWaiting = withheldAttentionCount(withheld);
     const tally: ActionCenterCounts = {
       total: mine.length,
-      actionable: attentionCount(mineLanes),
+      actionable: attentionCount(mineLanes) + withheldWaiting,
+      withheld: withheldWaiting,
       byKind: {
         human_input: 0,
         human_approval: 0,
@@ -437,7 +468,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
       if (it.priority === 'high') tally.highPriority += 1;
     }
     return tally;
-  }, [mine, mineLanes]);
+  }, [mine, mineLanes, withheld]);
 
   // ---- status + last-error projection -------------------------------------
 
@@ -491,6 +522,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
             carrierFailure?: string;
             setupChecklist?: PostInstallTask[];
             item?: unknown;
+            withheld?: WithheldActionCenterItem;
           }
           let setupChecklist: PostInstallTask[] | undefined;
           let resolvedBody: ResolveBody | null = null;
@@ -515,6 +547,14 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
             const prevItems = prev?.items ?? [];
             if (resolution.kind === 'reassign') {
               const routed = (resolvedBody?.item ?? null) as ActionCenterItem | null;
+              const withheldNow = resolvedBody?.withheld;
+              if (!routed && withheldNow) {
+                return withItems(
+                  prev,
+                  prevItems.filter((it) => it.id !== itemId),
+                  mergeWithheld(prev?.withheld, { withheld: [withheldNow] }),
+                );
+              }
               return withItems(
                 prev,
                 routed ? prevItems.map((it) => (it.id === itemId ? routed : it)) : prevItems,
@@ -529,7 +569,12 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
           return { ok: true, ...(setupChecklist !== undefined ? { setupChecklist } : {}) };
         }
         // Stale → 409 with latestItem in body. Other errors → message.
-        let body: { message?: unknown; error?: unknown; latestItem?: unknown } = {};
+        let body: {
+          message?: unknown;
+          error?: unknown;
+          latestItem?: unknown;
+          withheld?: WithheldActionCenterItem;
+        } = {};
         try {
           body = (await res.json()) as typeof body;
         } catch {
@@ -551,6 +596,18 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
           queryClientRef.current.setQueryData<ItemsPayload>(itemsQueryKey(spaceId), (prev) => {
             const prevItems = prev?.items ?? [];
             return withItems(prev, mergeItems(prevItems, [latest]));
+          });
+        } else if (body.withheld) {
+          // The item as it now stands does not fit a card, so it moves to the
+          // withheld list the Action Center names.
+          const withheldNow = body.withheld;
+          queryClientRef.current.setQueryData<ItemsPayload>(itemsQueryKey(spaceId), (prev) => {
+            const prevItems = prev?.items ?? [];
+            return withItems(
+              prev,
+              prevItems.filter((it) => it.id !== itemId),
+              mergeWithheld(prev?.withheld, { withheld: [withheldNow] }),
+            );
           });
         }
         setResolveStateById((s) => ({ ...s, [itemId]: 'error' }));
@@ -620,6 +677,7 @@ export function useActionCenter(spaceId: string | null): UseActionCenterResult {
   return {
     items,
     listIsWhole,
+    withheld,
     lanes,
     counts,
     status,

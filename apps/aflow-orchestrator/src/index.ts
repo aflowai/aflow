@@ -50,12 +50,14 @@ import { createControlConsumer } from './services/ControlConsumer.js';
 import { createResultConsumer } from './services/ResultConsumer.js';
 import { createWakeHold } from './services/wakeHold.js';
 import { createProjectionWorker } from './services/ProjectionWorker.js';
+import { closeRootRunConversations } from './services/SessionOrchestrator/handlers/linkedConversation.js';
 import { createManifestService } from './services/ManifestService.js';
 import { createSnapshotService } from './services/SnapshotService.js';
 import { randomUUID } from 'node:crypto';
 import { createShardManager } from './services/ShardManager.js';
-import { recoverShardRuns } from './services/RecoveryService.js';
+import { createShardAcquisitionHook } from './services/RecoveryService.js';
 import { ScheduleEvaluator } from './services/ScheduleEvaluator.js';
+import { createScheduleEndNotifier } from './services/scheduleEndNotice.js';
 import { startDelegationDrainLoop } from './services/SessionOrchestrator/handlers/delegationPendingDrain.js';
 import { sweepDelegationSupervision } from './services/SessionOrchestrator/handlers/delegationSupervisionSweep.js';
 import { createStreamRetentionTask } from './services/streamRetention.js';
@@ -200,17 +202,13 @@ async function main(): Promise<void> {
   const manifestRepo = manifestService.getRepository();
   const shardManager = createShardManager(redis, {
     instanceId: CONSUMER_NAME,
-    onShardsAcquired: async (shardIds) => {
-      const result = await recoverShardRuns({ redis, manifestRepo, snapshotService }, shardIds);
-      if (result.recovered > 0 || result.quarantined > 0) {
-        logger.info('Shard recovery complete', {
-          recovered: String(result.recovered),
-          quarantined: String(result.quarantined),
-          elapsedMs: String(result.elapsedMs),
-          shards: String(shardIds.length),
-        });
-      }
-    },
+    onShardsAcquired: createShardAcquisitionHook({
+      redis,
+      manifestRepo,
+      snapshotService,
+      // Read when a failed scan retries, long after the manager exists.
+      ownsShard: (shardId) => shardManager.ownsShard(shardId),
+    }),
   });
   // Published before any shard is acquired. Liveness is now the only thing that
   // defends ownership, so a process that is owner-of-record while absent from
@@ -345,6 +343,7 @@ async function main(): Promise<void> {
     sqlClient,
     db,
     instanceId: CONSUMER_NAME,
+    notifyEnding: createScheduleEndNotifier(harnessDeps),
   });
 
   const projectionRuntime = controlPlane.resolve('orchestrator.projection');
@@ -367,6 +366,8 @@ async function main(): Promise<void> {
             manifestService,
             payloadStore,
             completionSchedules: scheduleEvaluator,
+            closeLinkConversations: (tenantId, rootRunId, traceId) =>
+              closeRootRunConversations(redis, tenantId, rootRunId, traceId),
           },
           {
             intervalMs: projectionRuntime.intervalMs ?? 3000,

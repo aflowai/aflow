@@ -22,9 +22,11 @@ Ask in chat and say what should run and when. The Helmsman can arrange:
 
 A schedule runs as the person who created it, with that person's access.
 
+A schedule the Helmsman creates replaces an active schedule you created with the same target, the same name and the same trigger. The target is the agent a schedule starts or the run it resumes. The trigger is the kind of schedule, and for one that runs after another run, the agent it waits on. The replaced schedule is deleted, never fires again and leaves Triggers. A schedule another person created is never replaced, even with the same target and name. Schedules with different names coexist, even for one target. A repeating schedule and one that runs after another run coexist under one name, and so do two that wait on different agents. A paused or expired schedule is not replaced. To keep two schedules of one target side by side, give each its own name. An agent that schedules its own next run once is refused when that run lands within 5 minutes of an active schedule of the same agent. Two sessions of one agent would otherwise start together. The agent is told the schedule and its time, so it can pick another.
+
 ## Limits on schedules set up in chat
 
-A schedule the Helmsman creates fires at most once a minute and stops after 50 runs. A repeating one also ends after 30 days unless it is given a different end date. A schedule that has ended shows as **expired**; ask the Helmsman for a new one, or for a later end date when you set it up.
+A schedule the Helmsman creates fires at most once a minute. A repeating one runs until its end date, 30 days after it is set up unless it is given another, and has no limit on how many times it runs unless you ask for one. A schedule that runs when another agent finishes stops after 50 runs at most, or sooner if it is given a lower limit. Before a schedule reaches its end date or its limit, the conversation that set it up is told, so you can move the end date or lift the limit. A schedule that has ended shows as **expired**; ask the Helmsman for a new one, or for a later end date when you set it up.
 
 ## Reading the Triggers page
 
@@ -39,11 +41,20 @@ The **Workbench** beside the chat lists, under **Schedules**, the upcoming sched
 - **Pause** stops a schedule from firing; **Resume** starts it again.
 - **Delete** removes a schedule or a webhook and cannot be undone.
 
-Archiving a space pauses all its schedules and webhooks, and restoring it leaves them paused until you resume them.`,
+Archiving a space pauses all its schedules and webhooks, and restoring it leaves them paused until you resume them.
+
+## A conversation that wakes itself later
+
+An agent can also wake its own conversation later, for example "check the position again in 30 minutes" or "at 18:00". It writes what its next turn should read. When the time comes, that text appears in the chat as a message from **Wake**, and the agent answers it as it answers you. A wake is not a schedule. It is not listed under Triggers or in the Workbench, and it arrives once. It reaches only a conversation that is still open: a conversation that has ended is not woken. Ask the agent to cancel a wake it has set.`,
     editions: ['enterprise', 'community-local'],
     anchors: {
       routes: ['s/[space]/triggers', 's/[space]/chat'],
-      operations: ['agent.schedule.create', 'agent.schedule.update', 'api.webhook.upsert'],
+      operations: [
+        'agent.schedule.create',
+        'agent.schedule.update',
+        'agent.schedule.wake',
+        'api.webhook.upsert',
+      ],
     },
     related: ['what-is-a-skill', 'sessions-and-runs', 'run-failed-or-paused', 'what-is-a-space'],
     keywords: [
@@ -57,6 +68,8 @@ Archiving a space pauses all its schedules and webhooks, and restoring it leaves
       'automation',
       'pause schedule',
       'unattended',
+      'wake',
+      'check again later',
     ],
   },
 ];

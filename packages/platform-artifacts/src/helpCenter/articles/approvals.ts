@@ -22,8 +22,10 @@ export const APPROVALS_ARTICLES: readonly HelpArticleInput[] = [
 
 - **Approvals**: a write the agent wants to make, an approval a skill asks for as one of its steps, or another action that asks first. A write approval card has **Approve**, **Deny** and an optional reason.
 - **Plan steps**: a step of the space's plan that waits on you, from the moment it is blocked. **Pending approval · …** is a blocked step, with **Approve** to start it and **Drop** to leave it out. **Pending review · …** is a merge waiting for you to judge it, with **Close done** and **Drop**. At most 50 are listed, the newest first, and the **Plan** page holds the rest.
-- **Inputs**: a question a run is waiting for you to answer, and a decision the space's plan leaves to you — a step of kind **decide**, titled **Pending decision · …**. Write your choice and choose **Decide**; it is recorded as the step's outcome and the step is marked done, as it would be on the **Plan** page. If the Helmsman changed the question after you opened it, your answer is refused and the card shows the question as it now stands.
+- **Inputs**: a question a run is waiting for you to answer, and a decision the space's plan leaves to you — a step of kind **decide**, titled **Pending decision · …**. Write your choice and choose **Decide**; it is recorded as the step's outcome and the step is marked done, as it would be on the **Plan** page. If the Helmsman changed the question after you opened it, your answer is refused and the card shows the question as it now stands. Every input also has **Don’t answer**, even when the question only offers fixed choices. Choose it, add a reason if you like, then choose **Stop asking**. The agent is told you declined, and its run goes on or ends as the agent decides. A declined plan decision is dropped.
+- **No longer needed**: an item a paused conversation raised, whose run was cancelled after it asked, or whose conversation runs only on schedules that are all paused. It sits below everything else with the reason, and the header count leaves it out. You can still answer it, and a question still has **Don’t answer**. Cancelling a paused conversation also closes its open question as declined.
 - **Connections**: a **Connect** or **Reconnect** card when an integration needs you to sign in with an account, or a sign-in has expired.
+- **Requests that could not be shown**: a request too large or malformed to send as a card. A notice at the top of **Pending** gives its count, and lists each request's id, kind and reason. It cannot be answered here. Answer it from the run that asked for it. An approval, an input or a connection among them counts toward the Pending badge, the indicator and the count beside **Chat**. A proposal among them does not count. A request addressed to another person, or one that is no longer needed, does not count either. If the Helmsman brings one into the chat, its card says it is not shown as a card and points you to that run. A card whose text was too long is shown shortened instead.
 
 Proposals are changes an agent wants to make to skills, evaluations or integrations. Each sits in a section named for its source. **Coach review** holds the Coach's proposals, and every other source, such as **Helmsman patch**, has a section of its own. Proposals do not block a run. They wait for you to **Ratify**, **Reject** or **Dismiss** them.
 
@@ -129,7 +131,7 @@ On the local edition, the same card asks before the agent acts in a browser prof
     theme: 'approvals',
     question: 'Why do changes from the Coach or the Helmsman need my approval?',
     summary:
-      'Agents propose changes to what a space runs; a person decides. The Coach reviews completed skill runs and proposes improvements, and the Helmsman proposes new skills and integrations it drafts in chat. Each proposal waits in the Workbench, under its source, until you Ratify, Reject or Dismiss it. Its card lists who created it, its source, the reason, when, and the skill it changes. Ratifying applies the whole change or none of it. Rejecting, with a reason, tells the Coach not to keep proposing the same change. The Helmsman asks you before it ratifies anything for you.',
+      'Agents propose changes to what a space runs; a person decides. The Coach reviews completed skill runs and proposes improvements, and the Helmsman proposes new skills and integrations it drafts in chat. Each proposal waits in the Workbench, under its source, until you Ratify, Reject or Dismiss it. Its card lists its id, who created it, its source, the reason, when, and the skill it changes. A proposal that replaces an earlier one links to it. Ratifying applies the whole change or none of it. Rejecting, with a reason, tells the Coach not to keep proposing the same change. The Helmsman asks you before it ratifies anything for you.',
     body: `## Where
 
 The **Workbench** in **Chat**, opened from the yellow indicator in the page header. Each proposal sits under a heading that names its source, such as **Coach review** or **Helmsman patch**. The Helmsman can also show a proposal in the chat itself.
@@ -147,11 +149,13 @@ A proposal names its kind, for example:
 
 Under its title, a card lists where the proposal came from, one field to a line:
 
+- **ID**: the proposal's id, which an agent names when it acts on the proposal.
 - **Created by**: the conversation it came from, linked by its title. Without a title, the agent's role name or its id.
 - **Source**: **Coach review**, **Helmsman patch**, **Composed skill**, **Capability binding**, **Operator amendment** or **Platform issue**. A patch another agent made names that agent.
 - **Reason**: the reason, in the words of whoever proposed it.
 - **When**: when it was proposed.
 - **Target**: the skill it changes.
+- **Supersedes**: the earlier proposal this one replaces, linked to its card on the skill's **Proposals & Feedback** tab. It shows only when an agent withdrew the earlier proposal and named this one as its replacement.
 
 While a proposal is pending, the conversation that proposed it can withdraw it. The Coach can withdraw any proposal an agent made, including a Helmsman patch. No other conversation can withdraw it. A withdrawn card adds **Withdrawn by**, naming the agent that withdrew it, and the reason it gave.
 

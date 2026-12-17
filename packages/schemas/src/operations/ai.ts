@@ -695,7 +695,7 @@ export const AiOperationRegistrations: OperationRegistration[] = [
       ],
       minimalExampleInput: {
         prompt: 'Help the user plan a trip to Paris.',
-        model: 'haiku',
+        model: 'glm-flash',
       },
     },
     accessMode: 'write',

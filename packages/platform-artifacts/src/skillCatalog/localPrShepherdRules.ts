@@ -20,6 +20,13 @@ export const SHEPHERD_BUDGET_SPENT = 'abandon';
 /** The case a pass whose budget is spent hands to the Helmsman (Plan 345 C). */
 export const SHEPHERD_BUDGET_SPENT_CASE = 'budget_spent';
 
+/**
+ * The remedy a pass records where it re-ran the failed jobs and GitHub
+ * started no new attempt: it refused, gave no answer, or the run read after
+ * it showed none. It is also the case the next pass hands to the Helmsman.
+ */
+export const RERUN_STARTED_NOTHING = 'rerun_started_nothing';
+
 const GREEN = "state.checks.data.state == 'passing'";
 
 /**
@@ -39,6 +46,22 @@ function greenAnd(expression: string, reason: string): WorkflowRunDecideRule {
 function greenWait(expression: string, reason: string): WorkflowRunDecideRule {
   return { when: { allOf: [GREEN, expression] }, decision: 'wait', reason };
 }
+
+/**
+ * The publication that pushed the head found that its review could not
+ * finish, and decided the push itself from its evidence. That decision
+ * stands in for the verdict, as the operator's word at the push does, and the
+ * head still merges only on green. Read from the publication's run, never the
+ * pull request's body.
+ */
+const PUBLICATION_DECIDED_PUSH = [
+  GREEN,
+  "state.publication.incompleteReview == 'push'",
+  "state.publication.pushDecision == 'push'",
+];
+
+const MERGEABLE_UNKNOWN_REASON =
+  'Every condition to merge holds, but GitHub has not yet said whether the head merges into its base as the base stands now: no merge is asked for on a guess. The pull request is read again next pass.';
 
 /**
  * The rules that end a pass on a case they cannot act on — GitHub refused,
@@ -167,6 +190,30 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   // A head the publication's push sent as the merge of a moved base (Plan 339
   // D3) is reviewed where the review is of the commit that merge was made
   // from: the two rules hold together only where the review is of neither.
+  // A publication of the branch as it stands that reused the approving review
+  // on record for its exact range records that review as its own, with the
+  // original review run's id, and `publicationReview` reads it: the push gate
+  // that let the head go and this rule read the same record.
+  // Where the publication holds neither, an approving Local Code Review run
+  // beside its approved push, whoever started it, is read instead. Its range
+  // starts at the base that push sent from or at the pull request's base, and
+  // ends at this head, as the run recorded them. This rule compares its head
+  // again, so a review of a head that has since moved never stands.
+  // A publication that decided its own push over a review that could not
+  // finish stands in for the review, as `PUBLICATION_DECIDED_PUSH` says: its
+  // head skips the rules below that read a review, and every condition above
+  // them still holds it.
+  {
+    when: { allOf: [...PUBLICATION_DECIDED_PUSH, 'state.pr.data.mergeable != true'] },
+    decision: 'wait',
+    reason: MERGEABLE_UNKNOWN_REASON,
+  },
+  {
+    when: { allOf: PUBLICATION_DECIDED_PUSH },
+    decision: 'merge',
+    reason:
+      "Every check the base branch requires passed on the head, no person's review requests changes, and GitHub says it merges. The publication's review could not finish, and the publication decided the push itself, so CI is the build of record.",
+  },
   {
     when: {
       allOf: [
@@ -177,7 +224,7 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
     },
     decision: 'leave',
     reason:
-      "No publication's Local Code Review is on record for this head — no publication of the branch pushed it, as its commit or as the merge of a moved base, which another hand did, or the publication that pushed it ran no review of it: the merge is the operator's.",
+      "No publication's Local Code Review is on record for this head — no publication of the branch pushed it, as its commit or as a base merge, or the one that pushed it neither ran nor reused a review of it, and no review run approved its range: the merge is the operator's.",
   },
   {
     when: {
@@ -237,8 +284,7 @@ export const MERGE_RULES: readonly WorkflowRunDecideRule[] = [
   {
     when: { allOf: [GREEN, 'state.pr.data.mergeable != true'] },
     decision: 'wait',
-    reason:
-      'Every condition to merge holds, but GitHub has not yet said whether the head merges into its base as the base stands now: no merge is asked for on a guess. The pull request is read again next pass.',
+    reason: MERGEABLE_UNKNOWN_REASON,
   },
   {
     when: {
@@ -617,6 +663,18 @@ export const SHEPHERD_RULES: readonly WorkflowRunDecideRule[] = [
   }),
   CI_NOT_FAILED,
   BASE_MOVED_AFTER_REMEDY,
+  // A check run is acted on once per outcome (D4). A re-run that started no
+  // attempt is an outcome: the re-run is not sent again, and the case is handed over.
+  handedOver(RERUN_STARTED_NOTHING, {
+    when: {
+      allOf: [
+        'state.checks.data.firstFailing.id == state.handoff.data.checkRunId',
+        `state.handoff.data.remedy == '${RERUN_STARTED_NOTHING}'`,
+      ],
+    },
+    decision: 'leave',
+    reason: `The shepherd re-ran the failed jobs of this check run, and GitHub started no new attempt: it refused, gave no answer, or the run read after it showed none. The handoff names what GitHub answered. The re-run is not sent again, and no other remedy of the shepherd's answers a failure the machine caused.${HANDED_OVER_HEAD}`,
+  }),
   {
     when: { expression: 'state.checks.data.firstFailing.id == state.handoff.data.checkRunId' },
     decision: 'wait',

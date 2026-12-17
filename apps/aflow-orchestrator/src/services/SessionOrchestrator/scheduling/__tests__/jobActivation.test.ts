@@ -2,7 +2,8 @@
  * Whether a person set the run going in its latest activation reaches its
  * executor on every job, read from the session's state as the step is
  * scheduled. The step's input is the agent's to write, so a claim made there
- * changes nothing.
+ * changes nothing. The host's chat a session belongs to (Plan 348 slice 3)
+ * reaches every job by the same rule.
  */
 import type { PayloadStore } from '@aflow/payload-store';
 import type { SessionHotState } from '@aflow/redis';
@@ -123,7 +124,12 @@ function scheduleStep() {
 
 /** A step input claiming a person, as an agent could write one. */
 const CLAIMING_INPUT = `inline:${Buffer.from(
-  JSON.stringify({ url: 'https://example.com', activatedByPerson: true, trigger: 'chat' }),
+  JSON.stringify({
+    url: 'https://example.com',
+    activatedByPerson: true,
+    trigger: 'chat',
+    chatId: 'chat-b',
+  }),
 ).toString('base64')}`;
 
 function session(state: Partial<SessionHotState>): void {
@@ -161,5 +167,17 @@ describe('a step job’s activatedByPerson', () => {
   it('is absent when the session holds none, even with a trigger of a person’s', async () => {
     session({ trigger: 'chat' });
     expect(await scheduledJob()).not.toHaveProperty('activatedByPerson');
+  });
+});
+
+describe('a step job’s chatId', () => {
+  it('is the session’s, whatever the step input claims', async () => {
+    session({ chatId: 'chat-a' });
+    expect((await scheduledJob())['chatId']).toBe('chat-a');
+  });
+
+  it('is absent when the session names no chat, even when the step input names one', async () => {
+    session({});
+    expect(await scheduledJob()).not.toHaveProperty('chatId');
   });
 });

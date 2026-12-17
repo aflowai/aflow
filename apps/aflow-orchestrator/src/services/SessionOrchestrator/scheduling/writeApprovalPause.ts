@@ -18,7 +18,7 @@ import type { PayloadStore } from '@aflow/payload-store';
  * model runtime on this computer (Plan 323 D10).
  */
 export async function readWriteApprovalRequest(
-  payloadStore: PayloadStore,
+  payloadStore: Pick<PayloadStore, 'retrieve'>,
   requestedInputRef: string,
 ): Promise<WriteApprovalRequestPayload | null> {
   try {

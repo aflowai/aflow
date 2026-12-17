@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentScheduleRow } from '@aflow/database';
-import { MAX_FIRINGS_CAP, SCHEDULE_RENEWAL_WINDOW } from '@aflow/schemas';
+import { SCHEDULE_RENEWAL_WINDOW } from '@aflow/schemas';
+
+const CAP = 50;
 import { rowToResponse } from './helpers.js';
 
 function row(firingCount: number, status = 'active'): AgentScheduleRow {
@@ -27,7 +29,7 @@ function row(firingCount: number, status = 'active'): AgentScheduleRow {
     sourceStatus: null,
     inputTemplate: {},
     status,
-    maxFirings: MAX_FIRINGS_CAP,
+    maxFirings: CAP,
     firingCount,
     lastFiredAt: null,
     lastSessionId: null,
@@ -47,7 +49,7 @@ function row(firingCount: number, status = 'active'): AgentScheduleRow {
 
 describe('a schedule read reports the firings it has left and whether it renews now', () => {
   it('within the window of its cap, it is due', () => {
-    expect(rowToResponse(row(MAX_FIRINGS_CAP - SCHEDULE_RENEWAL_WINDOW))).toMatchObject({
+    expect(rowToResponse(row(CAP - SCHEDULE_RENEWAL_WINDOW))).toMatchObject({
       firingsLeft: SCHEDULE_RENEWAL_WINDOW,
       renewalDue: true,
     });
@@ -55,10 +57,10 @@ describe('a schedule read reports the firings it has left and whether it renews 
 
   it('with headroom, or paused by its owner, it is not', () => {
     expect(rowToResponse(row(0))).toMatchObject({
-      firingsLeft: MAX_FIRINGS_CAP,
+      firingsLeft: CAP,
       renewalDue: false,
     });
-    expect(rowToResponse(row(MAX_FIRINGS_CAP - 1, 'paused'))).toMatchObject({
+    expect(rowToResponse(row(CAP - 1, 'paused'))).toMatchObject({
       renewalDue: false,
     });
   });

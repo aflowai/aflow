@@ -105,11 +105,64 @@ export function mergeConsecutiveMessages(messages: ChatMessage[]): ChatMessage[]
       typeof msg.content === 'string'
     ) {
       prev.content = `${prev.content}\n\n${msg.content}`;
+      // The merged message ends with `msg`, so it ends stored history only if `msg` did.
+      if (prev.role !== 'system') {
+        if (msg.cacheBreakpoint) prev.cacheBreakpoint = true;
+        else delete prev.cacheBreakpoint;
+      }
     } else {
       merged.push({ ...msg });
     }
   }
   return merged;
+}
+
+function withoutCacheBreakpoint(message: ChatMessage): ChatMessage {
+  if (message.role === 'system' || !message.cacheBreakpoint) return message;
+  const { cacheBreakpoint: _dropped, ...rest } = message;
+  return rest;
+}
+
+/**
+ * The messages with the one at `index` flagged as the end of stored history,
+ * where a provider that takes explicit cache breakpoints places one. A system
+ * message is never flagged, because the cached tiers before history carry
+ * their own breakpoints.
+ */
+export function flagStoredHistoryEnd(
+  messages: ChatMessage[],
+  index: number | undefined,
+): ChatMessage[] {
+  const target = index === undefined ? undefined : messages[index];
+  if (target === undefined || target.role === 'system') return messages;
+  return messages.map((message, i) =>
+    i === index ? { ...message, cacheBreakpoint: true as const } : message,
+  );
+}
+
+/**
+ * `after` with its history flag kept only where no message of the moving tail
+ * precedes it. A repair can move a tool result of this turn ahead of the
+ * flagged message, and a breakpoint there would cache the newest content as
+ * part of the stable prefix. `before` is the list the repair received.
+ */
+export function confineHistoryBreakpoint(
+  before: ChatMessage[],
+  after: ChatMessage[],
+): ChatMessage[] {
+  const lastFlagged = (messages: ChatMessage[]): number => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role !== 'system' && message.cacheBreakpoint === true) return i;
+    }
+    return -1;
+  };
+  const flaggedBefore = lastFlagged(before);
+  const flaggedAfter = lastFlagged(after);
+  if (flaggedBefore === -1 || flaggedAfter === -1) return after;
+  const tail = new Set(before.slice(flaggedBefore + 1));
+  const tailMovedAhead = after.slice(0, flaggedAfter).some((message) => tail.has(message));
+  return tailMovedAhead ? after.map(withoutCacheBreakpoint) : after;
 }
 
 /**

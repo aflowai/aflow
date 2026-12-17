@@ -23,7 +23,7 @@ import {
   sweepRunWorkdir,
 } from '../orphans.js';
 
-const NONE = { pids: new Set<number>(), groups: new Set<number>() };
+const NONE = new Set<number>();
 const ROOT = '/tmp/aflow-harness-abc';
 
 let base: string;
@@ -83,23 +83,30 @@ describe('which processes name the run', () => {
     expect(namesPath('vim /tmp/aflow-harness-other/work/file', ROOT)).toBe(false);
   });
 
-  it('spares the processes and groups the executor holds, and init', () => {
+  it('takes only orphans, never a process whose parent is alive, a spared one or init', () => {
     const listed = [
-      { pid: 1, cwd: `${ROOT}/work` },
-      { pid: 10, pgid: 10, cwd: `${ROOT}/work` },
-      { pid: 11, pgid: 20, cwd: `${ROOT}/work/preview-tree` },
-      { pid: 20, pgid: 20, cwd: `${ROOT}/preview` },
-      { pid: 30, pgid: 30, command: `node ${ROOT}/work/burn.js` },
-      { pid: 40, pgid: 40, cwd: '/Users/someone', command: 'vim /tmp/aflow-harness-abcd/x' },
-      { pid: 50, pgid: 50 },
-      { pid: 60, pgid: 60, cwd: `${ROOT}/agent` },
+      { pid: 1, ppid: 0, cwd: `${ROOT}/work` },
+      { pid: 10, ppid: 1, pgid: 10, cwd: `${ROOT}/work` },
+      { pid: 11, ppid: 20, pgid: 20, cwd: `${ROOT}/work/preview-tree` },
+      { pid: 20, ppid: 900, pgid: 20, cwd: `${ROOT}/preview` },
+      { pid: 30, ppid: 1, pgid: 30, command: `node ${ROOT}/work/burn.js` },
+      {
+        pid: 40,
+        ppid: 1,
+        pgid: 40,
+        cwd: '/Users/someone',
+        command: 'vim /tmp/aflow-harness-abcd/x',
+      },
+      { pid: 50, ppid: 1, pgid: 50 },
+      { pid: 60, ppid: 1, pgid: 60, cwd: `${ROOT}/agent` },
+      { pid: 70, pgid: 70, cwd: `${ROOT}/work` },
     ];
-    const found = escapeesOf(listed, [ROOT], { pids: new Set([60]), groups: new Set([20]) });
+    const found = escapeesOf(listed, [ROOT], new Set([60]));
     expect(found.map((entry) => entry.pid)).toEqual([10, 30]);
   });
 
   it('matches either spelling of the temp root', () => {
-    const listed = [{ pid: 10, cwd: `/private${ROOT}/work` }];
+    const listed = [{ pid: 10, ppid: 1, cwd: `/private${ROOT}/work` }];
     expect(escapeesOf(listed, [ROOT], NONE)).toEqual([]);
     expect(escapeesOf(listed, [ROOT, `/private${ROOT}`], NONE)).toHaveLength(1);
   });
@@ -107,18 +114,30 @@ describe('which processes name the run', () => {
 
 describe('reading the process table', () => {
   it('reads lsof field output', () => {
-    const text = ['p246', 'g246', 'fcwd', 'n/Users/x', 'p659', 'g1', 'fcwd', 'n/', ''].join('\n');
+    const text = [
+      'p246',
+      'g246',
+      'R1',
+      'fcwd',
+      'n/Users/x',
+      'p659',
+      'g1',
+      'R246',
+      'fcwd',
+      'n/',
+      '',
+    ].join('\n');
     expect(parseLsofCwd(text)).toEqual([
-      { pid: 246, pgid: 246, cwd: '/Users/x' },
-      { pid: 659, pgid: 1, cwd: '/' },
+      { pid: 246, ppid: 1, pgid: 246, cwd: '/Users/x' },
+      { pid: 659, ppid: 246, pgid: 1, cwd: '/' },
     ]);
   });
 
   it('reads ps output with spaces in the command', () => {
-    const text = '  412   412 node -e const a=[]; for(;;){}\n9 1 /sbin/launchd\n\n';
+    const text = '  412     1   412 node -e const a=[]; for(;;){}\n9 0 1 /sbin/launchd\n\n';
     expect(parsePsCommands(text)).toEqual([
-      { pid: 412, pgid: 412, command: 'node -e const a=[]; for(;;){}' },
-      { pid: 9, pgid: 1, command: '/sbin/launchd' },
+      { pid: 412, ppid: 1, pgid: 412, command: 'node -e const a=[]; for(;;){}' },
+      { pid: 9, ppid: 0, pgid: 1, command: '/sbin/launchd' },
     ]);
   });
 });

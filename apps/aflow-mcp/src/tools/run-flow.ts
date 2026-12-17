@@ -10,7 +10,7 @@
  */
 
 import { z } from 'zod';
-import { SimulationRunInputSchema } from '@aflow/schemas';
+import { HarnessIntegrationDeclarationSchema, SimulationRunInputSchema } from '@aflow/schemas';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { SessionRunner } from '../client/FlowRunner.js';
 import type { AuthManager } from '../auth/AuthManager.js';
@@ -29,6 +29,13 @@ const AgentConfigSchema = z.object({
     .array(z.record(z.unknown()))
     .min(1)
     .describe('Array of step definitions. At least one required.'),
+  harnessIntegrations: z
+    .array(HarnessIntegrationDeclarationSchema)
+    .optional()
+    .describe(
+      'The integrations a host.harness.run step of these steps may grant in its capabilities. ' +
+        'Each entry names an API, optionally one binding and its endpoints.',
+    ),
 });
 
 const StartSessionInputSchema = z.object({

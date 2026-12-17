@@ -3,7 +3,7 @@
  * agent left in the run's group dies with the group, and one that left the
  * group for a session of its own, reparented to init, is found by the run's
  * scratch directory and ended too. A process that merely sits beside that
- * directory is never touched.
+ * directory is never touched, nor one inside it whose parent is alive.
  *
  * The sandbox launcher is stood in for, as the handler suites do, by the one
  * spawn path that runs without it. Supervision, the group kill and the sweep
@@ -34,12 +34,17 @@ vi.mock('../sandboxedRun.js', async (importOriginal) => {
       handed.push(input);
       // Beside the run's scratch, sharing its name as a prefix: the sweep must
       // read it as another directory.
-      if (input.runWorkdir !== undefined) {
-        const beside = `${input.runWorkdir}-beside`;
+      const workdir = input.journalScratchDir;
+      if (workdir !== undefined) {
+        const beside = `${workdir}-beside`;
         await mkdir(beside, { recursive: true });
         besides.push(beside);
         bystanders.push(
           spawn('/bin/sleep', ['300'], { cwd: beside, detached: true, stdio: 'ignore' }),
+        );
+        // In the workdir, but held by a parent that is alive: this suite.
+        bystanders.push(
+          spawn('/bin/sleep', ['300'], { cwd: workdir, detached: true, stdio: 'ignore' }),
         );
       }
       return await actual.runUnconfined(input);
@@ -158,7 +163,7 @@ describe('the end of a harness run', () => {
     } as never);
 
     expect(outcome.status).toBe('SUCCEEDED');
-    const workdir = handed[0]?.runWorkdir;
+    const workdir = handed[0]?.journalScratchDir;
     expect(workdir).toBeDefined();
     expect(basename(workdir ?? '')).toMatch(/^aflow-harness-/);
 
@@ -169,8 +174,8 @@ describe('the end of a harness run', () => {
     expect(await goneWithin(detached, 2_000), 'the detached child').toBe(true);
     expect(await goneWithin(grouped, 2_000), 'the grouped child').toBe(true);
 
-    const bystander = bystanders[0]?.pid;
-    expect(bystander).toBeDefined();
-    expect(alive(bystander ?? 0), 'the process beside the scratch').toBe(true);
+    const [beside, held] = bystanders.map((bystander) => bystander.pid ?? 0);
+    expect(alive(beside ?? 0), 'the process beside the scratch').toBe(true);
+    expect(alive(held ?? 0), 'the process in the scratch whose parent is alive').toBe(true);
   }, 60_000);
 });

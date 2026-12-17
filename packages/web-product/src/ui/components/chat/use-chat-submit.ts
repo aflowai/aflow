@@ -40,6 +40,8 @@ interface StartSessionBody {
    * there is nothing to send on a resume.
    */
   simulationRunInput?: Record<string, unknown>;
+  /** The failed conversation this one picks up, when started from its failure card. */
+  continuesFromSessionId?: string;
 }
 
 interface StartSessionResult {
@@ -80,6 +82,13 @@ export interface UseChatSubmitParams {
   draftInvitees?: string[];
   /** Present only when this chat was opened from a rehearsal link. */
   simulationRunInput?: Record<string, unknown> | undefined;
+  /**
+   * Whether the failed conversation may run again. A failure that would repeat
+   * itself is never retried, from the card or from the composer.
+   */
+  canRetry: boolean;
+  /** The failed conversation a fresh start picks up, while the chat holds none. */
+  continuesFromSessionId?: string | null;
 }
 
 export function useChatSubmit({
@@ -99,6 +108,8 @@ export function useChatSubmit({
   setOptimisticThinking,
   draftInvitees,
   simulationRunInput,
+  canRetry,
+  continuesFromSessionId,
 }: UseChatSubmitParams) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isInterrupting, setIsInterrupting] = useState(false);
@@ -157,7 +168,7 @@ export function useChatSubmit({
 
   const retryRun = useCallback(
     async (input?: Record<string, unknown>) => {
-      if (!currentRun || effectiveStatus !== 'FAILED') return;
+      if (!currentRun || effectiveStatus !== 'FAILED' || !canRetry) return;
       setIsSubmitting(true);
       try {
         await retrySessionMutate({
@@ -182,7 +193,7 @@ export function useChatSubmit({
         setIsSubmitting(false);
       }
     },
-    [currentRun, effectiveStatus, retrySessionMutate, dispatch, reconnectSSE],
+    [currentRun, effectiveStatus, canRetry, retrySessionMutate, dispatch, reconnectSSE],
   );
 
   const cancelRun = useCallback(async () => {
@@ -240,7 +251,7 @@ export function useChatSubmit({
       const msgId = crypto.randomUUID();
 
       try {
-        if (effectiveStatus === 'FAILED' && currentRun) {
+        if (effectiveStatus === 'FAILED' && currentRun && canRetry) {
           dispatch({
             type: 'USER_MESSAGE',
             content,
@@ -397,6 +408,7 @@ export function useChatSubmit({
           clientMessageId: msgId,
           ...(draftInvitees && draftInvitees.length > 0 ? { invitees: draftInvitees } : {}),
           ...(simulationRunInput ? { simulationRunInput } : {}),
+          ...(continuesFromSessionId ? { continuesFromSessionId } : {}),
         });
         // Identity seed only — mutable state goes through the reducer.
         // The LOCAL_RUN_STATE seed survives here: the null → first-runId
@@ -469,6 +481,8 @@ export function useChatSubmit({
       setOptimisticThinking,
       draftInvitees,
       simulationRunInput,
+      canRetry,
+      continuesFromSessionId,
     ],
   );
 

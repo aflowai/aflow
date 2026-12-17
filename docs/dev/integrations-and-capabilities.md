@@ -12,17 +12,17 @@ a REST API or an MCP server. The platform treats both under one umbrella
 through the same operations. Protocol-specific behavior lives below the
 surface; the agent-facing model is uniform.
 
-| Concept          | API source                    | MCP source                             |
-| ---------------- | ----------------------------- | -------------------------------------- |
-| Definition table | `api_definitions`             | `mcp_server_definitions`               |
-| Binding table    | `api_bindings`                | `mcp_server_bindings`                  |
-| Tool unit        | endpoint                      | tool                                   |
-| Call operation   | `api.http.call`               | `mcp.tool.call`                        |
-| Discovery extras | endpoint params + body schema | tool input schema (cached on test/use) |
+| Concept          | API source                    | MCP source                             | Agent link (Plan 351)         |
+| ---------------- | ----------------------------- | -------------------------------------- | ----------------------------- |
+| Definition table | `api_definitions`             | `mcp_server_definitions`               | the peer's `spaces` row       |
+| Binding table    | `api_bindings`                | `mcp_server_bindings`                  | `agent_link_halves`           |
+| Tool unit        | endpoint                      | tool                                   | the link's one tool, `ask`    |
+| Call operation   | `api.http.call`               | `mcp.tool.call`                        | `agent.link.ask`              |
+| Discovery extras | endpoint params + body schema | tool input schema (cached on test/use) | the card, from the peer space |
 
-Both surfaces share:
+The surfaces share:
 
-- `IntegrationDescriptor { sourceKind: 'api' | 'mcp', integrationId, … }`
+- `IntegrationDescriptor { sourceKind: 'api' | 'mcp' | 'agent', integrationId, … }`
 - `IntegrationToolDescriptor { sourceKind, integrationId, toolName, … }`
 - `catalog.tool.search` / `catalog.tool.promote` (agent-callable)
 - `integration.registry.list` / `integration.registry.lookup` (agent-callable)
@@ -367,6 +367,82 @@ connector composes with Plan 218's `baseUrlTemplate` / `variableValues`.
   card states a space-owned token as well as a user-owned one.
 
 Spec: Plan 185.
+
+## Agent links between spaces (Plan 351)
+
+A link lets an agent of one space ask the agent of another space of the same
+tenant one question, as a tool call. Its source kind is `agent`.
+
+- **Two halves.** Each space's admin binds the half its space holds, on the
+  integrations page under **Agent links** or through
+  `POST /v1/spaces/:spaceId/integrations/agent-links` with `{ peerSpaceId }`.
+  `GET` lists the halves and `DELETE …/agent-links/:halfId` removes one. Each
+  half carries `ask` and `answer`, both on by default. A second `POST` for the
+  same peer sets only the switches its body names, and the others keep their
+  stored values. A call from A to B is
+  live only while A's half has `ask` on and B's half has `answer` on. A half
+  with no half back reports `awaiting_peer`.
+- **The tool.** A live link is one tool, `agent:<halfId>/ask`, called as
+  `ask_<peer slug>` with the one argument `question`. Its description is the
+  peer's card: the first line of the peer's description, cut at 200
+  characters, or its name, then its name and slug. The card is built from the
+  peer's `spaces` row each time a turn's surface is built, and no table or
+  session variable holds it. An edit to the peer's description shows on the
+  next turn. A link that stops being live drops off the surface.
+- **Reach.** `readIntegrations` reads links only for a filter that names
+  `agent`. An agent reaches links only through an integration scope whose
+  `sourceKinds` names `agent`. The Helmsman's does. A connection list narrows
+  links as it narrows bindings, with the peer space id as `integrationId` and
+  the half id as `bindingId`.
+- **Placement.** A link is on demand by default: its tool reaches the surface
+  only after `catalog.tool.promote`. A connection entry with `always_on`
+  pins it, and its tool then sits on every turn. The connection listing
+  (`GET /v1/spaces/:spaceId/connections`) reports each live link as pinnable,
+  priced from the card it gives now. A linked session holds no link, pinned
+  or promoted.
+- **The call.** `agent.link.ask` reads both halves on every call. It starts a
+  linked session as the target space: the target's `spaceId`, its owner as
+  `createdBy`, a grant from its own capability profile and no actor context.
+  The grant fails closed. When that owner holds no membership in the target
+  space, or the grant cannot be compiled, the call fails naming the space.
+  `linkCallerJson` stamps the caller from the calling session's state. The
+  first input is the engine's header, then the question as
+  `agent_link_question` untrusted data. The answer returns inside an
+  `agent_link_answer` block, with `continued`, `turns`, `tokens` and
+  `costUsd`. The last three report this question's cost alone.
+- **A conversation.** The platform keeps one linked session per link half
+  within one root run (`linkedConversation.ts`). The first call over the half
+  starts it. A later call over the same half in the same root run continues it,
+  and its result has `continued: true`. The conversation is keyed by the root
+  run's id and the half's id, read from hot state
+  (`aflow:agent-link-conversations:<tenant>:<rootRunId>`). A question cannot
+  name a session. A follow-up enters the linked session as its next user-role
+  message through `resume_run`, under the same header and as
+  `agent_link_question` data. After an answer the session rests: it is
+  `PAUSED` with `pauseReason: 'agent_link_rest'` and no `requestedInputRef`, so
+  it asks no person and is no Action Center item. The rest names the call it
+  answered, and the reconcile reads it as the answer to that call alone. A
+  follow-up whose resume has not landed waits for its own answer. A call while the conversation still answers an earlier
+  question fails with `AGENT_LINK_QUESTION_OPEN`, naming the open call.
+- **The bounds.** A linked session asks no person. A write its space's policy
+  gates fails with a non-retryable `permission` error and is never parked. One
+  root run makes 8 linked calls, or `AFLOW_AGENT_LINK_CALLS_PER_ROOT_RUN`, and
+  each follow-up is one of them. Each question has 10 minutes from its call,
+  and a question past it closes its conversation. Each question carries a
+  `budget_limit` of 12 turns (`AGENT_LINK_TURNS_PER_QUESTION`). One ledger per
+  conversation counts the turns of its linked session and the sessions it
+  delegates to (`linkTurnsOf`), and each question counts from the ledger's
+  size when it was asked. A question that asks for a 13th turn returns a
+  partial answer: `answered: false`, an `answer` that starts `partial:` with
+  the reason, and the last text the target wrote for the question, if any
+  (`messageVersionBase` scopes it to the question). It is no error,
+  and the conversation stays open for the next question, which gets its own
+  turns. Every result carries `bounds`: the turns this question left and the
+  calls the root run has left. A half switched off refuses the follow-up and
+  closes the conversation. A root run that reaches a terminal state closes
+  every conversation it opened, from the projection worker. A linked session
+  holds no links of its own, and a call back toward its caller is refused as
+  a cycle.
 
 ## Adding a new integration source kind
 

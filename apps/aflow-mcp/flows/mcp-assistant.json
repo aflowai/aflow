@@ -74,9 +74,6 @@
       "config": {
         "operationId": "${input.operationId}"
       },
-      "outputMapping": {
-        "result": "state.result"
-      },
       "outputOptions": {
         "displayToUser": true
       },

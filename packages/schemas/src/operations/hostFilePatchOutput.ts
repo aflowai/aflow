@@ -106,12 +106,15 @@ export const HostFilePatchOutputSchema = z.object({
         'Everything a push of this commit would add, `<origin base sha>..<sha>`: the commits ' +
           'reachable from it that `origin/<pushBase>`, freshly fetched, does not hold — this ' +
           'commit and every unpushed one under it. Present only when `commit.pushBase` was ' +
-          'given. What a publication scans and reviews before the push.',
+          'given. What a publication scans and reviews before the push. It is present only ' +
+          'where the base is on `origin`. A local-only base, one the folder has and `origin` ' +
+          'lacks, is refused before anything is made, so no range starts anywhere else.',
       ),
       pushBaseSha: HostCommitShaSchema.optional().describe(
         'Where `origin/<pushBase>` stood when it was fetched, as a full sha — the first sha ' +
           "of `pushRange`, and present exactly when it is. What a publication's checks are " +
-          'measured against.',
+          'measured against. A local-only base is refused before anything is made, so this ' +
+          'is always a commit `origin` holds on its `pushBase` branch.',
       ),
       baseMoved: z
         .boolean()

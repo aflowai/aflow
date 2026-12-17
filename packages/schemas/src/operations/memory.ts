@@ -18,6 +18,13 @@ import type { OperationRegistration } from '../catalog/operationCatalog.js';
 import { ActiveMemoryKindSchema, ActiveMemoryStatusSchema } from '../cybernetic/activeMemory.js';
 import { jsonPathRefusal, MAX_ITEM_RANGE_COUNT } from './memoryJsonPath.js';
 import { MemoryCollectOperationRegistrations } from './memoryCollect.js';
+import {
+  liftMisplacedTargetKeys,
+  preprocessGetInput,
+  withTargetKeysLifted,
+} from './memoryTargetKeys.js';
+
+export { MEMORY_STAT_ONLY_NOTE } from './memoryTargetKeys.js';
 
 const MEMORY_VIRTUAL_PREFIX = '/run/';
 
@@ -455,8 +462,6 @@ const memoryReadOptionsShape = {
     .optional(),
 } as const;
 
-const PIN_FIELDS = ['version', 'expectedContentHash'] as const;
-
 /**
  * The window arguments of `memoryReadOptionsShape`. A read carrying one pages
  * the target, so the same-target read detector counts the pages of one
@@ -482,86 +487,50 @@ const STORE_GET_READ_TARGET_ARGS = {
 /** memory.run_output.get: the output path, as for memory.store.get. */
 const RUN_OUTPUT_GET_READ_TARGET_ARGS = { path: ['path'] } as const;
 
+const memoryGetTargetShape = {
+  id: z.string().uuid().optional(),
+  path: z.string().max(1024).optional(),
+  version: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe(
+      'Read this exact version (stat.version) instead of the current one. Versions are ' +
+        'immutable, so a pinned read returns the same bytes after the document is ' +
+        'overwritten. Fails if that version does not exist — it never falls back to current.',
+    ),
+  expectedContentHash: z
+    .string()
+    .max(128)
+    .optional()
+    .describe(
+      'The contentHash (stat.contentHash) this reference was pinned to. The read fails ' +
+        'naming both hashes if the resolved content hashes differently, so a changed ' +
+        'document surfaces as an error rather than as different bytes.',
+    ),
+};
+
+const memoryGetOptionsShape = {
+  ...memoryReadOptionsShape,
+  ifMissing: z
+    .enum(['fail', 'absent'])
+    .default('fail')
+    .describe(
+      'absent: no document at the target succeeds as { found: false } instead of failing MEMORY_NOT_FOUND. ' +
+        'Any other failed read — a missing target.version, a hash mismatch — still fails.',
+    ),
+};
+
 export const MemoryGetInputSchema = z.preprocess(
-  (val, ctx) => {
-    if (!val || typeof val !== 'object') return val;
-    const obj = val as Record<string, unknown>;
-    const nested = obj['target'];
-    const hasTarget = typeof nested === 'object' && nested !== null;
-
-    // Allow flat { path: "..." } or { id: "..." } instead of { target: { path: "..." } }
-    if (!hasTarget && !obj['path'] && !obj['id']) return val;
-    const target: Record<string, unknown> = hasTarget ? (nested as Record<string, unknown>) : {};
-    if (!hasTarget) {
-      if (obj['path']) {
-        target['path'] = obj['path'];
-        delete obj['path'];
-      }
-      if (obj['id']) {
-        target['id'] = obj['id'];
-        delete obj['id'];
-      }
-    }
-
-    // A pin has to travel with the target it pins, whether or not the target is
-    // already spelled out — dropping it would silently downgrade an exact read
-    // to a current read, which is the failure the pin exists to prevent.
-    for (const field of PIN_FIELDS) {
-      const flat = obj[field];
-      if (flat === undefined) continue;
-      const inTarget = target[field];
-      if (inTarget !== undefined && inTarget !== flat) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [field],
-          message:
-            `${field} is set both at the top level (${JSON.stringify(flat)}) and inside target ` +
-            `(${JSON.stringify(inTarget)}). Set it once, inside target.`,
-        });
-        continue;
-      }
-      target[field] = flat;
-      delete obj[field];
-    }
-    obj['target'] = target;
-    return val;
-  },
+  preprocessGetInput(Object.keys(memoryGetTargetShape), Object.keys(memoryGetOptionsShape)),
   z.object({
     target: z
-      .object({
-        id: z.string().uuid().optional(),
-        path: z.string().max(1024).optional(),
-        version: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe(
-            'Read this exact version (stat.version) instead of the current one. Versions are ' +
-              'immutable, so a pinned read returns the same bytes after the document is ' +
-              'overwritten. Fails if that version does not exist — it never falls back to current.',
-          ),
-        expectedContentHash: z
-          .string()
-          .max(128)
-          .optional()
-          .describe(
-            'The contentHash (stat.contentHash) this reference was pinned to. The read fails ' +
-              'naming both hashes if the resolved content hashes differently, so a changed ' +
-              'document surfaces as an error rather than as different bytes.',
-          ),
-      })
+      .object(memoryGetTargetShape)
       .refine((t) => t.id !== undefined || t.path !== undefined, {
         message: 'Either id or path must be provided',
       }),
-    ...memoryReadOptionsShape,
-    ifMissing: z
-      .enum(['fail', 'absent'])
-      .default('fail')
-      .describe(
-        'absent: no document at the target succeeds as { found: false } instead of failing MEMORY_NOT_FOUND. ' +
-          'Any other failed read — a missing target.version, a hash mismatch — still fails.',
-      ),
+    ...memoryGetOptionsShape,
   }),
 );
 export type MemoryGetInput = z.infer<typeof MemoryGetInputSchema>;
@@ -661,6 +630,12 @@ export const OutlineNodeSchema = z.lazy(() =>
 
 export const MemoryGetOutputSchema = z.object({
   stat: MemoryDocStatSchema,
+  contentNotRead: z
+    .string()
+    .optional()
+    .describe(
+      'Present on a stat answer only: no content was read, and this says how to ask for it.',
+    ),
   data: z
     .string()
     .optional()
@@ -730,22 +705,15 @@ export type MemoryStoreGetOutput = z.infer<typeof MemoryStoreGetOutputSchema>;
  * - content: "text" → content: { inlineText: "text" } (plain string shorthand)
  * - target: { path } → path (alias for consistency with get/patch)
  */
-function preprocessPutInput(val: unknown): unknown {
+function preprocessPutInput(val: unknown, ctx: z.RefinementCtx): unknown {
   if (val == null || typeof val !== 'object') return val;
-  const obj = val as Record<string, unknown>;
+  const obj: Record<string, unknown> = { ...(val as Record<string, unknown>) };
 
-  // Hoist target.path → path (agents confuse put with get/patch pattern)
-  if (
-    !('path' in obj) &&
-    'target' in obj &&
-    typeof obj['target'] === 'object' &&
-    obj['target'] !== null
-  ) {
-    const target = obj['target'] as Record<string, unknown>;
-    if (typeof target['path'] === 'string') {
-      obj['path'] = target['path'];
-      delete obj['target'];
-    }
+  // Hoist target.path → path (agents confuse put with get/patch pattern). put
+  // has no target, so every key written inside one belongs at the top level.
+  if (typeof obj['target'] === 'object' && obj['target'] !== null) {
+    liftMisplacedTargetKeys(obj, [], Object.keys(memoryPutObjectSchema.shape), ctx);
+    delete obj['target'];
   }
 
   // Coerce content: "string" → content: { inlineText: "string" }
@@ -778,62 +746,78 @@ function preprocessPutInput(val: unknown): unknown {
   return obj;
 }
 
-export const MemoryPutInputSchema = z.preprocess(
-  preprocessPutInput,
-  z.object({
-    path: z
-      .string()
-      .min(1)
-      .max(1024)
-      .refine((p) => !p.startsWith(MEMORY_VIRTUAL_PREFIX), {
-        message:
-          'Cannot write to virtual /run/ paths — use a persistent path like /data/... or copy via content.fromPath.',
-      }),
-    writeMode: z
-      .enum(['upsert', 'create', 'overwrite'])
-      .default('upsert')
-      .describe(
-        'upsert creates or updates; create fails if the path already exists; overwrite fails if it does not.',
-      ),
+const memoryPutObjectSchema = z.object({
+  path: z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine((p) => !p.startsWith(MEMORY_VIRTUAL_PREFIX), {
+      message:
+        'Cannot write to virtual /run/ paths — use a persistent path like /data/... or copy via content.fromPath.',
+    }),
+  writeMode: z
+    .enum(['upsert', 'create', 'overwrite'])
+    .default('upsert')
+    .describe(
+      'upsert creates or updates. create fails if the path already exists. overwrite fails if it does not. ' +
+        'A content.fromPath write that would change nothing fails in every mode.',
+    ),
 
-    docType: MemoryDocTypeSchema.default('text'),
-    mimeType: z.string().max(128).default('text/plain'),
-    content: z
-      .object({
-        inlineText: z.string().optional().describe('Text content to store directly.'),
-        inlineJson: z.unknown().optional().describe('JSON content (stored as JSON).'),
-        fromPath: z
-          .string()
-          .max(1024)
-          .optional()
-          .describe(
-            'Copy content from another memory path (including /run/outputs/... virtual paths). ' +
-              'Use to persist run output to long-term memory. ' +
-              'Example: fromPath: "/run/outputs/<toolCallId>/data" copies a step\'s output to this document.',
-          ),
-      })
-      .refine(
-        (c) => c.inlineText !== undefined || c.inlineJson !== undefined || c.fromPath !== undefined,
-        {
-          message: 'One of inlineText, inlineJson, or fromPath must be provided',
-        },
-      )
-      .describe('Content to store. Accepts a plain string (coerced to {inlineText: "..."}).'),
-    tags: z.array(z.string().max(128)).max(50).optional(),
-    semanticType: z
-      .string()
-      .max(64)
-      .optional()
-      .describe(
-        'Semantic type for specialized UI rendering (e.g. workflow_overview, compute_result). ' +
-          'Set this when storing structured data that has a dedicated viewer.',
-      ),
-    summary: z.string().max(500).optional(),
-    expectedHash: z.string().optional(),
-    indexing: z.enum(['auto', 'disabled', 'force']).default('auto'),
-  }),
-);
+  docType: MemoryDocTypeSchema.default('text'),
+  mimeType: z.string().max(128).default('text/plain'),
+  content: z
+    .object({
+      inlineText: z.string().optional().describe('Text content to store directly.'),
+      inlineJson: z.unknown().optional().describe('JSON content (stored as JSON).'),
+      fromPath: z
+        .string()
+        .max(1024)
+        .optional()
+        .describe(
+          'Copy content from another memory path (including /run/outputs/... virtual paths). ' +
+            'Example: fromPath: "/run/outputs/<toolCallId>/data" copies the output of that tool call. ' +
+            'It never carries text you write. Send that as inlineText.',
+        ),
+    })
+    .refine(
+      (c) => c.inlineText !== undefined || c.inlineJson !== undefined || c.fromPath !== undefined,
+      {
+        message: 'One of inlineText, inlineJson, or fromPath must be provided',
+      },
+    )
+    .describe('Content to store. Accepts a plain string (coerced to {inlineText: "..."}).'),
+  tags: z.array(z.string().max(128)).max(50).optional(),
+  semanticType: z
+    .string()
+    .max(64)
+    .optional()
+    .describe(
+      'Semantic type for specialized UI rendering (e.g. workflow_overview, compute_result). ' +
+        'Set this when storing structured data that has a dedicated viewer.',
+    ),
+  summary: z.string().max(500).optional(),
+  expectedHash: z.string().optional(),
+  indexing: z.enum(['auto', 'disabled', 'force']).default('auto'),
+});
+
+export const MemoryPutInputSchema = z.preprocess(preprocessPutInput, memoryPutObjectSchema);
 export type MemoryPutInput = z.infer<typeof MemoryPutInputSchema>;
+
+export const MemoryPutCopiedFromSchema = z
+  .object({
+    fromPath: z.string(),
+    sourceKind: z.enum(['run_output', 'memory_doc']),
+    sourceOperation: z
+      .string()
+      .optional()
+      .describe('For a run output: the operation whose call produced the copied content.'),
+    sourceToolCallId: z.string().optional(),
+    firstLine: z.string().describe('The first non-empty line of the copied content, cut short.'),
+  })
+  .describe(
+    'What content.fromPath resolved to. Compare firstLine with the content you meant to store.',
+  );
+export type MemoryPutCopiedFrom = z.infer<typeof MemoryPutCopiedFromSchema>;
 
 export const MemoryPutOutputSchema = z.object({
   id: z.string().uuid(),
@@ -857,6 +841,7 @@ export const MemoryPutOutputSchema = z.object({
     .nonnegative()
     .optional()
     .describe('On create only: live links that already point at this new path.'),
+  copiedFrom: MemoryPutCopiedFromSchema.optional(),
 });
 export type MemoryPutOutput = z.infer<typeof MemoryPutOutputSchema>;
 
@@ -864,12 +849,14 @@ export type MemoryPutOutput = z.infer<typeof MemoryPutOutputSchema>;
 // memory.store.patch — partial update (json_patch or text_patch)
 // ============================================================================
 
-export const MemoryPatchInputSchema = z.object({
+const memoryPatchTargetShape = {
+  id: z.string().uuid().optional(),
+  path: z.string().max(1024).optional(),
+};
+
+const memoryPatchObjectSchema = z.object({
   target: z
-    .object({
-      id: z.string().uuid().optional(),
-      path: z.string().max(1024).optional(),
-    })
+    .object(memoryPatchTargetShape)
     .refine((t) => t.id !== undefined || t.path !== undefined, {
       message: 'Either id or path must be provided',
     })
@@ -900,6 +887,11 @@ export const MemoryPatchInputSchema = z.object({
   ]),
   expectedHash: z.string().optional(),
 });
+
+export const MemoryPatchInputSchema = withTargetKeysLifted(
+  memoryPatchObjectSchema,
+  memoryPatchTargetShape,
+);
 export type MemoryPatchInput = z.infer<typeof MemoryPatchInputSchema>;
 
 export const MemoryPatchOutputSchema = z.object({
@@ -918,12 +910,14 @@ export type MemoryPatchOutput = z.infer<typeof MemoryPatchOutputSchema>;
 // memory.store.delete — soft-delete documents or directories
 // ============================================================================
 
-export const MemoryDeleteInputSchema = z.object({
+const memoryDeleteTargetShape = {
+  id: z.string().uuid().optional(),
+  path: z.string().min(1).max(1024).optional(),
+};
+
+const memoryDeleteObjectSchema = z.object({
   target: z
-    .object({
-      id: z.string().uuid().optional(),
-      path: z.string().min(1).max(1024).optional(),
-    })
+    .object(memoryDeleteTargetShape)
     .refine((t) => t.id !== undefined || t.path !== undefined, {
       message: 'Either id or path must be provided',
     })
@@ -939,6 +933,10 @@ export const MemoryDeleteInputSchema = z.object({
       "The document's content hash as the caller last read or wrote it: the delete happens only while the document still holds exactly that, and fails MEMORY_HASH_MISMATCH where another writer has changed it since. Documents only: a directory holds no content hash, so a directory delete carrying one fails MEMORY_HASH_MISMATCH and leaves the directory.",
     ),
 });
+export const MemoryDeleteInputSchema = withTargetKeysLifted(
+  memoryDeleteObjectSchema,
+  memoryDeleteTargetShape,
+);
 export type MemoryDeleteInput = z.infer<typeof MemoryDeleteInputSchema>;
 
 export const MemoryDeleteOutputSchema = z.object({
@@ -1169,8 +1167,10 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
     name: 'Read Run Output',
     actionLabel: 'Reading run output…',
     semanticDescription:
-      'Re-read a tool result from this run by its /run/outputs/<toolCallId>/data path — the ' +
-      'read-back for cleared or truncated tool outputs. Use view="outline" for the SHAPE of a ' +
+      'Re-read a tool result from this run by its /run/outputs/<toolCallId> path — the ' +
+      'read-back for cleared, compacted or truncated tool outputs. A cleared or compacted ' +
+      "result's note names the one call that reads it back. Make that call as written. " +
+      'Use view="outline" for the SHAPE of a ' +
       'large JSON result (keys/types/sizes), view="content" for the body. For JSON, navigate ' +
       'with jsonPath and window arrays with itemRange { start, count }; for text, use lineRange ' +
       "or byteRange. Reads this run's outputs only — general memory documents need memory.store.get.",
@@ -1182,7 +1182,7 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
     usage: {
       oneLine: "Re-read one of this run's tool outputs by its /run/outputs/<toolCallId> path.",
       whenToUse: [
-        'A conversation note points at /run/outputs/<toolCallId>/data for a cleared tool result',
+        'A conversation note or the compaction restore names a /run/outputs read for a cleared or compacted tool result',
         'A tool result was truncated and you need a specific section of the full output',
       ],
       whenNotToUse: [
@@ -1228,6 +1228,9 @@ export const MemoryOperationRegistrations: OperationRegistration[] = [
       ],
       pitfalls: [
         'To save step output: content: {fromPath: "/run/outputs/<toolCallId>/data"} copies the output to memory. The toolCallId is shown in the step result.',
+        'fromPath copies the output of the call it names, never text you wrote. Send your own text as inlineText. The result reports what fromPath resolved to in copiedFrom.',
+        'A fromPath that resolves to empty content fails the write, and nothing is stored.',
+        'A fromPath write fails as MEMORY_UNCHANGED, naming the source, when the document already holds those bytes with the same metadata. Changing tags, summary, semanticType, mimeType, docType or indexing still writes.',
         'Memory is persistent storage (survives across runs). For within-run data piping, use inputPaths on compute.sandbox.exec.',
         'writeMode="create" fails if the path already exists',
         "The output reports ghost links — targets that don't exist yet. A ghost is not an error: write the target later or fix the path.",
