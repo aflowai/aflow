@@ -204,7 +204,9 @@ describe('one spawn path', () => {
     // the credential store the boundary cannot, orphans.ts asks `ps` whether a
     // recorded pid still names the process it was recorded for — the
     // alternative being to kill by a number the operating system has since
-    // given to somebody else — and folderPicker.ts asks `osascript` to show the
+    // given to somebody else — and lists processes with `lsof` once a harness
+    // run ends, to find what left its group but still works in its scratch —
+    // and folderPicker.ts asks `osascript` to show the
     // operator a folder chooser, which runs before any binding exists, in a
     // setup command rather than in a job, and service.ts drives `launchctl` to
     // install the launch agent that keeps this executor running — also a setup

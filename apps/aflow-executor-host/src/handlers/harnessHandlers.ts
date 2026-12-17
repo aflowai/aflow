@@ -146,6 +146,7 @@ import {
   type PreparedWorktree,
 } from '../worktree.js';
 import { makeAgentScratch, makeScratch } from '../executorScratch.js';
+import { sweepRunWorkdir } from '../orphans.js';
 import { checkoutWidening } from '../sandboxPolicy.js';
 import { removeInputsFile, taskWithInputs, writeInputsFile } from '../harnessInputs.js';
 import {
@@ -1023,12 +1024,11 @@ async function runHarness(
               env: profile.env,
               trustedEnv: {
                 SRT_DEBUG: '1',
-                // Commissions see the stored objects too, as the checkout they run
-                // in does: a review reads the range with its own git, and the
-                // verdict that can stand in for the operator's approval has to be
-                // about the commits a push sends — never what a `refs/replace/` ref
-                // the folder holds shows in their place. A coding agent likewise
-                // reads the history its commit will be pushed on top of.
+                // Commissions see the stored objects too, as the checkout they run in does: a
+                // review reads the range with its own git, and the verdict that can stand in for
+                // the operator's approval has to be about the commits a push sends — never what a
+                // `refs/replace/` ref the folder holds shows in their place. A coding agent
+                // likewise reads the history its commit will be pushed on top of.
                 ...NO_REPLACE_OBJECTS_ENV,
                 ...(configDir !== undefined && profile.configDirEnv !== undefined
                   ? { [profile.configDirEnv]: configDir }
@@ -1044,6 +1044,8 @@ async function runHarness(
               toolPaths: policy.toolPaths,
               scratchDir: agentScratch,
               journalScratchDir: scratchDir,
+              // Whatever the agent backgrounded is part of this turn and ends with it.
+              endGroupOnExit: true,
               widening: {
                 authPaths: profile.authPaths,
                 writePaths: profile.writePaths,
@@ -1409,6 +1411,9 @@ async function runHarness(
     await preview?.stop();
     previewClaim?.release();
     if (previewSnapshotPath !== undefined) await removeWorktree(previewSnapshotPath);
+    // What left the run's group. Before the session is released, so a next
+    // turn in the same workdir never has its processes taken for orphans.
+    if (scratch !== undefined) await sweepRunWorkdir(scratch);
     if (claimed !== undefined) releaseSession(claimed);
     if (!keepScratch) {
       if (worktreePath !== undefined) await removeWorktree(worktreePath);

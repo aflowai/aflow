@@ -367,6 +367,15 @@ export interface SupervisedRun {
    */
   readonly closeStdin?: boolean;
   /**
+   * Kill the whole group once the leader has exited, and return only when it
+   * is gone. A harness's agent backgrounds processes the run never waits for,
+   * and they would otherwise run on after the step, reparented to PID 1. The
+   * escalation a timeout or a cancel starts is cleared when the leader closes,
+   * so this also ends a member that trapped SIGTERM. Applies to a run this
+   * function waits on, never a detached one.
+   */
+  readonly endGroupOnExit?: boolean;
+  /**
    * Credentials this run was given. Removed from captured output and from
    * every live delta before either leaves this function — the deltas go to a
    * durable stream, so scrubbing only the final result publishes it anyway.
@@ -884,6 +893,12 @@ async function superviseSpawn(input: SupervisedSpawn): Promise<SandboxedRunResul
   clearTimeout(timer);
   if (escalation !== undefined) clearTimeout(escalation);
   input.signal.removeEventListener('abort', onAbort);
+  if (input.endGroupOnExit === true) {
+    // While any member is left the kernel keeps the group's id, so this
+    // reaches only what is still this run's.
+    signalGroup(child, 'SIGKILL');
+    await groupGone(child);
+  }
 
   // Whatever each scrubber held back, released once nothing more can complete a
   // match — and with a trailing partial credential redacted rather than emitted.
