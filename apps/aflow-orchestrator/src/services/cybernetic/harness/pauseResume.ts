@@ -441,9 +441,13 @@ export async function completeRun(
 
     try {
       const recorded = await recordShepherdMergeOnPlanNode(deps, tenantIdStr, run);
-      if (typeof recorded !== 'string' && !['appended', 'recorded'].includes(recorded.outcome)) {
+      if (
+        typeof recorded !== 'string' &&
+        (!['appended', 'recorded'].includes(recorded.outcome) ||
+          recorded.publicationRun === 'node_not_found')
+      ) {
         log.warn(
-          `[completeRun] the merge line of shepherd pass ${runId} was not written to its publication's plan node: ${JSON.stringify(recorded)}`,
+          `[completeRun] the merge of shepherd pass ${runId} was not fully recorded on its publication's plan node: ${JSON.stringify(recorded)}`,
         );
       }
     } catch (err) {
