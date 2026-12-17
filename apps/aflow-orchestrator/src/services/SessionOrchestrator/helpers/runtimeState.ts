@@ -24,7 +24,7 @@ const MAX_INLINE_STATE_VALUE_BYTES = 32768;
 /** Longest string any preview keeps, however that preview was built. */
 const MAX_PREVIEW_STRING_CHARS = 120;
 
-/** The variable holding the last message an agent turn wrote. Each such turn overwrites it. */
+/** The variable holding the last text an agent turn wrote. A turn whose message is blank leaves it alone. */
 export const ASSISTANT_MESSAGE_VAR_KEY = 'chat.assistant_message';
 
 // ============================================================================

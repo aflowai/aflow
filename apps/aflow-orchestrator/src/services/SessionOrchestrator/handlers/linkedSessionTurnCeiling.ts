@@ -174,7 +174,9 @@ function withUnrunToolResults(
  * The last text the linked session wrote for the question now open: this
  * turn's message, else the latest message a turn of this question wrote. A
  * message written before the question was asked belongs to an earlier one, so
- * it is left out. Empty when the question's turns wrote no text.
+ * it is left out. A whitespace-only message counts as none, and
+ * `applyAgentDecision` does not store one. Empty when the question's turns
+ * wrote no text.
  */
 export function questionLastAssistantText(
   runtimeState: RestLinkedSessionParams['runtimeState'],

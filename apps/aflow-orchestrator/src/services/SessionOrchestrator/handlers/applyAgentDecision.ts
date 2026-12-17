@@ -530,7 +530,8 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       version: getVariableVersion(currentRuntimeState.variables[virtualToolsKey]) + 1,
     });
 
-  if (decision.message) {
+  // A whitespace-only message is no message: it must not hide the question's earlier text.
+  if (decision.message !== undefined && decision.message.trim().length > 0) {
     writeInlineVar(newVariables, ASSISTANT_MESSAGE_VAR_KEY, decision.message, {
       ...varMeta,
       version: getVariableVersion(currentRuntimeState.variables[ASSISTANT_MESSAGE_VAR_KEY]) + 1,

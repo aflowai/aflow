@@ -248,9 +248,12 @@ describe('the turn ceiling gate in applyAgentDecision (D9, P5)', () => {
     expect(mocks.release).toHaveBeenCalledWith({}, TENANT, 'root-run', HALF);
   });
 
-  it('rests with the question’s last text when the ceiling turn wrote none', async () => {
+  it.each([
+    ['wrote none', TOOL_CALL],
+    ['wrote only whitespace', { ...TOOL_CALL, message: ' \n\t ' }],
+  ])('rests with the question’s earlier text when the ceiling turn %s', async (_, decision) => {
     ledgerHolds(AGENT_LINK_TURNS_PER_QUESTION + 4);
-    const { params } = makeParams(TOOL_CALL);
+    const { params } = makeParams(decision);
     const runtimeState = {
       ...params.currentRuntimeState,
       variables: {
