@@ -1,6 +1,6 @@
 # Plan 351 — An agent asks an agent in another space
 
-**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. P1 is built (§6). P2 is built in part: the card is derived each turn and a link can be pinned. The card does not yet carry D3's mandate, pinned skills or bound integrations (§6). P5 is built: a follow-up continues the linked session, and the turn ceiling counts per question (§6). P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared turn ceiling, which the per-question ceiling has replaced (§6). The follow-up rehearsal ran again under the per-question ceiling on 2026-12-17 at 05:02Z (linked session `81064f90`). Its second question had no recorded answer, and it spent all 12 of its turns searching (§6). P5 now offers the unknown outcome: a linked session may end a question with no answer and name where it looked (§6). Its exit is pending. After it merges, the operator reruns the Trading Joe follow-up, and the second question should end unknown within about four turns. P5 holds only if the follow-up costs less than the cold first turn.
+**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. P1 is built (§6). P2 is built in part: the card is derived each turn and a link can be pinned. The card does not yet carry D3's mandate, pinned skills or bound integrations (§6). P5 is built: a follow-up continues the linked session, and the turn ceiling counts per question (§6). P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared turn ceiling, which the per-question ceiling has replaced (§6). The follow-up rehearsal ran again under the per-question ceiling on 2026-12-17 at 05:02Z (linked session `81064f90`). Its second question had no recorded answer, and it spent all 12 of its turns searching (§6). P5 now offers the unknown outcome: a linked session may end a question with no answer and name where it looked (§6). Its exit is pending. After it merges, the operator reruns the Trading Joe follow-up, and the second question should end unknown within about four turns. P5 holds only if the follow-up costs less than the cold first turn. §9 refreshes the design of 2026-11-30 against the code of 2026-12-17, and it changes no code.
 
 **Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
 
@@ -269,7 +269,7 @@ _Built:_ the table and its migration 247, the REST routes and the connection lis
 
 _Proves:_ one question and one answer, with the caller named. An operator binds both halves. Trading Joe's Helmsman promotes `ask_full_circle` and asks which plan covers the Store rehearsal gate. Full Circle's Helmsman answers in a linked session whose header names Trading Joe. The answer returns as the tool's result, and no Action Center item or pause appears. P1 records the call's turns and tokens.
 
-_Measured:_ the rehearsed call's turns and tokens are not yet recorded here. P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared ceiling (P5), so it runs again beside it. It asks a follow-up in the same root run and records the follow-up's turns and tokens next to this cold first call. P5 holds only if the follow-up costs less than the cold first turn.
+_Measured:_ the live rehearsal of P1 asked Full Circle one question from Trading Joe. On the linked side it cost 6 turns, 262,691 tokens and $0.0256. The cold first turn dominates that cost (§9). P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared ceiling (P5), so it runs again beside it. It asks a follow-up in the same root run and records the follow-up's turns and tokens next to this cold first call. P5 holds only if the follow-up costs less than the cold first turn.
 
 **P2 — The card and the pinned pair (D2, D3).** The card builder runs on every turn from the peer's `spaces` row. D3's full card adds the mandate, pinned skills and bound integrations, and P2 has not built that part. The connections editor offers a link with its card's cost, and `always_on` pins it. The editor shows a blocked half with the control that adds it back. The integrations page gains an Agent links section. The `link-another-space` help article, deferred from P1, describes that section and the pinned link in the connections editor.
 
@@ -393,3 +393,74 @@ The owner then added P5, a conversation, and P6, a link from a harness run (§6)
 8. **The target space pays for its own turns.** _Recommended:_ approve.
 9. **No default main agent for now (D10).** _Recommended:_ approve.
 10. **P1 rehearses Trading Joe asking Full Circle from a Helmsman conversation.** _Recommended:_ approve. The call runs no trading skill, so it leaves the live campaign alone.
+
+## 9. The design of 2026-11-30, refreshed against the code of 2026-12-17
+
+This section refreshes the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, node `af5fbf84`) for the owner's read. It changes no code. It states what the owner's yes settled, what has landed and what is still owed.
+
+### What the owner's yes of 2026-12-12 settles
+
+The owner's yes of 2026-12-12 came the day before the acceptance in §8. It settles five points:
+
+- **A link is an integration like any other.** An operator adds it the same way as an `api` or `mcp` source, beside them (D6).
+- **One tool per linked agent.** Each linked agent appears as one tool, and the tool's description is that space's card (D3, D7).
+- **The card comes from the space's own metadata.** The platform keeps that metadata current, so no copy of the card is stored (D3).
+- **A link works both ways once both sides hold it.** Each space binds its own half, and both directions are on by default (D1).
+- **A default main agent is a separate thing.** A main agent linked to every space would not be Plan 350's Slack router. This plan leaves it out (D10).
+
+### The shape that stands
+
+The shape of 2026-11-30 holds against today's code:
+
+- **A directional grant.** Each half allows or withholds `ask` and `answer` (D1).
+- **On demand by default.** A link is reached through search and promote, and `always_on` pins it (D2).
+- **A versioned capability card.** The card is derived on every turn (D3). No code computes its content hash yet, and the stored tool surface records no description.
+- **Caller context the platform injects.** `linkCallerJson` stamps the caller from the calling session's state, never from the question (D4).
+- **Ask only, never act.** A linked session runs as the target space, and a write its policy gates is refused (D5).
+- **Source kind `agent`.** `IntegrationSourceKindSchema` holds `api`, `mcp` and `agent` (D6).
+
+P1 stays the smallest link: one question, one answer and the caller named. It is rehearsed from Trading Joe to Full Circle.
+
+### What has landed
+
+- **P1, pull request #474, squash `153c069b`.** The live rehearsal asked one question. The linked side spent 6 turns, 262,691 tokens and $0.0256. The cold first turn dominates that cost.
+- **P2, pull request #475, squash `1d515780`.** The card is built on every turn from the peer's `spaces` row, and an operator may pin a link. The card holds the first line of the description or the name, then the name and slug.
+- **P5, pull request #476, squash `15a2e0aa`.** It took two review rounds. Round 1's major was a resting linked session that handed the previous question's answer to a new call. `linkAnsweredStepExecutionId` fixed it: a rest names the call it answered, and the reconcile returns it to that call alone.
+
+After #476, the 12-turn ceiling counts one ledger per conversation (`countAgentLinkTurn`). The ledger counts the linked session's turns and the turns of the sessions it delegates to. Each question is judged on the ledger less its size when the question was asked. So each question has its own 12 turns. Later pull requests have added the partial answer at the ceiling (#477, #510), the link situation as data (#509) and the unknown outcome (#513).
+
+### Open minors from P5
+
+Three minors from the review of #476 stay open:
+
+- **Concurrent first calls can orphan a linked session.** `claimConversation` takes over a held claim whenever the hash names no live session. That is also the state while the holder still opens the first conversation, so two first calls can each open one.
+- **`takeAgentLinkConversations` deletes the hash before the cancels land.** A cancel that fails partway leaves the remaining sessions resting with no record. The projection retry then cannot find them.
+- **A refused resume waits its full deadline.** A `resume_run` the control consumer refuses leaves the call waiting the whole 10 minutes.
+
+### A name finding
+
+The answering agent calls itself "Workspace Agent". `answeredBy.agentName` reads the configured flow name, which `buildCyberneticHelmsman` sets to that string. The card and the caller stamp name the space instead. A caller therefore reads one name in the tool and another in the answer. This note records the finding and changes nothing.
+
+### Still owed: the P5 follow-up rehearsal
+
+The rehearsal that P5's exit needs is still owed. The runs of 2026-12-14 and 2026-12-17 did not meet it (§6). The slice holds only if the follow-up costs less than the cold first turn. This note does not run it.
+
+### Left out on purpose
+
+- Everything §4 lists stays out. That covers Slack changes, aliases, the #427 inbox, a default main agent, act, links across tenants, Runner and workflow-task grants and links from eval batches.
+- This refresh changes no code.
+- This refresh fixes none of the three open minors. Each belongs to its own pull request.
+- This refresh leaves the name the answering agent reports as it is.
+- This refresh does not run the follow-up rehearsal.
+
+### Remaining slices
+
+Each remaining slice lands as its own pull request and proves one thing:
+
+- **The P5 follow-up rehearsal.** It proves a follow-up in the same root run costs less than the cold first turn. P1's first question, cold turn included, cost 262,691 tokens over 6 turns.
+- **The P2 card gap: D3's mandate.** It proves the card carries a cybernetic space's `directives.responsibility`, and an edit to it shows on the next turn.
+- **The P2 card gap: pinned skills.** It proves the card names the target's pinned skills with one-line summaries from `skill_discovery`, and a count stands for the rest.
+- **The P2 card gap: bound integrations.** It proves the card names the target's bound integrations without ids or credentials.
+- **P3, the Helmsman proposes a half.** It proves a `ratify` space binds nothing until the operator ratifies, and a `full` space binds and tells the operator.
+- **P4, chains.** It proves a depth of two, with a cycle refused and a third link refused for depth.
+- **P6, a link from a harness run.** It proves a harness run asks over the bridge, and no token or credential reaches the checkout.
