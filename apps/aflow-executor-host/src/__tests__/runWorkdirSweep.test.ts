@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeScratch } from '../executorScratch.js';
 import { HARNESS_SCRATCH_PREFIX } from '../harnessSessions.js';
 import {
+  adoptersOf,
   escapeesOf,
   isWithin,
   namesPath,
@@ -24,6 +25,7 @@ import {
 } from '../orphans.js';
 
 const NONE = new Set<number>();
+const INIT = new Set([1]);
 const ROOT = '/tmp/aflow-harness-abc';
 
 let base: string;
@@ -101,14 +103,38 @@ describe('which processes name the run', () => {
       { pid: 60, ppid: 1, pgid: 60, cwd: `${ROOT}/agent` },
       { pid: 70, pgid: 70, cwd: `${ROOT}/work` },
     ];
-    const found = escapeesOf(listed, [ROOT], new Set([60]));
+    const found = escapeesOf(listed, [ROOT], new Set([60]), INIT);
     expect(found.map((entry) => entry.pid)).toEqual([10, 30]);
   });
 
   it('matches either spelling of the temp root', () => {
     const listed = [{ pid: 10, ppid: 1, cwd: `/private${ROOT}/work` }];
-    expect(escapeesOf(listed, [ROOT], NONE)).toEqual([]);
-    expect(escapeesOf(listed, [ROOT, `/private${ROOT}`], NONE)).toHaveLength(1);
+    expect(escapeesOf(listed, [ROOT], NONE, INIT)).toEqual([]);
+    expect(escapeesOf(listed, [ROOT, `/private${ROOT}`], NONE, INIT)).toHaveLength(1);
+  });
+
+  it('counts init and every ancestor of the executor as an adopter, never the executor', () => {
+    // 1 → 300 (a subreaper, as systemd --user is) → 400 (a shell) → 500 (the executor).
+    const listed = [
+      { pid: 1, ppid: 0 },
+      { pid: 300, ppid: 1 },
+      { pid: 400, ppid: 300 },
+      { pid: 500, ppid: 400 },
+      { pid: 600, ppid: 500 },
+    ];
+    expect([...adoptersOf(listed, 500, 400)].sort((a, b) => a - b)).toEqual([1, 300, 400]);
+    // A parent the lister could not read still counts.
+    expect([...adoptersOf([], 500, 400)].sort((a, b) => a - b)).toEqual([1, 400]);
+  });
+
+  it('takes an orphan a subreaper adopted, and spares a child of the executor', () => {
+    const listed = [
+      { pid: 10, ppid: 300, pgid: 10, cwd: `${ROOT}/work` },
+      { pid: 11, ppid: 500, pgid: 11, cwd: `${ROOT}/work` },
+      { pid: 12, ppid: 900, pgid: 12, cwd: `${ROOT}/work` },
+    ];
+    const found = escapeesOf(listed, [ROOT], NONE, new Set([1, 300]));
+    expect(found.map((entry) => entry.pid)).toEqual([10]);
   });
 });
 

@@ -408,17 +408,42 @@ export function namesPath(command: string, root: string): boolean {
 }
 
 /**
+ * The processes that adopt an orphan of this executor: init, and each ancestor
+ * of `self`, whose parent is `parent`. On Linux an orphan goes to the nearest
+ * ancestor marked as a subreaper — `systemd --user`, a container's init, a CI
+ * runner — and to init only where none is. Which ancestor carries the mark
+ * cannot be read, so each of them counts. `self` adopts nothing.
+ */
+export function adoptersOf(
+  listed: readonly ListedProcess[],
+  self: number,
+  parent: number,
+): Set<number> {
+  const parents = new Map(listed.map((entry) => [entry.pid, entry.ppid]));
+  const adopters = new Set<number>([1]);
+  let at: number | undefined = parent;
+  while (at !== undefined && at > 1 && at !== self && !adopters.has(at)) {
+    adopters.add(at);
+    at = parents.get(at);
+  }
+  return adopters;
+}
+
+/**
  * The orphans whose working directory or command line names one of `roots`.
- * A process whose parent is alive is skipped: something still holds it, and an
+ * An orphan is a process whose parent is one of `adopters`. A process whose
+ * parent is anything else is skipped: something still holds it, and an
  * operator's shell opened in the directory is one.
  */
 export function escapeesOf(
   listed: readonly ListedProcess[],
   roots: readonly string[],
   spare: ReadonlySet<number>,
+  adopters: ReadonlySet<number>,
 ): ListedProcess[] {
   return listed.filter((entry) => {
-    if (entry.pid <= 1 || entry.ppid !== 1 || spare.has(entry.pid)) return false;
+    if (entry.pid <= 1 || spare.has(entry.pid)) return false;
+    if (entry.ppid === undefined || !adopters.has(entry.ppid)) return false;
     return roots.some(
       (root) =>
         (entry.cwd !== undefined && isWithin(entry.cwd, root)) ||
@@ -432,17 +457,25 @@ const SWEEP_PASSES = 5;
 const SWEEP_PAUSE_MS = 50;
 const SWEEP_GONE_WAIT_MS = 2_000;
 
-function alive(pid: number): boolean {
+/** Running, not a zombie its adopter has yet to reap: a zombie still takes a signal. */
+export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
+  } catch {
+    return false;
+  }
+  if (process.platform !== 'linux') return true;
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
   } catch {
     return false;
   }
 }
 
 /**
- * Kill every process reparented to PID 1 that still works in a harness run's
+ * Kill every orphaned process — reparented to init, or to a subreaper above
+ * this executor — that still works in a harness run's
  * own scratch directory, once the run's group has been killed, and return the
  * pids killed. These are the processes that left the group — a new session, a
  * daemon — and so are out of reach of `kill(-pgid)`. A load generator an agent
@@ -468,7 +501,9 @@ export async function sweepRunWorkdir(
   const list = options.list ?? listProcesses;
   const killed = new Set<number>();
   for (let pass = 0; pass < SWEEP_PASSES; pass += 1) {
-    const found = escapeesOf(await list().catch(() => []), roots, spare);
+    const listed = await list().catch(() => []);
+    const adopters = adoptersOf(listed, process.pid, process.ppid);
+    const found = escapeesOf(listed, roots, spare, adopters);
     if (found.length === 0) break;
     for (const entry of found) {
       try {
@@ -483,7 +518,7 @@ export async function sweepRunWorkdir(
     await new Promise((resolve) => setTimeout(resolve, SWEEP_PAUSE_MS));
   }
   const deadline = Date.now() + SWEEP_GONE_WAIT_MS;
-  while ([...killed].some(alive) && Date.now() < deadline) {
+  while ([...killed].some(isRunning) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, SWEEP_PAUSE_MS));
   }
   return [...killed];

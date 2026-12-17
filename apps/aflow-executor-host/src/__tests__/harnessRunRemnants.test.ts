@@ -1,7 +1,7 @@
 /**
  * Contract: a harness run leaves nothing running once it ends. A process its
  * agent left in the run's group dies with the group, and one that left the
- * group for a session of its own, reparented to init, is found by the run's
+ * group for a session of its own, reparented to init or to a subreaper, is found by the run's
  * scratch directory and ended too. A process that merely sits beside that
  * directory is never touched, nor one inside it whose parent is alive.
  *
@@ -53,21 +53,14 @@ vi.mock('../sandboxedRun.js', async (importOriginal) => {
 });
 
 const { createHostHarnessHandler } = await import('../handlers/harnessHandlers.js');
+// A killed process its adopter has not reaped yet is a zombie, and gone.
+const { isRunning: alive } = await import('../orphans.js');
 
 let base: string;
 let repo: string;
 let pids: string;
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** A killed process is gone once init has reaped it, which takes a moment. */
+/** A killed process is gone once its adopter has reaped it, which takes a moment. */
 async function goneWithin(pid: number, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (alive(pid) && Date.now() < deadline) {
