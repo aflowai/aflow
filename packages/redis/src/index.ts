@@ -180,6 +180,7 @@ export {
   setSessionStateIfAbsent,
   getSessionState,
   getSessionWorkflowExecution,
+  getSessionSpaceId,
   updateSessionState,
   casUpdateSessionRuntimeState,
   readSpaceContextGen,

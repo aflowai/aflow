@@ -8,7 +8,11 @@ import type { Redis } from 'ioredis';
 import { handleDraftGetInline, handleDraftPatchInline } from './inlineOps/taskDraft.js';
 import type { StepExecutionId, IdempotencyKey, WorkflowExecutionRef } from '@aflow/schemas';
 import type { StepDefinition } from '@aflow/schemas';
-import { SNOOZE_OPERATION_ID, SPACE_AUTONOMY_UPDATE_OPERATION_ID } from '@aflow/schemas';
+import {
+  SESSION_TURNS_READ_OPERATION_ID,
+  SNOOZE_OPERATION_ID,
+  SPACE_AUTONOMY_UPDATE_OPERATION_ID,
+} from '@aflow/schemas';
 import type { PayloadStore } from '@aflow/payload-store';
 import { addStepResult } from '@aflow/redis';
 import type { FlowExecutionContext } from '../types.js';
@@ -31,6 +35,7 @@ import {
   handleWorkflowCrudInline,
   handlePlanNodeInline,
   handleModelRuntimeInline,
+  handleSessionTurnsReadInline,
   handleCoachCrudInline,
   handleProposalCrudInline,
   handleCatalogAgentInline,
@@ -309,6 +314,20 @@ export async function dispatchInlineOp(
     );
   } else if (stepDef.operation === 'agent.control.delegate') {
     await handleDelegateInline({
+      redis,
+      payloadStore,
+      context,
+      stepDef,
+      stepExecutionId,
+      idempotencyKey,
+      resolvedInputRef,
+      attempt,
+      scheduledAtMs: now,
+      ...(parentStepExecutionId ? { parentStepExecutionId } : {}),
+      ...workflowExecutionFields,
+    });
+  } else if (stepDef.operation === SESSION_TURNS_READ_OPERATION_ID) {
+    await handleSessionTurnsReadInline({
       redis,
       payloadStore,
       context,

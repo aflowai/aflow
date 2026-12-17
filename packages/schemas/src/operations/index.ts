@@ -71,3 +71,4 @@ export * from './evalOps.js';
 export * from './evalBatchOps.js';
 export * from './plan/index.js';
 export * from './model/index.js';
+export * from './session.js';

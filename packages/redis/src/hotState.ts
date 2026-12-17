@@ -87,6 +87,7 @@ export {
   clearQuarantineMark,
   getSessionState,
   getSessionWorkflowExecution,
+  getSessionSpaceId,
   updateSessionState,
   casUpdateSessionRuntimeState,
   readSpaceContextGen,

@@ -10,11 +10,8 @@ import {
 } from '@aflow/schemas';
 import { buildSessionCatchupEvents } from '../../services/workflowRunCatchup.js';
 import { createSessionTailService, SessionTailReconcileError } from '../../services/sessionTail.js';
-import type {
-  LatestResult,
-  SessionTailService,
-  TailAfterResult,
-} from '../../services/sessionTail.js';
+import type { SessionTailService } from '../../services/sessionTail.js';
+import type { LatestResult, TailAfterResult } from '@aflow/cybernetic-runtime';
 import type { PubSubSubscriber } from '../../services/pubsub.js';
 import type { TopicHandler, TopicSubscribeContext, TopicSubscribeResult } from '../realtime.js';
 import { canReadSession } from './authz.js';

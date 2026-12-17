@@ -300,3 +300,5 @@ export {
 } from './skillDiscovery.js';
 
 export { restrictedPlanWriteAuthority } from './plan/writeAuthority.js';
+
+export * from './sessionEvents/index.js';

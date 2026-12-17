@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { SessionEvent as RedisRunEvent, SessionEventEntry } from '@aflow/redis';
 import { compareRedisStreamIds } from '@aflow/redis';
 import type { EventLogRow } from '@aflow/database';
-import { tailAfterFrom, beforeFrom, type TailAfterPort } from './sessionTail.js';
-import { decodeSessionCursor, encodeSessionCursor } from './sessionCursor.js';
+import { tailAfterFrom, beforeFrom, type TailAfterPort } from './pages.js';
+import { decodeSessionCursor, encodeSessionCursor } from './cursor.js';
 
 const SESSION_ID = '00000000-0000-4000-8000-000000000001';
 const TS = 1_700_000_000_000;

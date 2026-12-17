@@ -9,9 +9,14 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import type { SessionEvent as RedisRunEvent } from '@aflow/redis';
 import type { EventLogRow } from '@aflow/database';
 import { ApiSessionEventSchema, SessionTimelineTotalsSchema } from '@aflow/schemas';
-import { beforeFrom, tailAfterFrom, type TailAfterPort } from '../services/sessionTail.js';
-import { decodeSessionCursor, encodeSessionCursor } from '../services/sessionCursor.js';
-import { projectPostgresEventToApi } from '../services/eventProjection.js';
+import {
+  beforeFrom,
+  decodeSessionCursor,
+  encodeSessionCursor,
+  projectPostgresEventToApi,
+  tailAfterFrom,
+  type TailAfterPort,
+} from '@aflow/cybernetic-runtime';
 import { foldTimelineTotals } from '../services/sessionTimeline.js';
 
 const TENANT = '00000000-0000-4000-8000-000000000001';

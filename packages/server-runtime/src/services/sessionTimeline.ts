@@ -13,8 +13,11 @@ import type { Database } from '@aflow/database';
 import { readSessionEventEntries } from '@aflow/redis';
 import type { SessionEvent as RedisRunEvent } from '@aflow/redis';
 import type { AppContext } from './context.js';
-import { projectPostgresEventToApi, projectRedisEventToApi } from './eventProjection.js';
-import { readFlushWatermark } from './sessionTail.js';
+import {
+  projectPostgresEventToApi,
+  projectRedisEventToApi,
+  readFlushWatermark,
+} from '@aflow/cybernetic-runtime';
 
 // ============================================================================
 // The session service's Timeline reads

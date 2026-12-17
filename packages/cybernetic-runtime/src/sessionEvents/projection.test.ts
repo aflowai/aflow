@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionEvent } from '@aflow/redis';
 import type { EventLogRow } from '@aflow/database';
-import { projectRedisEventToApi, projectPostgresEventToApi } from './eventProjection.js';
+import { projectRedisEventToApi, projectPostgresEventToApi } from './projection.js';
 
 const SESSION_ID = '00000000-0000-4000-8000-000000000001';
 const STEP_EXEC_ID = '00000000-0000-4000-8000-000000000002';

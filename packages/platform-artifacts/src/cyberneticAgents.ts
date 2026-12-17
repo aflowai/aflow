@@ -85,6 +85,8 @@ export const HELMSMAN_DISCOVERY_PRESET: readonly string[] = [
   // Occasional plan writes (Plan 322 P2): what a node taught, and what it waits on.
   'plan.node.learn',
   'plan.node.depend',
+  // A session's turns with their counts and costs, this one or another of the space.
+  'session.turns.read',
   'memory.store.query',
   'memory.context.list',
   'memory.store.put',

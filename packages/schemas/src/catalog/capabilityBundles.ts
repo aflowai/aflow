@@ -248,6 +248,13 @@ export const CAPABILITY_BUNDLES: readonly CapabilityBundle[] = [
     capabilityGroupIds: ['model.runtime'],
   },
   {
+    id: 'session_turns',
+    label: 'Session turns',
+    hint: 'Read the turns a session of this space recorded, with their token counts, costs and tool names. Never what a turn said.',
+    tier: 'on_demand',
+    capabilityGroupIds: ['session.turns'],
+  },
+  {
     id: 'model_measurement',
     label: 'Model measurement',
     hint: 'Measure which reasoning efforts a catalog model accepts, against its provider with the key this space stores. Spends tokens on every call.',

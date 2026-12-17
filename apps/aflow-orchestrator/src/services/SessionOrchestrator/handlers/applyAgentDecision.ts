@@ -660,6 +660,13 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
       },
     );
 
+    try {
+      const { forwardEventToParent } = await import('./forwardChildEvent.js');
+      await forwardEventToParent(redis, result.tenantId, result.sessionId, budgetEvent);
+    } catch {
+      // Best-effort forwarding
+    }
+
     return true;
   }
 
@@ -1083,6 +1090,13 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
 
     await wakeForRunWakeupsAtSettle({ db, redis, payloadStore }, result);
 
+    try {
+      const { forwardEventToParent } = await import('./forwardChildEvent.js');
+      await forwardEventToParent(redis, result.tenantId, result.sessionId, stepSucceededEvent);
+    } catch {
+      // Best-effort forwarding
+    }
+
     if (decision.message) {
       try {
         const { forwardEventToParent } = await import('./forwardChildEvent.js');
@@ -1347,29 +1361,11 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
         ...(agentInvokePatch.changed.length > 0 ? { runtimeStatePatch: agentInvokePatch } : {}),
         eventMeta: invokeMetadata,
         ...(stepUsage ? { usage: stepUsage } : {}),
+        // The turn's own StepSucceeded carries its message, usage and invoked
+        // tools, so the parent's stream records every turn of this child.
+        forwardToParent: true,
       },
     );
-
-    if (decision.message) {
-      try {
-        const { forwardEventToParent } = await import('./forwardChildEvent.js');
-        // Construct a StepSucceeded-like event for forwarding
-        const agentMsgEvent: SessionEvent = {
-          eventId: evtId(),
-          eventType: 'StepSucceeded',
-          timestamp: now,
-          sessionId: result.sessionId,
-          stepId: result.stepId,
-          stepExecutionId: result.stepExecutionId,
-          stepType: result.stepType,
-          attempt: result.attempt,
-          metadata: { agentMessage: decision.message },
-        };
-        await forwardEventToParent(redis, result.tenantId, result.sessionId, agentMsgEvent);
-      } catch {
-        // Best-effort forwarding
-      }
-    }
 
     if (runHotState.interruptRequested) {
       const iNow = Date.now();
