@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { datetimeRegex, z } from 'zod';
-import { emittedFieldBounds, emittedObjectFieldBounds } from './emittedFieldBounds.js';
+import {
+  emittedFieldBounds,
+  emittedObjectFieldBounds,
+  emittedPayloadField,
+} from './emittedFieldBounds.js';
 
 /** A local copy of RetryFailedTaskResolutionSchema's CAS fields. */
 function retryBranchFixture(fields: {
@@ -63,5 +67,26 @@ describe('emittedObjectFieldBounds', () => {
     expect(() => emittedObjectFieldBounds(retryBranchFixture({}), ['missing'])).toThrow(
       /no field "missing"/,
     );
+  });
+});
+
+describe('emittedPayloadField', () => {
+  it('declares each payload type, unwrapping optional and refined fields', () => {
+    expect(emittedPayloadField(z.boolean().optional())).toEqual({ type: 'boolean' });
+    expect(emittedPayloadField(z.unknown())).toEqual({});
+    expect(emittedPayloadField(z.record(z.unknown()).refine(() => true))).toEqual({
+      type: 'object',
+    });
+    expect(emittedPayloadField(z.string().max(500).optional())).toEqual({
+      type: 'string',
+      maxLength: 500,
+    });
+    expect(emittedPayloadField(z.union([z.string().min(1), z.array(z.number())]))).toEqual({
+      anyOf: [{ type: 'string', minLength: 1 }, { type: 'array' }],
+    });
+  });
+
+  it('throws on a type it cannot declare, so no payload field goes undeclared', () => {
+    expect(() => emittedPayloadField(z.date())).toThrow(/unsupported Zod type ZodDate/);
   });
 });

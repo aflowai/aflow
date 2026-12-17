@@ -6,6 +6,7 @@ import {
   mapZodErrors,
   mapZodIssuesToFormErrors,
   stripNullsRejectedBySchema,
+  receivedArgumentCensus,
 } from '../catalog/validation.js';
 import { getOperation } from '../catalog/registry.js';
 import { toJsonSchemaSync } from '../utils/jsonSchema.js';
@@ -458,5 +459,28 @@ describe('stripNullsRejectedBySchema', () => {
     expect(ops[0]!.value['noopReason']).toBeNull();
     // ...and the op's own Zod schema still parses the preserved null.
     expect(op!.inputZod.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('receivedArgumentCensus', () => {
+  it('names every key, shows booleans, numbers and nulls, and leaves strings out', () => {
+    expect(
+      receivedArgumentCensus({
+        runId: 'secret-looking',
+        pauseVersion: 2,
+        resolution: { mode: 'fail', reason: null, confirmed: false, list: [1, 2] },
+      }),
+    ).toBe(
+      '{runId, pauseVersion: 2, resolution: {mode, reason: null, confirmed: false, list: [2 items]}}',
+    );
+  });
+
+  it('bounds depth and key count', () => {
+    expect(receivedArgumentCensus({ a: { b: { c: { d: 1, e: 2 } } } })).toBe(
+      '{a: {b: {c: {2 keys}}}}',
+    );
+    const wide = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`k${String(i)}`, i]));
+    expect(receivedArgumentCensus(wide)).toMatch(/k29: 29, \+2 more\}$/);
+    expect(receivedArgumentCensus({})).toBe('{}');
   });
 });

@@ -510,26 +510,33 @@ describe('readSessionTurns newest first', () => {
     expect(page.nextCursor).toBeDefined();
   });
 
-  it('walks its cursor back and returns every turn exactly once', async () => {
-    const splits = [
-      pagesOver(events.slice(0, 2400), events.slice(2400)),
+  // One test per store split. Each split walks every turn three times, and the
+  // four splits together outrun one test's 10 s budget.
+  it.each([
+    {
+      store: 'durable and hot',
+      pages: () => pagesOver(events.slice(0, 2400), events.slice(2400)),
+    },
+    {
       // The hot stream holds exactly one event page, so its read reaches the head full.
-      pagesOver(
-        events.slice(0, events.length - (SESSION_TURNS_EVENT_PAGE - 3)),
-        events.slice(-(SESSION_TURNS_EVENT_PAGE - 3)),
-      ),
-      pagesOver(events, []),
-      pagesOver([], events),
-    ];
-    for (const pages of splits) {
-      for (const limit of [1, 37, 200]) {
-        const { turns, calls } = await readAll(pages, limit, undefined, 'newest_first');
-        expect(turns.map((turn) => turn.promptTokens)).toEqual(newestFirst(turnCount));
-        expect(turns.map((turn) => turn.index)).toEqual(
-          Array.from({ length: turnCount }, (_, i) => i + 1),
-        );
-        expect(calls).toBeLessThanOrEqual(Math.ceil(turnCount / limit) + 1);
-      }
+      store: 'one full hot page',
+      pages: () =>
+        pagesOver(
+          events.slice(0, events.length - (SESSION_TURNS_EVENT_PAGE - 3)),
+          events.slice(-(SESSION_TURNS_EVENT_PAGE - 3)),
+        ),
+    },
+    { store: 'durable only', pages: () => pagesOver(events, []) },
+    { store: 'hot only', pages: () => pagesOver([], events) },
+  ])('walks its cursor back and returns every turn exactly once ($store)', async (split) => {
+    const pages = split.pages();
+    for (const limit of [1, 37, 200]) {
+      const { turns, calls } = await readAll(pages, limit, undefined, 'newest_first');
+      expect(turns.map((turn) => turn.promptTokens)).toEqual(newestFirst(turnCount));
+      expect(turns.map((turn) => turn.index)).toEqual(
+        Array.from({ length: turnCount }, (_, i) => i + 1),
+      );
+      expect(calls).toBeLessThanOrEqual(Math.ceil(turnCount / limit) + 1);
     }
   });
 

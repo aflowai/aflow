@@ -57,6 +57,7 @@ export {
   mapZodIssuesToFormErrors,
   compactShapeFromJsonSchema,
   stripNullsRejectedBySchema,
+  receivedArgumentCensus,
   type StepInputValidationResult,
   type StepInputValidationError,
   type UnresolvedRefError,

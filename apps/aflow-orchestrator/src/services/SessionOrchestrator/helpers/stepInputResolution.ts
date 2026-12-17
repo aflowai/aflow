@@ -12,6 +12,7 @@ import {
   getOperation,
   toJsonSchemaSync,
   stripNullsRejectedBySchema,
+  receivedArgumentCensus,
   type StepInputValidationResult,
   type JsonSchema,
 } from '@aflow/schemas';
@@ -166,7 +167,7 @@ export async function resolveStepInput(
 
   const validationResult = validateStepInput(stepDef.operation, resolved);
   if (!validationResult.valid) {
-    const err = new StepInputValidationError(stepDef.operation, validationResult);
+    const err = new StepInputValidationError(stepDef.operation, validationResult, resolved);
     throw err;
   }
 
@@ -225,7 +226,8 @@ export class StepInputValidationError extends Error {
   readonly validationResult: StepInputValidationResult;
   readonly operationId: string;
 
-  constructor(operationId: string, result: StepInputValidationResult) {
+  /** `received` is the input as it reached validation, named in the message by its census. */
+  constructor(operationId: string, result: StepInputValidationResult, received?: unknown) {
     const summary =
       result.errors
         ?.map((e) => (e.path.length > 0 ? `${e.path.join('.')}: ${e.message}` : e.message))
@@ -245,7 +247,9 @@ export class StepInputValidationError extends Error {
       // Best-effort — don't fail validation error construction
     }
 
-    super(`Input validation failed for ${operationId}: ${summary}${shapeHint}`);
+    const receivedLine =
+      received === undefined ? '' : `\nReceived: ${receivedArgumentCensus(received)}`;
+    super(`Input validation failed for ${operationId}: ${summary}${receivedLine}${shapeHint}`);
     this.name = 'StepInputValidationError';
     this.operationId = operationId;
     this.validationResult = result;

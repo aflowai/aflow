@@ -190,7 +190,7 @@ describe('reading the process table', () => {
       'g246',
       'R1',
       'fcwd',
-      'n/Users/x',
+      'n/Users/someone',
       'p659',
       'g1',
       'R246',
@@ -199,7 +199,7 @@ describe('reading the process table', () => {
       '',
     ].join('\n');
     expect(parseLsofCwd(text)).toEqual([
-      { pid: 246, ppid: 1, pgid: 246, cwd: '/Users/x' },
+      { pid: 246, ppid: 1, pgid: 246, cwd: '/Users/someone' },
       { pid: 659, ppid: 246, pgid: 1, cwd: '/' },
     ]);
   });
