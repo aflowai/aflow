@@ -34,6 +34,7 @@ export function isInlineOperation(operationId: string): boolean {
     operationId === 'agent.control.run_step' ||
     operationId === 'agent.control.delegate' ||
     operationId === 'agent.link.ask' ||
+    operationId === 'session.turns.read' ||
     operationId === 'agent.control.resume' ||
     operationId === 'agent.control.end' ||
     operationId === 'agent.control.submit_output' ||

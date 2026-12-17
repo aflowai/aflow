@@ -462,6 +462,7 @@ export function getDefaultPendingTimeoutMs(stepType: StepType): number {
     case 'channel':
     case 'plan':
     case 'model':
+    case 'session':
       return PENDING_TIMEOUT_MS_DEFAULT;
   }
 }

@@ -11,9 +11,8 @@ import {
   WorkflowRunCancelOperatorOutputSchema,
   TERMINAL_RUN_STATUSES,
 } from '@aflow/schemas';
-import { buildWorkflowRunDetail } from '@aflow/cybernetic-runtime';
+import { buildWorkflowRunDetail, encodeSessionCursor } from '@aflow/cybernetic-runtime';
 import { readLatestSessionPosition } from '@aflow/redis';
-import { encodeSessionCursor } from '../services/sessionCursor.js';
 import { and, eq, desc, isNull, lt, inArray, sql } from 'drizzle-orm';
 import {
   createTenantContext,

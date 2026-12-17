@@ -11,7 +11,7 @@ import {
   SESSION_CURSOR_VERSION,
   decodeSessionCursor,
   encodeSessionCursor,
-} from '../sessionCursor.js';
+} from './cursor.js';
 
 const EVENT_ID = '3f2a1c4e-9b8d-4a11-9f2e-7c1d5b6a0e33';
 

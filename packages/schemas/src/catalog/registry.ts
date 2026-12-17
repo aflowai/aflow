@@ -49,6 +49,7 @@ import { EvalOperationRegistrations } from '../operations/evalOps.js';
 import { EvalBatchOperationRegistrations } from '../operations/evalBatchOps.js';
 import { PlanOperationRegistrations } from '../operations/plan/registrations.js';
 import { ModelOperationRegistrations } from '../operations/model/registrations.js';
+import { SessionOperationRegistrations } from '../operations/session.js';
 
 // ============================================================================
 // Aggregate all registrations
@@ -92,6 +93,7 @@ const ALL_REGISTRATIONS: OperationRegistration[] = [
   ...EvalBatchOperationRegistrations,
   ...PlanOperationRegistrations,
   ...ModelOperationRegistrations,
+  ...SessionOperationRegistrations,
 ];
 
 // ============================================================================
