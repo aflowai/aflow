@@ -166,6 +166,10 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
   }),
 }));
 
+import {
+  selectFirstTaskForParentInputs,
+  validateParentTaskInputs,
+} from '@aflow/cybernetic-runtime';
 import { handleWorkflowCrudInline } from '../workflowCrud.js';
 
 const TENANT = 'a0000000-0000-0000-0000-000000000001';
@@ -300,5 +304,59 @@ describe('workflow.run.start — the plan node a run serves', () => {
     );
 
     expect(recordedStart()).toMatchObject({ planNodeId: NODE_ID });
+  });
+});
+
+describe('workflow.run.start — the plan node written among inputs', () => {
+  const ENTRY = { taskId: 'task-a', name: 'A', goal: 'g' };
+
+  beforeEach(() => {
+    mockFindPlanNode.mockResolvedValue({ nodeId: NODE_ID });
+    vi.mocked(selectFirstTaskForParentInputs).mockReturnValue({ ok: true, task: ENTRY } as never);
+    vi.mocked(validateParentTaskInputs).mockImplementation((_task, inputs) => ({
+      ok: true,
+      validatedInputs: inputs,
+    }));
+  });
+
+  function validatedInputs(): unknown {
+    return vi.mocked(validateParentTaskInputs).mock.calls[0]?.[1];
+  }
+
+  it('stores the node on the run record its end links from, and validates the inputs left', async () => {
+    await handleWorkflowCrudInline(
+      makeStartArgs({ wait: 'none', inputs: { task: 'Fix it.', planNodeId: NODE_ID } }),
+    );
+
+    expect(mockFindPlanNode).toHaveBeenCalledWith(SPACE, NODE_ID);
+    expect(validatedInputs()).toEqual({ task: 'Fix it.' });
+    expect(recordedStart()).toMatchObject({
+      planNodeId: NODE_ID,
+      metadata: { parentTaskInputs: { taskId: 'task-a', inputs: { task: 'Fix it.' } } },
+    });
+  });
+
+  it('starts nothing for two different nodes, and says so', async () => {
+    await handleWorkflowCrudInline(
+      makeStartArgs({
+        wait: 'none',
+        planNodeId: NODE_ID,
+        inputs: { task: 'Fix it.', planNodeId: PARENT_NODE_ID },
+      }),
+    );
+
+    expect(mockRecordRunStart).not.toHaveBeenCalled();
+    const [[, result]] = mockAddStepResult.mock.calls as unknown as Array<
+      [unknown, { status: string; error?: { code?: string } }]
+    >;
+    expect(result).toMatchObject({ status: 'FAILED', error: { code: 'PLAN_NODE_ID_CONFLICT' } });
+  });
+
+  it('passes inputs that name no node as they stand, and stores no node', async () => {
+    await handleWorkflowCrudInline(makeStartArgs({ wait: 'none', inputs: { task: 'Fix it.' } }));
+
+    expect(mockFindPlanNode).not.toHaveBeenCalled();
+    expect(validatedInputs()).toEqual({ task: 'Fix it.' });
+    expect(recordedStart()).not.toHaveProperty('planNodeId');
   });
 });

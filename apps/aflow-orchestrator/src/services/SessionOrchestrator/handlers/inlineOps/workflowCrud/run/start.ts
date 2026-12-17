@@ -77,6 +77,7 @@ import {
 } from '../../../../helpers/workflowRunStartupPause.js';
 import { getRepos, workflowPath } from '../shared.js';
 import { wakeParkedStepWithFailure } from './wakeParked.js';
+import { liftPlanNodeIdFromInputs } from './planNodeInputs.js';
 
 export async function handleWorkflowRunStart(
   args: InlineHandlerArgs,
@@ -144,27 +145,6 @@ export async function handleWorkflowRunStart(
       'validation',
       false,
       { depth: runDepth, maxDepth: MAX_WORKFLOW_RUN_DEPTH },
-    );
-    return;
-  }
-
-  // A run started by a task serves the node its parent serves unless it names
-  // one, so a publication's review shows under the publication's node. A dry
-  // run serves no node: every plan read that counts a node's runs, its spend or
-  // its in-flight work then omits it without a filter of its own.
-  const planNodeId = dryRun ? undefined : (input.planNodeId ?? parentRun?.planNodeId);
-  if (
-    input.planNodeId !== undefined &&
-    !(await createPlanNodeStore(db, args.context.tenantId).find(spaceId, input.planNodeId))
-  ) {
-    await emitStepError(
-      args,
-      'PLAN_NODE_NOT_FOUND',
-      `No plan node "${input.planNodeId}" in this space for "${slug}" to serve. The attention block lists the open plan; plan.node.list finds the rest. Nothing was started.`,
-      startTime,
-      'validation',
-      false,
-      { planNodeId: input.planNodeId },
     );
     return;
   }
@@ -301,6 +281,32 @@ export async function handleWorkflowRunStart(
       );
       return;
     }
+  }
+
+  const served = liftPlanNodeIdFromInputs(input, materializedTasks);
+  if (!served.ok) {
+    await emitStepError(args, served.code, served.message, startTime, 'validation', false);
+    return;
+  }
+  // A run started by a task serves the node its parent serves unless it names
+  // one, so a publication's review shows under the publication's node. A dry
+  // run serves no node: every plan read that counts a node's runs, its spend or
+  // its in-flight work then omits it without a filter of its own.
+  const planNodeId = dryRun ? undefined : (served.planNodeId ?? parentRun?.planNodeId);
+  if (
+    served.planNodeId !== undefined &&
+    !(await createPlanNodeStore(db, args.context.tenantId).find(spaceId, served.planNodeId))
+  ) {
+    await emitStepError(
+      args,
+      'PLAN_NODE_NOT_FOUND',
+      `No plan node "${served.planNodeId}" in this space for "${slug}" to serve. The attention block lists the open plan; plan.node.list finds the rest. Nothing was started.`,
+      startTime,
+      'validation',
+      false,
+      { planNodeId: served.planNodeId },
+    );
+    return;
   }
 
   const contractArtifactHash = hashWorkflowConfig(workflow.tasks, workflow.stateVariables);
@@ -769,7 +775,7 @@ export async function handleWorkflowRunStart(
   // with a naming error, not started only to fail deep at task resolution
   // (`run_input.topic` unavailable). `materializedTasks` is the array actually
   // dispatched, so the entry task and its bindings match what executes.
-  const providedInputs = input.inputs ?? {};
+  const providedInputs = served.inputs ?? {};
   const declaresRequiredRunInput = (workflow.runInputs ?? []).some((r) => r.required);
   if (Object.keys(providedInputs).length > 0 || declaresRequiredRunInput) {
     const entryTaskSelection = selectFirstTaskForParentInputs({
