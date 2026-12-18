@@ -23,7 +23,7 @@ import type {
   UserFacingError,
   MissingVariableInfo,
 } from '@aflow/run-view';
-import type { SessionBlockedOn, SessionMetadata } from '@aflow/schemas';
+import type { AgentLinkParty, SessionBlockedOn, SessionMetadata } from '@aflow/schemas';
 export type { SessionBlockedOn, SessionMetadata };
 
 export type {
@@ -104,6 +104,8 @@ export interface Session {
   updatedAt?: string;
   /** When someone last spoke here. What a conversation list sorts on. */
   lastActivityAt?: string;
+  /** The agent and space that asked, on a session an agent link started. */
+  linkAskedBy?: AgentLinkParty;
   /** Who opened it — shown so a shared space's conversations are tellable apart. */
   createdBy?: string;
   /** Name and synopsis, resolved server-side. */

@@ -1,6 +1,12 @@
 /** Plan 351 D7, D8 — the answer returns as untrusted data, with what it cost. */
 import { describe, expect, it } from 'vitest';
-import { agentLinkAnswerText, buildAgentLinkAnswer, readAnsweredBy } from './agentLinkAnswer.js';
+import {
+  agentLinkAnswerText,
+  buildAgentLinkAnswer,
+  linkAnsweredByStepMetadata,
+  linkAskedByMetadata,
+  readAnsweredBy,
+} from './agentLinkAnswer.js';
 
 const CALLER = JSON.stringify({
   callingSpaceId: '11111111-1111-4111-8111-111111111111',
@@ -326,5 +332,29 @@ describe('buildAgentLinkAnswer', () => {
     ).toString('base64')}`;
     expect(readAnsweredBy(ref)).toEqual({ spaceId: 's', spaceName: 'S', agentName: 'A' });
     expect(readAnsweredBy('gs://elsewhere')).toBeUndefined();
+  });
+});
+
+describe('the parties the events of a linked exchange carry', () => {
+  it('names the asking agent and its space on the question a linked session receives', () => {
+    expect(linkAskedByMetadata({ linkCallerJson: CALLER })).toEqual({
+      linkAskedBy: {
+        spaceId: '11111111-1111-4111-8111-111111111111',
+        spaceName: 'Trading Joe',
+        agentName: 'Helmsman',
+      },
+    });
+    expect(linkAskedByMetadata({})).toEqual({});
+    expect(linkAskedByMetadata({ linkCallerJson: '{"not":"a caller"}' })).toEqual({});
+  });
+
+  it('names the answering agent and its space on the step event of agent.link.ask', () => {
+    const answeredBy = { spaceId: 'fc', spaceName: 'Full Circle', agentName: 'Helmsman' };
+    const ref = `inline:${Buffer.from(JSON.stringify({ answer: 'x', answeredBy })).toString('base64')}`;
+    expect(linkAnsweredByStepMetadata('agent.link.ask', ref)).toEqual({
+      linkAnsweredBy: answeredBy,
+    });
+    expect(linkAnsweredByStepMetadata('memory.read', ref)).toEqual({});
+    expect(linkAnsweredByStepMetadata('agent.link.ask', 'gs://elsewhere')).toEqual({});
   });
 });

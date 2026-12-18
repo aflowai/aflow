@@ -1,5 +1,6 @@
 import {
   getFailedRunFallbackMessage,
+  readAgentLinkParty,
   SessionBlockedOnSchema,
   shouldExposeFailedRunUserError,
 } from '@aflow/schemas';
@@ -35,14 +36,22 @@ function readBlockedOnMetadata(event: SessionEvent): SessionBlockedOn | undefine
   return parsed.success ? parsed.data : undefined;
 }
 
-/** Server-stamped authorship. A client-supplied author would be a forgery. */
-function readAuthor(event: SessionEvent): Pick<Message, 'authorUserId' | 'authorDisplayName'> {
+/**
+ * Server-stamped authorship. A client-supplied author would be a forgery. A
+ * question over an agent link is authored by the asking agent, which the
+ * engine stamps as `linkAskedBy`.
+ */
+function readAuthor(
+  event: SessionEvent,
+): Pick<Message, 'authorUserId' | 'authorDisplayName' | 'linkParty'> {
   const actorUserId = (event.data.actorUserId ?? event.metadata?.actorUserId) as string | undefined;
   const displayName = (event.data.actorDisplayName ?? event.metadata?.actorDisplayName) as
     string | undefined;
+  const linkAskedBy = readAgentLinkParty(event.data.linkAskedBy ?? event.metadata?.linkAskedBy);
   return {
     ...(actorUserId ? { authorUserId: actorUserId } : {}),
     ...(displayName ? { authorDisplayName: displayName } : {}),
+    ...(linkAskedBy ? { linkParty: linkAskedBy } : {}),
   };
 }
 
@@ -51,7 +60,7 @@ function foldEchoedUserMessage(
   id: string,
   content: string,
   timestamp: string,
-  author: Pick<Message, 'authorUserId' | 'authorDisplayName' | 'messageSeq'> = {},
+  author: Pick<Message, 'authorUserId' | 'authorDisplayName' | 'linkParty' | 'messageSeq'> = {},
 ): Message[] {
   const idx = messages.findIndex((m) => m.id === id);
   if (idx < 0) {

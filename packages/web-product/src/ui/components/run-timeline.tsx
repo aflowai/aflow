@@ -24,6 +24,8 @@ import {
   TabPanel,
 } from '@aflow/design-system';
 import type { SessionEvent } from '../lib/types.js';
+import { agentLinkPartyLabel } from '@aflow/schemas';
+import { useViewedSpaceId } from './providers.js';
 import { StateViewer } from './state-viewer';
 import {
   buildTimelineEntries,
@@ -335,7 +337,11 @@ function SubflowEventCard({ entry }: { entry: SubflowEntry }) {
   const icon = subflowEventIcon(entry.sourceEventType);
   const color = subflowEventColor(entry.sourceEventType);
   const time = formatTime(entry.timestamp);
-  const role = resolveDelegateRole(entry.subflowStepName, entry.sourceAgentId);
+  const viewedSpaceId = useViewedSpaceId();
+  // A linked agent is named with its space, where a delegate shows its role.
+  const role = entry.linkParty
+    ? agentLinkPartyLabel(entry.linkParty, viewedSpaceId)
+    : resolveDelegateRole(entry.subflowStepName, entry.sourceAgentId);
   const agentName = entry.stepName ?? entry.subflowStepName ?? entry.sourceStepId;
   const isFailed = entry.sourceEventType.includes('Failed');
 

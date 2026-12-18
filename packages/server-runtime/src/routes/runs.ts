@@ -6,6 +6,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
+  AgentLinkPartySchema,
   SessionIdSchema,
   SessionStatusSchema,
   AgentIdSchema,
@@ -199,6 +200,8 @@ const SessionDetailsSchema = z.object({
   createdBy: z.string().optional(),
   /** The session that delegated this one. Absent on a root session. */
   parentSessionId: z.string().optional(),
+  /** The agent and space that asked, on a session an agent link started. */
+  linkAskedBy: AgentLinkPartySchema.optional(),
   metadata: SessionMetadataSchema.optional(),
   inputRef: z.string().optional(),
   outputRef: z.string().optional(),

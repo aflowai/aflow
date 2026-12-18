@@ -250,6 +250,13 @@ export const SessionHotStateSchema = z.object({
    */
   linkCallerJson: z.string().optional(),
   /**
+   * Who answers, on the same linked session: an `AgentLinkParty` naming its
+   * agent and its space, stamped by `agent.link.ask` beside `linkCallerJson`.
+   * Events forwarded to the asking session carry it as `linkAnsweredBy`, so
+   * the asking space names the answering agent with its space.
+   */
+  linkAnsweredByJson: z.string().optional(),
+  /**
    * The model turns each question over a link may take (Plan 351 D9's
    * `budget_limit`), set by `agent.link.ask` in the create literal. Each
    * question counts its own turns from its `turnsBase` (P5). A session the

@@ -49,6 +49,7 @@ import {
 } from '../helpers/inputPause.js';
 import { dispatchInlineOp } from '../handlers/dispatchInlineOp.js';
 import { readLinkedSessionContext } from '../handlers/linkedSessionTurnCeiling.js';
+import { linkAskedByMetadata } from '../handlers/agentLinkAnswer.js';
 import { gateSessionStepInDryRun } from '../handlers/dryRunHold.js';
 import { routeSessionPauseToSubscribers } from '../handlers/pausedSessionRouting.js';
 import { buildRunCreatedRecoveryEvents } from '../helpers/recoveryEmitter.js';
@@ -509,6 +510,9 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
       ...(existingRun?.linkCallerJson !== undefined
         ? { linkCallerJson: existingRun.linkCallerJson }
         : {}),
+      ...(existingRun?.linkAnsweredByJson !== undefined
+        ? { linkAnsweredByJson: existingRun.linkAnsweredByJson }
+        : {}),
       ...(existingRun?.linkTurnBudget !== undefined
         ? { linkTurnBudget: existingRun.linkTurnBudget }
         : {}),
@@ -590,6 +594,8 @@ export function createStartRun(bindings: SessionOrchestratorBindings) {
         agentVersion: params.agentVersion,
         inputRef: params.inputRef,
         ...(startUserMessage ? { userMessage: startUserMessage, messageSeq: 1 } : {}),
+        // A question over a link names the agent and space that asked it.
+        ...(startUserMessage ? linkAskedByMetadata(existingRun) : {}),
         ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
         ...(params.actorContext
           ? {

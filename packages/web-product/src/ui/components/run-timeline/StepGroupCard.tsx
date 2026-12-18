@@ -5,7 +5,8 @@ import { fetchPayload } from '../../lib/fetch-payload.js';
 
 import { Text, Row, Column, Badge, JsonViewer, Divider, Icon, Spinner } from '@aflow/design-system';
 import type { SessionEvent } from '../../lib/types.js';
-import { useApi } from '../providers.js';
+import { useApi, useViewedSpaceId } from '../providers.js';
+import { agentLinkPartyLabel } from '@aflow/schemas';
 
 import {
   COMMAND_OUTPUT_OPERATIONS,
@@ -64,6 +65,14 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
       : isAgentTurn && group.responseOptions?.options?.length
         ? `${String(group.responseOptions.options.length)} options (${group.responseOptions.type === 'multi' ? 'multi' : 'single'})`
         : group.stepDetail;
+  // An `agent.link.ask` step names the agent that answered it, with its space.
+  const viewedSpaceId = useViewedSpaceId();
+  const answeredByLabel = group.linkAnsweredBy
+    ? agentLinkPartyLabel(group.linkAnsweredBy, viewedSpaceId)
+    : undefined;
+  const delegateLinkLabel = group.delegateInfo?.linkParty
+    ? agentLinkPartyLabel(group.delegateInfo.linkParty, viewedSpaceId)
+    : undefined;
 
   // Per-delegate accent: stable hue derived from child sessionId. Lets the eye
   // cluster bubbles from the same child even when two parallel runners
@@ -164,7 +173,7 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
             {group.delegateInfo && (
               <Badge variant="info">
                 {(() => {
-                  const role = group.delegateInfo.role ?? 'delegate';
+                  const role = delegateLinkLabel ?? group.delegateInfo.role ?? 'delegate';
                   const wf = group.delegateInfo.workflowSlug;
                   const task = group.delegateInfo.taskName;
                   if (wf && task) return `${role} · ${wf} › ${task}`;
@@ -174,6 +183,7 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
                 })()}
               </Badge>
             )}
+            {answeredByLabel && <Badge variant="info">{answeredByLabel}</Badge>}
             {group.attempt > 1 && <Badge variant="paused">attempt {group.attempt}</Badge>}
           </div>
 

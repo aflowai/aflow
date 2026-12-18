@@ -4,7 +4,7 @@ import { memo, useCallback, useState, type ReactNode } from 'react';
 import { ChatMessage, Icon, IconButton, Text } from '@aflow/design-system';
 import { formatTime } from '../run-timeline/displayHelpers.js';
 import { ContentRenderer } from '../content-renderer.js';
-import { useApi } from '../providers.js';
+import { useApi, useViewedSpaceId } from '../providers.js';
 import { useTranscriptSettled } from './TranscriptEntranceContext.js';
 import { ParticipantBadge } from '../room/ParticipantBadge.js';
 import { fetchPayload } from '../../lib/fetch-payload.js';
@@ -21,6 +21,7 @@ import { isWaitOutcomeMessage } from './waitOutcomeLine.js';
 import { InlineFocusedProposal } from './InlineFocusedProposal.js';
 import { InlineFocusedItem } from './InlineFocusedItem.js';
 import { SubflowClusterHeader } from './SubflowClusterHeader.js';
+import { isLinkedQuestion, messageSenderName, messageSubflowLabel } from './linkedAgentName.js';
 import { useMessageAuthor } from './MessageAuthorContext.js';
 import { ThinkingBody } from './ThinkingBody.js';
 
@@ -86,16 +87,26 @@ export const MessageWithCopy = memo(function MessageWithCopy({
   onCancelQueuedSend?: () => void;
 }) {
   const { personFor, currentUserId } = useMessageAuthor();
+  const viewedSpaceId = useViewedSpaceId();
   // Your own messages stay right-aligned and unlabelled — you know who you
   // are, and a name on every line is noise in the solo case, which is most of
   // the time. Someone else's message mirrors to the left with their name and
-  // their own avatar, the way every group messenger draws it.
-  const isPeer = msg.role === 'user' && !!msg.authorUserId && msg.authorUserId !== currentUserId;
-  const authorName = isPeer
-    ? (msg.authorDisplayName ??
-      (msg.authorUserId ? personFor(msg.authorUserId)?.displayName : undefined) ??
-      'Someone')
-    : undefined;
+  // their own avatar, the way every group messenger draws it. A question over
+  // an agent link is the asking agent's, so it reads as theirs.
+  const linkedQuestion = isLinkedQuestion(msg);
+  const isPeer =
+    linkedQuestion ||
+    (msg.role === 'user' && !!msg.authorUserId && msg.authorUserId !== currentUserId);
+  const authorName = linkedQuestion
+    ? messageSenderName(msg, viewedSpaceId)
+    : isPeer
+      ? (msg.authorDisplayName ??
+        (msg.authorUserId ? personFor(msg.authorUserId)?.displayName : undefined) ??
+        'Someone')
+      : undefined;
+  const senderName = messageSenderName(msg, viewedSpaceId);
+  const subflowLabel = messageSubflowLabel(msg, viewedSpaceId);
+  const shownName = authorName ?? senderName;
   const peerAvatar = isPeer ? (
     <ParticipantBadge
       name={authorName ?? 'Someone'}
@@ -175,13 +186,17 @@ export const MessageWithCopy = memo(function MessageWithCopy({
         data-chat-message
       >
         {showSubflowHeader && msg.subflowSource && (
-          <SubflowClusterHeader source={msg.subflowSource} label={msg.subflowLabel} />
+          <SubflowClusterHeader
+            source={msg.subflowSource}
+            label={subflowLabel}
+            linked={msg.linkParty !== undefined}
+          />
         )}
         <ChatMessage
           animateIn={animateIn}
           role="assistant"
           timestamp={formatTime(msg.timestamp)}
-          senderName={msg.senderName ?? 'System'}
+          senderName={senderName ?? 'System'}
         >
           <HitlInline payload={msg.richContent as InlineHitlPayload} />
         </ChatMessage>
@@ -201,13 +216,17 @@ export const MessageWithCopy = memo(function MessageWithCopy({
           data-chat-message
         >
           {showSubflowHeader && msg.subflowSource && (
-            <SubflowClusterHeader source={msg.subflowSource} label={msg.subflowLabel} />
+            <SubflowClusterHeader
+              source={msg.subflowSource}
+              label={subflowLabel}
+              linked={msg.linkParty !== undefined}
+            />
           )}
           <ChatMessage
             animateIn={animateIn}
             role="assistant"
             timestamp={formatTime(msg.timestamp)}
-            senderName={msg.senderName ?? 'System'}
+            senderName={senderName ?? 'System'}
           >
             <InlineFocusedItem
               itemId={focusPayload.itemId}
@@ -224,13 +243,17 @@ export const MessageWithCopy = memo(function MessageWithCopy({
         data-chat-message
       >
         {showSubflowHeader && msg.subflowSource && (
-          <SubflowClusterHeader source={msg.subflowSource} label={msg.subflowLabel} />
+          <SubflowClusterHeader
+            source={msg.subflowSource}
+            label={subflowLabel}
+            linked={msg.linkParty !== undefined}
+          />
         )}
         <ChatMessage
           animateIn={animateIn}
           role="assistant"
           timestamp={formatTime(msg.timestamp)}
-          senderName={msg.senderName ?? 'Approval'}
+          senderName={senderName ?? 'Approval'}
         >
           <InlineFocusedProposal
             itemId={focusPayload.itemId}
@@ -247,13 +270,17 @@ export const MessageWithCopy = memo(function MessageWithCopy({
       data-chat-message
     >
       {showSubflowHeader && msg.subflowSource && (
-        <SubflowClusterHeader source={msg.subflowSource} label={msg.subflowLabel} />
+        <SubflowClusterHeader
+          source={msg.subflowSource}
+          label={subflowLabel}
+          linked={msg.linkParty !== undefined}
+        />
       )}
       <ChatMessage
         animateIn={animateIn}
         role={msg.role}
         timestamp={formatTime(msg.timestamp)}
-        {...((authorName ?? msg.senderName) ? { senderName: authorName ?? msg.senderName } : {})}
+        {...(shownName ? { senderName: shownName } : {})}
         avatar={msg.role === 'user' ? (isPeer ? peerAvatar : userAvatar) : undefined}
         className={
           msg.semanticType === 'streaming_thinking'

@@ -12,13 +12,12 @@ import {
   deriveResolverPolicy,
   isResolverAllowed,
   AgentDefinitionSchema,
+  type AgentLinkParty,
   type HarnessIntegrationDeclaration,
   MAX_INLINE_DEFINITION_BYTES,
   projectTargetColumns,
-  SessionStatusSchema,
   StreamKeys,
 } from '@aflow/schemas';
-import type { Redis } from 'ioredis';
 import type {
   TenantId,
   SessionId,
@@ -54,6 +53,7 @@ import { hostContextDispatchFields } from './hostContext.js';
 import { refuseChatMismatch } from './chatScope.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
+import { linkAskedByOfSnapshot, readHotSessionStatuses } from './sessionListProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
 import {
   type Database,
@@ -254,6 +254,11 @@ export interface SessionDetails {
   createdBy?: string | undefined;
   /** The session that delegated this one. Absent on a root session. */
   parentSessionId?: string | undefined;
+  /**
+   * The agent and space that asked, on a session an agent link started. Read
+   * from the caller the platform stamped on it, so a list can name the asker.
+   */
+  linkAskedBy?: AgentLinkParty | undefined;
   /** Name and synopsis. Absent on a session the metadata plane never saw. */
   metadata?: SessionMetadata | undefined;
   completedAt?: string | undefined;
@@ -828,38 +833,6 @@ function createMockSessionService(): SessionService {
 // ============================================================================
 // Helpers
 // ============================================================================
-
-/**
- * Each listed session's status as its hot state holds it, in one round trip.
- *
- * One field per session, read raw: a listing must never be the reader that
- * quarantines a live session's hash over a parse it does not need. A session
- * whose hash has gone — rested past its TTL, or flushed — is absent, and its
- * projected row is the truth for it.
- */
-export async function readHotSessionStatuses(
-  redis: Pick<Redis, 'pipeline'>,
-  tenantId: string,
-  sessionIds: readonly string[],
-): Promise<Map<string, SessionStatus>> {
-  const statuses = new Map<string, SessionStatus>();
-  if (sessionIds.length === 0) return statuses;
-  const pipeline = redis.pipeline();
-  for (const sessionId of sessionIds) {
-    pipeline.hget(StreamKeys.sessionStateKey(tenantId, sessionId), 'status');
-  }
-  let results: Array<[Error | null, unknown]> | null;
-  try {
-    results = await pipeline.exec();
-  } catch {
-    return statuses;
-  }
-  sessionIds.forEach((sessionId, i) => {
-    const parsed = SessionStatusSchema.safeParse(results?.[i]?.[1]);
-    if (parsed.success) statuses.set(sessionId, parsed.data);
-  });
-  return statuses;
-}
 
 async function hydrateRequestedInput(
   store: PayloadStore,
@@ -1617,6 +1590,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           // Who opened it. A shared space lists everyone's conversations
           // together, so without this they are indistinguishable.
           ...(run.createdBy ? { createdBy: run.createdBy } : {}),
+          ...linkAskedByOfSnapshot(run.hotStateSnapshot),
           // From the same row the listing already read — a conversation list
           // that hydrated a transcript per row would not be one.
           metadata: projectSessionMetadata(run),

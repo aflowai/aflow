@@ -126,6 +126,59 @@ export const AgentLinkCallerSchema = z.object({
 });
 export type AgentLinkCaller = z.infer<typeof AgentLinkCallerSchema>;
 
+/**
+ * One side of a linked exchange: an agent and the space it answers from. The
+ * engine stamps it from the link's caller and callee, never from the model's
+ * words. Events carry it as `linkAskedBy` on a question a linked session
+ * receives, and as `linkAnsweredBy` on what the answering side does.
+ */
+export const AgentLinkPartySchema = z.object({
+  spaceId: z.string(),
+  spaceName: z.string(),
+  agentName: z.string(),
+});
+export type AgentLinkParty = z.infer<typeof AgentLinkPartySchema>;
+
+/** The asking side of a link call, read from the caller the platform stamped. */
+export function agentLinkCallerParty(
+  caller: Pick<AgentLinkCaller, 'callingSpaceId' | 'callingSpaceName' | 'callingAgentName'>,
+): AgentLinkParty {
+  return {
+    spaceId: caller.callingSpaceId,
+    spaceName: caller.callingSpaceName,
+    agentName: caller.callingAgentName,
+  };
+}
+
+/** A party from an event field or a stored JSON string, or undefined when it holds none. */
+export function readAgentLinkParty(value: unknown): AgentLinkParty | undefined {
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = AgentLinkPartySchema.safeParse(candidate);
+  return parsed.success && parsed.data.agentName.length > 0 ? parsed.data : undefined;
+}
+
+/**
+ * The name a surface shows for a linked agent: the bare agent name when the
+ * agent belongs to the space being viewed, else `Agent · Space`. A party with
+ * no space name shows its agent name alone.
+ */
+export function agentLinkPartyLabel(
+  party: Pick<AgentLinkParty, 'spaceId' | 'spaceName' | 'agentName'>,
+  viewedSpaceId: string | null | undefined,
+): string {
+  const agentName = oneLine(party.agentName);
+  const spaceName = oneLine(party.spaceName);
+  if (spaceName.length === 0 || party.spaceId === viewedSpaceId) return agentName;
+  return `${agentName} · ${spaceName}`;
+}
+
 /** The engine's own words at the head of a linked session's first input (D4). */
 export function agentLinkCallerHeader(
   caller: Pick<AgentLinkCaller, 'callingAgentName' | 'callingSpaceName'>,
@@ -284,11 +337,7 @@ export const AgentLinkAskOutputSchema = z.object({
       'Present when the linked agent ended the question with no answer while turns remained. ' +
         'It is an honest no, not a failure. Where it looked is in answer, as untrusted data.',
     ),
-  answeredBy: z.object({
-    spaceId: z.string(),
-    spaceName: z.string(),
-    agentName: z.string(),
-  }),
+  answeredBy: AgentLinkPartySchema,
   linkedSessionId: z.string(),
   /**
    * True for a follow-up: the linked session answered an earlier question of

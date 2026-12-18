@@ -30,6 +30,7 @@ import {
   renderUntrustedData,
   type AgentLinkCaller,
   type AgentLinkConversation,
+  type AgentLinkParty,
   type AgentLinkQuestion,
   type PersistentAgentTarget,
   type RunAccessGrant,
@@ -476,7 +477,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
   const awaitAnswer = async (wait: {
     linkedSessionId: string;
     continued: boolean;
-    answeredBy: { spaceId: string; spaceName: string; agentName: string };
+    answeredBy: AgentLinkParty;
     now: number;
   }): Promise<void> => {
     await addWaitingChild(
@@ -676,6 +677,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
 
     const target = targetOf(peer);
     const { agentVersion, agentName } = await resolveTargetAgent(db, context.tenantId, target);
+    const answeredBy: AgentLinkParty = { spaceId: peer.id, spaceName: peer.name, agentName };
     const grant = await compileTargetGrant(db, redis, context.tenantId, peer, ownerId);
 
     const childSessionId = crypto.randomUUID() as SessionId;
@@ -733,6 +735,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       activatedByPerson: false,
       grantJson: serializeRunAccessGrant(grant),
       linkCallerJson: JSON.stringify(caller),
+      linkAnsweredByJson: JSON.stringify(answeredBy),
       linkTurnBudget: AGENT_LINK_TURNS_PER_QUESTION,
       linkTurnsOf: childSessionId,
       linkConversationJson: JSON.stringify(conversation),
@@ -741,7 +744,6 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       parentStepExecutionId: stepExecutionId,
       agentRoleOverride: 'subagent',
       delegationDepth: (callerState?.delegationDepth ?? 0) + 1,
-      delegationDisplayAgentName: `${agentName} · ${peer.name}`.slice(0, 128),
       ...(dryRun.kind === 'dry_run'
         ? {
             dryRunOf: dryRun.runId,
@@ -793,7 +795,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
     await awaitAnswer({
       linkedSessionId: childSessionId,
       continued: false,
-      answeredBy: { spaceId: peer.id, spaceName: peer.name, agentName },
+      answeredBy,
       now,
     });
 

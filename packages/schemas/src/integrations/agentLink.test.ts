@@ -2,6 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentLinkBindSwitches,
+  agentLinkCallerParty,
+  agentLinkPartyLabel,
+  readAgentLinkParty,
   AgentLinkBindInputSchema,
   agentLinkCallName,
   agentLinkCallerHeader,
@@ -279,5 +282,41 @@ describe('the unknown outcome', () => {
     ).toEqual({ outcome: 'unknown', lookedIn: ['memory search'] });
     expect(AgentLinkUnknownResultSchema.safeParse({ outcome: 'answered' }).success).toBe(false);
     expect(AgentLinkAnswerOutcomeSchema.options).toEqual(['answered', 'unknown']);
+  });
+});
+
+describe('agentLinkPartyLabel — a linked agent is named with its space', () => {
+  const fullCircle = { spaceId: 'fc', spaceName: 'Full Circle', agentName: 'Helmsman' };
+
+  it('adds the space when the agent belongs to another space than the one viewed', () => {
+    expect(agentLinkPartyLabel(fullCircle, 'tj')).toBe('Helmsman · Full Circle');
+    expect(agentLinkPartyLabel(fullCircle, null)).toBe('Helmsman · Full Circle');
+  });
+
+  it('shows the bare name when the agent belongs to the space viewed', () => {
+    expect(agentLinkPartyLabel(fullCircle, 'fc')).toBe('Helmsman');
+  });
+
+  it('shows the bare name for a party that names no space', () => {
+    expect(agentLinkPartyLabel({ ...fullCircle, spaceName: '' }, 'tj')).toBe('Helmsman');
+  });
+
+  it('reads the asking side from the stamped caller, in both directions of one exchange', () => {
+    const asker = agentLinkCallerParty({
+      callingSpaceId: 'tj',
+      callingSpaceName: 'Trading Joe',
+      callingAgentName: 'Helmsman',
+    });
+    // The answering space sees the asker with its space, the asking space its own agent bare.
+    expect(agentLinkPartyLabel(asker, 'fc')).toBe('Helmsman · Trading Joe');
+    expect(agentLinkPartyLabel(asker, 'tj')).toBe('Helmsman');
+  });
+
+  it('reads a party from an object or its JSON, and nothing from anything else', () => {
+    expect(readAgentLinkParty(fullCircle)).toEqual(fullCircle);
+    expect(readAgentLinkParty(JSON.stringify(fullCircle))).toEqual(fullCircle);
+    expect(readAgentLinkParty('Helmsman · Full Circle')).toBeUndefined();
+    expect(readAgentLinkParty({ spaceId: 'fc' })).toBeUndefined();
+    expect(readAgentLinkParty(undefined)).toBeUndefined();
   });
 });

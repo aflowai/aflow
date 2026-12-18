@@ -209,6 +209,7 @@ vi.mock('../components/providers.js', () => ({
   useApi: () => api,
   useSpace: () => spaceContext,
   useSpaceFromRoute: () => routeSpace,
+  useViewedSpaceId: () => null,
 }));
 
 vi.mock('../lib/realtimeClient.js', () => {

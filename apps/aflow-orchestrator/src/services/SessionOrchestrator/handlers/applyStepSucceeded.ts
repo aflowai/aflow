@@ -77,6 +77,7 @@ import {
   isDelegationUpsertFailure,
 } from './enqueueDelegationCompletion.js';
 import { simulatedFulfillmentEventMeta } from '../../simulatedStepMarking.js';
+import { linkAnsweredByStepMetadata } from './agentLinkAnswer.js';
 import {
   applyBridgeCallBlocked,
   applyBridgeCallSucceeded,
@@ -133,6 +134,8 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
   } = params;
   const now = result.nowMs;
   const fulfillmentMeta = simulatedFulfillmentEventMeta(result.simulatedFulfillment);
+  // The answer to a question over a link names the agent and space that gave it.
+  const linkAnswerMeta = linkAnsweredByStepMetadata(result.operationId, result.outputRef);
 
   const stepUsage: StepUsageBreakdown | undefined = result.usage ?? undefined;
 
@@ -702,6 +705,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
         ...(hasDisplayTag ? { displayOutput: true } : {}),
         ...(stepUsage ? { costJson: stepUsage } : {}),
         ...fulfillmentMeta,
+        ...linkAnswerMeta,
       },
     };
 
@@ -828,6 +832,7 @@ export async function applyStepSucceeded(params: ApplyStepSucceededParams): Prom
       ...(toolSummaryMeta ? { toolSummary: toolSummaryMeta } : {}),
       ...(unreadOutputMetadata ?? {}),
       ...fulfillmentMeta,
+      ...linkAnswerMeta,
       ...(hasDisplayTag && resolvedOutputForDisplay != null
         ? (() => {
             const opDesc = getOperation(stepDef.operation);

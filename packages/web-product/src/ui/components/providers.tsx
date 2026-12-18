@@ -88,6 +88,15 @@ interface SpaceDataValue {
 const ActiveSpaceStateContext = createContext<ActiveSpaceStateValue | null>(null);
 const SpaceDataContext = createContext<SpaceDataValue | null>(null);
 
+/**
+ * The id of the space being viewed, or null outside a space provider. A
+ * surface that names an agent of another space reads it, so it never throws
+ * where no space is mounted.
+ */
+export function useViewedSpaceId(): string | null {
+  return useContext(ActiveSpaceStateContext)?.activeSpaceId ?? null;
+}
+
 export function useSpace(): SpaceContextValue {
   const state = useContext(ActiveSpaceStateContext);
   const data = useContext(SpaceDataContext);

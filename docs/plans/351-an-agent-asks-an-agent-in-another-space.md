@@ -429,6 +429,16 @@ P1 stays the smallest link: one question, one answer and the caller named. It is
 
 After #476, the 12-turn ceiling counts one ledger per conversation (`countAgentLinkTurn`). The ledger counts the linked session's turns and the turns of the sessions it delegates to. Each question is judged on the ledger less its size when the question was asked. So each question has its own 12 turns. Later pull requests have added the partial answer at the ceiling (#477, #510), the link situation as data (#509) and the unknown outcome (#513).
 
+### Which Helmsman said what
+
+Both sides of a link often run a Helmsman, so the chat showed two agents of one name. Each side is now one `AgentLinkParty` of space id, space name and agent name. The engine stamps both from the link's caller and callee, never from a display string.
+
+- **The answering side** rides the linked session as `linkAnsweredByJson`. Every event it forwards to the asking session carries it as `linkAnsweredBy`, and so does the `agent.link.ask` step's `StepSucceeded`.
+- **The asking side** is `linkCallerJson`. The linked session's `SessionStarted` and `SessionResumed` carry it as `linkAskedBy` beside the question, and the session list reads it from the row's hot-state snapshot.
+- **Every surface** names a party with `agentLinkPartyLabel`, `Helmsman · Full Circle` when the party's space is not the one viewed, and the bare name when it is.
+
+`agent.link.ask` used to stamp `delegationDisplayAgentName` as a joined string. `startRun` dropped it on the session's first transition, so no surface ever showed it. The stamp is gone. Slack relays only a root Helmsman session's own replies and never a linked exchange, so it is unchanged.
+
 ### Open minors from P5
 
 Three minors from the review of #476 stay open:

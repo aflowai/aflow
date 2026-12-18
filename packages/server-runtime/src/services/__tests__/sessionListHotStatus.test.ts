@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { StreamKeys } from '@aflow/schemas';
 
-import { readHotSessionStatuses } from '../sessions.js';
+import { readHotSessionStatuses } from '../sessionListProjection.js';
 
 const TENANT = 'tenant-1';
 
