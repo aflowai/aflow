@@ -24,6 +24,7 @@ import { emitStepError, emitStepSuccess } from './helpers.js';
 import { requireSpaceId } from './spaceScope.js';
 import { getCronMinIntervalSeconds } from './scheduleCron.js';
 import { tenantScheduleRecordStore, type ScheduleRecordStore } from './scheduleRecordStore.js';
+import { pendingWakeRefusal, pendingWakeResumeRemedy } from './scheduleCollision.js';
 import {
   scheduleConfigProblem,
   scheduleTargetConfig,
@@ -84,6 +85,18 @@ export async function updateSchedule(
     }
     set.status = input.status;
     changed.push('status');
+  }
+  if (set.status === 'active' && row.selfArmed) {
+    await store.lockWakes(row);
+    const [other] = await store.otherActiveWakes(row);
+    if (other) {
+      const wake = { scheduleId: other.id, name: other.name, firesAt: other.nextFireAt };
+      return {
+        kind: 'refused',
+        code: 'SCHEDULE_PENDING_WAKE',
+        message: pendingWakeRefusal(wake, pendingWakeResumeRemedy(wake)),
+      };
+    }
   }
   if (input.name !== undefined && input.name !== row.name) {
     set.name = input.name;

@@ -14,6 +14,7 @@ export interface ActiveTargetSchedule {
   timezone: string;
   nextFireAt: Date | null;
   expiresAt: Date | null;
+  selfArmed: boolean;
 }
 
 export interface FireTimeCollision {
@@ -46,6 +47,16 @@ function fireTimeNear(schedule: ActiveTargetSchedule, at: Date): Date | null {
   return time >= earliest && time <= latest ? firesAt : null;
 }
 
+/** Whether `schedule` is the pending schedule of `identity`, which the create retires. */
+function retiredBy(schedule: ActiveTargetSchedule, identity: ScheduleIdentity): boolean {
+  return (
+    schedule.kind === identity.kind &&
+    schedule.name === identity.name &&
+    schedule.creatorUserId === identity.creatorUserId &&
+    schedule.targetSessionId === identity.targetSessionId
+  );
+}
+
 /**
  * The first active schedule of the same agent that fires within the window of
  * `at`. The pending schedule of the same identity is left out, because this
@@ -57,12 +68,7 @@ export function findFireTimeCollision(
   at: Date,
 ): FireTimeCollision | null {
   for (const schedule of candidates) {
-    const replaced =
-      schedule.kind === identity.kind &&
-      schedule.name === identity.name &&
-      schedule.creatorUserId === identity.creatorUserId &&
-      schedule.targetSessionId === identity.targetSessionId;
-    if (replaced) continue;
+    if (retiredBy(schedule, identity)) continue;
     const firesAt = fireTimeNear(schedule, at);
     if (firesAt) {
       return {
@@ -87,4 +93,48 @@ export function fireTimeCollisionRefusal(collision: FireTimeCollision): string {
     `Otherwise two sessions of one agent start together in one folder. ` +
     `Pick a scheduledAt outside that window, or let "${collision.name}" start the session.`
   );
+}
+
+/** An active one-shot the agent armed for itself, for the same creator. */
+export interface PendingWake {
+  scheduleId: string;
+  name: string;
+  firesAt: Date | null;
+}
+
+/**
+ * The self-armed one-shot of the same agent and creator that a new self-armed
+ * one-shot would sit beside, whatever its name. A one-shot the operator asked
+ * for is never one, so it never blocks the agent and is never named to it as a
+ * wake to re-arm or delete. The one of the same identity is left out, because
+ * this create retires it.
+ */
+export function findPendingWake(
+  candidates: readonly ActiveTargetSchedule[],
+  identity: ScheduleIdentity,
+): PendingWake | null {
+  for (const schedule of candidates) {
+    if (schedule.kind !== 'one_shot' || !schedule.selfArmed) continue;
+    if (schedule.creatorUserId !== identity.creatorUserId) continue;
+    if (retiredBy(schedule, identity)) continue;
+    return { scheduleId: schedule.id, name: schedule.name, firesAt: schedule.nextFireAt };
+  }
+  return null;
+}
+
+export function pendingWakeRefusal(wake: PendingWake, remedy: string): string {
+  const when = wake.firesAt ? ` at ${wake.firesAt.toISOString()}` : '';
+  return (
+    `Refused: this agent armed one-shot "${wake.name}" (${wake.scheduleId}) for itself, and it is pending${when} for the same creator. ` +
+    `An agent keeps one pending wake of its own per creator, because a second one starts a second session of the agent. ` +
+    remedy
+  );
+}
+
+export function pendingWakeCreateRemedy(wake: PendingWake): string {
+  return `Re-arm "${wake.name}" under that name to move it, or delete it with agent.schedule.delete first.`;
+}
+
+export function pendingWakeResumeRemedy(wake: PendingWake): string {
+  return `Delete "${wake.name}" with agent.schedule.delete before resuming this schedule, or leave this one paused.`;
 }

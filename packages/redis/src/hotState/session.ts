@@ -328,6 +328,24 @@ export async function getSessionWorkflowExecution(
 }
 
 /**
+ * The agent a live session runs, read from that one field: absent for a
+ * session whose state is gone. Like the read above, it judges nothing but the
+ * field it reads.
+ */
+export async function getSessionTarget(
+  redis: Redis,
+  tenantId: string,
+  sessionId: string,
+): Promise<SessionHotState['target'] | undefined> {
+  const raw = await redis.hget(StreamKeys.sessionStateKey(tenantId, sessionId), 'target');
+  if (raw === null) return undefined;
+  const parsed = SessionHotStateSchema.shape.target.safeParse(
+    deserializeFromHash({ target: raw })['target'],
+  );
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
  * The space a live session belongs to, read from that one field: absent for a
  * session whose state is gone or names no space. Like the read above, it
  * judges nothing but the field it reads.

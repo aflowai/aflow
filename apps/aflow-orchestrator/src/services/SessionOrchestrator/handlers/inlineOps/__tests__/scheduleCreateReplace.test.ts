@@ -4,7 +4,7 @@ import RedisMock from 'ioredis-mock';
 import type { Redis } from 'ioredis';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import type { Database, NewAgentScheduleRow } from '@aflow/database';
+import type { AgentScheduleRow, Database, NewAgentScheduleRow } from '@aflow/database';
 import {
   getNextCronFireTime,
   ONE_SHOT_COLLISION_WINDOW_MINUTES,
@@ -26,6 +26,7 @@ import type {
   ScheduleCreateStore,
   ScheduleIdentity,
 } from '../scheduleCreateStore.js';
+import type { ScheduleRecordStore } from '../scheduleRecordStore.js';
 
 const TENANT = 'a0000000-0000-4000-8000-000000000001' as TenantId;
 const SPACE = 'b0000000-0000-4000-8000-000000000002';
@@ -57,6 +58,7 @@ function sameIdentity(row: StoredSchedule, identity: ScheduleIdentity): boolean 
 
 const memoryStore: ScheduleCreateStore = {
   lockIdentity: () => Promise.resolve(),
+  lockWakes: () => Promise.resolve(),
   retirePending(identity) {
     const retired: string[] = [];
     for (const row of table.rows) {
@@ -90,6 +92,7 @@ const memoryStore: ScheduleCreateStore = {
           timezone: row.timezone ?? 'UTC',
           nextFireAt: row.nextFireAt ?? null,
           expiresAt: row.expiresAt ?? null,
+          selfArmed: row.selfArmed ?? false,
         })),
     );
   },
@@ -109,6 +112,44 @@ const memoryStore: ScheduleCreateStore = {
     return Promise.resolve(created);
   },
 };
+
+/** The same table as agent.schedule.update reads and writes it. */
+const memoryRecordStore: ScheduleRecordStore = {
+  find: (id, spaceId) =>
+    Promise.resolve(
+      table.rows.find((row) => row.id === id && row.spaceId === spaceId) as
+        AgentScheduleRow | undefined,
+    ),
+  lock: (id, spaceId) => memoryRecordStore.find(id, spaceId),
+  write(id, spaceId, set) {
+    const row = table.rows.find((stored) => stored.id === id && stored.spaceId === spaceId);
+    if (row) Object.assign(row, set);
+    return Promise.resolve(row as AgentScheduleRow | undefined);
+  },
+  lockWakes: () => Promise.resolve(),
+  otherActiveWakes(schedule) {
+    return Promise.resolve(
+      table.rows.filter(
+        (row) =>
+          row.id !== schedule.id &&
+          row.status === 'active' &&
+          row.action === 'start_run' &&
+          row.kind === 'one_shot' &&
+          row.selfArmed === true &&
+          row.spaceId === schedule.spaceId &&
+          row.creatorUserId === schedule.creatorUserId &&
+          row.targetKind === schedule.targetKind &&
+          row.targetSystemRole === schedule.targetSystemRole &&
+          row.targetAgentId === schedule.targetAgentId,
+      ) as AgentScheduleRow[],
+    );
+  },
+};
+
+vi.mock('../scheduleRecordStore.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../scheduleRecordStore.js')>();
+  return { ...actual, tenantScheduleRecordStore: () => memoryRecordStore };
+});
 
 vi.mock('@aflow/database', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@aflow/database')>();
@@ -134,6 +175,9 @@ const { handleScheduleCrudInline } = await import('../scheduleCrud.js');
 const { tenantScheduleCreateStore } = await vi.importActual<
   typeof import('../scheduleCreateStore.js')
 >('../scheduleCreateStore.js');
+const { tenantScheduleRecordStore } = await vi.importActual<
+  typeof import('../scheduleRecordStore.js')
+>('../scheduleRecordStore.js');
 
 const helmsman = { kind: 'platform-role', systemRole: 'cybernetic-helmsman' } as const;
 const desk = { kind: 'custom-agent', agentId: DESK_AGENT } as const;
@@ -198,7 +242,10 @@ async function runAs(userId: string, self?: SessionHotState['target']): Promise<
   });
 }
 
-async function create(input: Record<string, unknown>): Promise<StepResultMessage> {
+async function create(
+  input: Record<string, unknown>,
+  operation = 'agent.schedule.create',
+): Promise<StepResultMessage> {
   const before = await stepResults();
   const context: FlowExecutionContext = {
     tenantId: TENANT,
@@ -217,7 +264,7 @@ async function create(input: Record<string, unknown>): Promise<StepResultMessage
     stepDef: {
       stepId: 'create-schedule',
       stepType: 'agent',
-      operation: 'agent.schedule.create',
+      operation,
       config: {},
     } as unknown as StepDefinition,
     stepExecutionId: randomUUID() as StepExecutionId,
@@ -428,7 +475,24 @@ describe('agent.schedule.create — a one-shot for target self near a schedule o
     expect(result.error?.message).toContain(at.toISOString());
   });
 
-  it('succeeds outside the window for the same agent', async () => {
+  it('outside the window of a pending one-shot of the same agent, is refused as a second wake', async () => {
+    await runAs(CREATOR, desk);
+    const at = minutesFrom(new Date(), 120);
+    const first = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: at.toISOString() })),
+    );
+    await runAs(CREATOR, desk);
+
+    const result = await create(
+      wake({ name: 'check-back', target: 'self', scheduledAt: minutesFrom(at, 6).toISOString() }),
+    );
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(pending().map((row) => row.id)).toEqual([first['scheduleId']]);
+  });
+
+  it('succeeds outside the window of a cron schedule of the same agent', async () => {
     await standingDaily(desk);
 
     const later = await outputOf(
@@ -463,6 +527,198 @@ describe('agent.schedule.create — a one-shot for target self near a schedule o
     );
 
     expect(rearmed['replacedScheduleIds']).toEqual([first['scheduleId']]);
+  });
+
+  it('within the window of a cron schedule, is refused when the target names the calling agent', async () => {
+    const dailyId = await standingDaily(desk);
+
+    const result = await create(
+      wake({ target: desk, scheduledAt: minutesFrom(nextDaily(), 1).toISOString() }),
+    );
+
+    expect(result.error?.code).toBe('SCHEDULE_FIRE_TIME_COLLISION');
+    expect(pending().map((row) => row.id)).toEqual([dailyId]);
+  });
+});
+
+describe('agent.schedule.create — one pending self-armed wake per agent and creator', () => {
+  const minutesFrom = (at: Date, minutes: number) => new Date(at.getTime() + minutes * 60_000);
+  const update = (input: Record<string, unknown>) => create(input, 'agent.schedule.update');
+
+  /** A session of the desk agent arms its next wake, and a later session of it takes over. */
+  async function pendingWake(at: Date): Promise<string> {
+    await runAs(CREATOR, desk);
+    const armed = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: at.toISOString() })),
+    );
+    await runAs(CREATOR, desk);
+    return armed['scheduleId'] as string;
+  }
+
+  it('a second wake under another name is refused, and the refusal names the pending wake', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const firstId = await pendingWake(at);
+
+    const result = await create(
+      wake({ name: 'follow-up', target: 'self', scheduledAt: minutesFrom(at, 180).toISOString() }),
+    );
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(result.error?.message).toContain(`"next-wake" (${firstId})`);
+    expect(result.error?.message).toContain(at.toISOString());
+    expect(result.error?.details).toEqual({
+      pendingWake: {
+        scheduleId: firstId,
+        name: 'next-wake',
+        kind: 'one_shot',
+        firesAt: at.toISOString(),
+      },
+    });
+    expect(pending().map((row) => row.id)).toEqual([firstId]);
+  });
+
+  it('a wake under the same name replaces the pending one, however far it moves', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const firstId = await pendingWake(at);
+
+    const rearmed = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: minutesFrom(at, 180).toISOString() })),
+    );
+
+    expect(rearmed['replacedScheduleIds']).toEqual([firstId]);
+    expect(pending().map((row) => row.id)).toEqual([rearmed['scheduleId']]);
+  });
+
+  it('a wake whose explicit target names the calling agent is refused like target self', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const firstId = await pendingWake(at);
+
+    const result = await create(
+      wake({ name: 'check-back', target: desk, scheduledAt: minutesFrom(at, 180).toISOString() }),
+    );
+
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(pending().map((row) => row.id)).toEqual([firstId]);
+  });
+
+  it('a paused wake that would resume beside a pending one is refused, and stays paused', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const pausedId = await pendingWake(at);
+    await outputOf(await update({ scheduleId: pausedId, status: 'paused' }));
+    const armed = await outputOf(
+      await create(
+        wake({ name: 'check-back', target: 'self', scheduledAt: minutesFrom(at, 1).toISOString() }),
+      ),
+    );
+
+    const result = await update({ scheduleId: pausedId, status: 'active' });
+
+    expect(result.status).toBe('FAILED');
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(result.error?.message).toContain(`"check-back" (${String(armed['scheduleId'])})`);
+    expect(table.rows.find((row) => row.id === pausedId)?.status).toBe('paused');
+    expect(pending().map((row) => row.id)).toEqual([armed['scheduleId']]);
+  });
+
+  it('a paused wake resumes when no other wake of the agent is pending', async () => {
+    const pausedId = await pendingWake(minutesFrom(new Date(), 60));
+    await outputOf(await update({ scheduleId: pausedId, status: 'paused' }));
+
+    await outputOf(await update({ scheduleId: pausedId, status: 'active' }));
+
+    expect(pending().map((row) => row.id)).toEqual([pausedId]);
+  });
+
+  it('a one-shot for a different agent is accepted beside the pending wake', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const firstId = await pendingWake(at);
+
+    const other = await outputOf(
+      await create(
+        wake({
+          name: 'other-desk',
+          target: { kind: 'custom-agent', agentId: OTHER_AGENT },
+          scheduledAt: minutesFrom(at, 1).toISOString(),
+        }),
+      ),
+    );
+
+    expect(pending().map((row) => row.id)).toEqual([firstId, other['scheduleId']]);
+  });
+
+  it('a pending wake of another creator does not hold this creator back', async () => {
+    const at = minutesFrom(new Date(), 60);
+    await runAs(OTHER_CREATOR, desk);
+    await create(wake({ target: 'self', scheduledAt: at.toISOString() }));
+    await runAs(CREATOR, desk);
+
+    const mine = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: minutesFrom(at, 60).toISOString() })),
+    );
+
+    expect(pending()).toHaveLength(2);
+    expect(pending().map((row) => row.id)).toContain(mine['scheduleId']);
+  });
+
+  /** The operator asks, from a session of no agent, for a one-shot of the desk agent. */
+  async function operatorOneShot(at: Date): Promise<string> {
+    await runAs(CREATOR);
+    const asked = await outputOf(
+      await create(wake({ name: 'operator-review', target: desk, scheduledAt: at.toISOString() })),
+    );
+    return asked['scheduleId'] as string;
+  }
+
+  it('records which one-shots the agent armed for itself', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+
+    const selfArmed = (id: string) => table.rows.find((row) => row.id === id)?.selfArmed;
+    expect(selfArmed(operatorId)).toBe(false);
+    expect(selfArmed(wakeId)).toBe(true);
+  });
+
+  it('a one-shot the operator asked for does not block the agent arming its own wake', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    await runAs(CREATOR, desk);
+
+    const armed = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: minutesFrom(at, 60).toISOString() })),
+    );
+
+    expect(armed['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => row.id)).toEqual([operatorId, armed['scheduleId']]);
+  });
+
+  it('a refusal names the pending wake of the agent, never the one-shot the operator asked for', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+
+    const result = await create(
+      wake({ name: 'follow-up', target: 'self', scheduledAt: minutesFrom(at, 180).toISOString() }),
+    );
+
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(result.error?.message).toContain(`"next-wake" (${wakeId})`);
+    expect(result.error?.message).not.toContain('operator-review');
+    expect(result.error?.message).not.toContain(operatorId);
+    expect(result.error?.details).toMatchObject({ pendingWake: { scheduleId: wakeId } });
+  });
+
+  it('the operator resumes a paused one-shot beside a pending wake of the agent', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    await outputOf(await update({ scheduleId: operatorId, status: 'paused' }));
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+    await runAs(CREATOR);
+
+    await outputOf(await update({ scheduleId: operatorId, status: 'active' }));
+
+    expect(pending().map((row) => row.id)).toEqual([operatorId, wakeId]);
   });
 });
 
@@ -611,5 +867,91 @@ describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
 
     expect(new Set([mine, cron, otherSource]).size).toBe(3);
     expect(await lockKey({ ...identity })).toEqual(mine);
+  });
+
+  it('names one wake lock for every name of one creator and target, and another for another creator', async () => {
+    const wakeLockKey = async (of: ScheduleIdentity) => {
+      const { tx, recorded } = recordingTx();
+      await tenantScheduleCreateStore(tx).lockWakes(of);
+      return render(recorded.executed[0]!).params[0];
+    };
+
+    const mine = await wakeLockKey(identity);
+
+    expect(await wakeLockKey({ ...identity, name: 'follow-up', kind: 'one_shot' })).toEqual(mine);
+    expect(await wakeLockKey({ ...identity, creatorUserId: OTHER_CREATOR })).not.toEqual(mine);
+    expect(await wakeLockKey({ ...identity, targetAgentId: OTHER_AGENT })).not.toEqual(mine);
+  });
+});
+
+describe('tenantScheduleRecordStore — the wakes a resume reads', () => {
+  const render = (statement: SQL) => new PgDialect().sqlToQuery(statement);
+  const paused = {
+    id: 'paused-wake',
+    spaceId: SPACE,
+    creatorUserId: CREATOR,
+    targetKind: 'custom-agent',
+    targetSystemRole: null,
+    targetAgentId: DESK_AGENT,
+  } as AgentScheduleRow;
+
+  it('reads the other active self-armed one-shots of the same space, creator and target', async () => {
+    const where: SQL[] = [];
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: (condition: SQL) => {
+            where.push(condition);
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    await tenantScheduleRecordStore(tx).otherActiveWakes(paused);
+
+    const query = render(where[0]!);
+    expect(query.sql).toContain('"id" <> $');
+    expect(query.sql).toContain('"self_armed" = $');
+    expect(query.sql).not.toContain('"name"');
+    expect(query.sql).toContain('"target_system_role" is null');
+    expect(query.params).toEqual([
+      SPACE,
+      'paused-wake',
+      'active',
+      'start_run',
+      'one_shot',
+      true,
+      CREATOR,
+      'custom-agent',
+      DESK_AGENT,
+    ]);
+  });
+
+  it('takes the wake lock a create of the same creator and target takes', async () => {
+    const executed: SQL[] = [];
+    const tx = {
+      execute: (statement: SQL) => {
+        executed.push(statement);
+        return Promise.resolve([]);
+      },
+    } as unknown as Database;
+
+    await tenantScheduleRecordStore(tx).lockWakes(paused);
+    await tenantScheduleCreateStore(tx).lockWakes({
+      spaceId: SPACE,
+      creatorUserId: CREATOR,
+      name: 'next-wake',
+      kind: 'one_shot',
+      targetKind: 'custom-agent',
+      targetSystemRole: null,
+      targetAgentId: DESK_AGENT,
+      targetSessionId: null,
+      sourceKind: null,
+      sourceSystemRole: null,
+      sourceAgentId: null,
+    });
+
+    expect(render(executed[0]!).params[0]).toEqual(render(executed[1]!).params[0]);
   });
 });

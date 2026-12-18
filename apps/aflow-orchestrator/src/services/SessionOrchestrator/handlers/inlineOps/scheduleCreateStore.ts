@@ -42,6 +42,8 @@ export interface CreatedScheduleRow {
 export interface ScheduleCreateStore {
   /** Holds the identity until the transaction ends, so two creates of it run one after the other. */
   lockIdentity(identity: ScheduleIdentity): Promise<void>;
+  /** Holds the wakes of the identity's creator and target agent until the transaction ends. */
+  lockWakes(identity: ScheduleIdentity): Promise<void>;
   /** Deletes every active schedule of the identity and returns their ids. */
   retirePending(identity: ScheduleIdentity): Promise<string[]>;
   insert(row: NewAgentScheduleRow): Promise<CreatedScheduleRow | undefined>;
@@ -49,7 +51,7 @@ export interface ScheduleCreateStore {
   activeForTarget(identity: ScheduleIdentity): Promise<ActiveTargetSchedule[]>;
 }
 
-function sameValue(column: AnyPgColumn, value: string | null): SQL {
+export function sameValue(column: AnyPgColumn, value: string | null): SQL {
   return value === null ? isNull(column) : eq(column, value);
 }
 
@@ -70,12 +72,44 @@ function identityLockKey(identity: ScheduleIdentity): string {
   ].join(':');
 }
 
+/** The wakes one creator holds on one agent, whatever their names. */
+export interface WakeOwner {
+  spaceId: string;
+  creatorUserId: string | null;
+  targetKind: string | null;
+  targetSystemRole: string | null;
+  targetAgentId: string | null;
+}
+
+/**
+ * Two creates under different names, or a create and a resume, take different
+ * identity locks. This lock makes each of them read the other's wake before it
+ * writes its own.
+ */
+function wakeLockKey(owner: WakeOwner): string {
+  return [
+    'schedule-wakes',
+    owner.spaceId,
+    owner.creatorUserId ?? '',
+    owner.targetKind ?? '',
+    owner.targetSystemRole ?? '',
+    owner.targetAgentId ?? '',
+  ].join(':');
+}
+
+export function lockWakesSql(owner: WakeOwner): SQL {
+  return sql`SELECT pg_advisory_xact_lock(hashtextextended(${wakeLockKey(owner)}, 0))`;
+}
+
 export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
   return {
     async lockIdentity(identity) {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${identityLockKey(identity)}, 0))`,
       );
+    },
+    async lockWakes(identity) {
+      await tx.execute(lockWakesSql(identity));
     },
     async retirePending(identity) {
       const rows = await tx
@@ -112,6 +146,7 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
           timezone: agentSchedules.timezone,
           nextFireAt: agentSchedules.nextFireAt,
           expiresAt: agentSchedules.expiresAt,
+          selfArmed: agentSchedules.selfArmed,
         })
         .from(agentSchedules)
         .where(

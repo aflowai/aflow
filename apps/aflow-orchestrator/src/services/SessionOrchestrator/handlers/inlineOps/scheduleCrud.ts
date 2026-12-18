@@ -29,7 +29,7 @@ import {
   type FlowSchedule,
   type PersistentAgentTarget,
 } from '@aflow/schemas';
-import { getSessionState } from '@aflow/redis';
+import { getSessionState, getSessionTarget } from '@aflow/redis';
 import type { InlineHandlerArgs } from './types.js';
 import { emitStepSuccess, emitStepError } from './helpers.js';
 import { requireSpaceId } from './spaceScope.js';
@@ -47,7 +47,13 @@ import {
   tenantScheduleCreateStore,
   type ScheduleIdentity,
 } from './scheduleCreateStore.js';
-import { findFireTimeCollision, fireTimeCollisionRefusal } from './scheduleCollision.js';
+import {
+  findFireTimeCollision,
+  findPendingWake,
+  fireTimeCollisionRefusal,
+  pendingWakeCreateRemedy,
+  pendingWakeRefusal,
+} from './scheduleCollision.js';
 import {
   claimScheduleCreate,
   MAX_SCHEDULE_CREATES_PER_RUN,
@@ -506,6 +512,12 @@ async function handleCreate(
     : { targetKind: null, targetSystemRole: null, targetAgentId: null };
   const sourceCols = sourceTarget ? (targetToColumns(sourceTarget) as ScheduleTargetCols) : null;
 
+  const selfArmed =
+    kind === 'one_shot' &&
+    action === 'start_run' &&
+    target !== undefined &&
+    (rawTarget === 'self' || (await startsCallingAgent(args, target)));
+
   const newRow: NewAgentScheduleRow & ScheduleIdentity = {
     spaceId,
     name: input['name'] as string,
@@ -534,25 +546,46 @@ async function handleCreate(
     lastError: null,
     createdBy: definitionCreatedBy(context),
     createdBySessionId: authority.sessionId,
+    selfArmed,
     metadata: input['metadata'] ?? {},
     creatorUserId: grant.grantedToUserId,
     creatorTenantRole: grant.tenantRole,
     creatorSpaceRole: grant.spaceRole,
   };
-  const refuseNearFireTimes = rawTarget === 'self' && kind === 'one_shot' && action === 'start_run';
 
   const created = await withTenantSchema(db, tenantCtx, async (tx) => {
     const store = tenantScheduleCreateStore(tx);
-    if (refuseNearFireTimes && nextFireAt) {
-      const collision = findFireTimeCollision(
-        await store.activeForTarget(newRow),
-        newRow,
-        nextFireAt,
-      );
+    if (selfArmed && nextFireAt) {
+      await store.lockWakes(newRow);
+      const candidates = await store.activeForTarget(newRow);
+      const collision = findFireTimeCollision(candidates, newRow, nextFireAt);
       if (collision) return { collision };
+      const pendingWake = findPendingWake(candidates, newRow);
+      if (pendingWake) return { pendingWake };
     }
     return createScheduleReplacing(store, newRow);
   });
+
+  if ('pendingWake' in created) {
+    const { pendingWake } = created;
+    await emitStepError(
+      args,
+      'SCHEDULE_PENDING_WAKE',
+      pendingWakeRefusal(pendingWake, pendingWakeCreateRemedy(pendingWake)),
+      startTime,
+      'validation',
+      false,
+      {
+        pendingWake: {
+          scheduleId: pendingWake.scheduleId,
+          name: pendingWake.name,
+          kind: 'one_shot',
+          firesAt: pendingWake.firesAt ? pendingWake.firesAt.toISOString() : null,
+        },
+      },
+    );
+    return;
+  }
 
   if ('collision' in created) {
     const { collision } = created;
@@ -606,6 +639,15 @@ async function handleCreate(
     },
     startTime,
   );
+}
+
+/** Whether an explicit target names the agent of the calling session, which arms its own wake then. */
+async function startsCallingAgent(
+  args: InlineHandlerArgs,
+  target: PersistentAgentTarget,
+): Promise<boolean> {
+  const running = await getSessionTarget(args.redis, args.context.tenantId, args.context.runId);
+  return running !== undefined && agentTargetKey(running) === agentTargetKey(target);
 }
 
 /**
