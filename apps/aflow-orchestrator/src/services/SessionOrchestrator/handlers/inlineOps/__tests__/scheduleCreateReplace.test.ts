@@ -92,6 +92,7 @@ const memoryStore: ScheduleCreateStore = {
           timezone: row.timezone ?? 'UTC',
           nextFireAt: row.nextFireAt ?? null,
           expiresAt: row.expiresAt ?? null,
+          selfArmed: row.selfArmed ?? false,
         })),
     );
   },
@@ -134,6 +135,7 @@ const memoryRecordStore: ScheduleRecordStore = {
           row.status === 'active' &&
           row.action === 'start_run' &&
           row.kind === 'one_shot' &&
+          row.selfArmed === true &&
           row.spaceId === schedule.spaceId &&
           row.creatorUserId === schedule.creatorUserId &&
           row.targetKind === schedule.targetKind &&
@@ -658,6 +660,66 @@ describe('agent.schedule.create — one pending self-armed wake per agent and cr
     expect(pending()).toHaveLength(2);
     expect(pending().map((row) => row.id)).toContain(mine['scheduleId']);
   });
+
+  /** The operator asks, from a session of no agent, for a one-shot of the desk agent. */
+  async function operatorOneShot(at: Date): Promise<string> {
+    await runAs(CREATOR);
+    const asked = await outputOf(
+      await create(wake({ name: 'operator-review', target: desk, scheduledAt: at.toISOString() })),
+    );
+    return asked['scheduleId'] as string;
+  }
+
+  it('records which one-shots the agent armed for itself', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+
+    const selfArmed = (id: string) => table.rows.find((row) => row.id === id)?.selfArmed;
+    expect(selfArmed(operatorId)).toBe(false);
+    expect(selfArmed(wakeId)).toBe(true);
+  });
+
+  it('a one-shot the operator asked for does not block the agent arming its own wake', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    await runAs(CREATOR, desk);
+
+    const armed = await outputOf(
+      await create(wake({ target: 'self', scheduledAt: minutesFrom(at, 60).toISOString() })),
+    );
+
+    expect(armed['replacedScheduleIds']).toBeUndefined();
+    expect(pending().map((row) => row.id)).toEqual([operatorId, armed['scheduleId']]);
+  });
+
+  it('a refusal names the pending wake of the agent, never the one-shot the operator asked for', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+
+    const result = await create(
+      wake({ name: 'follow-up', target: 'self', scheduledAt: minutesFrom(at, 180).toISOString() }),
+    );
+
+    expect(result.error?.code).toBe('SCHEDULE_PENDING_WAKE');
+    expect(result.error?.message).toContain(`"next-wake" (${wakeId})`);
+    expect(result.error?.message).not.toContain('operator-review');
+    expect(result.error?.message).not.toContain(operatorId);
+    expect(result.error?.details).toMatchObject({ pendingWake: { scheduleId: wakeId } });
+  });
+
+  it('the operator resumes a paused one-shot beside a pending wake of the agent', async () => {
+    const at = minutesFrom(new Date(), 60);
+    const operatorId = await operatorOneShot(at);
+    await outputOf(await update({ scheduleId: operatorId, status: 'paused' }));
+    const wakeId = await pendingWake(minutesFrom(at, 60));
+    await runAs(CREATOR);
+
+    await outputOf(await update({ scheduleId: operatorId, status: 'active' }));
+
+    expect(pending().map((row) => row.id)).toEqual([operatorId, wakeId]);
+  });
 });
 
 describe('tenantScheduleCreateStore — the identity the SQL matches', () => {
@@ -833,7 +895,7 @@ describe('tenantScheduleRecordStore — the wakes a resume reads', () => {
     targetAgentId: DESK_AGENT,
   } as AgentScheduleRow;
 
-  it('reads the other active start_run one-shots of the same space, creator and target', async () => {
+  it('reads the other active self-armed one-shots of the same space, creator and target', async () => {
     const where: SQL[] = [];
     const tx = {
       select: () => ({
@@ -850,6 +912,7 @@ describe('tenantScheduleRecordStore — the wakes a resume reads', () => {
 
     const query = render(where[0]!);
     expect(query.sql).toContain('"id" <> $');
+    expect(query.sql).toContain('"self_armed" = $');
     expect(query.sql).not.toContain('"name"');
     expect(query.sql).toContain('"target_system_role" is null');
     expect(query.params).toEqual([
@@ -858,6 +921,7 @@ describe('tenantScheduleRecordStore — the wakes a resume reads', () => {
       'active',
       'start_run',
       'one_shot',
+      true,
       CREATOR,
       'custom-agent',
       DESK_AGENT,

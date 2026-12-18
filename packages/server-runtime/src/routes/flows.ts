@@ -83,6 +83,8 @@ const PublishAgentRequestSchema = z
           outputMapping: z.record(z.string()).optional(),
           name: z.string().optional(),
           description: z.string().optional(),
+          /** `StepDefinitionSchema.inputPassthrough` — `false` makes the step's input its config alone */
+          inputPassthrough: z.boolean().optional(),
           onSuccess: z
             .object({
               next: z.array(
@@ -597,6 +599,9 @@ export const flowsRoutes: FastifyPluginAsync = async (fastify) => {
             outputMapping: step.outputMapping,
             name: step.name,
             description: step.description,
+            ...(step.inputPassthrough !== undefined
+              ? { inputPassthrough: step.inputPassthrough }
+              : {}),
             onSuccess: step.onSuccess ?? { next: [] },
             onFailure: step.onFailure ?? { next: [] },
           })),

@@ -146,6 +146,7 @@ export function tenantScheduleCreateStore(tx: Database): ScheduleCreateStore {
           timezone: agentSchedules.timezone,
           nextFireAt: agentSchedules.nextFireAt,
           expiresAt: agentSchedules.expiresAt,
+          selfArmed: agentSchedules.selfArmed,
         })
         .from(agentSchedules)
         .where(

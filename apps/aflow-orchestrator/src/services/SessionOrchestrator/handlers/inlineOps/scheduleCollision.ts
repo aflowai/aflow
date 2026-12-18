@@ -14,6 +14,7 @@ export interface ActiveTargetSchedule {
   timezone: string;
   nextFireAt: Date | null;
   expiresAt: Date | null;
+  selfArmed: boolean;
 }
 
 export interface FireTimeCollision {
@@ -94,7 +95,7 @@ export function fireTimeCollisionRefusal(collision: FireTimeCollision): string {
   );
 }
 
-/** An active one-shot that already wakes the agent for the same creator. */
+/** An active one-shot the agent armed for itself, for the same creator. */
 export interface PendingWake {
   scheduleId: string;
   name: string;
@@ -102,16 +103,18 @@ export interface PendingWake {
 }
 
 /**
- * The active one-shot of the same agent and creator that a new self-armed
- * one-shot would sit beside, whatever its name. The one of the same identity
- * is left out, because this create retires it.
+ * The self-armed one-shot of the same agent and creator that a new self-armed
+ * one-shot would sit beside, whatever its name. A one-shot the operator asked
+ * for is never one, so it never blocks the agent and is never named to it as a
+ * wake to re-arm or delete. The one of the same identity is left out, because
+ * this create retires it.
  */
 export function findPendingWake(
   candidates: readonly ActiveTargetSchedule[],
   identity: ScheduleIdentity,
 ): PendingWake | null {
   for (const schedule of candidates) {
-    if (schedule.kind !== 'one_shot') continue;
+    if (schedule.kind !== 'one_shot' || !schedule.selfArmed) continue;
     if (schedule.creatorUserId !== identity.creatorUserId) continue;
     if (retiredBy(schedule, identity)) continue;
     return { scheduleId: schedule.id, name: schedule.name, firesAt: schedule.nextFireAt };
@@ -122,8 +125,8 @@ export function findPendingWake(
 export function pendingWakeRefusal(wake: PendingWake, remedy: string): string {
   const when = wake.firesAt ? ` at ${wake.firesAt.toISOString()}` : '';
   return (
-    `Refused: one-shot "${wake.name}" (${wake.scheduleId}) already wakes this agent${when} for the same creator. ` +
-    `An agent keeps one pending one-shot wake per creator, because a second one starts a second session of the agent. ` +
+    `Refused: this agent armed one-shot "${wake.name}" (${wake.scheduleId}) for itself, and it is pending${when} for the same creator. ` +
+    `An agent keeps one pending wake of its own per creator, because a second one starts a second session of the agent. ` +
     remedy
   );
 }

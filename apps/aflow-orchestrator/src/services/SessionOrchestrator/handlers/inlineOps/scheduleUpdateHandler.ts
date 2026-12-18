@@ -86,7 +86,7 @@ export async function updateSchedule(
     set.status = input.status;
     changed.push('status');
   }
-  if (set.status === 'active' && row.kind === 'one_shot' && row.action === 'start_run') {
+  if (set.status === 'active' && row.selfArmed) {
     await store.lockWakes(row);
     const [other] = await store.otherActiveWakes(row);
     if (other) {

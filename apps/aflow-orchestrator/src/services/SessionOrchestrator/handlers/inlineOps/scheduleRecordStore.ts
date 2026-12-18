@@ -19,7 +19,7 @@ export interface ScheduleRecordStore {
   ): Promise<AgentScheduleRow | undefined>;
   /** Holds the wakes of the schedule's creator and target agent until the transaction ends. */
   lockWakes(schedule: AgentScheduleRow): Promise<void>;
-  /** The other active start_run one-shots of the schedule's space, creator and target agent. */
+  /** The other active self-armed start_run one-shots of the schedule's space, creator and target agent. */
   otherActiveWakes(schedule: AgentScheduleRow): Promise<AgentScheduleRow[]>;
 }
 
@@ -66,6 +66,7 @@ export function tenantScheduleRecordStore(tx: Database): ScheduleRecordStore {
             eq(agentSchedules.status, 'active'),
             eq(agentSchedules.action, 'start_run'),
             eq(agentSchedules.kind, 'one_shot'),
+            eq(agentSchedules.selfArmed, true),
             sameValue(agentSchedules.creatorUserId, schedule.creatorUserId),
             sameValue(agentSchedules.targetKind, schedule.targetKind),
             sameValue(agentSchedules.targetSystemRole, schedule.targetSystemRole),

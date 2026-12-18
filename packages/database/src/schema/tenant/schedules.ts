@@ -54,6 +54,12 @@ export const agentSchedules = pgTable('agent_schedules', {
   // --- Provenance ---
   createdBy: text('created_by'),
   createdBySessionId: uuid('created_by_session_id'),
+  /**
+   * Armed by a session of the agent it starts, for itself. Only these count as
+   * the agent's pending wake: a one-shot the operator asked for never does.
+   * Not in metadata, because every create surface writes metadata as sent.
+   */
+  selfArmed: boolean('self_armed').notNull().default(false),
   metadata: jsonb('metadata').default({}),
   /** The schedule this one renews: the same trigger continuing, not a new one armed. */
   renewsScheduleId: uuid('renews_schedule_id'),

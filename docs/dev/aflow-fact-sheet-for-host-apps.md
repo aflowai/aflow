@@ -253,8 +253,9 @@ one of two ways:
   variables (`packages/server-runtime/src/routes/runs.ts:74-81`).
 - **Published, reused.** `POST /v1/agents` takes `{ slug, name, steps, … }` or `{ slug?, definition }`, and
   answers `{ agentId, slug, version, message }`
-  (`packages/server-runtime/src/routes/flows.ts:68-131`, `:509-535`). A body with an unknown field
-  or a field of the wrong type answers 400, and the message names the field. A session then names it with
+  (`packages/server-runtime/src/routes/flows.ts:68-133`, `:511-537`). A body with an unknown field
+  or a field of the wrong type answers 400, and the message names the field. A step of the `steps`
+  form takes `inputPassthrough: false` to make its input its config alone. A session then names it with
   `target: { kind: 'custom-agent', agentId }` or `targetRef: { agentSlug }`
   (`packages/server-runtime/src/routes/runs.ts:83-101`).
 

@@ -512,6 +512,12 @@ async function handleCreate(
     : { targetKind: null, targetSystemRole: null, targetAgentId: null };
   const sourceCols = sourceTarget ? (targetToColumns(sourceTarget) as ScheduleTargetCols) : null;
 
+  const selfArmed =
+    kind === 'one_shot' &&
+    action === 'start_run' &&
+    target !== undefined &&
+    (rawTarget === 'self' || (await startsCallingAgent(args, target)));
+
   const newRow: NewAgentScheduleRow & ScheduleIdentity = {
     spaceId,
     name: input['name'] as string,
@@ -540,16 +546,12 @@ async function handleCreate(
     lastError: null,
     createdBy: definitionCreatedBy(context),
     createdBySessionId: authority.sessionId,
+    selfArmed,
     metadata: input['metadata'] ?? {},
     creatorUserId: grant.grantedToUserId,
     creatorTenantRole: grant.tenantRole,
     creatorSpaceRole: grant.spaceRole,
   };
-  const selfArmed =
-    kind === 'one_shot' &&
-    action === 'start_run' &&
-    target !== undefined &&
-    (rawTarget === 'self' || (await startsCallingAgent(args, target)));
 
   const created = await withTenantSchema(db, tenantCtx, async (tx) => {
     const store = tenantScheduleCreateStore(tx);
