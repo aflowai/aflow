@@ -1,34 +1,27 @@
 /**
  * A session an agent link started lists with the agent and space that asked,
- * read from the caller stamped in the hot state its row's snapshot holds.
+ * read from the row's link_asked_by column. The projection writes that column
+ * at every status, so the reader takes it whatever the row's status says.
  */
 import { describe, expect, it } from 'vitest';
 
-import { linkAskedByOfSnapshot } from '../sessionListProjection.js';
+import { linkAskedByOfRow } from '../sessionListProjection.js';
 
-const CALLER = {
-  callingSpaceId: '11111111-1111-4111-8111-111111111111',
-  callingSpaceName: 'Trading Joe',
-  callingAgentName: 'Helmsman',
-  halfId: '33333333-3333-4333-8333-333333333333',
-  callingSessionId: '66666666-6666-4666-8666-666666666666',
+const ASKER = {
+  spaceId: '11111111-1111-4111-8111-111111111111',
+  spaceName: 'Trading Joe',
+  agentName: 'Helmsman',
 };
 
-describe('linkAskedByOfSnapshot', () => {
-  it('names the asking agent and its space from the stamped caller', () => {
-    const snapshot = { runHotState: { linkCallerJson: JSON.stringify(CALLER) }, stepHotStates: {} };
-    expect(linkAskedByOfSnapshot(snapshot)).toEqual({
-      linkAskedBy: {
-        spaceId: CALLER.callingSpaceId,
-        spaceName: 'Trading Joe',
-        agentName: 'Helmsman',
-      },
-    });
+describe('linkAskedByOfRow', () => {
+  it('names the asking agent and its space from the column', () => {
+    expect(linkAskedByOfRow(ASKER)).toEqual({ linkAskedBy: ASKER });
   });
 
-  it('names no one for a session no link started, or a snapshot not yet written', () => {
-    expect(linkAskedByOfSnapshot({ runHotState: {}, stepHotStates: {} })).toEqual({});
-    expect(linkAskedByOfSnapshot(null)).toEqual({});
-    expect(linkAskedByOfSnapshot({ runHotState: { linkCallerJson: 'not json' } })).toEqual({});
+  it('names no one for a session no link started, or a value that is not a party', () => {
+    expect(linkAskedByOfRow(null)).toEqual({});
+    expect(linkAskedByOfRow(undefined)).toEqual({});
+    expect(linkAskedByOfRow({ spaceId: ASKER.spaceId })).toEqual({});
+    expect(linkAskedByOfRow({ ...ASKER, agentName: '' })).toEqual({});
   });
 });

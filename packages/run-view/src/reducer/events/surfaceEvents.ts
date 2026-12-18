@@ -1,4 +1,4 @@
-import { readAgentLinkParty } from '@aflow/schemas';
+import { platformRoleLabel, readAgentLinkParty } from '@aflow/schemas';
 import type { Message, SessionEvent, StateValueRef, WorkflowRunSurfaceState } from '../../types.js';
 import { extractDisplayContent } from '../../content-extraction.js';
 import type { RunViewState } from '../state.js';
@@ -118,7 +118,7 @@ export function applySurfaceEvents(
         : (subflowDisplayAgentName ??
           (subflowRole ? capitalize(subflowRole) : undefined) ??
           (subflowTarget?.kind === 'platform-role' && typeof subflowTarget.systemRole === 'string'
-            ? capitalize(subflowTarget.systemRole.replace(/^cybernetic-/, ''))
+            ? platformRoleLabel(subflowTarget.systemRole)
             : undefined));
     const subflowLabelField = {
       ...(subflowFriendlyLabel ? { subflowLabel: subflowFriendlyLabel } : {}),

@@ -1,6 +1,6 @@
 # Plan 351 — An agent asks an agent in another space
 
-**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. P1 is built (§6). P2 is built in part: the card is derived each turn and a link can be pinned. The card does not yet carry D3's mandate, pinned skills or bound integrations (§6). P5 is built: a follow-up continues the linked session, and the turn ceiling counts per question (§6). P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared turn ceiling, which the per-question ceiling has replaced (§6). The follow-up rehearsal ran again under the per-question ceiling on 2026-12-17 at 05:02Z (linked session `81064f90`). Its second question had no recorded answer, and it spent all 12 of its turns searching (§6). P5 now offers the unknown outcome: a linked session may end a question with no answer and name where it looked (§6). Its exit is pending. After it merges, the operator reruns the Trading Joe follow-up, and the second question should end unknown within about four turns. P5 holds only if the follow-up costs less than the cold first turn. §9 refreshes the design of 2026-11-30 against the code of 2026-12-17, and it changes no code.
+**Status:** accepted. On 2026-12-13 the owner wrote: "ACCEPTED, D1 to D10, with your recommended answers". §8 records what that acceptance covers. The owner added two slices, P5 and P6, and neither changes P1. P1 is built (§6). P2 is built in part: the card is derived each turn and a link can be pinned. The card does not yet carry D3's mandate, pinned skills or bound integrations (§6). P5 is built: a follow-up continues the linked session, and the turn ceiling counts per question (§6). P5's follow-up rehearsal ran on 2026-12-14 and failed on the shared turn ceiling, which the per-question ceiling has replaced (§6). The follow-up rehearsal ran again under the per-question ceiling on 2026-12-17 at 05:02Z (linked session `81064f90`). Its second question had no recorded answer, and it spent all 12 of its turns searching (§6). P5 now offers the unknown outcome: a linked session may end a question with no answer and name where it looked (§6). Its exit is pending. After it merges, the operator reruns the Trading Joe follow-up, and the second question should end unknown within about four turns. P5 holds only if the follow-up costs less than the cold first turn. §9 refreshes the design of 2026-11-30 against the code of 2026-12-17. It also records one code change, P7: each chat names a linked agent with its space, so both chats show whose Helmsman said what (§6, §9). P7's exit is pending. After it merges, the owner reruns the Trading Joe to Full Circle question, and both chats should show whose Helmsman said what.
 
 **Builds on:** the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, planning node `af5fbf84`), Plan 155's unified integration surface (`docs/dev/integrations-and-capabilities.md`), Plan 324 (tool placement and the per-agent connections list), Plan 345 (the space's autonomy posture), Plan 253 (the write policy), Plan 348 (untrusted data in a model's context) and Plan 350 D6 (the space description).
 
@@ -340,7 +340,15 @@ The answer reaches the harness as the MCP tool result, inside the `agent_link_an
 
 _Proves:_ Trading Joe's DESK, granted the Full Circle link, lists `mcp__aflow__ask_full_circle` and asks which plan covers the Store rehearsal gate. The linked session's header names DESK, Trading Joe and a harness run. The harness reads the answer through `aflow_call_wait`. No token and no credential reaches the checkout, the patch or the output. A run whose grant names a link that is not live is refused before checkout.
 
-P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's recorded cost. P5 needs P1. P6 needs P1, and builds on the bridge's slices 1 and 2, which are built. Neither P5 nor P6 changes P1.
+P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's recorded cost. P5 needs P1. P6 needs P1, and builds on the bridge's slices 1 and 2, which are built. P7 needs P1. Neither P5 nor P6 changes P1.
+
+**P7 — Each chat names whose agent spoke.** Both sides of a link often run a Helmsman, so a chat showed two agents of one name. P7 names a linked agent with its space, `Helmsman · Full Circle`, wherever a chat shows it. An agent of the viewed space keeps its bare name. The transcript, the session list, the Timeline and the `agent.link.ask` step card show it in both directions.
+
+_Built:_ each side is an `AgentLinkParty` that the engine stamps from the link's caller and callee, never from a display string. The answering agent's name is its role's label, `platformRoleLabel`, not its flow's name. The session row keeps the asking side in `link_asked_by` (migration 250) at every status. §9 records the detail under "Which Helmsman said what".
+
+_Exit:_ pending. After P7 merges, the owner reruns the Trading Joe to Full Circle question, and both chats show whose Helmsman said what.
+
+_Proves:_ Trading Joe's chat names the answer's author `Helmsman · Full Circle`. Full Circle's chat names the question's author `Helmsman · Trading Joe`. Full Circle's session list shows the asker while the linked session runs, after a cancel and after it ends.
 
 ## 7. How it is proven
 
@@ -364,6 +372,7 @@ Each case fails if the design is built wrong.
 - **A follow-up continues the conversation (P5).** A second call over the same half in the same root run carries the first call's `linkedSessionId`. A call from another root run does not.
 - **An honest no ends a question early (P5).** Trading Joe asks Full Circle for a figure that is recorded nowhere. The linked session ends the question with `outcome: 'unknown'` inside its 12 turns. Its result has `answered: true` and `bounds.turnsLeft` above zero. Trading Joe reads `unknown, looked in: …` inside an `agent_link_answer` block, and no field outside the block names a place.
 - **A conversation ends with its root run (P5).** After the root run ends, its linked sessions are closed. A call while one question is open fails, naming the open call.
+- **Each chat names whose Helmsman said what (P7).** The owner reruns the Trading Joe to Full Circle question. Trading Joe's chat names the answer's author `Helmsman · Full Circle`, and Full Circle's chat names the question's author `Helmsman · Trading Joe`. Full Circle's session list names the asker while the session runs, after a cancel and after it ends.
 - **A harness run asks over the bridge (P6).** A harness run granted the link calls it through the `aflow` server. The header names the calling agent and a harness run, and no token or credential reaches the checkout.
 
 ## 8. Decision points for the owner
@@ -396,7 +405,7 @@ The owner then added P5, a conversation, and P6, a link from a harness run (§6)
 
 ## 9. The design of 2026-11-30, refreshed against the code of 2026-12-17
 
-This section refreshes the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, node `af5fbf84`) for the owner's read. It changes no code. It states what the owner's yes settled, what has landed and what is still owed.
+This section refreshes the agent-links design of 2026-11-30 (`/knowledge/agent-links-design.md`, node `af5fbf84`) for the owner's read. It carries one code change, P7, which "Which Helmsman said what" records. The rest of the section changes no code. It states what the owner's yes settled, what has landed and what is still owed.
 
 ### What the owner's yes of 2026-12-12 settles
 
@@ -434,7 +443,8 @@ After #476, the 12-turn ceiling counts one ledger per conversation (`countAgentL
 Both sides of a link often run a Helmsman, so the chat showed two agents of one name. Each side is now one `AgentLinkParty` of space id, space name and agent name. The engine stamps both from the link's caller and callee, never from a display string.
 
 - **The answering side** rides the linked session as `linkAnsweredByJson`. Every event it forwards to the asking session carries it as `linkAnsweredBy`, and so does the `agent.link.ask` step's `StepSucceeded`.
-- **The asking side** is `linkCallerJson`. The linked session's `SessionStarted` and `SessionResumed` carry it as `linkAskedBy` beside the question, and the session list reads it from the row's hot-state snapshot.
+- **The answering agent's name** is the label the asking chat showed before P7. For a platform role that is the role's label, `platformRoleLabel` (the Helmsman is "Helmsman"), never its flow's name. The Helmsman's flow is named "Workspace Agent". A custom agent keeps its definition's name.
+- **The asking side** is `linkCallerJson`. The linked session's `SessionStarted` and `SessionResumed` carry it as `linkAskedBy` beside the question. The projection copies it to the session's own row, in the `link_asked_by` column of migration 250, at every status. The session list reads it from there, so the badge holds while the session runs, after a cancel and after it ends. The hot-state snapshot cannot carry it, because the projection writes a snapshot only while a session rests.
 - **Every surface** names a party with `agentLinkPartyLabel`, `Helmsman · Full Circle` when the party's space is not the one viewed, and the bare name when it is.
 
 `agent.link.ask` used to stamp `delegationDisplayAgentName` as a joined string. `startRun` dropped it on the session's first transition, so no surface ever showed it. The stamp is gone. Slack relays only a root Helmsman session's own replies and never a linked exchange, so it is unchanged.
@@ -449,7 +459,7 @@ Three minors from the review of #476 stay open:
 
 ### A name finding
 
-The answering agent calls itself "Workspace Agent". `answeredBy.agentName` reads the configured flow name, which `buildCyberneticHelmsman` sets to that string. The card and the caller stamp name the space instead. A caller therefore reads one name in the tool and another in the answer. This note records the finding and changes nothing.
+The answering agent calls itself "Workspace Agent". `answeredBy.agentName` reads the configured flow name, which `buildCyberneticHelmsman` sets to that string. The card and the caller stamp name the space instead. A caller therefore read one name in the tool and another in the answer. P7 settles it: `answeredBy.agentName` now carries the role's label, "Helmsman", which every chat shows ("Which Helmsman said what").
 
 ### Still owed: the P5 follow-up rehearsal
 
@@ -458,16 +468,16 @@ The rehearsal that P5's exit needs is still owed. The runs of 2026-12-14 and 202
 ### Left out on purpose
 
 - Everything §4 lists stays out. That covers Slack changes, aliases, the #427 inbox, a default main agent, act, links across tenants, Runner and workflow-task grants and links from eval batches.
-- This refresh changes no code.
+- This refresh changes no code beyond P7. P7 names each linked agent with its space and reports the answering agent by its role's label.
 - This refresh fixes none of the three open minors. Each belongs to its own pull request.
-- This refresh leaves the name the answering agent reports as it is.
-- This refresh does not run the follow-up rehearsal.
+- This refresh does not run the follow-up rehearsal or P7's rerun.
 
 ### Remaining slices
 
 Each remaining slice lands as its own pull request and proves one thing:
 
 - **The P5 follow-up rehearsal.** It proves a follow-up in the same root run costs less than the cold first turn. P1's first question, cold turn included, cost 262,691 tokens over 6 turns.
+- **P7's rerun.** The owner reruns the Trading Joe to Full Circle question. It proves both chats show whose Helmsman said what.
 - **The P2 card gap: D3's mandate.** It proves the card carries a cybernetic space's `directives.responsibility`, and an edit to it shows on the next turn.
 - **The P2 card gap: pinned skills.** It proves the card names the target's pinned skills with one-line summaries from `skill_discovery`, and a count stands for the rest.
 - **The P2 card gap: bound integrations.** It proves the card names the target's bound integrations without ids or credentials.

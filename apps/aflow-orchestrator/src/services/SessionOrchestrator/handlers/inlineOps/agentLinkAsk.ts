@@ -27,6 +27,7 @@ import {
   agentLinkCallerHeader,
   agentLinkCallsPerRootRun,
   agentLinkLiveness,
+  platformRoleLabel,
   renderUntrustedData,
   type AgentLinkCaller,
   type AgentLinkConversation,
@@ -58,7 +59,6 @@ import {
 } from '@aflow/redis';
 import {
   getDatabase,
-  listPlatformRoles,
   loadAgentTargetDefinition,
   readAgentLinkPair,
   recordDryRunSession,
@@ -160,11 +160,10 @@ async function resolveTargetAgent(
   tenantId: Parameters<typeof loadAgentTargetDefinition>[1],
   target: PersistentAgentTarget,
 ): Promise<{ agentVersion: string; agentName: string }> {
+  // A platform role answers under the label a chat shows for its role, never
+  // its flow's name: the Helmsman's flow is named "Workspace Agent".
   if (target.kind === 'platform-role') {
-    const entry = listPlatformRoles().find((r) => r.systemRole === target.systemRole);
-    const meta = (entry?.definition['metadata'] ?? {}) as Record<string, unknown>;
-    const name = typeof meta['name'] === 'string' && meta['name'].length > 0 ? meta['name'] : null;
-    return { agentVersion: '1', agentName: name ?? target.systemRole };
+    return { agentVersion: '1', agentName: platformRoleLabel(target.systemRole) };
   }
   const resolved = await loadAgentTargetDefinition(db, tenantId, target, 'latest');
   return { agentVersion: resolved.version, agentName: resolved.definition.metadata.name };

@@ -63,6 +63,16 @@ export function agentTargetKey(target: SessionAgentTarget | PersistentAgentTarge
 }
 
 /**
+ * The name a chat shows for a platform role: `cybernetic-helmsman` and
+ * `helmsman` both read "Helmsman". A role's flow name is not this label: the
+ * Helmsman's flow is named "Workspace Agent".
+ */
+export function platformRoleLabel(systemRole: string): string {
+  const role = systemRole.replace(/^cybernetic-/, '');
+  return role ? `${role.charAt(0).toUpperCase()}${role.slice(1)}` : role;
+}
+
+/**
  * 32-bit FNV-1a hash → 12-char hex string. Small, dependency-free, plenty
  * of bits for cache-key dedup. Not cryptographic; do not use for security
  * decisions.

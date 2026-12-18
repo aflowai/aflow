@@ -53,7 +53,7 @@ import { hostContextDispatchFields } from './hostContext.js';
 import { refuseChatMismatch } from './chatScope.js';
 import { deriveSessionBlockedOn } from './deriveSessionBlockedOn.js';
 import { projectSessionMetadata } from './sessionMetadataProjection.js';
-import { linkAskedByOfSnapshot, readHotSessionStatuses } from './sessionListProjection.js';
+import { linkAskedByOfRow, readHotSessionStatuses } from './sessionListProjection.js';
 import { loadPausePayload } from './pauseResolverPolicy.js';
 import {
   type Database,
@@ -1590,7 +1590,7 @@ function createRealSessionService(ctx: AppContext): SessionService {
           // Who opened it. A shared space lists everyone's conversations
           // together, so without this they are indistinguishable.
           ...(run.createdBy ? { createdBy: run.createdBy } : {}),
-          ...linkAskedByOfSnapshot(run.hotStateSnapshot),
+          ...linkAskedByOfRow(run.linkAskedBy),
           // From the same row the listing already read — a conversation list
           // that hydrated a transcript per row would not be one.
           metadata: projectSessionMetadata(run),

@@ -3,8 +3,7 @@
  * session's hot state holds, and the asker of a session an agent link started.
  */
 import {
-  AgentLinkCallerSchema,
-  agentLinkCallerParty,
+  readAgentLinkParty,
   SessionStatusSchema,
   StreamKeys,
   type AgentLinkParty,
@@ -14,20 +13,13 @@ import type { SessionStatus } from './sessions.js';
 
 /**
  * `{ linkAskedBy }` for a listed session an agent link started, from the
- * caller stamped in the hot state its row's snapshot holds. Nothing for any
- * other session, or for a snapshot that holds no valid caller.
+ * row's `link_asked_by` column. The projection writes it at every status, so
+ * a running, cancelled or ended session lists with its asker alike. Nothing
+ * for any other session, or for a value that is not a party.
  */
-export function linkAskedByOfSnapshot(snapshot: unknown): { linkAskedBy?: AgentLinkParty } {
-  const runHotState = (snapshot as { runHotState?: { linkCallerJson?: unknown } } | null)
-    ?.runHotState;
-  const raw = runHotState?.linkCallerJson;
-  if (typeof raw !== 'string') return {};
-  try {
-    const parsed = AgentLinkCallerSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? { linkAskedBy: agentLinkCallerParty(parsed.data) } : {};
-  } catch {
-    return {};
-  }
+export function linkAskedByOfRow(column: unknown): { linkAskedBy?: AgentLinkParty } {
+  const party = readAgentLinkParty(column);
+  return party ? { linkAskedBy: party } : {};
 }
 
 /**

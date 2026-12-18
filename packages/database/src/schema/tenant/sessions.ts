@@ -106,6 +106,15 @@ export const sessions = pgTable('sessions', {
   parentSessionId: uuid('parent_session_id'),
 
   /**
+   * The agent and space that asked, on a session an agent link started
+   * (Plan 351): an `AgentLinkParty` copied from the hot state's
+   * `linkCallerJson` on every projection, live or terminal. Unlike
+   * `hotStateSnapshot` it outlives the rest, so a list names the asker while
+   * the session runs and after it ends. Null on any other session.
+   */
+  linkAskedBy: jsonb('link_asked_by'),
+
+  /**
    * When this run's `on_completion` occurrences were recorded. Stamped in the
    * same transaction that writes them, so the pair is retriable without firing
    * twice — null on a terminal run means the firing is still owed.

@@ -39,6 +39,7 @@ import {
   type ProjectionFailureReason,
 } from '@aflow/database';
 import { buildHotStateSnapshot } from './hotStateSnapshot.js';
+import { linkAskedByMetadata } from './SessionOrchestrator/handlers/agentLinkAnswer.js';
 import {
   routePauseNotifications,
   type PauseNotificationPayloadRetriever,
@@ -527,6 +528,8 @@ export function createProjectionWorker(
           traceId: runState.traceId,
           ...(runState.spaceId ? { spaceId: runState.spaceId } : {}),
           ...(runState.parentSessionId ? { parentSessionId: runState.parentSessionId } : {}),
+          // The asker of a linked session, kept on the row whatever its status.
+          ...linkAskedByMetadata(runState),
           startedAt: toDateSafe(runState.startedAt, now, 'session.startedAt'),
           endedAt:
             runState.endedAt == null ? null : toDateSafe(runState.endedAt, now, 'session.endedAt'),
@@ -539,6 +542,7 @@ export function createProjectionWorker(
           set: {
             status: runState.status,
             currentStepExecutionId: runState.currentStepExecutionId,
+            ...linkAskedByMetadata(runState),
             finalOutputRef: runState.finalOutputRef,
             errorRef: runState.errorRef,
             pauseReason: runState.pauseReason,
@@ -717,6 +721,8 @@ export function createProjectionWorker(
           traceId: runState.traceId,
           ...(runState.spaceId ? { spaceId: runState.spaceId } : {}),
           ...(runState.parentSessionId ? { parentSessionId: runState.parentSessionId } : {}),
+          // The asker of a linked session, kept on the row whatever its status.
+          ...linkAskedByMetadata(runState),
           startedAt: toDateSafe(runState.startedAt, new Date(), 'session.startedAt'),
           lastActivityAt: projectedActivityAt(runState, new Date()),
           hotStateUpdatedAt: toDateSafe(
@@ -730,6 +736,7 @@ export function createProjectionWorker(
           set: {
             status: runState.status,
             currentStepExecutionId: runState.currentStepExecutionId,
+            ...linkAskedByMetadata(runState),
             lastActivityAt: projectedActivityAt(runState, new Date()),
             hotStateUpdatedAt: toDateSafe(
               runState.lastUpdatedAt,

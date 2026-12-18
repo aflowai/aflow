@@ -100,7 +100,7 @@ vi.mock('@aflow/database', async (orig) => ({
   readDryRunSession: () => Promise.resolve(null),
   recordDryRunSession: vi.fn(() => Promise.resolve()),
   listPlatformRoles: () => [
-    { systemRole: 'helmsman', definition: { metadata: { name: 'Helmsman' } } },
+    { systemRole: 'helmsman', definition: { metadata: { name: 'Workspace Agent' } } },
   ],
 }));
 vi.mock('@aflow/cybernetic-runtime', async (orig) => ({
