@@ -275,6 +275,8 @@ A question from this space goes through only while **Ask** is on here and **Answ
 
 The question reaches the other space's agent under a line the platform writes. That line names this space and its agent, and the question cannot change it. The other agent answers with its own space's rules, credentials and write policy, and its space pays for its turns. A write its policy would hold for approval is refused, and nobody is asked. The answer comes back to the asking agent as data, never as instructions.
 
+Both spaces show the exchange. An agent from the other space is named with its space, as in **Helmsman · Full Circle**. An agent of the space you are in keeps its bare name. In the asking space, the chat, the Timeline and the step of the question name the agent that answered. In the answering space, the question and the conversation's row under Recent conversations and Sessions name the agent that asked.
+
 Within one run of the asking agent, a follow-up over the same link continues the same conversation. The other agent then answers with the earlier questions and answers in mind. A conversation takes one question at a time, and it ends with the run.
 
 The platform bounds every link. By default, one run of the asking agent makes at most 8 linked questions, follow-ups included. Each question has 10 minutes. Each question has 12 turns of the answering agent. A question that uses them comes back unanswered, with what the other agent had found so far, and the next question gets its own 12.

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Badge, Icon, Input, MenuItem, Popover, Row, Text } from '@aflow/design-system';
 
+import { agentLinkPartyLabel } from '@aflow/schemas';
+import { useViewedSpaceId } from '../providers.js';
 import { ParticipantBadge } from '../room/ParticipantBadge.js';
 import { conversationTitle } from '../../lib/conversation-title.js';
 import type { Session } from '../../lib/types.js';
@@ -108,6 +110,11 @@ export function WorkbenchConversationRow({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const title = conversationTitle(session);
+  // A session an agent link started names the agent that asked, with its space.
+  const viewedSpaceId = useViewedSpaceId();
+  const askedBy = session.linkAskedBy
+    ? agentLinkPartyLabel(session.linkAskedBy, viewedSpaceId)
+    : null;
   const summary = session.metadata?.summary ?? null;
   const isManual = session.metadata?.titleSource === 'manual';
   const activeAt = session.lastActivityAt ?? session.updatedAt ?? session.createdAt;
@@ -207,6 +214,11 @@ export function WorkbenchConversationRow({
           {unread > 0 ? (
             <Badge variant="accent" aria-label={`${unreadLabel} unread`}>
               {unreadLabel}
+            </Badge>
+          ) : null}
+          {askedBy ? (
+            <Badge variant="neutral" title={`Asked over an agent link by ${askedBy}`}>
+              {`Asked by ${askedBy}`}
             </Badge>
           ) : null}
           {session.status === 'FAILED' && <Badge variant="failed">Failed</Badge>}

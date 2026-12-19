@@ -338,3 +338,41 @@ describe('the fold under each agent turn', () => {
     ).toBe('3 tool calls · 900 tok · local');
   });
 });
+
+describe('a question over an agent link in the Timeline', () => {
+  const fullCircle = { spaceId: 'fc-space', spaceName: 'Full Circle', agentName: 'Helmsman' };
+
+  it('carries the answering agent and its space on the agent.link.ask step', () => {
+    const [group] = stepGroups([
+      event('StepScheduled', 'ask', 'agent.link.ask'),
+      event('StepSucceeded', 'ask', 'agent.link.ask', { linkAnsweredBy: fullCircle }),
+    ]);
+    expect(group?.linkAnsweredBy).toEqual(fullCircle);
+  });
+
+  it('carries it on the rows the linked session forwarded', () => {
+    const forwarded = {
+      ...event('SubflowEventForwarded', 'x', 'ai.agent.turn'),
+      metadata: {
+        sourceEventType: 'StepScheduled',
+        sourceRunId: 'linked-1',
+        sourceStepId: 'agent',
+        sourceStepExecutionId: 'linked-exec-1',
+        sourceAgentId: 'platform-role:helmsman',
+        stepName: 'agent',
+        operationId: 'ai.agent.turn',
+        linkAnsweredBy: fullCircle,
+      },
+    } as SessionEvent;
+    const [group] = stepGroups([forwarded]);
+    expect(group?.delegateInfo?.linkParty).toEqual(fullCircle);
+  });
+
+  it('carries no party on a step of any other operation', () => {
+    const [group] = stepGroups([
+      event('StepScheduled', 'read', 'memory.read'),
+      event('StepSucceeded', 'read', 'memory.read'),
+    ]);
+    expect(group?.linkAnsweredBy).toBeUndefined();
+  });
+});

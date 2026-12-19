@@ -20,6 +20,7 @@ vi.mock('../providers.js', () => ({
     blockedSession: null,
   }),
   useSpace: () => ({ activeSpaceId: 'space-1', activeSpace: { id: 'space-1', slug: 'main' } }),
+  useViewedSpaceId: () => 'space-1',
 }));
 vi.mock('../../hooks/useApiQuery.js', () => ({
   useApiQuery: () => ({ data: undefined, error: null, isError: false, isSuccess: false }),

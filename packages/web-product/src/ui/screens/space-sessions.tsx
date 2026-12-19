@@ -22,6 +22,7 @@ import {
 } from '@aflow/design-system';
 import type { RunStatus } from '@aflow/design-system';
 import { useApi, useSpace, useSpaceFromRoute } from '../components/providers.js';
+import { agentLinkPartyLabel, type AgentLinkParty } from '@aflow/schemas';
 import { spaceRoute } from '../lib/space-routes.js';
 import { useFlows } from '../hooks/use-flows.js';
 
@@ -37,6 +38,8 @@ interface Run {
   status: RunStatus;
   createdAt: string;
   completedAt?: string;
+  /** The agent and space that asked, on a session an agent link started. */
+  linkAskedBy?: AgentLinkParty;
 }
 
 export function RunsPage() {
@@ -256,6 +259,9 @@ function RunCard({ run, flowName }: { run: Run; flowName: string | undefined }) 
   const { activeSpace } = useSpace();
   const spaceSlug = activeSpace?.slug;
   const displayName = flowName ?? runLabel(run);
+  const askedBy = run.linkAskedBy
+    ? `Asked by ${agentLinkPartyLabel(run.linkAskedBy, activeSpace?.id ?? null)}`
+    : null;
   const duration = run.completedAt ? formatDuration(run.createdAt, run.completedAt) : undefined;
 
   return (
@@ -272,6 +278,11 @@ function RunCard({ run, flowName }: { run: Run; flowName: string | undefined }) 
                   {displayName}
                 </Text>
                 <RunStatusBadge status={run.status} />
+                {askedBy && (
+                  <Text variant="muted" size="xs" truncate>
+                    {askedBy}
+                  </Text>
+                )}
               </Row>
               <Row justify="between" align="center">
                 <Text variant="mono" size="xs" color="muted" truncate style={{ maxWidth: '50%' }}>
@@ -290,6 +301,11 @@ function RunCard({ run, flowName }: { run: Run; flowName: string | undefined }) 
                   {displayName}
                 </Text>
                 <RunStatusBadge status={run.status} />
+                {askedBy && (
+                  <Text variant="muted" size="xs" truncate>
+                    {askedBy}
+                  </Text>
+                )}
               </Row>
               <Row gap="4" align="center" style={{ flexShrink: 0 }}>
                 <Text variant="mono" size="xs" color="muted">

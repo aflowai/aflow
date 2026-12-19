@@ -160,6 +160,9 @@ const USER_COLUMN_PATTERN =
 const NOT_A_USER_REFERENCE = new Set([
   // Polymorphic owner of an MCP server binding, never a user (tenant | space).
   'mcp_server_bindings.owner_id',
+  // The agent and space that asked over a link, never a user (space id, space
+  // name, agent definition name).
+  'sessions.link_asked_by',
 ]);
 
 /**

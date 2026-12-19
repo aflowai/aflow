@@ -5,13 +5,15 @@ import { Icon, Text } from '@aflow/design-system';
 import type { Message } from '../../lib/types.js';
 import { MessageWithCopy } from './MessageWithCopy.js';
 import { SubflowClusterHeader } from './SubflowClusterHeader.js';
+import { messageSenderName, messageSubflowLabel } from './linkedAgentName.js';
+import { useViewedSpaceId } from '../providers.js';
 
 /** Build a summary string from step sender names + detail, deduplicating and truncating. */
-function buildInterimSummary(messages: Message[]): string {
+function buildInterimSummary(messages: Message[], viewedSpaceId: string | null): string {
   const labels: string[] = [];
   const seen = new Set<string>();
   for (const m of messages) {
-    const name = m.senderName ?? 'step';
+    const name = messageSenderName(m, viewedSpaceId) ?? 'step';
     // Include stepDetail to differentiate steps with the same name
     const label = m.stepDetail ? `${name} · ${m.stepDetail}` : name;
     if (!seen.has(label)) {
@@ -90,7 +92,10 @@ export const CollapsibleInterimGroup = memo(function CollapsibleInterimGroup({
 }) {
   const [expanded, setExpanded] = useState(false);
   const count = messages.length;
-  const summary = buildInterimSummary(messages);
+  const viewedSpaceId = useViewedSpaceId();
+  const summary = buildInterimSummary(messages, viewedSpaceId);
+  const linkParty = messages[0]?.linkParty;
+  const headerLabel = linkParty ? messageSubflowLabel({ linkParty }, viewedSpaceId) : subflowLabel;
 
   const box = (
     <div
@@ -104,7 +109,11 @@ export const CollapsibleInterimGroup = memo(function CollapsibleInterimGroup({
         .join(' ')}
     >
       {showSubflowHeader && subflowSource && (
-        <SubflowClusterHeader source={subflowSource} label={subflowLabel} />
+        <SubflowClusterHeader
+          source={subflowSource}
+          label={headerLabel}
+          linked={linkParty !== undefined}
+        />
       )}
       <button
         className="chat-interim-group__header"

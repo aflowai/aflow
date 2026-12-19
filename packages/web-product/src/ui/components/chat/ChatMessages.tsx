@@ -27,7 +27,8 @@ import { ContentRenderer } from '../content-renderer.js';
 import { WorkflowRunSurface, WorkflowRunSurfaceContainer } from '../workflow-run-surface/index.js';
 import { InlineAppletCard, InlineArtifactCard, InlineSurfaceCard } from './InlineUiCards.js';
 import { AwaitingApprovalNotice } from './AwaitingApprovalNotice.js';
-import type { SessionBlockedOn } from '@aflow/schemas';
+import { agentLinkPartyLabel, type SessionBlockedOn } from '@aflow/schemas';
+import { useViewedSpaceId } from '../providers.js';
 import { unsettledHarnessSteps } from '@aflow/run-view';
 import type { WorkflowRunSurfaceState } from '../../lib/types.js';
 import { UserAvatar, useCurrentUser } from '../user-avatar.js';
@@ -299,6 +300,7 @@ export function ChatMessages({
   failure,
 }: ChatMessagesProps) {
   const user = useCurrentUser();
+  const viewedSpaceId = useViewedSpaceId();
   // Held across renders because every memoized message row receives it.
   const userAvatar = useMemo(
     () =>
@@ -579,11 +581,15 @@ export function ChatMessages({
                   {isWaitingOnChild ? 'Waiting on sub-agent' : (activity?.label ?? 'Working…')}
                 </Text>
                 {(activity?.delegateRole ||
+                  activity?.delegateLinkParty ||
                   activity?.delegateAgentName ||
                   activity?.delegateWorkflowSlug ||
                   activity?.delegateTaskName) && (
                   <Text variant="mono" size="xs" className="chat-activity-delegate">
-                    {activity.delegateAgentName ??
+                    {(activity.delegateLinkParty
+                      ? agentLinkPartyLabel(activity.delegateLinkParty, viewedSpaceId)
+                      : undefined) ??
+                      activity.delegateAgentName ??
                       (activity.delegateRole ? humanizeToken(activity.delegateRole) : 'delegate')}
                     {activity.delegateWorkflowSlug && ` · ${activity.delegateWorkflowSlug}`}
                     {activity.delegateTaskName && (

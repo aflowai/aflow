@@ -27,4 +27,6 @@ export { isTerminalRunStatus } from '../runtime/waits.js';
 export { WaiterNotifiedOutcomeSchema } from '../runtime/workflowRun.js';
 export { WorkflowResumeContractSchema } from '../runtime/workflowResume.js';
 export { HumanActionCenterFocusOutputSchema } from '../operations/human.js';
+export { readAgentLinkParty } from '../integrations/agentLink.js';
+export { platformRoleLabel } from '../runtime/agentTarget.js';
 export { SURFACE_GENERATION_EMPTY_ERROR_CODE } from '../operations/uiSurfaceGeneration.js';

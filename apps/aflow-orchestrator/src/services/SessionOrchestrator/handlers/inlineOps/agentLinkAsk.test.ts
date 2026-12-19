@@ -100,7 +100,7 @@ vi.mock('@aflow/database', async (orig) => ({
   readDryRunSession: () => Promise.resolve(null),
   recordDryRunSession: vi.fn(() => Promise.resolve()),
   listPlatformRoles: () => [
-    { systemRole: 'helmsman', definition: { metadata: { name: 'Helmsman' } } },
+    { systemRole: 'helmsman', definition: { metadata: { name: 'Workspace Agent' } } },
   ],
 }));
 vi.mock('@aflow/cybernetic-runtime', async (orig) => ({
@@ -289,6 +289,13 @@ describe('agent.link.ask — a live link starts a linked session as the target',
       halfId: TJ_HALF,
       callingSessionId: CALLER_RUN,
     });
+    // The answering side rides as data beside the caller, never as a joined display string.
+    expect(JSON.parse(String(queued['linkAnsweredByJson']))).toEqual({
+      spaceId: FULL_CIRCLE,
+      spaceName: 'Full Circle',
+      agentName: 'Helmsman',
+    });
+    expect(queued['delegationDisplayAgentName']).toBeUndefined();
 
     const start = redisCalls.addControlMessage.mock.calls[0]![1];
     expect(start).toMatchObject({ type: 'start_run', spaceId: FULL_CIRCLE, createdBy: FC_OWNER });

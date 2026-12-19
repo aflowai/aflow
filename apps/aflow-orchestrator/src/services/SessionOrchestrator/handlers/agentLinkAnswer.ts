@@ -3,12 +3,16 @@
  * target's words as untrusted data, who answered, and what the answer cost.
  */
 import {
+  AGENT_LINK_ASK_OPERATION_ID,
   AGENT_LINK_TURNS_PER_QUESTION,
   AgentLinkCallerSchema,
   AgentLinkQuestionSchema,
   AgentLinkUnknownResultSchema,
+  agentLinkCallerParty,
+  readAgentLinkParty,
   renderUntrustedData,
   type AgentLinkAskOutput,
+  type AgentLinkParty,
   type AgentLinkQuestion,
   type AgentLinkUnknownResult,
 } from '@aflow/schemas';
@@ -44,10 +48,45 @@ export function agentTurnsTaken(state: Pick<SessionHotState, 'runtimeState'>): n
 }
 
 /** Who answered, as the call's paused output recorded it, else as the linked session knows it. */
-export interface AgentLinkAnsweredBy {
-  spaceId: string;
-  spaceName: string;
-  agentName: string;
+export type AgentLinkAnsweredBy = AgentLinkParty;
+
+/**
+ * The asking side of a linked session, for the events that carry its
+ * question: `{ linkAskedBy }` from the caller the platform stamped, or nothing
+ * for a session no link started.
+ */
+export function linkAskedByMetadata(
+  state: Pick<SessionHotState, 'linkCallerJson'> | null | undefined,
+): { linkAskedBy?: AgentLinkParty } {
+  if (state?.linkCallerJson === undefined) return {};
+  try {
+    const parsed = AgentLinkCallerSchema.safeParse(JSON.parse(state.linkCallerJson));
+    return parsed.success ? { linkAskedBy: agentLinkCallerParty(parsed.data) } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The answering side of an `agent.link.ask` call, for the step event that
+ * returns its answer: `{ linkAnsweredBy }` from the answer's own `answeredBy`,
+ * or nothing for any other step or an output held outside the event.
+ */
+export function linkAnsweredByStepMetadata(
+  operationId: string | undefined,
+  outputRef: string | null | undefined,
+): { linkAnsweredBy?: AgentLinkParty } {
+  if (operationId !== AGENT_LINK_ASK_OPERATION_ID) return {};
+  if (!outputRef?.startsWith('inline:')) return {};
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(outputRef.slice('inline:'.length), 'base64').toString('utf-8'),
+    ) as { answeredBy?: unknown };
+    const party = readAgentLinkParty(decoded.answeredBy);
+    return party !== undefined ? { linkAnsweredBy: party } : {};
+  } catch {
+    return {};
+  }
 }
 
 /** The question the linked session answers now. A session without one answers its first. */

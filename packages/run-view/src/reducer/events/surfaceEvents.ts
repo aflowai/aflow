@@ -1,3 +1,4 @@
+import { platformRoleLabel, readAgentLinkParty } from '@aflow/schemas';
 import type { Message, SessionEvent, StateValueRef, WorkflowRunSurfaceState } from '../../types.js';
 import { extractDisplayContent } from '../../content-extraction.js';
 import type { RunViewState } from '../state.js';
@@ -57,8 +58,13 @@ export function applySurfaceEvents(
     const subflowAgentId = typeof meta.sourceAgentId === 'string' ? meta.sourceAgentId : undefined;
     // Friendly name the delegate op stamped for custom agents (absent for
     // platform roles, which resolve to a role label below).
+    // The answering agent of an agent link and its space, stamped by the
+    // engine. Its agent name is the sender, and a surface adds the space when
+    // the space is not the one being viewed.
+    const linkAnsweredBy = readAgentLinkParty(meta.linkAnsweredBy);
     const subflowDisplayAgentName =
-      typeof meta.displayAgentName === 'string' ? meta.displayAgentName : undefined;
+      linkAnsweredBy?.agentName ??
+      (typeof meta.displayAgentName === 'string' ? meta.displayAgentName : undefined);
     const subflowStepNameMeta =
       typeof meta.subflowStepName === 'string' ? meta.subflowStepName : undefined;
     const subflowWorkflowSlug =
@@ -83,10 +89,14 @@ export function applySurfaceEvents(
         : subflowWorkflowSlug;
     // subflowSource doubles as the grouping key in groupConversationItems —
     // workflow-as-source means two parallel runners on different workflows
-    // naturally cluster apart. Falls back to agent/step when no workflow.
+    // naturally cluster apart. Falls back to agent/step when no workflow. A
+    // linked agent keys on its space too, so it never clusters with a local
+    // agent of the same role.
     const subflowSourceLabel =
       workflowContextLabel ??
-      subflowAgentId ??
+      (linkAnsweredBy && subflowAgentId
+        ? `${subflowAgentId}@${linkAnsweredBy.spaceId}`
+        : subflowAgentId) ??
       subflowStepNameMeta ??
       (typeof meta.stepName === 'string' ? meta.stepName : undefined) ??
       (typeof meta.sourceStepId === 'string' ? meta.sourceStepId : undefined) ??
@@ -108,9 +118,12 @@ export function applySurfaceEvents(
         : (subflowDisplayAgentName ??
           (subflowRole ? capitalize(subflowRole) : undefined) ??
           (subflowTarget?.kind === 'platform-role' && typeof subflowTarget.systemRole === 'string'
-            ? capitalize(subflowTarget.systemRole.replace(/^cybernetic-/, ''))
+            ? platformRoleLabel(subflowTarget.systemRole)
             : undefined));
-    const subflowLabelField = subflowFriendlyLabel ? { subflowLabel: subflowFriendlyLabel } : {};
+    const subflowLabelField = {
+      ...(subflowFriendlyLabel ? { subflowLabel: subflowFriendlyLabel } : {}),
+      ...(linkAnsweredBy ? { linkParty: linkAnsweredBy } : {}),
+    };
 
     // Child step succeeded — render its final message as a fresh entry under
     // the same visibility/collapse rules as the main agent (only style

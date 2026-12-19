@@ -119,3 +119,21 @@ describe("a conversation's row", () => {
     expect(container.textContent).toContain('Fix the parser');
   });
 });
+
+describe('a conversation an agent link started', () => {
+  it('names the agent that asked with its space', () => {
+    renderRow(
+      {
+        ...SESSION,
+        linkAskedBy: { spaceId: 'tj-space', spaceName: 'Trading Joe', agentName: 'Helmsman' },
+      },
+      [],
+    );
+    expect(container.textContent).toContain('Asked by Helmsman · Trading Joe');
+  });
+
+  it('says nothing of an asker on a conversation a person opened', () => {
+    renderRow(SESSION, []);
+    expect(container.textContent).not.toContain('Asked by');
+  });
+});

@@ -1,4 +1,5 @@
 import type { Redis } from 'ioredis';
+import { readAgentLinkParty } from '@aflow/schemas';
 import { getSessionState, getStepState, appendSessionEvent, type SessionEvent } from '@aflow/redis';
 
 /** Maximum subflow nesting depth for event forwarding. */
@@ -173,6 +174,12 @@ export async function forwardEventToParent(
   const displayAgentNameFinal = isWrapped
     ? ((innerMeta?.['displayAgentName'] as string | undefined) ?? displayAgentName)
     : displayAgentName;
+  // The answering agent and its space, on events of a session a link started.
+  // A wrapped envelope keeps only its source's own: a session the linked one
+  // delegated to is another agent, and the linked session's name is not its.
+  const linkAnsweredBy = isWrapped
+    ? readAgentLinkParty(innerMeta?.['linkAnsweredBy'])
+    : readAgentLinkParty(childState.linkAnsweredByJson);
 
   // Build the forwarded event envelope
   const forwardedEvent: SessionEvent = {
@@ -203,6 +210,7 @@ export async function forwardEventToParent(
       ...(displayTaskNameFinal ? { displayTaskName: displayTaskNameFinal } : {}),
       ...(displayTaskIdFinal ? { displayTaskId: displayTaskIdFinal } : {}),
       ...(displayAgentNameFinal ? { displayAgentName: displayAgentNameFinal } : {}),
+      ...(linkAnsweredBy ? { linkAnsweredBy } : {}),
       // Carry through the original metadata (agentMessage, displayOutput, etc.).
       // For wrapped envelopes this is already the innermost metadata — no double nesting.
       ...(childEvent.metadata ?? {}),

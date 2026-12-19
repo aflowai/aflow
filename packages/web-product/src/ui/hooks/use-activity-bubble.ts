@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { SessionEvent } from './use-run-events';
 import type { LiveStreamActivity } from './use-run-reducer';
+import { readAgentLinkParty, type AgentLinkParty } from '@aflow/schemas';
 
 const OPTIMISTIC_ACTIVITY_TTL_MS = 10_000;
 const ACTIVE_STEP_MAX_AGE_MS = 3 * 60 * 1000;
@@ -93,6 +94,8 @@ export interface ActivitySignal {
   delegateRole?: string | undefined;
   /** Friendly custom-agent name stamped by the delegate op (platform roles use delegateRole). */
   delegateAgentName?: string | undefined;
+  /** The answering agent and its space, when the delegate answers over an agent link. */
+  delegateLinkParty?: AgentLinkParty | undefined;
   delegateWorkflowSlug?: string | undefined;
   delegateTaskName?: string | undefined;
   delegateRunId?: string | undefined;
@@ -231,10 +234,14 @@ export function useActivityBubble(
       const displayWorkflowSlug = eventStr(lastEvent, 'displayWorkflowSlug');
       const displayTaskName = eventStr(lastEvent, 'displayTaskName');
       const displayAgentName = eventStr(lastEvent, 'displayAgentName');
+      const linkAnsweredBy = readAgentLinkParty(
+        lastEvent.metadata?.['linkAnsweredBy'] ?? lastEvent.data['linkAnsweredBy'],
+      );
       const delegateRole = resolveDelegateRoleHint(subflowStepName, sourceAgentId);
       const delegateFields = {
         ...(delegateRole ? { delegateRole } : {}),
         ...(displayAgentName ? { delegateAgentName: displayAgentName } : {}),
+        ...(linkAnsweredBy ? { delegateLinkParty: linkAnsweredBy } : {}),
         ...(displayWorkflowSlug ? { delegateWorkflowSlug: displayWorkflowSlug } : {}),
         ...(displayTaskName ? { delegateTaskName: displayTaskName } : {}),
         ...(sourceRunId ? { delegateRunId: sourceRunId } : {}),

@@ -1,3 +1,4 @@
+import { readAgentLinkParty } from '@aflow/schemas';
 import { hueFromRunId } from '../../lib/display-utils.js';
 import type { SessionEvent, UserFacingError } from '../../lib/types.js';
 
@@ -222,6 +223,7 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
               role: delegateRole,
               workflowSlug: meta['displayWorkflowSlug'] as string | undefined,
               taskName: meta['displayTaskName'] as string | undefined,
+              linkParty: readAgentLinkParty(meta['linkAnsweredBy']),
               accentHue: hueFromRunId(sourceRunIdStr),
             },
           };
@@ -239,6 +241,7 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
             if (!group.delegateInfo.taskName && meta['displayTaskName']) {
               group.delegateInfo.taskName = meta['displayTaskName'] as string;
             }
+            group.delegateInfo.linkParty ??= readAgentLinkParty(meta['linkAnsweredBy']);
           }
         }
 
@@ -321,6 +324,7 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
           stepName: meta['stepName'] as string | undefined,
           operationId: meta['operationId'] as string | undefined,
           agentMessage: meta['agentMessage'] as string | undefined,
+          linkParty: readAgentLinkParty(meta['linkAnsweredBy']),
           timestamp: event.timestamp,
           event,
         },
@@ -433,6 +437,10 @@ export function buildTimelineEntries(events: SessionEvent[]): TimelineEntry[] {
         group.userError = undefined;
       }
       group.outputRef = ef.outputRef ?? group.outputRef;
+      const linkAnsweredBy = readAgentLinkParty(
+        event.metadata?.['linkAnsweredBy'] ?? event.data['linkAnsweredBy'],
+      );
+      if (linkAnsweredBy) group.linkAnsweredBy = linkAnsweredBy;
 
       // Extract variable changes
       const patch = ef.runtimeStatePatch;

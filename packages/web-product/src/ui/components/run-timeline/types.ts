@@ -12,6 +12,7 @@
 import type { ReactNode } from 'react';
 import type { SessionEvent, UserFacingError } from '../../lib/types.js';
 import type { RunSummary } from './RunSummaryBar';
+import type { AgentLinkParty } from '@aflow/schemas';
 
 /** A step "group" aggregated from related events */
 export interface StepGroup {
@@ -80,6 +81,11 @@ export interface StepGroup {
     /** Tokens spent on internal reasoning (subset of completionTokens). */
     reasoningTokens?: number | undefined;
   };
+  /**
+   * On an `agent.link.ask` step, the agent and space that answered, from the
+   * step event the answer returned on.
+   */
+  linkAnsweredBy?: AgentLinkParty | undefined;
   /** Present when this step was forwarded from a child/delegate session */
   delegateInfo?: {
     /** Parent step name that triggered the delegation (e.g. "run-procedure") */
@@ -94,6 +100,8 @@ export interface StepGroup {
     workflowSlug?: string | undefined;
     /** Human-readable task name within the workflow */
     taskName?: string | undefined;
+    /** The answering agent and its space, when the child answers over an agent link. */
+    linkParty?: AgentLinkParty | undefined;
     /** Stable per-child hue (0-359) derived from sourceRunId for visual clustering */
     accentHue?: number | undefined;
   };
@@ -111,6 +119,8 @@ export interface SubflowEntry {
   /** Operation ID from the child event (e.g. "compute.sandbox.exec") */
   operationId?: string | undefined;
   agentMessage?: string | undefined;
+  /** The answering agent and its space, when the child answers over an agent link. */
+  linkParty?: AgentLinkParty | undefined;
   timestamp: string | number;
   event: SessionEvent;
 }

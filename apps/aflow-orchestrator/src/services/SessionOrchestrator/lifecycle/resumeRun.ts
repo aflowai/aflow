@@ -39,6 +39,7 @@ import type { SessionStatus, SessionOrchestrator } from '../types.js';
 import { generateEventId } from '../helpers/ids.js';
 import { fetchAgentDef } from '../helpers/fetchAgentDef.js';
 import { loopVarKeys } from '../handlers/callSignature.js';
+import { linkAskedByMetadata } from '../handlers/agentLinkAnswer.js';
 import {
   extractUserMessageFromInput,
   agentChatInputVarId,
@@ -686,6 +687,8 @@ export function createResumeRun(bindings: SessionOrchestratorBindings) {
         attempt: stepState.attempt,
         metadata: {
           ...(userMessageText ? { userMessage: userMessageText } : {}),
+          // A follow-up over a link names the agent and space that asked it.
+          ...(userMessageText ? linkAskedByMetadata(runState) : {}),
           ...(resumeMessageSeq !== undefined ? { messageSeq: resumeMessageSeq } : {}),
           ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
           // Control is asynchronous, so the outcome carries the id of the

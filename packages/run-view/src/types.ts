@@ -1,4 +1,5 @@
 import type {
+  AgentLinkParty,
   ApiSessionEvent,
   HumanActionCenterFocusOutput,
   MissingVariable,
@@ -99,6 +100,14 @@ export interface Message {
    */
   authorUserId?: string;
   authorDisplayName?: string;
+  /**
+   * The agent and space on the other side of an agent link: who asked, on a
+   * question a linked session received, and who answered, on what a linked
+   * session said to the asking one. Read from the event's `linkAskedBy` or
+   * `linkAnsweredBy`. A surface names the agent with its space when that
+   * space is not the one being viewed (`agentLinkPartyLabel`).
+   */
+  linkParty?: AgentLinkParty;
   /** Position in the room's message sequence, for ordering and read cursors. */
   messageSeq?: number;
   /**
