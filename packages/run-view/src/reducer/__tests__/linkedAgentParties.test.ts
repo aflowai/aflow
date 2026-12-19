@@ -52,6 +52,38 @@ describe('the asking session — what the linked agent said', () => {
     expect(state.messages[0]!.subflowSource).toBe('platform-role:helmsman@fc-space');
   });
 
+  it('names the answer block of its own agent.link.ask step with the answering party', () => {
+    const state = fold([
+      event('StepSucceeded', {
+        stepName: '↪ Helmsman · Full Circle',
+        operationId: 'agent.link.ask',
+        displayOutput: true,
+        resolvedOutput: { kind: 'inline', value: 'Plan 346 holds the rehearsal gate.' },
+        linkAnsweredBy: FULL_CIRCLE,
+      }),
+    ]);
+
+    const answer = state.messages.find((m) => m.content.includes('Plan 346'));
+    expect(answer).toMatchObject({
+      linkParty: FULL_CIRCLE,
+      senderName: '↪ Helmsman · Full Circle',
+    });
+    expect(JSON.stringify(state.messages)).not.toContain('agent:');
+  });
+
+  it('carries no party on the answer block of a step that no link answered', () => {
+    const state = fold([
+      event('StepSucceeded', {
+        stepName: 'Search',
+        operationId: 'memory.store.get',
+        displayOutput: true,
+        resolvedOutput: { kind: 'inline', value: 'Found it.' },
+      }),
+    ]);
+
+    expect(state.messages[0]?.linkParty).toBeUndefined();
+  });
+
   it('carries no party for a delegate in the same space', () => {
     const state = fold([
       event('SubflowEventForwarded', {

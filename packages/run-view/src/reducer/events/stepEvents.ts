@@ -1,6 +1,7 @@
 import {
   HumanActionCenterFocusOutputSchema,
   SURFACE_GENERATION_EMPTY_ERROR_CODE,
+  readAgentLinkParty,
 } from '@aflow/schemas';
 
 import type {
@@ -103,6 +104,11 @@ export function applyStepEvents(
     }
   }
   const simulatedMark = simulatedStep ? { simulated: true as const } : {};
+  // The answer over an agent link names the agent that gave it, with its space.
+  const linkAnsweredBy = readAgentLinkParty(
+    event.metadata?.linkAnsweredBy ?? event.data.linkAnsweredBy,
+  );
+  const linkMark = linkAnsweredBy ? { linkParty: linkAnsweredBy } : {};
   if (event.eventType === 'StepSucceeded') {
     if (event.metadata?.operationId === 'human.action_center.focus') {
       const decoded = decodeInlineOutput(event.data.payloadRef);
@@ -400,6 +406,7 @@ export function applyStepEvents(
             ...(stepDetail ? { stepDetail } : {}),
             isInterim: true,
             ...simulatedMark,
+            ...linkMark,
             ...(extracted.payloadRef ? { payloadRef: extracted.payloadRef } : {}),
             ...(extracted.semanticType ? { semanticType: extracted.semanticType } : {}),
           };
@@ -437,6 +444,7 @@ export function applyStepEvents(
             ...(stepDetail ? { stepDetail } : {}),
             isInterim: true,
             ...simulatedMark,
+            ...linkMark,
             // A tool's displayed result names its step, so a card reading the
             // step's live feed folds that feed above the result.
             ...(event.stepExecutionId ? { stepExecutionId: event.stepExecutionId } : {}),
@@ -463,6 +471,7 @@ export function applyStepEvents(
             ...(stepDetail ? { stepDetail } : {}),
             isInterim: true,
             ...simulatedMark,
+            ...linkMark,
           };
           if (!next.messages.some((m) => m.id === newMsg.id)) {
             next = { ...next, messages: [...next.messages, newMsg] };

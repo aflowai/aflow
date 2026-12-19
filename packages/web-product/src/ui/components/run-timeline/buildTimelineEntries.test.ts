@@ -10,7 +10,7 @@ import {
   turnToolsFlagged,
   turnToolsSummary,
 } from './buildTimelineEntries';
-import { stepStatusLabel, turnToolsLabel } from './displayHelpers';
+import { stepGroupTitle, stepStatusLabel, turnToolsLabel } from './displayHelpers';
 import type { StepGroup, TimelineEntry } from './types';
 
 let seq = 0;
@@ -374,5 +374,39 @@ describe('a question over an agent link in the Timeline', () => {
       event('StepSucceeded', 'read', 'memory.read'),
     ]);
     expect(group?.linkAnsweredBy).toBeUndefined();
+  });
+});
+
+describe('the step card label of a question over an agent link', () => {
+  const HALF_ID = 'd78d6006-a7f1-4bcb-83cf-4f34e7b154e5';
+  const RAW_ID = `agent:${HALF_ID}/ask`;
+  const fullCircle = { spaceId: 'fc-space', spaceName: 'Full Circle', agentName: 'Helmsman' };
+
+  function linkStep(party?: typeof fullCircle): StepGroup {
+    const [group] = stepGroups([
+      event('StepScheduled', 'ask', 'agent.link.ask', { stepName: `↪ ${RAW_ID}` }),
+      event('StepSucceeded', 'ask', 'agent.link.ask', party ? { linkAnsweredBy: party } : {}),
+    ]);
+    return group!;
+  }
+
+  it('names the answering agent with its space for a link to another space', () => {
+    expect(stepGroupTitle(linkStep(fullCircle), 'tj-space')).toBe('↪ Helmsman · Full Circle');
+  });
+
+  it('names the bare agent when the answering agent is of the viewed space', () => {
+    expect(stepGroupTitle(linkStep(fullCircle), 'fc-space')).toBe('↪ Helmsman');
+  });
+
+  it('never shows the raw link id once the link data has named the agent', () => {
+    for (const viewed of ['tj-space', 'fc-space', null]) {
+      const title = stepGroupTitle(linkStep(fullCircle), viewed);
+      expect(title).not.toContain(HALF_ID);
+      expect(title).not.toContain('agent:');
+    }
+  });
+
+  it('keeps the step name of a step that no link answered', () => {
+    expect(stepGroupTitle({ stepName: 'Search' }, 'tj-space')).toBe('Search');
   });
 });

@@ -127,6 +127,7 @@ vi.mock('../../../../lib/orchestratorLogger.js', () => ({
 }));
 
 const { handleAgentLinkAskInline, agentLinkDeadlineError } = await import('./agentLinkAsk.js');
+const { linkAskedByMetadata } = await import('../agentLinkAnswer.js');
 const {
   AGENT_LINK_QUESTION_DEADLINE_MS,
   AGENT_LINK_TURNS_PER_QUESTION,
@@ -200,7 +201,7 @@ function call(
       runId: as.runId ?? CALLER_RUN,
       spaceId: TRADING_JOE,
       traceId: 'trace-1',
-      agentDefinition: { metadata: { name: 'Helmsman' } },
+      agentDefinition: { metadata: { name: 'Workspace Agent' } },
     } as unknown as InlineHandlerArgs['context'],
     stepDef: {
       stepId: 'virtual_link_1',
@@ -250,6 +251,10 @@ beforeEach(() => {
   conversations.open.clear();
   conversations.turns.clear();
   conversations.sessions.clear();
+  // The caller is the Helmsman, whose flow is named "Workspace Agent".
+  conversations.sessions.set(CALLER_RUN, {
+    target: { kind: 'platform-role', systemRole: 'helmsman' },
+  });
   conversations.updateSessionState.mockClear();
   linkCalls.count = 0;
   setPair({}, {});
@@ -474,6 +479,33 @@ describe('agent.link.ask — the bounds (D9)', () => {
     await handleAgentLinkAskInline(call('Q'));
 
     expect(lastError().code).toBe('AGENT_LINK_EVAL');
+  });
+});
+
+describe('agent.link.ask — the asking agent carries the name its own chat shows', () => {
+  it('stamps a platform role with its role label, never its flow name', async () => {
+    await handleAgentLinkAskInline(call('Which plan covers the Store rehearsal gate?'));
+
+    const queued = redisCalls.setSessionState.mock.calls[0]![1];
+    const caller = JSON.parse(String(queued['linkCallerJson'])) as Record<string, unknown>;
+    expect(caller['callingAgentName']).toBe('Helmsman');
+    expect(String(queued['linkCallerJson'])).not.toContain('Workspace Agent');
+    // SessionStarted, SessionResumed and the link_asked_by column all read this.
+    expect(linkAskedByMetadata(queued as never)).toEqual({
+      linkAskedBy: { spaceId: TRADING_JOE, spaceName: 'Trading Joe', agentName: 'Helmsman' },
+    });
+  });
+
+  it('stamps a custom agent with the name of its flow', async () => {
+    conversations.sessions.set(CALLER_RUN, {
+      target: { kind: 'custom-agent', agentId: 'agent-1' },
+    });
+    const args = call('Q');
+    (args.context.agentDefinition.metadata as { name: string }).name = 'Analyst';
+    await handleAgentLinkAskInline(args);
+
+    const queued = redisCalls.setSessionState.mock.calls[0]![1];
+    expect(linkAskedByMetadata(queued as never).linkAskedBy?.agentName).toBe('Analyst');
   });
 });
 

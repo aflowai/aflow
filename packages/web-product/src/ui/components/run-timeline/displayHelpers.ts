@@ -1,8 +1,23 @@
 import type { IconName } from '@aflow/design-system';
+import { agentLinkPartyLabel } from '@aflow/schemas';
 
 import { executorWaitLabel } from '../../lib/op-labels.js';
 import type { TurnToolsSummary } from './buildTimelineEntries';
 import type { StepGroup, SubflowEntry } from './types';
+
+/**
+ * The name a step card shows. A question over an agent link names the agent
+ * that answered with its space, from the party the engine stamped, and the
+ * bare name when that agent is of the space being viewed. Every other step
+ * shows its step name.
+ */
+export function stepGroupTitle(
+  group: Pick<StepGroup, 'stepName' | 'linkAnsweredBy'>,
+  viewedSpaceId: string | null | undefined,
+): string {
+  if (group.linkAnsweredBy) return `↪ ${agentLinkPartyLabel(group.linkAnsweredBy, viewedSpaceId)}`;
+  return group.stepName;
+}
 
 /** Build a concise label for a delegate event, preferring step/operation context. */
 export function subflowEventLabel(entry: SubflowEntry): string {
