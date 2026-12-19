@@ -15,6 +15,7 @@ import type {
   OperationId,
   SessionId,
   StepExecutionId,
+  TenantId,
   TraceId,
 } from '@aflow/schemas';
 import {
@@ -27,13 +28,11 @@ import {
   agentLinkCallerHeader,
   agentLinkCallsPerRootRun,
   agentLinkLiveness,
-  platformRoleLabel,
   renderUntrustedData,
   type AgentLinkCaller,
   type AgentLinkConversation,
   type AgentLinkParty,
   type AgentLinkQuestion,
-  type PersistentAgentTarget,
   type RunAccessGrant,
 } from '@aflow/schemas';
 import {
@@ -59,7 +58,6 @@ import {
 } from '@aflow/redis';
 import {
   getDatabase,
-  loadAgentTargetDefinition,
   readAgentLinkPair,
   recordDryRunSession,
   type AgentLinkPair,
@@ -72,6 +70,7 @@ import { getOrchestratorLogger } from '../../../../lib/orchestratorLogger.js';
 import { agentChatInputVarId } from '../../helpers/inputPause.js';
 import { ASSISTANT_MESSAGE_VAR_KEY, getVariableVersion } from '../../helpers/runtimeState.js';
 import { closeAgentLinkConversationOver, isRestingLinkedSession } from '../linkedConversation.js';
+import { agentLinkTargetOf, askingAgentName, resolveAgentLinkTarget } from '../agentLinkParty.js';
 import type { InlineHandlerArgs } from './types.js';
 import { requireSpaceId } from './spaceScope.js';
 import { readInlineInput } from './readInlineInput.js';
@@ -142,31 +141,6 @@ export function agentLinkLivenessRefusal(pair: AgentLinkPair): AgentLinkRefusal 
         'not_found',
       );
   }
-}
-
-/** The space's default agent answers: the Helmsman unless the space names another. */
-function targetOf(peer: AgentLinkSpace): PersistentAgentTarget {
-  if (peer.defaultTargetKind === 'custom-agent' && peer.defaultTargetAgentId) {
-    return { kind: 'custom-agent', agentId: peer.defaultTargetAgentId } as PersistentAgentTarget;
-  }
-  return {
-    kind: 'platform-role',
-    systemRole: peer.defaultTargetSystemRole ?? 'helmsman',
-  } as PersistentAgentTarget;
-}
-
-async function resolveTargetAgent(
-  db: Database,
-  tenantId: Parameters<typeof loadAgentTargetDefinition>[1],
-  target: PersistentAgentTarget,
-): Promise<{ agentVersion: string; agentName: string }> {
-  // A platform role answers under the label a chat shows for its role, never
-  // its flow's name: the Helmsman's flow is named "Workspace Agent".
-  if (target.kind === 'platform-role') {
-    return { agentVersion: '1', agentName: platformRoleLabel(target.systemRole) };
-  }
-  const resolved = await loadAgentTargetDefinition(db, tenantId, target, 'latest');
-  return { agentVersion: resolved.version, agentName: resolved.definition.metadata.name };
 }
 
 /**
@@ -417,12 +391,12 @@ export async function continueLinkedSession(
 /** The name of the agent that answers in a conversation already open. */
 async function answeringAgentName(
   db: Database,
-  tenantId: Parameters<typeof loadAgentTargetDefinition>[1],
+  tenantId: TenantId,
   state: SessionHotState,
   peer: AgentLinkSpace,
 ): Promise<string> {
-  const target = state.target.kind === 'inline-agent' ? targetOf(peer) : state.target;
-  return (await resolveTargetAgent(db, tenantId, target)).agentName;
+  const target = state.target.kind === 'inline-agent' ? agentLinkTargetOf(peer) : state.target;
+  return (await resolveAgentLinkTarget(db, tenantId, target)).agentName;
 }
 
 export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise<void> {
@@ -633,7 +607,7 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
     const caller: AgentLinkCaller = {
       callingSpaceId: pair.holder.id,
       callingSpaceName: pair.holder.name,
-      callingAgentName: context.agentDefinition.metadata.name || 'agent',
+      callingAgentName: askingAgentName(callerState?.target, context.agentDefinition.metadata.name),
       halfId: pair.half.id,
       callingSessionId: context.runId,
     };
@@ -674,8 +648,8 @@ export async function handleAgentLinkAskInline(args: InlineHandlerArgs): Promise
       );
     }
 
-    const target = targetOf(peer);
-    const { agentVersion, agentName } = await resolveTargetAgent(db, context.tenantId, target);
+    const target = agentLinkTargetOf(peer);
+    const { agentVersion, agentName } = await resolveAgentLinkTarget(db, context.tenantId, target);
     const answeredBy: AgentLinkParty = { spaceId: peer.id, spaceName: peer.name, agentName };
     const grant = await compileTargetGrant(db, redis, context.tenantId, peer, ownerId);
 

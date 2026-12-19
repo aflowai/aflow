@@ -59,6 +59,7 @@ import { toolsOverFailureCap } from './toolFailureAccounting.js';
 import { clearStaleCredentialBlock } from './credentialBlockScope.js';
 import { stopAtLinkedQuestionTurnCeiling } from './linkedSessionTurnCeiling.js';
 import { restLinkedSessionAfterAnswer } from './linkedConversation.js';
+import { agentLinkStepName } from './agentLinkParty.js';
 import { buildStepCompletedRecoveryEvents } from '../helpers/recoveryEmitter.js';
 import type { ScheduleStepParams } from '../types.js';
 import type { GuardrailGate } from '../../GuardrailGate/index.js';
@@ -1710,7 +1711,7 @@ export async function applyAgentDecision(params: ApplyAgentDecisionParams): Prom
               stepId: linkStepId,
               stepType: 'agent',
               operation: AGENT_LINK_ASK_OPERATION_ID as OperationId,
-              name: `↪ ${call.toolId}`,
+              name: await agentLinkStepName(result.tenantId, halfId),
               config: {},
               tags: [
                 'dynamic',

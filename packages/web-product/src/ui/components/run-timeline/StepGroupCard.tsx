@@ -30,6 +30,7 @@ import {
   friendlyOperationLabel,
   stepStatusColor,
   stepStatusIcon,
+  stepGroupTitle,
   stepStatusLabel,
 } from './displayHelpers';
 import type { StepGroup } from './types';
@@ -65,11 +66,8 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
       : isAgentTurn && group.responseOptions?.options?.length
         ? `${String(group.responseOptions.options.length)} options (${group.responseOptions.type === 'multi' ? 'multi' : 'single'})`
         : group.stepDetail;
-  // An `agent.link.ask` step names the agent that answered it, with its space.
   const viewedSpaceId = useViewedSpaceId();
-  const answeredByLabel = group.linkAnsweredBy
-    ? agentLinkPartyLabel(group.linkAnsweredBy, viewedSpaceId)
-    : undefined;
+  const title = stepGroupTitle(group, viewedSpaceId);
   const delegateLinkLabel = group.delegateInfo?.linkParty
     ? agentLinkPartyLabel(group.delegateInfo.linkParty, viewedSpaceId)
     : undefined;
@@ -150,9 +148,9 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
                   textOverflow: 'ellipsis',
                   minWidth: 0,
                 }}
-                title={group.stepName}
+                title={title}
               >
-                {group.stepName}
+                {title}
               </Text>
             </Row>
 
@@ -183,7 +181,6 @@ export function StepGroupCard({ group }: { group: StepGroup }) {
                 })()}
               </Badge>
             )}
-            {answeredByLabel && <Badge variant="info">{answeredByLabel}</Badge>}
             {group.attempt > 1 && <Badge variant="paused">attempt {group.attempt}</Badge>}
           </div>
 

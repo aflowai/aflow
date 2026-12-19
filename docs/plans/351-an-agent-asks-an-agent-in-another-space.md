@@ -346,7 +346,7 @@ P1 needs nothing else. P2 and P3 need P1. P4 needs P1, and waits for P1's record
 
 _Built:_ each side is an `AgentLinkParty` that the engine stamps from the link's caller and callee, never from a display string. The answering agent's name is its role's label, `platformRoleLabel`, not its flow's name. The session row keeps the asking side in `link_asked_by` (migration 250) at every status. §9 records the detail under "Which Helmsman said what".
 
-_Exit:_ pending. After P7 merges, the owner reruns the Trading Joe to Full Circle question, and both chats show whose Helmsman said what.
+_Exit:_ pending. The owner reran the question after #525 merged (session `80b7bcd8`, linked session `498a4b0c`, 2026-12-19 ~03:01Z). Full Circle's chat passed. Trading Joe's chat failed: its step line read `agent:<halfId>/ask`, and nothing named the agent that answered. Full Circle also named the asker "Workspace Agent", the flow name, where every chat header reads "Helmsman". A follow-up fixes both. The step that asks is named from the link's rows, `↪ Helmsman · Full Circle`, and never from the half's id. Its card and its answer block name the answering party as the chat views it. The asking agent's `callingAgentName` takes the role label, as the answering side does. After the follow-up merges, the owner reruns the question, and both chats show whose Helmsman said what.
 
 _Proves:_ Trading Joe's chat names the answer's author `Helmsman · Full Circle`. Full Circle's chat names the question's author `Helmsman · Trading Joe`. Full Circle's session list shows the asker while the linked session runs, after a cancel and after it ends.
 
@@ -444,6 +444,8 @@ Both sides of a link often run a Helmsman, so the chat showed two agents of one 
 
 - **The answering side** rides the linked session as `linkAnsweredByJson`. Every event it forwards to the asking session carries it as `linkAnsweredBy`, and so does the `agent.link.ask` step's `StepSucceeded`.
 - **The answering agent's name** is the label the asking chat showed before P7. For a platform role that is the role's label, `platformRoleLabel` (the Helmsman is "Helmsman"), never its flow's name. The Helmsman's flow is named "Workspace Agent". A custom agent keeps its definition's name.
+- **The asking agent's name** follows the same rule. `callingAgentName` reads the calling session's target, so a calling Helmsman is "Helmsman". It no longer reads the flow's name, "Workspace Agent".
+- **The step that asks** is named from the link's rows when the turn lowers the call (`agentLinkStepName`). It reads `↪ Helmsman · Full Circle`, and `↪ Ask a linked agent` when the link cannot be read. The tool id `agent:<halfId>/ask` stays the call's id and names no step. The step card and the answer block read `linkAnsweredBy` from the step's `StepSucceeded`, so they show the bare name when the answering agent is of the viewed space.
 - **The asking side** is `linkCallerJson`. The linked session's `SessionStarted` and `SessionResumed` carry it as `linkAskedBy` beside the question. The projection copies it to the session's own row, in the `link_asked_by` column of migration 250, at every status. The session list reads it from there, so the badge holds while the session runs, after a cancel and after it ends. The hot-state snapshot cannot carry it, because the projection writes a snapshot only while a session rests.
 - **Every surface** names a party with `agentLinkPartyLabel`, `Helmsman · Full Circle` when the party's space is not the one viewed, and the bare name when it is.
 
