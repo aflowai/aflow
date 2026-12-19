@@ -12,6 +12,7 @@ import type {
   AgentId,
 } from '@aflow/schemas';
 import {
+  AGENT_LINK_ASK_OPERATION_ID,
   searchCatalog,
   getAvailableGroups,
   getOperation,
@@ -108,9 +109,12 @@ export function scoreIntegrationTools(
     const props = (t.inputSchema['properties'] as Record<string, unknown> | undefined) ?? {};
     const paramNames = Object.keys(props).join(' ');
 
+    // A link lowers to agent.link.ask, so it answers to that operation's own
+    // id, name and tags as well as to the peer's words on its card.
+    const loweredIdentity = t.sourceKind === 'agent' ? agentLinkOperationIdentity() : '';
     const fields: Record<string, string[]> = {
       integrationName: tokenizeForSearch(integrationName),
-      toolName: tokenizeForSearch(`${t.integrationId} ${t.toolName} ${t.name}`),
+      toolName: tokenizeForSearch(`${t.integrationId} ${t.toolName} ${t.name} ${loweredIdentity}`),
       toolDescription: tokenizeForSearch(t.description),
       paramNames: tokenizeForSearch(paramNames),
     };
@@ -133,7 +137,11 @@ export function scoreIntegrationTools(
     }
     if (totalScore <= 0) continue;
 
-    const allSegments = [...tokenizeIdentifier(t.integrationId), ...tokenizeIdentifier(t.toolName)];
+    const allSegments = [
+      ...tokenizeIdentifier(t.integrationId),
+      ...tokenizeIdentifier(t.toolName),
+      ...(t.sourceKind === 'agent' ? tokenizeIdentifier(AGENT_LINK_ASK_OPERATION_ID) : []),
+    ];
     const { boost: segmentBoost } = computeSegmentCoverage([...queryTokens], allSegments);
     totalScore *= segmentBoost;
 
@@ -177,6 +185,35 @@ export function scoreIntegrationTools(
     out.push(r);
   }
   return out;
+}
+
+/** The id, name and tags of the operation every link tool lowers to. */
+function agentLinkOperationIdentity(): string {
+  const op = getOperation(AGENT_LINK_ASK_OPERATION_ID);
+  return [AGENT_LINK_ASK_OPERATION_ID, op?.name ?? '', ...(op?.tags ?? [])].join(' ');
+}
+
+/** Words that name too much of the catalog to name a link alone. */
+const LINK_GENERIC_TOKENS: ReadonlySet<string> = new Set(['agent', 'ask', 'space']);
+
+/**
+ * Whether a query names this link: its tool id, or only words of the link's
+ * own identity — its operation's id, name and tags, its call name and the peer
+ * space's name — with at least one word beyond the generic ones. "agent link",
+ * "agent.link.ask" and the peer's name each name it. "agent" alone and
+ * "plan.node.link" do not.
+ */
+export function queryNamesAgentLink(
+  query: string,
+  link: Pick<IntegrationToolSearchResult, 'toolId' | 'callName' | 'integrationName'>,
+): boolean {
+  if (query.trim() === link.toolId) return true;
+  const tokens = tokenizeForSearch(query);
+  if (tokens.length === 0) return false;
+  const identity = new Set(
+    tokenizeForSearch(`${agentLinkOperationIdentity()} ${link.callName} ${link.integrationName}`),
+  );
+  return tokens.every((t) => identity.has(t)) && tokens.some((t) => !LINK_GENERIC_TOKENS.has(t));
 }
 
 export interface AgentSearchCandidate {
@@ -687,7 +724,19 @@ export async function handleCatalogSearchInline(
         });
       }
 
-      for (const lr of integrationResults.filter((r) => r.sourceKind === 'agent')) {
+      // A result the query names ranks first: it is what was asked for, and the
+      // tail pruning below must not drop it under a strong operation match.
+      const linkResults = integrationResults.filter((r) => r.sourceKind === 'agent');
+      const topScore = [...allDiscovered, ...linkResults].reduce(
+        (best, d) => Math.max(best, d.score),
+        5,
+      );
+
+      // A link's card holds the peer's words and never "link" or its operation
+      // id, so lexical scoring alone leaves it under any operation whose id
+      // holds the query's words, and the pruning drops it.
+      for (const lr of linkResults) {
+        const named = queryNamesAgentLink(queryStr ?? '', lr);
         allDiscovered.push({
           item: {
             operationId: lr.callName,
@@ -698,17 +747,15 @@ export async function handleCatalogSearchInline(
             spaceId: lr.integrationId,
             name: lr.integrationName,
             description: lr.description,
-            matchReason: lr.matchReason,
+            matchReason: named ? 'names this agent link' : lr.matchReason,
           },
-          score: lr.score,
+          score: named ? topScore + 1 : lr.score,
         });
       }
 
       // Agent results have no BM25 score. One the query names by its handle or
-      // name ranks first — it is what was asked for, and the tail pruning below
-      // must not drop it under a strong operation match; the rest take a
-      // position-based estimate that interleaves with mid-range platform scores.
-      const topScore = allDiscovered.reduce((best, d) => Math.max(best, d.score), 5);
+      // name ranks first. The rest take a position-based estimate that
+      // interleaves with mid-range platform scores.
       for (let i = 0; i < agentResults.length; i++) {
         const a = agentResults[i]!;
         const named = /is the (handle|name)/.test(a.matchReason);

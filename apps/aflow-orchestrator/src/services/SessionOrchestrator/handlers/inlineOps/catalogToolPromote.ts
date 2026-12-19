@@ -10,6 +10,7 @@ import type {
 } from '@aflow/schemas';
 import type { IntegrationToolDiagnostic } from '../../helpers/integrationReader.js';
 import {
+  AGENT_LINK_ASK_OPERATION_ID,
   SPACE_POLICY_OPERATION_PREFIXES,
   SPACE_POLICY_RUNS_WHEN_UNSET,
   buildGroupId,
@@ -62,6 +63,7 @@ import {
   type SpacePolicyState,
 } from '../../helpers/spacePolicyCapabilities.js';
 import { readIntegrations } from '../../helpers/integrationReader.js';
+import { buildIntegrationScopeFilter } from '../../helpers/integrationScope.js';
 import { buildAgentLinkToolSpec } from '../../helpers/agentLinkTools.js';
 import { inlineArgsFromPositional, readInlineInput } from './readInlineInput.js';
 
@@ -162,12 +164,18 @@ export async function handleCatalogToolPromoteInline(
     const mcpOnly = discoveryScope?.mcpOnlyOperationIds?.includes(CATALOG_PROMOTE_OP) === true;
     // A linked session holds no links of its own (Plan 351 D9, depth one).
     const linkedSession = sessionState?.linkCallerJson !== undefined;
+    let linkOperationRequested = false;
     for (const toolId of toolIds) {
       if (mcpOnly && !toolId.startsWith('mcp:')) {
         outOfReach.push({ toolId, reason: mcpOnlyPromotionReason(toolId) });
         continue;
       }
-      if (isAgentLinkToolId(toolId)) {
+      if (toolId === AGENT_LINK_ASK_OPERATION_ID && !linkedSession) {
+        // Never a tool by its own id: it names the space's link tools.
+        linkOperationRequested = true;
+        continue;
+      }
+      if (isAgentLinkToolId(toolId) || toolId === AGENT_LINK_ASK_OPERATION_ID) {
         if (linkedSession) {
           outOfReach.push({
             toolId,
@@ -202,6 +210,21 @@ export async function handleCatalogToolPromoteInline(
         integrationToolIds.push(toolId);
       } else {
         platformOpIds.push(toolId);
+      }
+    }
+
+    if (linkOperationRequested) {
+      const linkToolIds = await liveLinkToolIdsInScope(context.tenantId, spaceId, discoveryScope);
+      if (linkToolIds.length === 0) {
+        outOfReach.push({
+          toolId: AGENT_LINK_ASK_OPERATION_ID,
+          reason:
+            'no_live_link: this agent reaches no live agent link in this space. A link takes ' +
+            'questions once both spaces have bound their halves with ask and answer on.',
+        });
+      }
+      for (const linkToolId of linkToolIds) {
+        if (!integrationToolIds.includes(linkToolId)) integrationToolIds.push(linkToolId);
       }
     }
 
@@ -780,6 +803,22 @@ export function checkPlatformOpScope(
     }
   }
   return null;
+}
+
+/**
+ * The tool ids of the live links this agent's scope reaches, which a promotion
+ * of `agent.link.ask` by its own id stands for. The integration promotion
+ * below checks each of them again, as it checks a link promoted by tool id.
+ */
+async function liveLinkToolIdsInScope(
+  tenantId: FlowExecutionContext['tenantId'],
+  spaceId: string,
+  scope: DiscoveryScope | undefined,
+): Promise<string[]> {
+  const filter = buildIntegrationScopeFilter(scope, false, false, true);
+  if (filter.sourceKinds?.includes('agent') !== true) return [];
+  const { tools } = await readIntegrations(tenantId, spaceId, filter);
+  return tools.filter((t) => t.sourceKind === 'agent').map((t) => t.toolId);
 }
 
 export function checkIntegrationScope(

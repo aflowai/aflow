@@ -33,7 +33,8 @@ export const AgentLinkOperationRegistrations: OperationRegistration[] = [
     idempotency: 'non_idempotent',
     mutates: true,
     // A structural primitive: the agent calls the link's own tool,
-    // `ask_<peer slug>`, which lowers to this. It is never a tool by its id.
+    // `ask_<peer slug>`, which lowers to this. It is never a tool by its id:
+    // catalog.tool.promote takes this id as the space's live link tools.
     agentTool: false,
     usage: {
       oneLine: 'Ask the agent of a linked space one question.',
